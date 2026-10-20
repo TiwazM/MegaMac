@@ -20,5 +20,9 @@ tools=/core/M2M/QNICE/tools
 [ -x "$tools/bit2core" ] || "$CC" -O3 -o "$tools/bit2core" "$tools/bit2core.c" || true
 
 cd /core/CORE
+if [ -n "${BUILD_CMD:-}" ]; then
+    echo "Running: $BUILD_CMD"
+    exec bash -c "$BUILD_CMD"
+fi
 echo "Boards: $BOARDS  JOBS: $JOBS"
 exec ./build_all.sh $BOARDS

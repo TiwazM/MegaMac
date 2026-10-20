@@ -8,6 +8,7 @@
 #
 # Usage:  CORE/docker-build.sh [R6|R4|R5|R3 ...]      (default: R6)
 #         JOBS=<n> CORE/docker-build.sh R6             (Vivado jobs, default 8)
+#         BUILD_CMD='vivado ...' CORE/docker-build.sh   (run that in CORE/ instead)
 #
 # Inside the container it compiles the QNICE assembler (the Vivado pre-synthesis
 # hook m2m-rom/synth_pre.tcl -> make_rom.sh needs it as a Linux binary) and
@@ -27,5 +28,5 @@ docker image inspect "$image" >/dev/null 2>&1 || { echo "ERROR: Docker image $im
 exec docker run --init --rm --platform linux/amd64 --user user \
   --mac-address="$(tr -d '\n\r\t ' < "$vom/scripts/mac_address")" \
   -v "$vom:/home/user" -v "$repo:/core" -e HOME=/home/user \
-  -e JOBS="${JOBS:-8}" -e BOARDS="${boards[*]}" \
+  -e JOBS="${JOBS:-8}" -e BOARDS="${boards[*]}" -e BUILD_CMD="${BUILD_CMD:-}" \
   "$image" bash /core/CORE/docker-build-inner.sh

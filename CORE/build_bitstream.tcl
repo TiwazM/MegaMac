@@ -50,13 +50,18 @@ set ::env(IMPL_TCL_DIR) $here
 foreach {prop file} $hooks { set_property $prop $file [get_runs impl_1] }
 launch_runs impl_1 -to_step write_bitstream -jobs $jobs
 wait_on_run impl_1
+# MegaMac (Vivado 2026.1): read the status BEFORE the hooks are cleared below -
+# clearing a run property marks the run "Out-of-date" there, which the 2022.2
+# flow never saw (M0, 2026-10-21: bitstream written, timing missed by 14 ps,
+# but the script reported FAILED impl_1: Out-of-date and skipped the re-roll).
+set impl_status [get_property STATUS [get_runs impl_1]]
 foreach {prop file} $hooks {
     set_property $prop "" [get_runs impl_1]
     # Vivado also lists a hook script in the utils_1 fileset.
     catch {remove_files -quiet -fileset utils_1 [get_files -quiet -of_objects [get_filesets utils_1] $file]}
 }
-if {[get_property STATUS [get_runs impl_1]] ne "write_bitstream Complete!"} {
-    puts "RESULT $board FAILED impl_1: [get_property STATUS [get_runs impl_1]]"
+if {$impl_status ne "write_bitstream Complete!"} {
+    puts "RESULT $board FAILED impl_1: $impl_status"
     exit 1
 }
 

@@ -5,7 +5,7 @@ the MEGA65 R6 into a 68040 colour Macintosh that Apple never built. Johan
 Smolinski's Megamiga stays the `upstream` remote: CPU, SDRAM, RTG and IDE
 fixes are pulled from there; nothing merges back.
 
-Status: plan only. No HDL has been changed yet.
+Status: plan agreed, decisions below taken. No HDL has been changed yet; M0 (stock R6 build) is next.
 
 ## Goal
 
@@ -136,10 +136,22 @@ The ROM is never modified on the SD card.
 - Megamiga history: `doc/developers/history.md` entry `cpu040` for the island
   design and its CDC constraints in `CORE/CORE.xdc`.
 
-## Open decisions (Steve)
+## Decisions (Steve, 2026-10-21)
 
-1. ROM: Quadra 800 (recommended), IIci, or Quadra 605/LC 475.
-2. Storage first step: option A (patched driver) or B (53C96).
-3. Keep the Amiga profiles selectable in this core, or a clean Mac-only core
-   (recommended: Mac-only; smaller, better timing).
-4. Core name and menu branding.
+1. ROM: **Quadra 800**. IIci and Quadra 605/LC 475 stay as fallbacks only.
+2. Storage first step: **patched block driver** (option A). A 53C96 subset
+   later, for an unpatched ROM boot.
+3. **Mac-only core.** The Amiga chipset and profiles go; Megamiga stays a
+   separate core on the SD card.
+4. Name: **MegaMac** (menus, releases, `CORE_VERSION` branding), repo
+   github.com/TiwazM/MegaMac.
+
+## Build setup on this Mac
+
+Vivado 2026.1 runs in the `m65build` Docker container (x86_64 under Rosetta)
+with `~/Documents/vivado-on-mac` mounted as `/home/user` and this repository
+as `/core`, the same setup as mega65-core's `m65build/run-build.sh`.
+`CORE/docker-build.sh [R6]` compiles the QNICE assembler inside the container
+and runs `CORE/build_all.sh`. A mega65-core R6 bitstream took about 2 h 15 min
+there (2026-10-20), so expect 2-4 h per MegaMac build. The `.xpr` files are
+Vivado 2022.2 projects; 2026.1 opens them in batch mode (first proof: M0).

@@ -5,6 +5,25 @@ MiSTer2MEGA65 (M2M) framework V2.0.1. Upstream is **AExp** by sy2002 (Amiga
 500 OCS). This repo is the fork **Megamiga** (johansmolinski/Megamiga,
 default branch `main`), which grew A500+/A600/A1200 profiles on top.
 
+## FORK NOTICE - Megamac (fantasy Macintosh), read first
+
+This checkout is **Megamac** (Steve Hanff, GitHub `Tiwaz`), a fork of
+Megamiga started 2026-10-20 to build a 68040 colour Macintosh that Apple
+never built, on the MEGA65 R6, reusing the AP68040 island, the SDRAM path,
+the RTG framebuffer/blitter, the IDE/SD engine and the M2M framework.
+Johan's Megamiga is the `upstream` remote; nothing merges back. Plan,
+milestones and open decisions: `doc/developers/fantasy-mac.md`.
+
+Differences from the text below, which is Johan's/sy2002's and is kept
+verbatim so upstream merges stay easy:
+
+- The user is Steve, not sy2002 and not Johan. Commit as the repo-local
+  git identity (`Tiwaz`); no `Co-Authored-By` trailer (hard rule 8 applies).
+- Vivado runs in Steve's Docker container with a MEGA65 patch, not in a
+  Parallels/Fedora VM. The incremental-build advice still applies.
+- The Amiga-specific "do not re-litigate" lists, profiles and roadmap
+  describe the upstream core, not this fork's target.
+
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,
 field results, build numbers) is `doc/developers/history.md` - read the

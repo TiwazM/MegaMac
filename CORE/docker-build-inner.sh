@@ -12,8 +12,8 @@ asm=/core/M2M/QNICE/assembler
 CC=$(command -v gcc || command -v cc)
 if [ ! -x "$asm/qasm" ] || [ "$asm/qasm.c" -nt "$asm/qasm" ]; then
     echo "Compiling the QNICE assembler"
-    "$CC" -O2 -o "$asm/qasm" "$asm/qasm.c"
-    "$CC" -O2 -std=c99 -o "$asm/qasm2rom" "$asm/qasm2rom.c"
+    "$CC" -O2 -w -o "$asm/qasm" "$asm/qasm.c"
+    "$CC" -O2 -w -std=c99 -o "$asm/qasm2rom" "$asm/qasm2rom.c"
 fi
 # .cor packaging tool, used on the Mac afterwards; built here for completeness.
 tools=/core/M2M/QNICE/tools

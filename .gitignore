@@ -21,7 +21,6 @@ CORE/m2m-rom/shell_fh_ptrs.asm
 CORE/m2m-rom/rodata_sym.asm
 CORE/m2m-rom/rodata.log
 CORE/load_bitstream.sh
-CORE/make_qasm.sh
 M2M/rom/*.lis
 M2M/rom/*.out
 M2M/rom/*.rom
@@ -39,3 +38,4 @@ build_*.out
 ._*
 .Spotlight-V100
 .Trashes
+CORE/docker-build-*.out

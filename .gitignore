@@ -31,3 +31,11 @@ __pycache__
 /site/
 /_site/
 build_*.out
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes

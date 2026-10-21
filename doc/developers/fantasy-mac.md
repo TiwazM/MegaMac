@@ -166,7 +166,7 @@ Two script fixes were needed: `make_qasm.sh` (upstream keeps it local) and
 reading the impl_1 status before the hooks are cleared (2026.1 marks the run
 Out-of-date otherwise, which skipped the re-roll). Reference build saved as
 `~/megamac-builds/M0-megamiga-R6` (synth + opt + re-roll checkpoints,
-bitstream, firmware images, logs); `.cor` there too, NOT yet tried on the board.
+bitstream, firmware images, logs); `.cor` there too. **Hardware-confirmed 2026-10-21**: loaded over JTAG with `m65rs jtag bit`, the menu opens with Help on HDMI, keyboard works, both SD slots detected (SD0 4-bit, SD1 SPI 25). Note for the bench: with no Kickstart on the card the Amiga stays stopped behind a BLACK screen until Help opens the menu - that is normal, not a dead core (cost us an evening).
 `coretool` (python, from mega65-tools) in `~/megamac-builds/tools`. Next
 builds: `REF=M0-megamiga-R6 CORE/docker-build.sh R6`.
 

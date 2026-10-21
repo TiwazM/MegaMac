@@ -5,7 +5,7 @@ the MEGA65 R6 into a 68040 colour Macintosh that Apple never built. Johan
 Smolinski's Megamiga stays the `upstream` remote: CPU, SDRAM, RTG and IDE
 fixes are pulled from there; nothing merges back.
 
-Status: plan agreed, decisions below taken. No HDL has been changed yet; M0 (stock R6 build) is next.
+Status: plan agreed, decisions below taken. No HDL has been changed yet; M0 (stock R6 build) is done, M1 is next.
 
 ## Goal
 
@@ -145,6 +145,23 @@ The ROM is never modified on the SD card.
    separate core on the SD card.
 4. Name: **MegaMac** (menus, releases, `CORE_VERSION` branding), repo
    github.com/TiwazM/MegaMac.
+
+## M0 result (2026-10-21)
+
+Stock Megamiga 0.6.4 (`33df1e8`) builds for the R6 under Vivado 2026.1 in the
+Docker container: synthesis 16 min, implementation 39 min, no critical warnings
+of ours (the 10 `IOB=TRUE` ones are upstream's). The first pass missed timing
+by 14 ps setup (framework HDMI MMCM reconfiguration) and 7 ps hold
+(`hr_d_io[4]` -> IDDR, the known framework HyperRAM input); re-roll attempt 2
+(place ExtraTimingOpt, route Explore, 44 min) closed it at WNS +0.069 /
+WHS +0.026 - the same path and the same winning attempt as in Johan's log.
+Two script fixes were needed: `make_qasm.sh` (upstream keeps it local) and
+reading the impl_1 status before the hooks are cleared (2026.1 marks the run
+Out-of-date otherwise, which skipped the re-roll). Reference build saved as
+`~/megamac-builds/M0-megamiga-R6` (synth + opt + re-roll checkpoints,
+bitstream, firmware images, logs); `.cor` there too, NOT yet tried on the board.
+`coretool` (python, from mega65-tools) in `~/megamac-builds/tools`. Next
+builds: `REF=M0-megamiga-R6 CORE/docker-build.sh R6`.
 
 ## Build setup on this Mac
 

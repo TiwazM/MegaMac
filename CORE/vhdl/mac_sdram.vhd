@@ -1,0 +1,371 @@
+---------------------------------------------------------------------------------------------------------
+-- MegaMac: the Macintosh memory in the board SDRAM (MEGA65 R4/R5/R6)
+--
+-- Derived from Megamiga's amiga_sdram.vhd (Johan Smolinski, 2026, GPL v3): the same Minimig
+-- sdram_ctrl.v at 113.5 MHz, 16 states per 7 MHz slot (re-synchronised to c7m_i), the same
+-- 16-bit CPU port (misaligned accesses), fp port (the AP68040 island: aligned longs and line
+-- fills) and dm port (IDE DMA). Gone: the Amiga chipset port, scrub, cartridges, floppy port.
+--
+-- SDRAM layout (bytes): 0 .. 1 MB the Macintosh ROM (the island and mac_bus alias it to
+-- $40800000.. and, after reset, to 0), 1 MB .. 64 MB the Macintosh RAM ($00000000..), so the
+-- CPU address + 1 MB is the SDRAM address and the island's fp_addr already carries it.
+--
+-- ROM loader (maintenance writer): the QNICE Shell streams the ROM file byte by byte into this
+-- device (C_DEV_MAC_ROM, byte address = file offset, the even byte is the high byte). Pairs of
+-- bytes cross to the core clock through a FIFO and are written through the controller's
+-- chipset port, every word presented for 8 core clocks (2 slots) then 8 idle clocks (refresh).
+-- 1 MB = 524288 words; a shorter ROM leaves the rest as it was.
+---------------------------------------------------------------------------------------------------------
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+library xpm;
+use xpm.vcomponents.all;
+
+entity mac_sdram is
+   port (
+      clk_i          : in    std_logic;                      -- core clock (28.375 MHz)
+      clk4x_i        : in    std_logic;                      -- 113.5 MHz, from the same MMCM
+      rst_i          : in    std_logic;                      -- clock-generator reset only
+      c7m_i          : in    std_logic;                      -- amiga_clk c1 (7 MHz phase)
+
+      -- 16-bit CPU port (mac_bus: the misaligned accesses), core clock
+      fram_sel_i     : in    std_logic;
+      fram_state_i   : in    std_logic_vector(1 downto 0);   -- busstate (3 = write)
+      fram_addr_i    : in    std_logic_vector(25 downto 1);   -- SDRAM word address (bank 24:23, 25 = column bit 9)
+      fram_uds_n_i   : in    std_logic;
+      fram_lds_n_i   : in    std_logic;
+      fram_data_i    : in    std_logic_vector(15 downto 0);
+      fram_data_o    : out   std_logic_vector(15 downto 0);
+      fram_ready_o   : out   std_logic;
+      cpu_reset_n_i  : in    std_logic;                      -- clears the controller's CPU read cache
+      cpu_cacr_i     : in    std_logic_vector(3 downto 0);
+
+      -- fp port (the island: aligned longs, line fills), toggle handshake
+      fp_req_i       : in    std_logic := '0';
+      fp_we_i        : in    std_logic := '0';
+      fp_line_i      : in    std_logic := '0';
+      fp_addr_i      : in    std_logic_vector(25 downto 2) := (others => '0');
+      fp_be_i        : in    std_logic_vector(3 downto 0) := (others => '0');
+      fp_data_i      : in    std_logic_vector(31 downto 0) := (others => '0');
+      fp_data_o      : out   std_logic_vector(127 downto 0);
+      fp_ack_o       : out   std_logic;
+
+      -- dm port (ide_board DMA), the same protocol
+      dm_req_i       : in    std_logic := '0';
+      dm_we_i        : in    std_logic := '0';
+      dm_line_i      : in    std_logic := '0';
+      dm_addr_i      : in    std_logic_vector(25 downto 2) := (others => '0');
+      dm_be_i        : in    std_logic_vector(3 downto 0) := (others => '0');
+      dm_data_i      : in    std_logic_vector(31 downto 0) := (others => '0');
+      dm_ack_o       : out   std_logic;
+
+      -- ROM loader: QNICE device (QNICE clock)
+      qnice_clk_i    : in    std_logic;
+      qnice_rst_i    : in    std_logic;
+      qnice_addr_i   : in    std_logic_vector(27 downto 0);  -- byte address = file offset
+      qnice_data_i   : in    std_logic_vector(15 downto 0);
+      qnice_ce_i     : in    std_logic;
+      qnice_we_i     : in    std_logic;
+      qnice_wait_o   : out   std_logic;
+      rom_busy_o     : out   std_logic;                      -- core clock: words still in flight
+
+      -- SDRAM pins
+      sdram_clk_o    : out   std_logic;
+      sdram_cke_o    : out   std_logic;
+      sdram_ras_n_o  : out   std_logic;
+      sdram_cas_n_o  : out   std_logic;
+      sdram_we_n_o   : out   std_logic;
+      sdram_cs_n_o   : out   std_logic;
+      sdram_ba_o     : out   std_logic_vector(1 downto 0);
+      sdram_a_o      : out   std_logic_vector(12 downto 0);
+      sdram_dqml_o   : out   std_logic;
+      sdram_dqmh_o   : out   std_logic;
+      sdram_dq_io    : inout std_logic_vector(15 downto 0)
+   );
+end entity mac_sdram;
+
+architecture synthesis of mac_sdram is
+
+   component sdram_ctrl is
+      port (
+         sysclk         : in    std_logic;
+         c_7m           : in    std_logic;
+         reset_n        : in    std_logic;
+         cache_rst      : in    std_logic;
+         cache_inhibit  : in    std_logic;
+         cpu_cache_ctrl : in    std_logic_vector(3 downto 0);
+         sd_addr        : out   std_logic_vector(12 downto 0);
+         sd_ba          : out   std_logic_vector(1 downto 0);
+         sd_cs          : out   std_logic;
+         sd_we          : out   std_logic;
+         sd_ras         : out   std_logic;
+         sd_cas         : out   std_logic;
+         sd_dqm         : out   std_logic_vector(1 downto 0);
+         sd_data        : inout std_logic_vector(15 downto 0);
+         sd_clk         : out   std_logic;
+         sd_cke         : out   std_logic;
+         chipAddr       : in    std_logic_vector(24 downto 1);
+         chipL          : in    std_logic;
+         chipU          : in    std_logic;
+         chipRW         : in    std_logic;
+         chipDMA        : in    std_logic;
+         chipWR         : in    std_logic_vector(15 downto 0);
+         chipRD         : out   std_logic_vector(15 downto 0);
+         chip48         : out   std_logic_vector(47 downto 0);
+         cpuAddr        : in    std_logic_vector(25 downto 1);
+         cpuCS          : in    std_logic;
+         cpustate       : in    std_logic_vector(1 downto 0);
+         cpuL           : in    std_logic;
+         cpuU           : in    std_logic;
+         cpuWR          : in    std_logic_vector(15 downto 0);
+         cpuRD          : out   std_logic_vector(15 downto 0);
+         ramready       : out   std_logic;
+         flpReq         : in    std_logic;
+         flpAddr        : in    std_logic_vector(22 downto 1);
+         flpWE          : in    std_logic;
+         flpL           : in    std_logic;
+         flpU           : in    std_logic;
+         flpWR          : in    std_logic_vector(15 downto 0);
+         flpRD          : out   std_logic_vector(15 downto 0);
+         flpAck         : out   std_logic;
+         fpReq          : in    std_logic;
+         fpWE           : in    std_logic;
+         fpLine         : in    std_logic;
+         fpAddr         : in    std_logic_vector(25 downto 2);
+         fpBE           : in    std_logic_vector(3 downto 0);
+         fpWR           : in    std_logic_vector(31 downto 0);
+         fpRD           : out   std_logic_vector(127 downto 0);
+         fpAck          : out   std_logic;
+         dmReq          : in    std_logic;
+         dmWE           : in    std_logic;
+         dmLine         : in    std_logic;
+         dmAddr         : in    std_logic_vector(25 downto 2);
+         dmBE           : in    std_logic_vector(3 downto 0);
+         dmWR           : in    std_logic_vector(31 downto 0);
+         dmAck          : out   std_logic
+      );
+   end component sdram_ctrl;
+
+   constant C_HOLD      : natural := 8;                              -- core clocks per writer phase
+
+   -- chipset port of the controller: only the maintenance writer uses it
+   signal c_addr    : std_logic_vector(24 downto 1);
+   signal c_data    : std_logic_vector(15 downto 0);
+   signal c_u, c_l  : std_logic;
+   signal c_rw      : std_logic;
+   signal c_dma     : std_logic;
+
+   -- maintenance writer (core clock)
+   type t_mstate is (M_IDLE, M_WRITE, M_GAP);
+   signal m_state   : t_mstate := M_IDLE;
+   signal m_cnt     : natural range 0 to C_HOLD - 1 := 0;
+   signal m_active  : std_logic := '0';
+   signal m_addr    : std_logic_vector(18 downto 0) := (others => '0');   -- ROM word address
+   signal m_data    : std_logic_vector(15 downto 0) := (others => '0');
+
+   -- ROM loader FIFO: {word address 18:0, data 15:0}
+   signal q_hi      : std_logic_vector(7 downto 0) := (others => '0');
+   signal q_wr_en   : std_logic := '0';
+   signal q_din     : std_logic_vector(34 downto 0) := (others => '0');
+   signal q_full    : std_logic;
+   signal q_wr_rst_busy : std_logic;
+   signal f_rd_en   : std_logic;
+   signal f_dout    : std_logic_vector(34 downto 0);
+   signal f_empty   : std_logic;
+   signal f_rd_rst_busy : std_logic;
+
+   signal reset_n    : std_logic;
+   signal fram_ready : std_logic;
+   signal ram_cs     : std_logic := '0';
+   signal cyc        : std_logic := '0';
+   signal div        : unsigned(3 downto 0) := (others => '0');
+   signal c7m_d      : std_logic := '0';
+   signal chip48_unused : std_logic_vector(47 downto 0);
+   signal chiprd_unused : std_logic_vector(15 downto 0);
+   signal flprd_unused  : std_logic_vector(15 downto 0);
+   signal flpack_unused : std_logic;
+
+begin
+
+   reset_n      <= not rst_i;
+   qnice_wait_o <= q_full or q_wr_rst_busy;
+   rom_busy_o   <= '1' when f_empty = '0' or m_state /= M_IDLE else '0';
+
+   -- ROM loader, QNICE side: pair the bytes, push the words. The QNICE writes a byte every
+   -- few of its clocks; the FIFO (drained at one word per 16 core clocks) never fills,
+   -- qnice_wait_o covers it anyway. Offsets beyond 1 MB wrap (the Shell never sends them).
+   p_qnice_bytes : process (qnice_clk_i)
+   begin
+      if falling_edge(qnice_clk_i) then
+         q_wr_en <= '0';
+         if qnice_ce_i = '1' and qnice_we_i = '1' and q_full = '0' and q_wr_rst_busy = '0' then
+            if qnice_addr_i(0) = '0' then
+               q_hi <= qnice_data_i(7 downto 0);                       -- even byte: high byte
+            else
+               q_din   <= qnice_addr_i(19 downto 1) & q_hi & qnice_data_i(7 downto 0);
+               q_wr_en <= '1';
+            end if;
+         end if;
+      end if;
+   end process p_qnice_bytes;
+
+   i_rom_fifo : xpm_fifo_async
+      generic map (
+         FIFO_MEMORY_TYPE    => "distributed",
+         FIFO_WRITE_DEPTH    => 16,
+         WRITE_DATA_WIDTH    => 35,
+         READ_DATA_WIDTH     => 35,
+         READ_MODE           => "fwft",
+         FIFO_READ_LATENCY   => 0,
+         CDC_SYNC_STAGES     => 2,
+         RELATED_CLOCKS      => 0,
+         USE_ADV_FEATURES    => "0000",
+         WAKEUP_TIME         => 0
+      )
+      port map (
+         sleep         => '0',
+         rst           => qnice_rst_i,
+         wr_clk        => qnice_clk_i,
+         wr_en         => q_wr_en,
+         din           => q_din,
+         full          => q_full,
+         wr_rst_busy   => q_wr_rst_busy,
+         rd_clk        => clk_i,
+         rd_en         => f_rd_en,
+         dout          => f_dout,
+         empty         => f_empty,
+         rd_rst_busy   => f_rd_rst_busy,
+         injectsbiterr => '0',
+         injectdbiterr => '0'
+      ); -- i_rom_fifo
+
+   f_rd_en <= '1' when m_state = M_IDLE and f_empty = '0' and f_rd_rst_busy = '0' else '0';
+
+   -- Maintenance writer (core clock): one ROM word per 16 clocks through the chipset port
+   p_maint : process (clk_i)
+   begin
+      if rising_edge(clk_i) then
+         case m_state is
+            when M_IDLE =>
+               m_active <= '0';
+               if f_rd_en = '1' then
+                  m_addr   <= f_dout(34 downto 16);
+                  m_data   <= f_dout(15 downto 0);
+                  m_active <= '1';
+                  m_cnt    <= C_HOLD - 1;
+                  m_state  <= M_WRITE;
+               end if;
+            when M_WRITE =>
+               if m_cnt = 0 then
+                  m_active <= '0';
+                  m_cnt    <= C_HOLD - 1;
+                  m_state  <= M_GAP;
+               else
+                  m_cnt <= m_cnt - 1;
+               end if;
+            when M_GAP =>                                            -- idle slots: refresh
+               if m_cnt = 0 then
+                  m_state <= M_IDLE;
+               else
+                  m_cnt <= m_cnt - 1;
+               end if;
+         end case;
+         if rst_i = '1' then
+            m_state  <= M_IDLE;
+            m_active <= '0';
+         end if;
+      end if;
+   end process p_maint;
+
+   -- the chipset port: the writer's word (bank 0, the first MB) or idle
+   c_addr <= "00000" & m_addr;
+   c_data <= m_data;
+   c_u    <= '0' when m_active = '1' else '1';
+   c_l    <= '0' when m_active = '1' else '1';
+   c_rw   <= '0' when m_active = '1' else '1';
+   c_dma  <= '1';
+
+   -- the 16-bit CPU port's chip select, as for the TG68K/AP68040 in amiga_sdram: it drops for
+   -- one fast clock after ready so the controller does not restart the access
+   fram_ready_o <= fram_ready;
+   p_ram_cs : process (clk4x_i)
+   begin
+      if rising_edge(clk4x_i) then
+         div   <= div + 1;
+         c7m_d <= c7m_i;
+         if c7m_d = '0' and c7m_i = '1' then
+            div <= to_unsigned(3, 4);
+         end if;
+         if div(1 downto 0) = "00" then
+            cyc <= '1';
+         else
+            cyc <= '0';
+         end if;
+         ram_cs <= not (fram_ready and cyc) and fram_sel_i;
+      end if;
+   end process p_ram_cs;
+
+   i_sdram_ctrl : sdram_ctrl
+      port map (
+         sysclk         => clk4x_i,
+         c_7m           => c7m_i,
+         reset_n        => reset_n,
+         cache_rst      => cpu_reset_n_i,
+         cache_inhibit  => '0',
+         cpu_cache_ctrl => cpu_cacr_i,
+         sd_addr        => sdram_a_o,
+         sd_ba          => sdram_ba_o,
+         sd_cs          => sdram_cs_n_o,
+         sd_we          => sdram_we_n_o,
+         sd_ras         => sdram_ras_n_o,
+         sd_cas         => sdram_cas_n_o,
+         sd_dqm(1)      => sdram_dqmh_o,
+         sd_dqm(0)      => sdram_dqml_o,
+         sd_data        => sdram_dq_io,
+         sd_clk         => sdram_clk_o,
+         sd_cke         => sdram_cke_o,
+         chipAddr       => c_addr,
+         chipL          => c_l,
+         chipU          => c_u,
+         chipRW         => c_rw,
+         chipDMA        => c_dma,
+         chipWR         => c_data,
+         chipRD         => chiprd_unused,
+         chip48         => chip48_unused,
+         cpuAddr        => fram_addr_i,
+         cpuCS          => ram_cs,
+         cpustate       => fram_state_i,
+         cpuL           => fram_lds_n_i,
+         cpuU           => fram_uds_n_i,
+         cpuWR          => fram_data_i,
+         cpuRD          => fram_data_o,
+         ramready       => fram_ready,
+         flpReq         => '0',
+         flpAddr        => (others => '0'),
+         flpWE          => '0',
+         flpL           => '1',
+         flpU           => '1',
+         flpWR          => (others => '0'),
+         flpRD          => flprd_unused,
+         flpAck         => flpack_unused,
+         fpReq          => fp_req_i,
+         fpWE           => fp_we_i,
+         fpLine         => fp_line_i,
+         fpAddr         => fp_addr_i,
+         fpBE           => fp_be_i,
+         fpWR           => fp_data_i,
+         fpRD           => fp_data_o,
+         fpAck          => fp_ack_o,
+         dmReq          => dm_req_i,
+         dmWE           => dm_we_i,
+         dmLine         => dm_line_i,
+         dmAddr         => dm_addr_i,
+         dmBE           => dm_be_i,
+         dmWR           => dm_data_i,
+         dmAck          => dm_ack_o
+      ); -- i_sdram_ctrl
+
+end architecture synthesis;

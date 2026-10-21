@@ -117,7 +117,11 @@ set_max_delay -datapath_only 20.000 \
 ## Megamiga: SDRAM pin registers in the IOBs (see the note above)
 set_property IOB TRUE [get_ports {sdram_a_o[*] sdram_ba_o[*] sdram_ras_n_o sdram_cas_n_o sdram_we_n_o sdram_dqml_o sdram_dqmh_o sdram_clk_o sdram_dq_io[*]}]
 
-## Megamiga: minimig -> SDRAM controller, 2 cycles of the 113.5 MHz clock (MiSTer's
+## MegaMac 2026-10-21: the Amiga chipset -> SDRAM multicycle, the PMOD serial pull-ups and the
+## network card clocks/false paths of Megamiga are gone with those blocks; the SDRAM wrapper is
+## i_mac_sdram (mac_sdram.vhd), the CPU is the AP68040 island in mac_bus.v, still named
+## CORE/i_main/i_cpu_wrapper/cpu_inst_p so the constraints below keep matching.
+## (Megamiga: minimig -> SDRAM controller, 2 cycles of the 113.5 MHz clock (MiSTer's
 ## Minimig.sdc does the same: "-from minimig -to ram1 -setup 2 / -hold 1"). A minimig signal
 ## only changes on the core clock edge that starts a 7 MHz cycle (c1 rising); sdram_ctrl
 ## detects that edge one fast clock later (old_7m) and samples the chipset address, data and
@@ -127,8 +131,6 @@ set_property IOB TRUE [get_ports {sdram_a_o[*] sdram_ba_o[*] sdram_ras_n_o sdram
 ## amiga_clk (like MiSTer's sdc) and the framework's qnice2main OSM bits, which reach the
 ## chip write data through Paula's floppy muxes (Hardware Floppy unit mapping) - menu
 ## settings that are static while the Amiga runs.
-set_multicycle_path -setup 2 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_minimig/minimig_inst/* || NAME =~ CORE/i_main/i_amiga_clk/cck* || NAME =~ i_framework/i_qnice2main/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_amiga_sdram/i_sdram_ctrl/*}]
-set_multicycle_path -hold 1 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_minimig/minimig_inst/* || NAME =~ CORE/i_main/i_amiga_clk/cck* || NAME =~ i_framework/i_qnice2main/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_amiga_sdram/i_sdram_ctrl/*}]
 
 ## Megamiga RTG (M2M-UPSTREAM rtg-framebuffer): MiSTer's RTG registers (CORE/i_main/i_rtg, core
 ## clock) drive ascal's framebuffer-mode inputs (o_fb_ena/hsize/vsize/format/base/stride), which
@@ -152,8 +154,8 @@ set_false_path -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ 
 ## pattern missed from 0.6.0 on: its TG68K -> sd_ba paths were timed single-cycle and kept the
 ## builds at the edge (hmenu-g: -0.177 ns, +0.225 ns with tg68k_inst covered). The sign-off gate
 ## now requires every TG68KdotC_Kernel instance to be one of the two names.)
-set_multicycle_path -setup 2 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_cpu_wrapper/*cpu_inst_p/* || NAME =~ CORE/i_main/i_cpu_wrapper/*tg68k_inst/* || NAME =~ CORE/i_main/i_cpu_wrapper/cpu_inst_o/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_amiga_sdram/i_sdram_ctrl/*}]
-set_multicycle_path -hold 1 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_cpu_wrapper/*cpu_inst_p/* || NAME =~ CORE/i_main/i_cpu_wrapper/*tg68k_inst/* || NAME =~ CORE/i_main/i_cpu_wrapper/cpu_inst_o/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_amiga_sdram/i_sdram_ctrl/*}]
+set_multicycle_path -setup 2 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_cpu_wrapper/*cpu_inst_p/* || NAME =~ CORE/i_main/i_cpu_wrapper/*tg68k_inst/* || NAME =~ CORE/i_main/i_cpu_wrapper/cpu_inst_o/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_mac_sdram/i_sdram_ctrl/*}]
+set_multicycle_path -hold 1 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_cpu_wrapper/*cpu_inst_p/* || NAME =~ CORE/i_main/i_cpu_wrapper/*tg68k_inst/* || NAME =~ CORE/i_main/i_cpu_wrapper/cpu_inst_o/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_mac_sdram/i_sdram_ctrl/*}]
 
 ## Megamiga RTG blitter (rtg_blitter.vhd): the registers are written on the core clock and read by
 ## the engine on hr_clk only while a command runs (the driver does not touch them until busy is
@@ -167,21 +169,14 @@ set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTI
 ## MIDI IN), so a pin with nothing connected reads idle ('1') instead of floating. The inputs
 ## are asynchronous and go through a 2-FF ASYNC_REG synchronizer; the outputs are slow
 ## (<= 31250 Bd for MIDI, a few 100 kBd at most), so no I/O delay constraints are needed.
-set_property -dict {PULLUP TRUE} [get_ports {p1lo_io[0] p1lo_io[2] p1hi_io[1]}]
 
 ## Megamiga network card (eth_card.vhd, eth_mac.vhd, eth_clk.vhd): the RMII clocks from their own
 ## MMCM (100 MHz -> 50 MHz reference, also driven to the PHY, and 200 MHz, phase aligned).
-create_generated_clock -name eth_clk50  [get_pins CORE/i_eth_clk/i_mmcm/CLKOUT0]
-create_generated_clock -name eth_clk200 [get_pins CORE/i_eth_clk/i_mmcm/CLKOUT1]
 ## CPU side (core clock) <-> MAC side (50 MHz): only the card crosses, through Gray-coded indices,
 ## toggles and quasi-static registers with two-FF synchronizers; the buffers are dual-clock block RAM.
-set_max_delay -datapath_only -from [get_clocks main_clk]  -to [get_clocks eth_clk50] 10.000
-set_max_delay -datapath_only -from [get_clocks eth_clk50] -to [get_clocks main_clk]  10.000
 ## RMII: RX is oversampled at 200 MHz at a selectable phase and TX leaves through a 200 MHz delay
 ## line (tuned by the PHASE register, as in the MEGA65 core), so the pins have no fixed timing to
 ## check; MDC/MDIO and the PHY reset are slow (about 1.5 MHz) and static.
-set_false_path -from [get_ports {eth_rxd_i[*] eth_rxdv_i eth_rxer_i eth_mdio_io}]
-set_false_path -to   [get_ports {eth_txd_o[*] eth_txen_o eth_mdc_o eth_mdio_io eth_reset_o eth_led2_o}]
 
 ## Megamiga cpu040 branch: the AP68040 on its own clock (cpu_clk, clk.vhd CLKOUT2,
 ## 42.04 MHz) when main.vhd's C_CPU040 = 2. Every path between it and the core clock goes

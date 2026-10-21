@@ -44,44 +44,34 @@ cp ../../M2M/QNICE/monitor/sysdef.asm ../../M2M/QNICE/dist_kit/sysdef.asm
     echo "; ../vhdl/mega65.vhd and in ../vhdl/config.vhd"
     echo ""
     echo "; -----------------------------------------------------------------"
-    echo "; AExp specific OSM item constants"
+    echo "; MegaMac OSM item constants (C_MENU_* of mega65.vhd)"
     echo "; -----------------------------------------------------------------"
     echo ""
 } > osm_const.asm
 
-awk '/constant C_MENU_/ {gsub("C_MENU_", "AEXP_OSM_"); gsub(";", ""); printf("%-31s .EQU %s\n", $2, $6)}' ../vhdl/mega65.vhd >> osm_const.asm
+awk '/constant C_MENU_/ {gsub("C_MENU_", "MAC_OSM_"); gsub(";", ""); printf("%-31s .EQU %s\n", $2, $6)}' ../vhdl/mega65.vhd >> osm_const.asm
 
 {
     echo ""
     echo "; -----------------------------------------------------------------"
-    echo "; AExp specific menu group items"
+    echo "; MegaMac menu group items (OPTM_G_* of config.vhd)"
     echo "; -----------------------------------------------------------------"
     echo ""
 } >> osm_const.asm
 
-awk '/constant OPTM_G_/ && !/16#/ {gsub("OPTM_G_", "AEXP_OPTM_G_"); gsub(";", ""); printf("%-31s .EQU %s\n", $2, $6)}' ../vhdl/config.vhd >> osm_const.asm
+awk '/constant OPTM_G_/ && !/16#/ {gsub("OPTM_G_", "MAC_OPTM_G_"); gsub(";", ""); printf("%-31s .EQU %s\n", $2, $6)}' ../vhdl/config.vhd >> osm_const.asm
 
 {
     echo ""
     echo "; -----------------------------------------------------------------"
-    echo "; AExp specific QNICE device ids"
+    echo "; MegaMac QNICE device ids (C_DEV_MAC_* of globals.vhd)"
     echo "; -----------------------------------------------------------------"
     echo ""
 } >> osm_const.asm
 
-# One symbol per ADF mount device: AEXP_DEV_ADF0/1/2 from C_DEV_AMIGA_ADF0/1/2.
-# The name is derived from the constant, so the pattern must be an EXACT per-constant
-# match - a loose /constant C_DEV_AMIGA_ADF/ would emit the same symbol three times
-# and the assembler would fail on the duplicate.
-awk '/constant C_DEV_AMIGA_ADF[0-2] / {name=$2; sub(/^C_DEV_AMIGA_/, "", name); gsub(/.*x"/, ""); gsub(/".*/, ""); printf("%-31s .EQU 0x%s\n", "AEXP_DEV_" name, $0)}' ../vhdl/globals.vhd >> osm_const.asm
-# The IDE board: AEXP_DEV_IDE (firmware ATA interface) and AEXP_DEV_IDEROM (boot ROM loader),
-# the Kickstart device AEXP_DEV_KICK (the Kickstart selector of the Memory menu) and
-# AEXP_DEV_RODATA, the read-only data device (see m2m-rodata.asm), AEXP_DEV_SHARE, the
-# shared folder memory (Megamiga 0.6.1), AEXP_DEV_KEYS, the key events of the whole keyboard
-# (Megamiga 0.7, the profile name editor), and AEXP_DEV_AR3, the Action Replay III ROM loader
-# and the menu's freeze button (Megamiga 0.6.2); AEXP_DEV_IDEQ, the quick HDF line of the
-# main page (Megamiga 0.7)
-awk '/constant C_DEV_AMIGA_(IDE(ROM|1|Q)?|KICK|RODATA|SHARE|AR3|KEYS) / {name=$2; sub(/^C_DEV_AMIGA_/, "", name); gsub(/.*x"/, ""); gsub(/".*/, ""); printf("%-31s .EQU 0x%s\n", "AEXP_DEV_" name, $0)}' ../vhdl/globals.vhd >> osm_const.asm
+# MegaMac: MAC_DEV_ROM (the ROM loader, C_DEV_MAC_ROM) and MAC_DEV_IDE (the IDE board's
+# firmware interface, C_DEV_MAC_IDE); the name is derived from the constant.
+awk '/constant C_DEV_MAC_(ROM|IDE) / {name=$2; sub(/^C_DEV_MAC_/, "", name); gsub(/.*x"/, ""); gsub(/".*/, ""); printf("%-31s .EQU 0x%s\n", "MAC_DEV_" name, $0)}' ../vhdl/globals.vhd >> osm_const.asm
 
 ##############################################################################
 # M2M framework: Generate globals.asm
@@ -97,20 +87,6 @@ awk '/constant C_DEV_AMIGA_(IDE(ROM|1|Q)?|KICK|RODATA|SHARE|AR3|KEYS) / {name=$2
 
 awk '/constant C_VDNUM/ {gsub(/.*:=|;.*/, "", $0); split($0, a, " "); val=a[1]; if (val+0 == 0) val=1; printf("VDRIVES_MAX                 .EQU %s\n", val)}' ../vhdl/globals.vhd >> globals.asm
 
-# AExp specific: the accepted ADF file-size range, as two 16-bit halves each.
-# globals.vhd states it as tracks x bytes-per-track, so the product is computed
-# here - the firmware size gate must never drift from the HyperRAM map.
-awk '
-    /constant C_ADF_TRACK_BYTES/ {gsub(/.*:=|;.*/, "", $0); split($0, a, " "); tb=a[1]+0}
-    /constant C_ADF_MIN_TRACKS/  {gsub(/.*:=|;.*/, "", $0); split($0, a, " "); mn=a[1]+0}
-    /constant C_ADF_MAX_TRACKS/  {gsub(/.*:=|;.*/, "", $0); split($0, a, " "); mx=a[1]+0}
-    END {
-        lo = mn * tb; hi = mx * tb;
-        printf("ADF_MIN_SIZE_HI             .EQU 0x%04X\n", int(lo / 65536));
-        printf("ADF_MIN_SIZE_LO             .EQU 0x%04X\n", lo % 65536);
-        printf("ADF_MAX_SIZE_HI             .EQU 0x%04X\n", int(hi / 65536));
-        printf("ADF_MAX_SIZE_LO             .EQU 0x%04X\n", hi % 65536);
-    }' ../vhdl/globals.vhd >> globals.asm
 awk '/constant C_CRTROMS_MAN_NUM/ {gsub(/.*:=|;.*/, "", $0); split($0, a, " "); val=a[1]; if (val+0 == 0) val=1; printf("CRTROM_MAN_MAX              .EQU %s\n", val)}' ../vhdl/globals.vhd >> globals.asm
 awk '/constant C_CRTROMS_AUTO_NUM/ {gsub(/.*:=|;.*/, "", $0); split($0, a, " "); val=a[1]; if (val+0 == 0) val=1; printf("CRTROM_AUT_MAX              .EQU %s\n", val)}' ../vhdl/globals.vhd >> globals.asm
 
@@ -181,44 +157,7 @@ print_file_handles "HNDL_RM_FILES" "HANDLE_RM_FILE" $crtrom_man_max
 #   m2m-rom.rom: Vivado ROM compatible 16-bit binary
 ##############################################################################
 
-##############################################################################
-# Megamiga: the read-only data device
-#
-# m2m-rodata.asm holds constant data that does not need to be in the ROM. It
-# is assembled on its own into m2m-rodata.rom (preloads the block RAM of
-# C_DEV_AMIGA_RODATA, mega65.vhd), and every label is exported to
-# rodata_sym.asm as its window address, 0x8000 + offset (the RAMROM device
-# window is at 0x8000-0x8FFF since the M2M-UPSTREAM rom-32k change). qasm is called directly: the asm wrapper copies its output to the
-# clipboard (xclip), which keeps pipes open.
-##############################################################################
-
-RD_CPP=$(command -v gcc || command -v cc)
-rm -f m2m-rodata.out m2m-rodata.rom m2m-rodata.lis rodata_sym.asm
-$RD_CPP -xc -E m2m-rodata.asm | sed '/^#.*/d' > __rodata__.asm
-../../M2M/QNICE/assembler/qasm __rodata__.asm m2m-rodata.out m2m-rodata.lis > rodata.log 2>&1 || { cat rodata.log; echo "ERROR: m2m-rodata.asm does not assemble"; rm -f __rodata__.asm; exit 1; }
-rm -f __rodata__.asm
-../../M2M/QNICE/assembler/qasm2rom m2m-rodata.out m2m-rodata.rom > /dev/null
-{
-    echo "; DO NOT MANUALLY EDIT"
-    echo "; AUTOGENERATED BY ./make_rom.sh from m2m-rodata.asm: window addresses of the"
-    echo "; read-only data device AEXP_DEV_RODATA (valid with that device and window 0)"
-    echo ""
-} > rodata_sym.asm
-# the symbol table at the end of the listing: "NAME : 0xADDR" pairs, every one a
-# label (m2m-rodata.asm has no .EQU)
-# (POSIX awk: no strtonum(), no 0x literals - see the ROM guard further below)
-grep -o '[A-Z_][A-Z0-9_]* *: 0x[0-9A-Fa-f]\{4\}' m2m-rodata.lis | awk '
-function hex(s,   i, d, v) {
-    v = 0; s = toupper(s); sub(/^0X/, "", s)
-    for (i = 1; i <= length(s); i++) { d = index("0123456789ABCDEF", substr(s, i, 1)) - 1; v = v * 16 + d }
-    return v
-}
-{ printf("%-31s .EQU 0x%04X\n", $1, hex($3) + 32768) }' >> rodata_sym.asm
-RD_WORDS=$(wc -l < m2m-rodata.rom)
-if [ "$RD_WORDS" -gt 4096 ]; then
-    echo "ERROR: m2m-rodata.rom has $RD_WORDS words, the device holds 4096"
-    exit 1
-fi
+# (MegaMac: Megamiga's read-only data device m2m-rodata.asm is not used)
 
 ../../M2M/QNICE/assembler/asm m2m-rom.asm
 ASM_RC=$?

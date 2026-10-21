@@ -23,6 +23,20 @@ verbatim so upstream merges stay easy:
   Parallels/Fedora VM. The incremental-build advice still applies.
 - The Amiga-specific "do not re-litigate" lists, profiles and roadmap
   describe the upstream core, not this fork's target.
+- **M1 (2026-10-21)**: the Amiga chipset, floppy, cartridges, network, share
+  folder and profiles are gone from the project; `CORE/vhdl/main.vhd`,
+  `mega65.vhd`, `config.vhd`, `globals.vhd` and `CORE/m2m-rom/m2m-rom.asm` are
+  MegaMac's own (the `MEGA65_Core` entity is still Megamiga's, verbatim, for the
+  board tops). The CPU island and the SDRAM controller are copies in
+  `CORE/rtl_mac/` (`PROVENANCE.md`); the submodule is reference only. New
+  blocks: `mac_bus.v`, `mac_sdram.vhd`, `mac_video_timing.vhd`. Memory map,
+  file table and the island's `MACBUS` patch: `doc/developers/fantasy-mac.md`
+  "M1". `make_rom.sh` exports `MAC_OSM_*`, `MAC_OPTM_G_*`, `MAC_DEV_*` (not
+  `AEXP_*`); the firmware keeps Johan's FAT32 write layer in code banks 0/1.
+  Quick HDL check before a build: `BUILD_CMD='vivado -mode batch -source
+  elab_check.tcl -tclargs R6' CORE/docker-build.sh` (an RTL elaboration, minutes).
+  Hard rules 1, 2, 4, 5, 6, 10, 11 still apply; 3 (BRAM full) does not (the
+  Amiga memory left the BRAM long ago); 8: commit as `Tiwaz`, no trailer.
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

@@ -5,7 +5,7 @@ the MEGA65 R6 into a 68040 colour Macintosh that Apple never built. Johan
 Smolinski's Megamiga stays the `upstream` remote: CPU, SDRAM, RTG and IDE
 fixes are pulled from there; nothing merges back.
 
-Status: plan agreed, decisions below taken. No HDL has been changed yet; M0 (stock R6 build) is done, M1 is next.
+Status: plan agreed, decisions below taken. M0 and M1 are done; M2 (VIA, interrupts, ROM boot to the video probe) is next.
 
 ## Goal
 
@@ -152,6 +152,43 @@ The ROM is never modified on the SD card.
 5. First release target: **System 7.5.5** (decided 2026-10-21). It is the
    last System 7 that runs on every 68040 Mac, needs no 68040 FPU, and is the
    version QEMU q800 and Basilisk II are most exercised with.
+
+## M1: the skeleton (2026-10-21)
+
+The Amiga is gone; what remains is a Macintosh-shaped machine that builds, with
+one profile and a dummy bus. New and changed files, all in `CORE/`:
+
+| File | What |
+|---|---|
+| `rtl_mac/` | Verilog taken out of the Minimig submodule (see `PROVENANCE.md`): the AP68040 island and core (`ap040_island.v`, `ap040/`), `sdram_ctrl.v` + `cpu_cache_new.v` + `bram.vhd`, `rtg.v`, `amiga_clk.v` (the 7 MHz phase the SDRAM controller is slotted on). The submodule stays for reference only; nothing in the project points into it any more. |
+| `rtl_mac/ap040_island.v`, `rtl_mac/ap040/ap040_pipe_tg68k_compat.v` | parameter `MACBUS` / `AP040_MACBUS` (default 0 = Amiga as before): one flat cacheable, fast-path, fill-channel window for RAM `$00000000-$03FFFFFF` and the ROM `$4xxxxxxx` (copyback RAM only), no chip-RAM instruction bypass; the fp port translates CPU -> SDRAM (RAM + 1 MB, ROM into the first MB, ROM writes with no byte enabled); `mac_overlay` output: the ROM answers at 0 from reset until the first access to `$4xxxxxxx`. |
+| `vhdl/mac_bus.v` | the Macintosh bus around the island, in place of `cpu_wrapper.v`: decode of the 16-bit (misaligned / I/O) side, registered RAM answer, IDE select-drop, dummy ack for everything unmapped, 2^24-clock watchdog, `ipl` registered twice. Instance names `i_cpu_wrapper` / `cpu_inst_p` are kept so `CORE.xdc` keeps matching. |
+| `vhdl/mac_sdram.vhd` | `amiga_sdram.vhd` without the chipset: 16-bit CPU port, fp port, dm port, and the ROM loader (1 MB, word address = file offset, through the controller's chipset port). |
+| `vhdl/mac_video_timing.vhd` | PAL-like 50 Hz timing at 7.09 MHz CE with the Macintosh desktop grey, for the framework's analog output and OSM (HDMI shows the framebuffer). The real 60 Hz Macintosh video comes with M3. |
+| `vhdl/main.vhd`, `vhdl/mega65.vhd` | rewritten on the M2M template's shape; the `MEGA65_Core` entity is Megamiga's verbatim (the board tops with their fork exceptions are untouched), unused ports tied off. |
+| `vhdl/config.vhd`, `vhdl/globals.vhd` | a 17-item menu (ROM line, HDMI mode, DVI, native resolution, help), devices `C_DEV_MAC_ROM` 0x0100 / `C_DEV_MAC_IDE` 0x0107, one manual ROM, `/megamac/quadra800.rom` auto-loaded when present, settings in `/megamac/megamac-M1.cfg`. |
+| `m2m-rom/m2m-rom.asm` | the template's firmware (every callback a stub) plus what the fork's framework needs: the FAT32 write layer in code banks 0/1 with Johan's `FAR_CALL` stubs, `CFG_SIGCHECK` = always matches, `BROWSE_EXTRA` = none. 26797/32768 words. `make_rom.sh` exports `MAC_OSM_*`, `MAC_OPTM_G_*`, `MAC_DEV_*`. |
+| `CORE-R4/R5/R6.xpr`, `CORE.xdc`, `build_bitstream.tcl`, `elab_check.tcl` | file lists (112 Amiga files out, 33 in), constraints without the chipset/PMOD/Ethernet lines, the sign-off gate looks for the island instead of a TG68K; `elab_check.tcl` = a minutes-long RTL elaboration (`BUILD_CMD='vivado -mode batch -source elab_check.tcl -tclargs R6' CORE/docker-build.sh`). |
+
+Memory map of the M1 bus (the island's fp port serves RAM and ROM, the 16-bit side the rest):
+
+| CPU address | What | Where |
+|---|---|---|
+| `$00000000-$03FFFFFF` | RAM, 63 MB usable | SDRAM bytes 1 MB .. 64 MB (the top MB wraps onto the ROM) |
+| `$40000000-$4FFFFFFF` | ROM, 1 MB mirrored | SDRAM bytes 0 .. 1 MB; also at 0 while `mac_overlay` |
+| `$50F20000-$50F3FFFF` | IDE board (RIPPLE registers) | `ide_board.vhd`, sector engine on the SD card |
+| `$F9000000-$F93FFFFF` | RTG board memory, 4 MB | HyperRAM byte `$400000` (`rtg_vram.vhd`), bytes swapped like the Amiga driver |
+| `$F9800100`, `$F9800800` | RTG registers, blitter | `rtg.v`, `rtg_blitter.vhd` (the Amiga's `$B80100` / `$B80800`) |
+| everything else | answers `$FFFF` the next clock | no bus error (the island raises none for data) |
+
+**Build (R6, Vivado 2026.1)**: elaborates (`elab_check.tcl`), synthesis 7.5 min with no
+critical warnings, implementation first pass OK, WNS +0.056 / WHS +0.036, 20 min in all,
+63.0k LUTs (47%), 89.5 BRAM tiles, 81 DSPs - about a third less than Megamiga. Reference
+build `~/megamac-builds/M1-R6` (+ `MegaMac-M1-R6.cor`). On the board over JTAG: see below.
+
+Not in M1: interrupts (`ipl` = none), VIA/SCC/ADB/ASC/SWIM, Mac video, sound, keyboard,
+mouse. Known Megamiga/AP68040 warnings carried over: `sdram_ctrl.v` -> `cpu_cache_new`
+port widths 25/28.
 
 ## M0 result (2026-10-21)
 

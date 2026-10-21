@@ -1,0 +1,247 @@
+//--------------------------------------------------------------------------//
+// mac_bus.v - MegaMac, October 2026                                        //
+//                                                                          //
+// The Macintosh bus around the AP68040 island (CORE/rtl_mac/ap040_island.v //
+// with MACBUS = 1), in place of Megamiga's cpu_wrapper.v. The island does   //
+// every aligned RAM/ROM access itself through its fp_* port into the SDRAM  //
+// (CPU address + 1 MB; ROM in the first MB, see mac_sdram.vhd). What comes  //
+// out on its 16-bit, TG68K-shaped bus side (clkena completes a sub-cycle,   //
+// data_in sampled on that edge) is decoded here:                            //
+//                                                                          //
+//   $00000000-$03FFFFFF  RAM, misaligned sub-cycles only -> the SDRAM's     //
+//                        16-bit CPU port (ram_*; mac_sdram, via mega65.vhd) //
+//   $4xxxxxxx            ROM (misaligned reads); writes are dropped         //
+//   $F9000000-$F93FFFFF  RTG board memory (4 MB in HyperRAM): ram_* with    //
+//                        ram_rtg = 1 (rtg_vram), bytes swapped like the     //
+//                        Amiga driver expects (cpu_wrapper.v 337-340)       //
+//   $F9800000-$F9800FFF  RTG registers (rtg.v, $B80xxx on the Amiga) and    //
+//                        the blitter at +$800 (rtg_blitter.vhd)             //
+//   $50F20000-$50F3FFFF  the IDE board (ide_board.vhd, RIPPLE registers)    //
+//   everything else      answers $FFFF the next clock (no bus error: the    //
+//                        island never raises one for a data access)         //
+//                                                                          //
+// The RAM answer is registered (ram_rdy_r), exactly as cpu_wrapper does:    //
+// the controller's ready comes from the 113.5 MHz domain and was 19 logic   //
+// levels deep into the clock enable. A 2^24-clock watchdog completes a      //
+// hung access with all ones (an SD card can hold the IDE data register for  //
+// 250 ms). Interrupts: ipl_n_i is registered twice (active low, level).     //
+// Increment M1: no devices but these; VIA, SCC, ASC, ADB come in M2.        //
+//--------------------------------------------------------------------------//
+
+module mac_bus
+#(
+	parameter CPU040_OPTS = 311     // Megamiga's C_CPU040_OPTS: the island's speed-ups
+)
+(
+	input             clk,          // 28.375 MHz bus clock
+	input             clk_cpu,      // 42.04 MHz core clock
+	input             reset_n,      // bus clock, active low (system reset)
+
+	// 16-bit RAM / RTG memory port (mega65.vhd routes ram_rtg to rtg_vram)
+	output            ram_sel,
+	output            ram_rtg,
+	output     [25:1] ram_addr,     // SDRAM word address (CPU + 1 MB) / RTG board offset
+	output      [1:0] ram_state,    // the island's busstate (3 = write)
+	output            ram_wr,
+	output            ram_uds_n,
+	output            ram_lds_n,
+	output     [15:0] ram_din,
+	input      [15:0] ram_dout,
+	input             ram_ready,
+
+	// fp port, straight through to mac_sdram
+	output            fp_req,
+	output            fp_we,
+	output            fp_line,
+	output     [25:2] fp_addr,
+	output      [3:0] fp_be,
+	output     [31:0] fp_wdata,
+	input     [127:0] fp_rdata,
+	input             fp_ack,
+
+	// RTG registers and blitter
+	output            rtg_aen,
+	output            rtg_rd,
+	output            rtg_wr,
+	output     [11:1] rtg_rs,
+	output     [15:0] rtg_din,
+	input      [15:0] rtg_dout,
+	input             rtg_ready,
+	output            blt_sel,
+	input      [15:0] blt_dout,
+
+	// IDE board
+	output            ide_sel,
+	output            ide_rw,       // 1 = read
+	output     [18:1] ide_addr,
+	output            ide_uds_n,
+	output            ide_lds_n,
+	output     [15:0] ide_din,
+	input      [15:0] ide_dout,
+	input             ide_ready,
+
+	input       [2:0] ipl_n,        // active low interrupt level (bus clock, level)
+	output            reset_out_n,  // the RESET instruction (level, active low)
+	output     [31:0] cacr,
+	output            overlay,      // the ROM answers at 0 (after reset)
+	output     [31:0] dbg_addr,
+	output      [1:0] dbg_state
+);
+
+// ---------------------------------------------------------------- island
+wire        f_rst_out;
+wire [31:0] f_addr;
+wire [15:0] f_dout;
+wire        f_wr, f_uds, f_lds, f_lw;
+wire  [1:0] f_state;
+wire [31:0] a_cacr, f_vbr;
+wire        a_maint;
+wire        ids_rdy;
+wire  [1:0] ids_cons;
+wire        bus_berr;
+wire        bus_done;
+wire [15:0] a_din;
+
+wire        cpu_req = (f_state != 2'b01);
+
+reg   [2:0] ipl_s0, ipl_s1;
+always @(posedge clk) begin
+	ipl_s0 <= ipl_n;
+	ipl_s1 <= ipl_s0;
+end
+
+ap040_island #(
+	.POST_STORES(CPU040_OPTS[0]), .STORE_BUF(CPU040_OPTS[1]),
+	.FWD(CPU040_OPTS[2]),         .RAS(CPU040_OPTS[3]),
+	.PRECISE(CPU040_OPTS[4]),     .SB_MMU(CPU040_OPTS[5]),
+	.BTFN(CPU040_OPTS[6]),        .LDX(CPU040_OPTS[7]),
+	.COPYBACK(CPU040_OPTS[8]),
+	.WRITE_BUF(1),
+	.FASTRAM(1),
+	.MACBUS(1)
+) cpu_inst_p (
+	.clk_cpu(clk_cpu),
+	.clk(clk),
+	.nreset(reset_n),
+	.clkena_in(~cpu_req | bus_done | bus_berr),
+	.berr(bus_berr),
+	.data_in(a_din),
+	.addr_out(f_addr),
+	.data_write(f_dout),
+	.nwr(f_wr),
+	.nuds(f_uds),
+	.nlds(f_lds),
+	.busstate(f_state),
+	.longword(f_lw),
+	.ipl(ipl_s1),
+	.snoop_stb(1'b0),
+	.snoop_addr(32'd0),
+	.cache_z2_ena(1'b0),
+	.cache_z3_base0(8'd0),
+	.cache_z3_ena0(1'b0),
+	.cache_z3_base1(7'd0),
+	.cache_z3_ena1(1'b0),
+	.cache_rom_ena(1'b0),
+	.cache_slow_ena(1'b0),
+	.mac_overlay(overlay),
+	.fp_req(fp_req),
+	.fp_we(fp_we),
+	.fp_line(fp_line),
+	.fp_addr(fp_addr),
+	.fp_be(fp_be),
+	.fp_wdata(fp_wdata),
+	.fp_rdata(fp_rdata),
+	.fp_ack(fp_ack),
+	.ide_win(9'd0),                 // no read-ahead stream (the board's ids_rdy_i is tied 0)
+	.ids_rdy(ids_rdy),
+	.ids_we(1'b0),
+	.ids_data(16'd0),
+	.ids_last(1'b0),
+	.ids_cons(ids_cons),
+	.nresetout(f_rst_out),
+	.cacr_out(a_cacr),
+	.vbr_out(f_vbr),
+	.cache_maint(a_maint)
+);
+
+assign reset_out_n = f_rst_out;
+assign cacr        = a_cacr;
+assign dbg_addr    = f_addr;
+assign dbg_state   = f_state;
+
+// ---------------------------------------------------------------- decode
+wire is_rom   = (f_addr[31:28] == 4'h4) | (overlay & (f_addr[31:20] == 12'd0));
+wire is_ram   = (f_addr[31:26] == 6'd0) & ~is_rom;
+wire is_vram  = (f_addr[31:22] == 10'h3E4);                 // $F9000000-$F93FFFFF
+wire is_rtg   = (f_addr[31:12] == 20'hF9800);               // $F9800000-$F9800FFF
+wire is_ide   = (f_addr[31:17] == 15'h2879);                // $50F20000-$50F3FFFF
+wire is_romwr = is_rom & ~f_wr;                              // dropped
+
+// RAM / ROM / RTG memory through the 16-bit port, with the registered answer
+wire        ramsel_i = cpu_req & (is_ram | (is_rom & f_wr) | is_vram);
+reg         ram_rdy_r;
+reg  [15:0] ram_dat_r;
+wire [15:0] ramdat = is_vram ? {ram_dout[7:0], ram_dout[15:8]} : ram_dout;
+always @(posedge clk) begin
+	if (!reset_n) ram_rdy_r <= 1'b0;
+	else          ram_rdy_r <= ~ram_rdy_r & cpu_req & ramsel_i & ram_ready;
+	if (ram_ready) ram_dat_r <= ramdat;
+end
+assign ram_sel   = ramsel_i & ~ram_rdy_r;
+assign ram_rtg   = is_vram;
+assign ram_addr  = is_vram ? {4'd0, f_addr[21:1]} :
+                   is_rom  ? {6'd0, f_addr[19:1]} :
+                             (f_addr[25:1] + 25'h0080000);   // + 1 MB
+assign ram_state = f_state;
+assign ram_wr    = (f_state == 2'b11);
+assign ram_uds_n = is_vram ? f_lds : f_uds;
+assign ram_lds_n = is_vram ? f_uds : f_lds;
+assign ram_din   = is_vram ? {f_dout[7:0], f_dout[15:8]} : f_dout;
+
+// RTG registers + blitter: rtg.v answers with ready (1 clock for a read)
+assign rtg_aen = cpu_req & is_rtg;
+assign rtg_rd  = f_wr;
+assign rtg_wr  = ~f_wr & (~f_uds | ~f_lds);
+assign rtg_rs  = f_addr[11:1];
+assign rtg_din = f_dout;
+assign blt_sel = rtg_aen & (f_addr[11:8] == 4'h8);
+
+// IDE board: the select drops for one clock after every completed access
+// (ide_board.vhd holds ready until the select drops, cpu_wrapper.v 276-280)
+reg  ext_done;
+wire ext_sel = cpu_req & is_ide & ~ext_done;
+always @(posedge clk) begin
+	if (!reset_n) ext_done <= 1'b0;
+	else          ext_done <= ext_sel & ide_ready;
+end
+assign ide_sel   = ext_sel;
+assign ide_rw    = f_wr;
+assign ide_addr  = f_addr[18:1];
+assign ide_uds_n = f_uds;
+assign ide_lds_n = f_lds;
+assign ide_din   = f_dout;
+
+// everything else (and writes into the ROM): done the next clock, data all ones
+wire is_other = ~(is_ram | is_rom | is_vram | is_rtg | is_ide) | is_romwr;
+reg  dum_ack;
+always @(posedge clk) begin
+	if (!reset_n) dum_ack <= 1'b0;
+	else          dum_ack <= cpu_req & is_other & ~dum_ack;
+end
+
+assign bus_done = ram_rdy_r | (rtg_aen & rtg_ready) | (ext_sel & ide_ready) | dum_ack;
+assign a_din    = ram_rdy_r ? ram_dat_r :
+                  ext_sel   ? ide_dout :
+                  blt_sel   ? blt_dout :
+                  rtg_aen   ? rtg_dout : 16'hFFFF;
+
+// watchdog, 2^24 clocks = 591 ms (the IDE data register inside a block, see the header)
+ap040_bus_timeout #(.COUNTER_BITS(24)) bus_timeout (
+	.clk(clk),
+	.nreset(reset_n & f_rst_out),
+	.req(cpu_req),
+	.complete(bus_done),
+	.berr(bus_berr)
+);
+
+endmodule

@@ -299,6 +299,13 @@ _TR_ROW         AND     0x03FF, R4
                 MOVE    R8, R10
                 MOVE    @R3, R11                ; flags
                 MOVE    R11, R8
+                AND     0x1000, R8              ; an fp sample: "F.." (SDRAM address, count hi)
+                RBRA    _TR_NOTF, Z
+                MOVE    0x46, @R9++             ; 'F'
+                MOVE    0x2E, @R9++
+                MOVE    0x2E, @R9++
+                RBRA    _TR_D, 1
+_TR_NOTF        MOVE    R11, R8
                 AND     0x8000, R8
                 RBRA    _TR_WR, Z
                 MOVE    0x52, @R9++             ; 'R'

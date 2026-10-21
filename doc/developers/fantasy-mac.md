@@ -240,6 +240,12 @@ implementation is gated too, so on this licence every build is a plain one (~20 
 `REF=` attempt leaves `IncrementalCheckpoint` in the `.xpr` (Vivado saves the project on exit) and
 every later build fails the same way: `git checkout CORE/CORE-R6.xpr` first.
 
+**Second run (32 MB)**: VIA1/VIA2 init as on a real Quadra (DDRB $F7/$C0, ORB $FF = classic
+interrupt mode; VIA2 PA $7F, DDRB $99, ORB $D1), SONIC probe ($FFFF = none), then sequential
+long reads through the ROM on 2-mod-4 addresses (checksum / resource walk), then no I/O at all
+while the fp counter keeps climbing (~1 M/s, uncached): most likely the RAM test. The trace now
+also writes a sample entry (flag bit 12, "F..") every 65536th fp access with its SDRAM address.
+
 **First ROM run (trace)**: the CPU ran 115 M aligned accesses with no bus timeout and the overlay
 cleared, then sat in a byte read-modify-write loop at `$03FFB67F/680`: the ROM sizes RAM by
 writing and reading back, the 64 MB window's top megabyte wrapped onto the ROM's own SDRAM

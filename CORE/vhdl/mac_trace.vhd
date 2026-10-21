@@ -5,9 +5,10 @@
 -- (I/O, misaligned memory), 4 words each, in block RAM, plus counters, readable by
 -- the QNICE firmware as a device (C_DEV_MAC_TRACE): window 0 = the ring, entry n at
 -- word 4n: [0] address 31..16, [1] address 15..0, [2] data (read: what the CPU got,
--- write: what it wrote), [3] flags: bit 15 read, 14 UDS, 13 LDS, 7..0 the low byte
--- of the fp access counter at that moment (the island's aligned RAM/ROM accesses, so
--- a stretch of them between two I/O accesses is visible). Window 1 = status, words:
+-- write: what it wrote), [3] flags: bit 15 read, 14 UDS, 13 LDS, bit 12 = an fp SAMPLE
+-- (every 65536th aligned RAM/ROM access of the island: [0..1] its SDRAM byte address,
+-- [2] the fp counter 31..16, so the sweep of a RAM test or the place of a loop shows),
+-- 7..0 the low byte of the fp access counter at that moment. Window 1 = status, words:
 -- [0] write pointer (next entry), [1..2] fp counter lo/hi, [3..4] last fp address
 -- (SDRAM long address, lo/hi), [5] flags: bit 0 ROM overlay, bit 1 CPU RESET
 -- instruction active, bit 2 frozen, [6] bus timeouts, [7] write: bit 0 = freeze.
@@ -48,6 +49,7 @@ architecture synthesis of mac_trace is
    signal fp_cnt     : unsigned(31 downto 0) := (others => '0');
    signal fp_req_d   : std_logic := '0';
    signal fp_last    : std_logic_vector(25 downto 2) := (others => '0');
+   signal fp_sample  : std_logic := '0';                  -- the 65536th fp access: write a sample entry
    signal berr_cnt   : unsigned(15 downto 0) := (others => '0');
    signal berr_d     : std_logic := '0';
    signal frozen_q   : std_logic := '0';                  -- QNICE clock
@@ -76,9 +78,13 @@ begin
       if rising_edge(clk_i) then
          ram_we <= '0';
          fp_req_d <= fp_stb_i;
+         fp_sample <= '0';
          if fp_stb_i /= fp_req_d then
             fp_cnt  <= fp_cnt + 1;
             fp_last <= fp_addr_i;
+            if fp_cnt(15 downto 0) = x"FFFF" then
+               fp_sample <= '1';
+            end if;
          end if;
          berr_d <= berr_i;
          if berr_i = '1' and berr_d = '0' then
@@ -105,6 +111,12 @@ begin
             w_addr  <= addr_i;
             w_data  <= data_i;
             w_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(fp_cnt(7 downto 0));
+         elsif fp_sample = '1' and frozen = '0' then
+            w_busy  <= '1';
+            w_idx   <= (others => '0');
+            w_addr  <= "000000" & fp_last & "00";
+            w_data  <= std_logic_vector(fp_cnt(31 downto 16));
+            w_flags <= "0001" & "0000" & std_logic_vector(fp_cnt(7 downto 0));
          end if;
 
          if rst_i = '1' then

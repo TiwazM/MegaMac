@@ -65,7 +65,7 @@ drivers before wiring anything.**
 | SCSI 53C96 (ESP) | `$50F10000`, PDMA `$50F10100` | Two options, see Storage. |
 | ASC/EASC sound | `$50F14000` | Stub (silence, FIFO never full) first; real stereo later into M2M audio. |
 | SWIM floppy | `$50F1E000` | Stub: no disk present. Possibly never. |
-| SONIC ethernet | `$50F0A000` (+PROM `$50F08000`) | Not present at first; VIA2 must report no card. |
+| SONIC ethernet | `$50F0A000` (+PROM `$50F08000`) | M2: a register model of the DP83932 (command register semantics after QEMU, no DMA) and the address PROM, because the ROM polls the command register and hung on $FFFF. Later (Steve, 2026-10-22): a real SONIC on the MEGA65's Ethernet PHY - Megamiga's RMII MAC (`CORE/eth/`) behind the SONIC's descriptor DMA - gives the Mac native Ethernet. |
 | Video (DAFB) + VRAM | DAFB `$F9800000`, VRAM in slot 9 space `$F9001000` | Either emulate DAFB enough for the ROM's built-in driver, or (simpler) patch in our own `.DRVR` that points QuickDraw at RTG VRAM (Basilisk II does the latter). VIA2 video interrupt per frame. |
 | Interrupt glue | - | Level 1 VIA1, 2 VIA2, 4 SCC, 7 NMI; Quadra "A/UX mode" alternate mapping exists, check which the ROM uses. |
 | PRAM / RTC | via VIA1 | 256-byte PRAM persisted to the SD card through QNICE (settings-file text, like the profile paths). Battery RTC from the MEGA65 RTC. |

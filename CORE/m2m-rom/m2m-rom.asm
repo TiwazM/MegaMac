@@ -199,9 +199,11 @@ FAR_CALL        INCRB
 ; ----------------------------------------------------------------------------
 ; The CPU access trace page (mac_trace.vhd, device MAC_DEV_TRACE): freezes the
 ; ring, shows the counters and the last TRACE_ROWS bus cycles (newest last),
-; waits for a key, unfreezes. Window 0 = the ring (entry n at word 4n: address
-; hi, address lo, data, flags), window 1 = status (wp, fp lo/hi, fp address
-; lo/hi, flags, bus errors; word 7 written = freeze).
+; waits for a key, unfreezes. Cursor Up shows the TRACE_ROWS older entries,
+; Down the newer ones (the ring wraps), any other key closes the page.
+; Window 0 = the ring (entry n at word 4n: address hi, address lo, data,
+; flags), window 1 = status (wp, fp lo/hi, fp address lo/hi, flags, bus
+; errors; word 7 written = freeze).
 ; ----------------------------------------------------------------------------
 
 TRACE_ROWS      .EQU    30
@@ -274,9 +276,12 @@ TRACE_PAGE      SYSCALL(enter, 1)
                 MOVE    3, R10
                 RSUB    SCR$PRINTSTRXY, 1
 
-                ; the entries: TRACE_ROWS of them, ending at wp - 1
+                ; the entries: TRACE_ROWS of them, ending at R2 - 1 (R2: the
+                ; page end, wp to start with; Up/Down move it by a page)
+                MOVE    R7, R2
+_TR_PAGE        MOVE    MAC_DEV_TRACE, @R0
                 MOVE    0, @R1                  ; ring window
-                MOVE    R7, R4                  ; R4: entry = wp - TRACE_ROWS
+                MOVE    R2, R4                  ; R4: entry = end - TRACE_ROWS
                 SUB     TRACE_ROWS, R4
                 MOVE    5, R12                  ; R12: screen row
 _TR_ROW         AND     0x03FF, R4
@@ -349,16 +354,28 @@ _TR_D           MOVE    0x20, @R9++
                 RSUB    SCR$PRINTSTRXY, 1
                 ADD     1, R12
                 ADD     1, R4
-                CMP     R7, R4
+                CMP     R2, R4
                 RBRA    _TR_ROW, !Z
 
-                ; wait for a key
+                ; wait for a key: Up = older page, Down = newer, else close
 _TR_KEY         RSUB    HANDLE_IO, 1
                 RSUB    KEYB$SCAN, 1
                 RSUB    KEYB$GETKEY, 1
                 CMP     0, R8
                 RBRA    _TR_KEY, Z
+                CMP     M2M$KEY_UP, R8
+                RBRA    _TR_OLDER, Z
+                CMP     M2M$KEY_DOWN, R8
+                RBRA    _TR_NEWER, Z
+                RBRA    _TR_CLOSE, 1
+_TR_OLDER       SUB     TRACE_ROWS, R2
+                AND     0x03FF, R2
+                RBRA    _TR_PAGE, 1
+_TR_NEWER       ADD     TRACE_ROWS, R2
+                AND     0x03FF, R2
+                RBRA    _TR_PAGE, 1
 
+_TR_CLOSE
                 MOVE    MAC_DEV_TRACE, @R0      ; unfreeze
                 MOVE    1, @R1
                 MOVE    M2M$RAMROM_DATA, R2

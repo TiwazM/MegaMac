@@ -7,8 +7,8 @@
 --
 --   $00000  VIA1  (6522, registers at reg * $200)        $0C000  SCC     (stub)
 --   $02000  VIA2  (6522)                                  $0E000  djMEMC  (register file)
---   $08000  SONIC PROM (none: $FFFF)                      $10000  SCSI 53C96 (stub: 0)
---   $0A000  SONIC (none: $FFFF)                           $14000  ASC/EASC sound (stub)
+--   $08000  SONIC PROM (the Ethernet address)             $10000  SCSI 53C96 (stub: 0)
+--   $0A000  SONIC (register model, no DMA)                $14000  ASC/EASC sound (stub)
 --   $18000  IOSB (register file)                          $1E000  SWIM (stub: 0)
 --   $20000-$3FFFF  the IDE board (decoded in mac_bus.v, not here)
 --
@@ -25,6 +25,14 @@
 -- VIA1 CA1, the one-second tick on CA2. VIA2's CA1/CA2/CB1/CB2 (slot, SCSI DRQ,
 -- ASC, SCSI IRQ) are idle. The RTC/PRAM chip hangs on port B bits 0..2 (mac_rtc.vhd);
 -- no ADB yet (M3).
+--
+-- SONIC (DP83932, QEMU hw/net/dp8393x.c): 64 16-bit registers at a 4-byte stride
+-- (either half of the long reads the register), the command register with QEMU's
+-- semantics (RST/RXEN/RXDIS/ST/STP as states, HTX/TXP/RRRA/LCAM done at once, LCAM
+-- sets ISR.LCD and TXP ISR.TXDN), ISR write-1-to-clear, SR = 4; no DMA, no packets,
+-- no interrupt. The ROM polls the command register after a reset and hung on a chip
+-- that read $FFFF. The PROM holds the bit-reversed Ethernet address 08:00:07:4D:36:35
+-- and QEMU's checksum byte. A real SONIC on the MEGA65's Ethernet PHY comes later.
 ----------------------------------------------------------------------------------
 
 library ieee;
@@ -103,6 +111,13 @@ architecture synthesis of mac_io is
    signal iosb       : t_regs32_8 := (0 => x"00000001", others => (others => '0'));   -- CONFIG: BCLK 33 MHz
    type t_regs8 is array (0 to 31) of std_logic_vector(7 downto 0);
    signal asc_regs   : t_regs8 := (others => (others => '0'));
+
+   -- SONIC: CR (0) resets to RST|STP|RXDIS, SR (40) = 4, EOBC (19) = $02F8
+   type t_regs16_64 is array (0 to 63) of std_logic_vector(15 downto 0);
+   constant C_SONIC_INIT : t_regs16_64 := (0 => x"0094", 19 => x"02F8", 40 => x"0004", others => (others => '0'));
+   signal sonic      : t_regs16_64 := C_SONIC_INIT;
+   constant C_SONIC_PROM : t_regs8 := (0 => x"10", 1 => x"00", 2 => x"E0", 3 => x"B2", 4 => x"6C", 5 => x"AC",
+                                       6 => x"00", 7 => x"7D", others => (others => '0'));
 
    signal auxmode    : std_logic;
    signal ipl        : unsigned(2 downto 0);
@@ -285,6 +300,10 @@ begin
       variable v_io   : natural range 0 to 7;
       variable v_asc  : natural range 0 to 31;
       variable v_hi   : std_logic;
+      variable v_sn   : natural range 0 to 63;
+      variable v_pr   : natural range 0 to 7;
+      variable v_cr   : std_logic_vector(15 downto 0);
+      variable v_isr  : std_logic_vector(15 downto 0);
    begin
       if rising_edge(clk_i) then
          ack <= '0';
@@ -292,6 +311,8 @@ begin
          v_io  := to_integer(unsigned(addr_i(10 downto 8)));
          v_asc := to_integer(unsigned(addr_i(5 downto 1)));
          v_hi  := not addr_i(1);                                     -- the high word of a long
+         v_sn  := to_integer(unsigned(addr_i(7 downto 2)));
+         v_pr  := to_integer(unsigned(addr_i(3 downto 1)));
 
          case state is
             when S_IDLE =>
@@ -337,7 +358,43 @@ begin
                      elsif sel_scc = '1' then
                         dout <= x"0404";                                   -- RR0: Tx buffer empty
                      elsif sel_sonic = '1' then
-                        dout <= x"FFFF";
+                        if addr_i(13) = '0' then
+                           -- $08000: the address PROM, 8 bytes, then zeros
+                           if addr_i(12 downto 4) = "000000000" then
+                              dout <= C_SONIC_PROM(2 * v_pr) & C_SONIC_PROM(2 * v_pr + 1);
+                           end if;
+                        elsif rw_i = '1' then
+                           dout <= sonic(v_sn);
+                        else
+                           case v_sn is
+                              when 0 =>
+                                 -- the command register
+                                 v_cr  := sonic(0);
+                                 v_isr := sonic(5);
+                                 if v_cr(7) = '1' and data_i(7) = '0' then
+                                    v_cr(7) := '0';                                  -- leaving reset
+                                 end if;
+                                 v_cr := v_cr or (data_i and x"03BF");
+                                 if data_i(0) = '1' then v_cr(0) := '0'; end if;      -- HTX: done
+                                 if data_i(1) = '1' then v_cr(1) := '0'; v_isr(9) := '1'; end if;   -- TXP: "sent"
+                                 if data_i(2) = '1' then v_cr(3) := '0'; end if;      -- RXDIS clears RXEN
+                                 if data_i(3) = '1' then v_cr(2) := '0'; end if;      -- RXEN clears RXDIS
+                                 if data_i(4) = '1' then v_cr(5) := '0'; end if;      -- STP clears ST
+                                 if data_i(5) = '1' then v_cr(4) := '0'; end if;      -- ST clears STP
+                                 if data_i(7) = '1' then                              -- RST
+                                    v_cr := v_cr and not x"0303";                     -- LCAM, RRRA, TXP, HTX
+                                    v_cr(7) := '1';
+                                    v_cr(2) := '1';
+                                 end if;
+                                 if data_i(8) = '1' then v_cr(8) := '0'; end if;      -- RRRA: done
+                                 if data_i(9) = '1' then v_cr(9) := '0'; v_isr(12) := '1'; end if; -- LCAM: done, LCD
+                                 sonic(0) <= v_cr;
+                                 sonic(5) <= v_isr;
+                              when 5      => sonic(5) <= sonic(5) and not data_i;    -- ISR: write 1 to clear
+                              when 40     => null;                                   -- SR: read only
+                              when others => sonic(v_sn) <= data_i;
+                           end case;
+                        end if;
                      else
                         dout <= (others => '0');                           -- ESP, SWIM, unused
                      end if;
@@ -373,6 +430,7 @@ begin
             ack    <= '0';
             djmemc <= (others => (others => '0'));
             iosb   <= (0 => x"00000001", others => (others => '0'));
+            sonic  <= C_SONIC_INIT;
          end if;
       end if;
    end process p_bus;

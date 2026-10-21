@@ -234,7 +234,11 @@ window with their own device, so a page that reads a device must re-select it af
 every print (it showed its own screen text as "trace" data). `CORE/patch_firmware.sh`
 (firmware into a built bitstream without synthesis) still expects Megamiga's
 `m2m-rodata.rom` and has not been adapted; a firmware-only change is rebuilt with
-`REF=<build>` instead (incremental, the placement is reused).
+`NO_REF_SYNTH=1 REF=<build>` instead: Vivado 2026.1's free BASIC licence refuses incremental
+SYNTHESIS ("doesn't cover the feature"), so synthesis is always fresh; the incremental
+implementation is gated too, so on this licence every build is a plain one (~20 min). A failed
+`REF=` attempt leaves `IncrementalCheckpoint` in the `.xpr` (Vivado saves the project on exit) and
+every later build fails the same way: `git checkout CORE/CORE-R6.xpr` first.
 
 Not in M2: RTC/PRAM, ADB, real SCC/ASC/SCSI, Mac video (M3), bus errors.
 

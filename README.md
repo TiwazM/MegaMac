@@ -20,7 +20,9 @@ in [doc/developers/fantasy-mac.md](doc/developers/fantasy-mac.md).
 | M2 | VIA1/VIA2, interrupt glue, the I/O slice, RTC/PRAM, a CPU trace page to see how far the ROM gets | in progress |
 | M3 | Framebuffer: the happy Mac on HDMI; ADB keyboard and mouse | |
 | M4 | Boots Mac OS 7.1 from a disk image on the SD card; PRAM persists | |
-| M5 | **Release 1: System 7.5.5** from a stock install: sound, PRAM, keyboard, mouse, colour video, MMU on | |
+| M5 | **Release 1: System 7.5.5** from a stock install: sound, PRAM, keyboard, mouse, MMU on; Color QuickDraw with the Macintosh pixel formats from 1-bit to 32-bit colour | |
+| M6 | QuickDraw acceleration: rectangle fills, bitmap copies and scrolling go to the blitter | |
+| M7 | The fantasy GPU: 2D acceleration beyond the blitter, then 3D if the FPGA has room | |
 
 What you need
 -------------

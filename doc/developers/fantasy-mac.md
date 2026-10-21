@@ -23,7 +23,9 @@ Status: plan agreed, decisions below taken. M0 and M1 are done; M2 (VIAs, interr
   stock 7.5.5 install boots from the SD card, in colour, with keyboard, mouse,
   sound and PRAM working. Earlier systems (7.1) are bring-up steps, later ones
   (7.6, 8.1) come after the release.
-- Colour framebuffer from day one, QuickDraw acceleration later.
+- Colour framebuffer from day one; Color QuickDraw with the full set of pixel
+  formats (1-32 bit) at the release; QuickDraw acceleration by the blitter
+  (fills, copies, scrolling) after it.
 - Storage from the SD card, SCSI-compatible to the OS.
 - Fantasy GPU in whatever is left of the XC7A200T.
 
@@ -104,10 +106,11 @@ The ROM is never modified on the SD card.
 | M0 | Stock Megamiga 0.6.4 builds for R6 in the Docker Vivado and runs on the board (proves toolchain, timing margin baseline, incremental build reference). |
 | M1 | Fork skeleton: Amiga chipset removed, CPU island + SDRAM + RTG + IDE + M2M still build and meet timing with a dummy bus. New `mega65.vhd`/`main.vhd` menu with one "Macintosh" profile. |
 | M2 | ROM + RAM + VIA1/VIA2 + interrupt glue + stubs: the ROM runs to the point of probing video/SCSI (visible in a QNICE debug trace or simulation). |
-| M3 | Framebuffer: happy Mac / "?" floppy icon on HDMI (ROM video driver via DAFB emulation or our patched driver on RTG VRAM). ADB keyboard and mouse move the cursor. |
+| M3 | Framebuffer: happy Mac / "?" floppy icon on HDMI (ROM video driver via DAFB emulation or our patched driver on RTG VRAM), 8-bit CLUT at 640x480 to start. ADB keyboard and mouse move the cursor. |
 | M4 | Boots Mac OS 7.1 from an SD-backed disk image (option A or B). PRAM persists. |
-| M5 | **Release 1: System 7.5.5** boots and runs from a stock install on the SD card: sound, PRAM, keyboard, mouse, colour video; MMU on. SCC serial over PMOD, Virtual Memory, 7.6 and 8.1 come after the release. |
-| M6 | QuickDraw acceleration: a Mac-side driver/INIT replaces the QuickDraw bottleneck procs (StdRect, StdBits, CopyBits) and hands fills/blits to `rtg_blitter`. Then grow the blitter into the fantasy GPU. |
+| M5 | **Release 1: System 7.5.5** boots and runs from a stock install on the SD card: sound, PRAM, keyboard, mouse, colour video; MMU on. **Color QuickDraw** sees a real colour display: the video driver offers the Macintosh pixel formats - 1/2/4/8-bit CLUT, 16-bit (5:5:5) and 32-bit direct colour, 640x480 and 800x600 at least - and the Monitors control panel switches depth and resolution live (the RTG framebuffer and the ascal native modes already do 8/16/32 bit). SCC serial over PMOD, Virtual Memory, 7.6 and 8.1 come after the release. |
+| M6 | **QuickDraw acceleration by the blitter**: a Mac-side driver/INIT replaces the QuickDraw bottleneck procs (StdRect, StdBits, CopyBits, ScrollRect) and hands rectangle fills, bitmap copies and scrolling to `rtg_blitter`, with the CPU path as the fallback for what the blitter does not do (depth conversion, masks). Measured with a QuickDraw benchmark before and after. |
+| M7 | **The fantasy GPU**: grow the blitter into a 2D engine in the leftover fabric (lines, pattern fills, transparency / alpha, colour-key copies, hardware cursor) and, if the XC7A200T still has room, a small 3D unit (textured triangles with a Z buffer) reached through a QuickDraw 3D / RAVE driver. The command queue and VRAM path are the blitter's. |
 
 ## Risks
 

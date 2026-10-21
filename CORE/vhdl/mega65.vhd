@@ -755,6 +755,8 @@ begin
          lds_n_i        => main_trace_lds_n,
          fp_stb_i       => main_fp_req,
          fp_addr_i      => main_fp_addr,
+         fp_we_i        => main_fp_we,
+         fp_wdata_i     => main_fp_wdata,
          overlay_i      => main_cpu_overlay,
          resetout_n_i   => main_cpu_resetout_n,
          berr_i         => main_cpu_berr,

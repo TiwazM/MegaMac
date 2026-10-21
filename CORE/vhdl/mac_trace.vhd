@@ -30,6 +30,8 @@ entity mac_trace is
       lds_n_i        : in  std_logic;
       fp_stb_i       : in  std_logic;                     -- an fp request (toggle of fp_req)
       fp_addr_i      : in  std_logic_vector(25 downto 2);
+      fp_we_i        : in  std_logic;
+      fp_wdata_i     : in  std_logic_vector(31 downto 0);
       overlay_i      : in  std_logic;
       resetout_n_i   : in  std_logic;
       berr_i         : in  std_logic;
@@ -50,6 +52,10 @@ architecture synthesis of mac_trace is
    signal fp_req_d   : std_logic := '0';
    signal fp_last    : std_logic_vector(25 downto 2) := (others => '0');
    signal fp_sample  : std_logic := '0';                  -- the 65536th fp access: write a sample entry
+   signal lm_pend    : std_logic := '0';                  -- a low-memory write to record (2 entries)
+   signal lm_half    : std_logic := '0';                  -- which half is next
+   signal lm_addr    : std_logic_vector(25 downto 2);
+   signal lm_data    : std_logic_vector(31 downto 0);
    signal berr_cnt   : unsigned(15 downto 0) := (others => '0');
    signal berr_d     : std_logic := '0';
    signal frozen_q   : std_logic := '0';                  -- QNICE clock
@@ -85,6 +91,14 @@ begin
             if fp_cnt(15 downto 0) = x"FFFF" then
                fp_sample <= '1';
             end if;
+            -- a write into the Macintosh low memory $0000-$03FF (SDRAM $100000-$1003FF): the
+            -- vectors and the system globals (MemTop $10C, TheZone $118, SysZone $2A6 ...)
+            if fp_we_i = '1' and fp_addr_i(25 downto 10) = x"0400" then
+               lm_pend <= '1';
+               lm_half <= '0';
+               lm_addr <= fp_addr_i;
+               lm_data <= fp_wdata_i;
+            end if;
          end if;
          berr_d <= berr_i;
          if berr_i = '1' and berr_d = '0' then
@@ -117,6 +131,21 @@ begin
             w_addr  <= "000000" & fp_last & "00";
             w_data  <= std_logic_vector(fp_cnt(31 downto 16));
             w_flags <= "0001" & "0000" & std_logic_vector(fp_cnt(7 downto 0));
+         elsif lm_pend = '1' and frozen = '0' then
+            -- two entries: the high half (flag bit 11) and the low half (bits 11 and 10)
+            w_busy  <= '1';
+            w_idx   <= (others => '0');
+            if lm_half = '0' then
+               w_addr  <= "000000" & lm_addr & "00";
+               w_data  <= lm_data(31 downto 16);
+               w_flags <= "00001" & "000" & std_logic_vector(fp_cnt(7 downto 0));
+               lm_half <= '1';
+            else
+               w_addr  <= "000000" & lm_addr & "10";
+               w_data  <= lm_data(15 downto 0);
+               w_flags <= "000011" & "00" & std_logic_vector(fp_cnt(7 downto 0));
+               lm_pend <= '0';
+            end if;
          end if;
 
          if rst_i = '1' then

@@ -306,6 +306,18 @@ _TR_ROW         AND     0x03FF, R4
                 MOVE    0x2E, @R9++
                 RBRA    _TR_D, 1
 _TR_NOTF        MOVE    R11, R8
+                AND     0x0800, R8              ; a low-memory write: "LH." / "Ll." (data half)
+                RBRA    _TR_NOTL, Z
+                MOVE    0x4C, @R9++             ; 'L'
+                MOVE    R11, R8
+                AND     0x0400, R8
+                RBRA    _TR_LH, Z
+                MOVE    0x6C, @R9++             ; 'l' low half
+                RBRA    _TR_LD, 1
+_TR_LH          MOVE    0x48, @R9++             ; 'H' high half
+_TR_LD          MOVE    0x2E, @R9++
+                RBRA    _TR_D, 1
+_TR_NOTL        MOVE    R11, R8
                 AND     0x8000, R8
                 RBRA    _TR_WR, Z
                 MOVE    0x52, @R9++             ; 'R'

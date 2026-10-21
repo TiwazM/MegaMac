@@ -193,7 +193,7 @@ assign dbg_state   = f_state;
 
 // ---------------------------------------------------------------- decode
 wire is_rom   = (f_addr[31:28] == 4'h4) | (overlay & (f_addr[31:20] == 12'd0));
-wire is_ram   = (f_addr[31:26] == 6'd0) & ~is_rom;
+wire is_ram   = (f_addr[31:25] == 7'd0) & ~is_rom;          // 32 MB
 wire is_vram  = (f_addr[31:22] == 10'h3E4);                 // $F9000000-$F93FFFFF
 wire is_rtg   = (f_addr[31:12] == 20'hF9800);               // $F9800000-$F9800FFF
 wire is_slice = (f_addr[31:26] == 6'b010100);               // $50000000-$53FFFFFF, 256 KB repeated

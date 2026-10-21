@@ -499,7 +499,7 @@ wire        e_z3b  = cache_z3_ena1 && (e_addr[31:25] == cache_z3_base1);
 // MB; a write to the ROM is sent with no byte enabled (nothing is written). While mac_overlay
 // (after reset, until the wrapper sees the first access to $4xxxxxxx) the first MB reads the ROM.
 wire        e_movl = mac_overlay && (e_addr[31:20] == 12'd0);
-wire        e_mram = MACBUS != 0 && (e_addr[31:26] == 6'd0) && !e_movl;
+wire        e_mram = MACBUS != 0 && (e_addr[31:25] == 7'd0) && !e_movl;   // 32 MB (M2: the top of a 64 MB window aliased the ROM)
 wire        e_mrom = MACBUS != 0 && ((e_addr[31:28] == 4'h4) || e_movl);
 wire        e_fit  = (e_size == `AP040_SZ_B) ||
                      (e_size == `AP040_SZ_W && e_addr[1:0] != 2'b11) ||

@@ -174,7 +174,7 @@ Memory map of the M1 bus (the island's fp port serves RAM and ROM, the 16-bit si
 
 | CPU address | What | Where |
 |---|---|---|
-| `$00000000-$03FFFFFF` | RAM, 63 MB usable | SDRAM bytes 1 MB .. 64 MB (the top MB wraps onto the ROM) |
+| `$00000000-$01FFFFFF` | RAM, 32 MB (M2: was 63 MB, see below) | SDRAM bytes 1 MB .. 33 MB |
 | `$40000000-$4FFFFFFF` | ROM, 1 MB mirrored | SDRAM bytes 0 .. 1 MB; also at 0 while `mac_overlay` |
 | `$50F20000-$50F3FFFF` | IDE board (RIPPLE registers) | `ide_board.vhd`, sector engine on the SD card |
 | `$F9000000-$F93FFFFF` | RTG board memory, 4 MB | HyperRAM byte `$400000` (`rtg_vram.vhd`), bytes swapped like the Amiga driver |
@@ -239,6 +239,13 @@ SYNTHESIS ("doesn't cover the feature"), so synthesis is always fresh; the incre
 implementation is gated too, so on this licence every build is a plain one (~20 min). A failed
 `REF=` attempt leaves `IncrementalCheckpoint` in the `.xpr` (Vivado saves the project on exit) and
 every later build fails the same way: `git checkout CORE/CORE-R6.xpr` first.
+
+**First ROM run (trace)**: the CPU ran 115 M aligned accesses with no bus timeout and the overlay
+cleared, then sat in a byte read-modify-write loop at `$03FFB67F/680`: the ROM sizes RAM by
+writing and reading back, the 64 MB window's top megabyte wrapped onto the ROM's own SDRAM
+copy (reads back what was written = "RAM"), so the ROM found 64 MB, put its boot stack at the
+top and wrote it into its own image. Fix: RAM is 32 MB (`$00000000-$01FFFFFF`), a clean power
+of two; everything above answers as no memory (reads $FFFF).
 
 Not in M2: RTC/PRAM, ADB, real SCC/ASC/SCSI, Mac video (M3), bus errors.
 

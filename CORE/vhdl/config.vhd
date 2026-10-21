@@ -70,7 +70,7 @@ constant SCR_WELCOME : string :=
 constant HELP_1 : string :=
    "\n MegaMac " & CORE_VERSION & "\n\n" &
    " A 68040 colour Macintosh for the MEGA65 R6:\n" &
-   " the AP68040 CPU, 63 MB RAM, a Quadra 800 ROM,\n" &
+   " the AP68040 CPU, 32 MB RAM, a Quadra 800 ROM,\n" &
    " a framebuffer in HyperRAM and an IDE disk on\n" &
    " the SD card. Built on Megamiga and MiSTer2MEGA65.\n\n" &
    " Increment M1: the machine skeleton. The ROM is\n" &

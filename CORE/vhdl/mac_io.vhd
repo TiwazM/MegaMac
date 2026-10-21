@@ -1,0 +1,363 @@
+----------------------------------------------------------------------------------
+-- MegaMac: the Quadra 800 I/O slice (increment M2, 2026-10-21)
+--
+-- The 256 KB I/O slice at $50000000 repeats through $50000000-$53FFFFFF (so the
+-- Quadra's $50F00000.. addresses land here too); mac_bus.v hands every access to
+-- it over as an offset within the slice (QEMU hw/m68k/q800.c is the reference):
+--
+--   $00000  VIA1  (6522, registers at reg * $200)        $0C000  SCC     (stub)
+--   $02000  VIA2  (6522)                                  $0E000  djMEMC  (register file)
+--   $08000  SONIC PROM (none: $FFFF)                      $10000  SCSI 53C96 (stub: 0)
+--   $0A000  SONIC (none: $FFFF)                           $14000  ASC/EASC sound (stub)
+--   $18000  IOSB (register file)                          $1E000  SWIM (stub: 0)
+--   $20000-$3FFFF  the IDE board (decoded in mac_bus.v, not here)
+--
+-- plus the machine ID long at $5FFFFFFC ($A55A2BAD, decoded in mac_bus.v as id_sel).
+--
+-- The VIAs run on the 783.36 kHz E clock; an access to them is held until the E
+-- clock's falling edge, where the 6522 takes it (up to 1.3 us, like a real Mac).
+-- Everything else answers the next clock. Byte registers sit on the even byte
+-- (D15..D8); the answer is put on both halves.
+--
+-- VIA1 port A reads carry the Quadra 800 machine ID (bits $56 = $12, as QEMU
+-- forces them); port B bit 6 (vMystery) selects the interrupt glue's A/UX mode.
+-- Interrupts: VIA1 -> level 1 (A/UX: 6), VIA2 -> level 2; the 60.15 Hz VBL on
+-- VIA1 CA1, the one-second tick on CA2. VIA2's CA1/CA2/CB1/CB2 (slot, SCSI DRQ,
+-- ASC, SCSI IRQ) are idle. No RTC/PRAM yet (data bit reads 1), no ADB (M3).
+----------------------------------------------------------------------------------
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity mac_io is
+   port (
+      clk_i          : in  std_logic;                     -- 28.375 MHz
+      rst_i          : in  std_logic;                     -- machine reset (active high)
+
+      -- the slice bus from mac_bus.v
+      sel_i          : in  std_logic;                     -- an access to the slice (level, until ack)
+      rw_i           : in  std_logic;                     -- '1' = read
+      addr_i         : in  std_logic_vector(17 downto 1); -- offset within the slice
+      uds_n_i        : in  std_logic;
+      lds_n_i        : in  std_logic;
+      data_i         : in  std_logic_vector(15 downto 0);
+      data_o         : out std_logic_vector(15 downto 0);
+      ack_o          : out std_logic;                     -- one clock: data_o valid / write taken
+
+      ipl_n_o        : out std_logic_vector(2 downto 0);  -- to the CPU (active low level)
+      auxmode_o      : out std_logic;
+      via1_irq_o     : out std_logic;
+      via2_irq_o     : out std_logic
+   );
+end entity mac_io;
+
+architecture synthesis of mac_io is
+
+   -- the E clock: 783360 Hz from 28.375 MHz, a fractional divider (exact on average)
+   constant C_E_INC  : natural := 2 * 783360;
+   constant C_E_MOD  : natural := 28_375_000;
+   signal e_acc      : natural range 0 to C_E_MOD + C_E_INC := 0;
+   signal e_phase    : std_logic := '0';
+   signal e_rising   : std_logic := '0';
+   signal e_falling  : std_logic := '0';
+
+   -- VBL 60.15 Hz and the one-second tick
+   constant C_VBL_PERIOD : natural := 471_738;              -- 28375000 / 60.15
+   constant C_SEC_PERIOD : natural := 28_375_000;
+   constant C_PULSE      : natural := 64;                   -- clocks the line stays low
+   signal vbl_cnt    : natural range 0 to C_VBL_PERIOD - 1 := 0;
+   signal sec_cnt    : natural range 0 to C_SEC_PERIOD - 1 := 0;
+   signal vbl_n      : std_logic := '1';
+   signal sec_n      : std_logic := '1';
+
+   -- decode
+   signal sel_via1, sel_via2, sel_djmemc, sel_iosb, sel_asc, sel_scc, sel_esp, sel_swim, sel_sonic : std_logic;
+   signal via_reg    : std_logic_vector(3 downto 0);
+   signal via_wen, via_ren : std_logic;
+   signal via1_dout, via2_dout : std_logic_vector(7 downto 0);
+   signal via1_dout_id : std_logic_vector(7 downto 0);
+
+   -- VIA ports
+   signal via1_pa_o, via1_pa_t, via1_pa_i : std_logic_vector(7 downto 0);
+   signal via1_pb_o, via1_pb_t, via1_pb_i : std_logic_vector(7 downto 0);
+   signal via2_pa_o, via2_pa_t, via2_pa_i : std_logic_vector(7 downto 0);
+   signal via2_pb_o, via2_pb_t, via2_pb_i : std_logic_vector(7 downto 0);
+   signal via1_irq, via2_irq : std_logic;
+   signal via1_pb_eff : std_logic_vector(7 downto 0);
+
+   -- access state machine
+   type t_state is (S_IDLE, S_VIA_WAIT, S_VIA_DONE, S_ACK);
+   signal state      : t_state := S_IDLE;
+   signal ack        : std_logic := '0';
+   signal dout       : std_logic_vector(15 downto 0) := (others => '0');
+
+   -- register files: djMEMC 14 x 32 bit (slice $E000 + reg*4), IOSB 7 x 32 bit ($18000 + reg*$100),
+   -- ASC registers $14800-$1481F (bytes)
+   type t_regs32 is array (0 to 15) of std_logic_vector(31 downto 0);
+   signal djmemc     : t_regs32 := (others => (others => '0'));
+   type t_regs32_8 is array (0 to 7) of std_logic_vector(31 downto 0);
+   signal iosb       : t_regs32_8 := (0 => x"00000001", others => (others => '0'));   -- CONFIG: BCLK 33 MHz
+   type t_regs8 is array (0 to 31) of std_logic_vector(7 downto 0);
+   signal asc_regs   : t_regs8 := (others => (others => '0'));
+
+   signal auxmode    : std_logic;
+   signal ipl        : unsigned(2 downto 0);
+
+   function word32(v : std_logic_vector(31 downto 0); hi : std_logic) return std_logic_vector is
+   begin
+      if hi = '1' then return v(31 downto 16); else return v(15 downto 0); end if;
+   end function;
+
+begin
+
+   ---------------------------------------------------------------------------
+   -- E clock, VBL, one-second
+   ---------------------------------------------------------------------------
+   p_eclk : process (clk_i)
+   begin
+      if rising_edge(clk_i) then
+         e_rising  <= '0';
+         e_falling <= '0';
+         if e_acc + C_E_INC >= C_E_MOD then
+            e_acc   <= e_acc + C_E_INC - C_E_MOD;
+            e_phase <= not e_phase;
+            if e_phase = '0' then e_rising <= '1'; else e_falling <= '1'; end if;
+         else
+            e_acc <= e_acc + C_E_INC;
+         end if;
+
+         if vbl_cnt = C_VBL_PERIOD - 1 then vbl_cnt <= 0; else vbl_cnt <= vbl_cnt + 1; end if;
+         if vbl_cnt < C_PULSE then vbl_n <= '0'; else vbl_n <= '1'; end if;
+         if sec_cnt = C_SEC_PERIOD - 1 then sec_cnt <= 0; else sec_cnt <= sec_cnt + 1; end if;
+         if sec_cnt < C_PULSE then sec_n <= '0'; else sec_n <= '1'; end if;
+      end if;
+   end process p_eclk;
+
+   ---------------------------------------------------------------------------
+   -- Decode (slice offset addr_i(17 downto 1))
+   ---------------------------------------------------------------------------
+   sel_via1   <= '1' when addr_i(17 downto 13) = "00000" else '0';   -- $00000-$01FFF
+   sel_via2   <= '1' when addr_i(17 downto 13) = "00001" else '0';   -- $02000-$03FFF
+   sel_sonic  <= '1' when addr_i(17 downto 13) = "00100" or addr_i(17 downto 13) = "00101" else '0'; -- $08000-$0BFFF
+   sel_scc    <= '1' when addr_i(17 downto 13) = "00110" else '0';   -- $0C000-$0DFFF
+   sel_djmemc <= '1' when addr_i(17 downto 13) = "00111" else '0';   -- $0E000-$0FFFF
+   sel_esp    <= '1' when addr_i(17 downto 13) = "01000" else '0';   -- $10000-$11FFF
+   sel_asc    <= '1' when addr_i(17 downto 13) = "01010" else '0';   -- $14000-$15FFF
+   sel_iosb   <= '1' when addr_i(17 downto 13) = "01100" else '0';   -- $18000-$19FFF
+   sel_swim   <= '1' when addr_i(17 downto 13) = "01111" else '0';   -- $1E000-$1FFFF
+
+   via_reg <= addr_i(12 downto 9);                                   -- register = (offset >> 9) & 15
+
+   ---------------------------------------------------------------------------
+   -- The two VIAs
+   ---------------------------------------------------------------------------
+   via_wen <= '1' when state = S_VIA_WAIT and rw_i = '0' else '0';
+   via_ren <= '1' when state = S_VIA_WAIT and rw_i = '1' else '0';
+
+   i_via1 : entity work.via6522
+      port map (
+         clock    => clk_i,
+         rising   => e_rising,
+         falling  => e_falling,
+         reset    => rst_i,
+         addr     => via_reg,
+         wen      => via_wen and sel_via1,
+         ren      => via_ren and sel_via1,
+         data_in  => data_i(15 downto 8),
+         data_out => via1_dout,
+         phi2_ref => open,
+         port_a_o => via1_pa_o,
+         port_a_t => via1_pa_t,
+         port_a_i => via1_pa_i,
+         port_b_o => via1_pb_o,
+         port_b_t => via1_pb_t,
+         port_b_i => via1_pb_i,
+         ca1_i    => vbl_n,
+         ca2_o    => open,
+         ca2_i    => sec_n,
+         ca2_t    => open,
+         cb1_o    => open,
+         cb1_i    => '1',
+         cb1_t    => open,
+         cb2_o    => open,
+         cb2_i    => '1',
+         cb2_t    => open,
+         irq      => via1_irq
+      ); -- i_via1
+
+   -- VIA1 inputs: PA7 SCC WREQ (1 = none), PA6/PA4/PA2/PA1 the machine ID (forced on reads
+   -- below), PB0 RTC data (1: no RTC yet), PB3 ADB interrupt (1 = none), the rest 1
+   via1_pa_i <= x"92";
+   via1_pb_i <= x"FF";
+   -- the Quadra 800 ID on reads of ORA (reg 1) and ORA without handshake (reg 15)
+   via1_dout_id <= (via1_dout and not x"56") or x"12" when via_reg = x"1" or via_reg = x"F" else via1_dout;
+
+   -- the port B bits as driven (an input bit reads its pull-up)
+   via1_pb_eff <= (via1_pb_o and via1_pb_t) or (not via1_pb_t);
+   auxmode     <= via1_pb_eff(6);
+   auxmode_o   <= auxmode;
+
+   i_via2 : entity work.via6522
+      port map (
+         clock    => clk_i,
+         rising   => e_rising,
+         falling  => e_falling,
+         reset    => rst_i,
+         addr     => via_reg,
+         wen      => via_wen and sel_via2,
+         ren      => via_ren and sel_via2,
+         data_in  => data_i(15 downto 8),
+         data_out => via2_dout,
+         phi2_ref => open,
+         port_a_o => via2_pa_o,
+         port_a_t => via2_pa_t,
+         port_a_i => via2_pa_i,
+         port_b_o => via2_pb_o,
+         port_b_t => via2_pb_t,
+         port_b_i => via2_pb_i,
+         ca1_i    => '1',             -- slot interrupts: none
+         ca2_o    => open,
+         ca2_i    => '0',             -- SCSI DRQ: none
+         ca2_t    => open,
+         cb1_o    => open,
+         cb1_i    => '1',             -- ASC: none
+         cb1_t    => open,
+         cb2_o    => open,
+         cb2_i    => '1',             -- SCSI IRQ: none
+         cb2_t    => open,
+         irq      => via2_irq
+      ); -- i_via2
+
+   -- VIA2 inputs: PA0-5 slot IRQs (1 = none), PA6 vRAM0 = 1, PA7 vRAM1 = 0 (QEMU: $7F);
+   -- PB6 sound jack (1 = nothing inserted), the rest 0
+   via2_pa_i <= x"7F";
+   via2_pb_i <= x"40";
+
+   via1_irq_o <= via1_irq;
+   via2_irq_o <= via2_irq;
+
+   ---------------------------------------------------------------------------
+   -- Interrupt glue (QEMU q800-glue.c): classic mode VIA1 -> 1, VIA2 -> 2;
+   -- A/UX mode (auxmode = 0) VIA1 -> 6, VIA2 -> 2. Highest wins.
+   ---------------------------------------------------------------------------
+   p_ipl : process (clk_i)
+   begin
+      if rising_edge(clk_i) then
+         if via1_irq = '1' and auxmode = '0' then
+            ipl <= "110";
+         elsif via2_irq = '1' then
+            ipl <= "010";
+         elsif via1_irq = '1' then
+            ipl <= "001";
+         else
+            ipl <= "000";
+         end if;
+      end if;
+   end process p_ipl;
+   ipl_n_o <= not std_logic_vector(ipl);
+
+   ---------------------------------------------------------------------------
+   -- The access state machine and the register files
+   ---------------------------------------------------------------------------
+   ack_o  <= ack;
+   data_o <= dout;
+
+   p_bus : process (clk_i)
+      variable v_dj   : natural range 0 to 15;
+      variable v_io   : natural range 0 to 7;
+      variable v_asc  : natural range 0 to 31;
+      variable v_hi   : std_logic;
+   begin
+      if rising_edge(clk_i) then
+         ack <= '0';
+         v_dj  := to_integer(unsigned(addr_i(5 downto 2)));
+         v_io  := to_integer(unsigned(addr_i(10 downto 8)));
+         v_asc := to_integer(unsigned(addr_i(5 downto 1)));
+         v_hi  := not addr_i(1);                                     -- the high word of a long
+
+         case state is
+            when S_IDLE =>
+               if sel_i = '1' then
+                  if sel_via1 = '1' or sel_via2 = '1' then
+                     state <= S_VIA_WAIT;
+                  else
+                     -- everything else: one clock
+                     dout <= (others => '0');
+                     if sel_djmemc = '1' then
+                        if v_dj <= 13 then
+                           if rw_i = '1' then
+                              dout <= word32(djmemc(v_dj), v_hi);
+                           elsif v_hi = '1' then
+                              djmemc(v_dj)(31 downto 16) <= data_i;
+                           else
+                              djmemc(v_dj)(15 downto 0) <= data_i;
+                           end if;
+                        end if;
+                     elsif sel_iosb = '1' then
+                        if v_io <= 6 then
+                           if rw_i = '1' then
+                              dout <= word32(iosb(v_io), v_hi);
+                           elsif v_hi = '1' then
+                              iosb(v_io)(31 downto 16) <= data_i;
+                           else
+                              iosb(v_io)(15 downto 0) <= data_i;
+                           end if;
+                        end if;
+                     elsif sel_asc = '1' then
+                        -- $800-$81F registers; the FIFO ($000-$7FF) swallows writes, reads 0
+                        if addr_i(12 downto 6) = "1000000" then
+                           if rw_i = '1' then
+                              case v_asc is
+                                 when 0      => dout <= x"B0B0";                 -- EASC version
+                                 when 4      => dout <= x"0F0F";                 -- FIFO IRQ: A and B empty
+                                 when others => dout <= asc_regs(v_asc) & asc_regs(v_asc);
+                              end case;
+                           elsif uds_n_i = '0' then
+                              asc_regs(v_asc) <= data_i(15 downto 8);
+                           end if;
+                        end if;
+                     elsif sel_scc = '1' then
+                        dout <= x"0404";                                   -- RR0: Tx buffer empty
+                     elsif sel_sonic = '1' then
+                        dout <= x"FFFF";
+                     else
+                        dout <= (others => '0');                           -- ESP, SWIM, unused
+                     end if;
+                     ack   <= '1';
+                     state <= S_ACK;
+                  end if;
+               end if;
+
+               when S_VIA_WAIT =>
+                  -- the 6522 takes the access at the E clock's falling edge
+                  if e_falling = '1' then
+                     state <= S_VIA_DONE;
+                  end if;
+
+               when S_VIA_DONE =>
+                  if sel_via1 = '1' then
+                     dout <= via1_dout_id & via1_dout_id;
+                  else
+                     dout <= via2_dout & via2_dout;
+                  end if;
+                  ack   <= '1';
+                  state <= S_ACK;
+
+               when S_ACK =>
+                  -- wait for the select to drop (one access per select)
+                  if sel_i = '0' then
+                     state <= S_IDLE;
+                  end if;
+         end case;
+
+         if rst_i = '1' then
+            state  <= S_IDLE;
+            ack    <= '0';
+            djmemc <= (others => (others => '0'));
+            iosb   <= (0 => x"00000001", others => (others => '0'));
+         end if;
+      end if;
+   end process p_bus;
+
+end architecture synthesis;

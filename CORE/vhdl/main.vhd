@@ -1,7 +1,8 @@
 ----------------------------------------------------------------------------------
 -- MegaMac: the Macintosh machine (core clock domain)
 --
--- Increment M1 (2026-10-21): the AP68040 island behind the Macintosh bus (mac_bus.v),
+-- Increment M2 (2026-10-21): + the Quadra 800 I/O slice (mac_io.vhd: VIAs, interrupts, ID,
+-- djMEMC, IOSB, stubs) and the access trace. M1: the AP68040 island behind the Macintosh bus (mac_bus.v),
 -- the RTG register block (the framebuffer the HDMI picture comes from), the 7 MHz phase
 -- the SDRAM controller is slotted on, and a video timing generator for the framework's
 -- analog output and OSM. No VIA, SCC, ADB, sound yet (M2); the IDE board, the SDRAM and
@@ -80,6 +81,16 @@ entity main is
       blt_rs_o                : out std_logic_vector( 7 downto 1);
       blt_din_o               : out std_logic_vector(15 downto 0);
       blt_dout_i              : in  std_logic_vector(15 downto 0);
+
+      -- the access trace (mac_trace.vhd in the parent)
+      trace_stb_o             : out std_logic;
+      trace_addr_o            : out std_logic_vector(31 downto 0);
+      trace_data_o            : out std_logic_vector(15 downto 0);
+      trace_rd_o              : out std_logic;
+      trace_uds_n_o           : out std_logic;
+      trace_lds_n_o           : out std_logic;
+      cpu_berr_o              : out std_logic;
+      cpu_resetout_n_o        : out std_logic;
 
       -- CPU state for the parent
       cpu_cacr_o              : out std_logic_vector(31 downto 0);
@@ -169,6 +180,14 @@ architecture synthesis of main is
          rtg_ready    : in  std_logic;
          blt_sel      : out std_logic;
          blt_dout     : in  std_logic_vector(15 downto 0);
+         io_sel       : out std_logic;
+         io_rw        : out std_logic;
+         io_addr      : out std_logic_vector(17 downto 1);
+         io_uds_n     : out std_logic;
+         io_lds_n     : out std_logic;
+         io_din       : out std_logic_vector(15 downto 0);
+         io_dout      : in  std_logic_vector(15 downto 0);
+         io_ack       : in  std_logic;
          ide_sel      : out std_logic;
          ide_rw       : out std_logic;
          ide_addr     : out std_logic_vector(18 downto 1);
@@ -178,6 +197,13 @@ architecture synthesis of main is
          ide_dout     : in  std_logic_vector(15 downto 0);
          ide_ready    : in  std_logic;
          ipl_n        : in  std_logic_vector(2 downto 0);
+         trace_stb    : out std_logic;
+         trace_addr   : out std_logic_vector(31 downto 0);
+         trace_data   : out std_logic_vector(15 downto 0);
+         trace_rd     : out std_logic;
+         trace_uds_n  : out std_logic;
+         trace_lds_n  : out std_logic;
+         berr         : out std_logic;
          reset_out_n  : out std_logic;
          cacr         : out std_logic_vector(31 downto 0);
          overlay      : out std_logic;
@@ -225,6 +251,10 @@ architecture synthesis of main is
    signal blt_sel          : std_logic;
 
    signal ipl_n            : std_logic_vector(2 downto 0);
+   signal io_sel, io_rw, io_uds_n, io_lds_n, io_ack : std_logic;
+   signal io_addr          : std_logic_vector(17 downto 1);
+   signal io_din, io_dout  : std_logic_vector(15 downto 0);
+   signal mac_io_rst       : std_logic;
 
 begin
 
@@ -262,7 +292,6 @@ begin
    -- i_cpu_wrapper and the island inside it cpu_inst_p, so CORE.xdc's multicycle
    -- constraints towards the SDRAM controller keep matching.
    ---------------------------------------------------------------------------
-   ipl_n <= "111";                                  -- M1: no interrupt sources yet
 
    i_cpu_wrapper : mac_bus
       generic map (
@@ -299,6 +328,14 @@ begin
          rtg_ready    => rtg_ready,
          blt_sel      => blt_sel,
          blt_dout     => blt_dout_i,
+         io_sel       => io_sel,
+         io_rw        => io_rw,
+         io_addr      => io_addr,
+         io_uds_n     => io_uds_n,
+         io_lds_n     => io_lds_n,
+         io_din       => io_din,
+         io_dout      => io_dout,
+         io_ack       => io_ack,
          ide_sel      => ide_sel_o,
          ide_rw       => ide_rw_o,
          ide_addr     => ide_addr_o,
@@ -308,12 +345,45 @@ begin
          ide_dout     => ide_data_i,
          ide_ready    => ide_ready_i,
          ipl_n        => ipl_n,
+         trace_stb    => trace_stb_o,
+         trace_addr   => trace_addr_o,
+         trace_data   => trace_data_o,
+         trace_rd     => trace_rd_o,
+         trace_uds_n  => trace_uds_n_o,
+         trace_lds_n  => trace_lds_n_o,
+         berr         => cpu_berr_o,
          reset_out_n  => cpu_reset_out_n,
          cacr         => cpu_cacr_o,
          overlay      => cpu_overlay_o,
          dbg_addr     => dbg_cpu_addr_o,
          dbg_state    => dbg_cpu_state_o
       ); -- i_cpu_wrapper
+
+   cpu_resetout_n_o <= cpu_reset_out_n;
+
+   ---------------------------------------------------------------------------
+   -- The Quadra 800 I/O slice: VIA1, VIA2, machine ID bits, djMEMC, IOSB, the
+   -- stubs, and the interrupt glue (mac_io.vhd)
+   ---------------------------------------------------------------------------
+   mac_io_rst <= not (cpu_reset_n and cpu_reset_out_n);
+
+   i_mac_io : entity work.mac_io
+      port map (
+         clk_i      => clk_main_i,
+         rst_i      => mac_io_rst,
+         sel_i      => io_sel,
+         rw_i       => io_rw,
+         addr_i     => io_addr,
+         uds_n_i    => io_uds_n,
+         lds_n_i    => io_lds_n,
+         data_i     => io_din,
+         data_o     => io_dout,
+         ack_o      => io_ack,
+         ipl_n_o    => ipl_n,
+         auxmode_o  => open,
+         via1_irq_o => open,
+         via2_irq_o => open
+      ); -- i_mac_io
 
    -- peripherals reset with the machine and with the RESET instruction
    ide_rst_proc : process (clk_main_i)

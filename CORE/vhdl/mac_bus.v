@@ -16,7 +16,10 @@
 //                        Amiga driver expects (cpu_wrapper.v 337-340)       //
 //   $F9800000-$F9800FFF  RTG registers (rtg.v, $B80xxx on the Amiga) and    //
 //                        the blitter at +$800 (rtg_blitter.vhd)             //
-//   $50F20000-$50F3FFFF  the IDE board (ide_board.vhd, RIPPLE registers)    //
+//   $50000000-$53FFFFFF  the 256 KB I/O slice, repeated: offset $00000-$1FFFF  //
+//                        -> mac_io.vhd (VIAs, djMEMC, IOSB, stubs), offset      //
+//                        $20000-$3FFFF the IDE board (ide_board.vhd, RIPPLE)     //
+//   $5FFFFFFC            the machine ID long $A55A2BAD (Quadra 800)          //
 //   everything else      answers $FFFF the next clock (no bus error: the    //
 //                        island never raises one for a data access)         //
 //                                                                          //
@@ -70,6 +73,16 @@ module mac_bus
 	output            blt_sel,
 	input      [15:0] blt_dout,
 
+	// the I/O slice (mac_io.vhd): held until io_ack
+	output            io_sel,
+	output            io_rw,
+	output     [17:1] io_addr,
+	output            io_uds_n,
+	output            io_lds_n,
+	output     [15:0] io_din,
+	input      [15:0] io_dout,
+	input             io_ack,
+
 	// IDE board
 	output            ide_sel,
 	output            ide_rw,       // 1 = read
@@ -81,6 +94,15 @@ module mac_bus
 	input             ide_ready,
 
 	input       [2:0] ipl_n,        // active low interrupt level (bus clock, level)
+
+	// the access trace (mac_trace.vhd): every completed 16-bit cycle
+	output            trace_stb,
+	output     [31:0] trace_addr,
+	output     [15:0] trace_data,
+	output            trace_rd,
+	output            trace_uds_n,
+	output            trace_lds_n,
+	output            berr,
 	output            reset_out_n,  // the RESET instruction (level, active low)
 	output     [31:0] cacr,
 	output            overlay,      // the ROM answers at 0 (after reset)
@@ -174,7 +196,10 @@ wire is_rom   = (f_addr[31:28] == 4'h4) | (overlay & (f_addr[31:20] == 12'd0));
 wire is_ram   = (f_addr[31:26] == 6'd0) & ~is_rom;
 wire is_vram  = (f_addr[31:22] == 10'h3E4);                 // $F9000000-$F93FFFFF
 wire is_rtg   = (f_addr[31:12] == 20'hF9800);               // $F9800000-$F9800FFF
-wire is_ide   = (f_addr[31:17] == 15'h2879);                // $50F20000-$50F3FFFF
+wire is_slice = (f_addr[31:26] == 6'b010100);               // $50000000-$53FFFFFF, 256 KB repeated
+wire is_ide   = is_slice &  f_addr[17];                      // slice offset $20000-$3FFFF (e.g. $50F20000)
+wire is_io    = is_slice & ~f_addr[17];                      // slice offset $00000-$1FFFF
+wire is_id    = (f_addr[31:2] == 30'h17FFFFFF);              // $5FFFFFFC: the machine ID
 wire is_romwr = is_rom & ~f_wr;                              // dropped
 
 // RAM / ROM / RTG memory through the 16-bit port, with the registered answer
@@ -221,19 +246,48 @@ assign ide_uds_n = f_uds;
 assign ide_lds_n = f_lds;
 assign ide_din   = f_dout;
 
+// the I/O slice: the select is held until mac_io acknowledges (a VIA waits for the E clock)
+assign io_sel   = cpu_req & is_io;
+assign io_rw    = f_wr;
+assign io_addr  = f_addr[17:1];
+assign io_uds_n = f_uds;
+assign io_lds_n = f_lds;
+assign io_din   = f_dout;
+
+// the machine ID long ($A55A2BAD): the high word at $5FFFFFFC, the low one at $5FFFFFFE
+wire [15:0] id_dout = f_addr[1] ? 16'h2BAD : 16'hA55A;
+
 // everything else (and writes into the ROM): done the next clock, data all ones
-wire is_other = ~(is_ram | is_rom | is_vram | is_rtg | is_ide) | is_romwr;
+wire is_other = ~(is_ram | is_rom | is_vram | is_rtg | is_ide | is_io | is_id) | is_romwr;
 reg  dum_ack;
 always @(posedge clk) begin
 	if (!reset_n) dum_ack <= 1'b0;
 	else          dum_ack <= cpu_req & is_other & ~dum_ack;
 end
 
-assign bus_done = ram_rdy_r | (rtg_aen & rtg_ready) | (ext_sel & ide_ready) | dum_ack;
+// the machine ID: done the next clock like the dummy
+reg  id_ack;
+always @(posedge clk) begin
+	if (!reset_n) id_ack <= 1'b0;
+	else          id_ack <= cpu_req & is_id & ~id_ack;
+end
+
+assign bus_done = ram_rdy_r | (rtg_aen & rtg_ready) | (ext_sel & ide_ready) | (io_sel & io_ack) | id_ack | dum_ack;
 assign a_din    = ram_rdy_r ? ram_dat_r :
                   ext_sel   ? ide_dout :
+                  io_sel    ? io_dout :
+                  id_ack    ? id_dout :
                   blt_sel   ? blt_dout :
                   rtg_aen   ? rtg_dout : 16'hFFFF;
+
+// the trace: one pulse per completed 16-bit cycle, with the address and the data that passed
+assign trace_stb   = cpu_req & bus_done;
+assign trace_addr  = f_addr;
+assign trace_data  = f_wr ? a_din : f_dout;
+assign trace_rd    = f_wr;
+assign trace_uds_n = f_uds;
+assign trace_lds_n = f_lds;
+assign berr        = bus_berr;
 
 // watchdog, 2^24 clocks = 591 ms (the IDE data register inside a block, see the header)
 ap040_bus_timeout #(.COUNTER_BITS(24)) bus_timeout (

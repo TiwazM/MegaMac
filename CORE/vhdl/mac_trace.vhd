@@ -1,0 +1,171 @@
+----------------------------------------------------------------------------------
+-- MegaMac: the CPU access trace (increment M2, 2026-10-21)
+--
+-- A ring of the last 1024 accesses the CPU made on the 16-bit side of the bus
+-- (I/O, misaligned memory), 4 words each, in block RAM, plus counters, readable by
+-- the QNICE firmware as a device (C_DEV_MAC_TRACE): window 0 = the ring, entry n at
+-- word 4n: [0] address 31..16, [1] address 15..0, [2] data (read: what the CPU got,
+-- write: what it wrote), [3] flags: bit 15 read, 14 UDS, 13 LDS, 7..0 the low byte
+-- of the fp access counter at that moment (the island's aligned RAM/ROM accesses, so
+-- a stretch of them between two I/O accesses is visible). Window 1 = status, words:
+-- [0] write pointer (next entry), [1..2] fp counter lo/hi, [3..4] last fp address
+-- (SDRAM long address, lo/hi), [5] flags: bit 0 ROM overlay, bit 1 CPU RESET
+-- instruction active, bit 2 frozen, [6] bus timeouts, [7] write: bit 0 = freeze.
+----------------------------------------------------------------------------------
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity mac_trace is
+   port (
+      clk_i          : in  std_logic;                     -- core clock
+      rst_i          : in  std_logic;
+      stb_i          : in  std_logic;                     -- a 16-bit bus cycle completed
+      addr_i         : in  std_logic_vector(31 downto 0);
+      data_i         : in  std_logic_vector(15 downto 0);
+      rd_i           : in  std_logic;
+      uds_n_i        : in  std_logic;
+      lds_n_i        : in  std_logic;
+      fp_stb_i       : in  std_logic;                     -- an fp request (toggle of fp_req)
+      fp_addr_i      : in  std_logic_vector(25 downto 2);
+      overlay_i      : in  std_logic;
+      resetout_n_i   : in  std_logic;
+      berr_i         : in  std_logic;
+
+      qnice_clk_i    : in  std_logic;
+      qnice_rst_i    : in  std_logic;
+      qnice_addr_i   : in  std_logic_vector(27 downto 0);
+      qnice_data_i   : in  std_logic_vector(15 downto 0);
+      qnice_ce_i     : in  std_logic;
+      qnice_we_i     : in  std_logic;
+      qnice_data_o   : out std_logic_vector(15 downto 0)
+   );
+end entity mac_trace;
+
+architecture synthesis of mac_trace is
+   signal wp         : unsigned(9 downto 0) := (others => '0');
+   signal fp_cnt     : unsigned(31 downto 0) := (others => '0');
+   signal fp_req_d   : std_logic := '0';
+   signal fp_last    : std_logic_vector(25 downto 2) := (others => '0');
+   signal berr_cnt   : unsigned(15 downto 0) := (others => '0');
+   signal berr_d     : std_logic := '0';
+   signal frozen_q   : std_logic := '0';                  -- QNICE clock
+   signal frozen     : std_logic;                         -- core clock
+   signal status_q   : std_logic_vector(7 * 16 - 1 downto 0);
+   signal status_c   : std_logic_vector(7 * 16 - 1 downto 0);
+   -- the entry being written: 4 words, one per clock
+   signal w_idx      : unsigned(1 downto 0) := (others => '0');
+   signal w_busy     : std_logic := '0';
+   signal w_addr     : std_logic_vector(31 downto 0);
+   signal w_data     : std_logic_vector(15 downto 0);
+   signal w_flags    : std_logic_vector(15 downto 0);
+   signal ram_we     : std_logic;
+   signal ram_wa     : std_logic_vector(11 downto 0);
+   signal ram_wd     : std_logic_vector(15 downto 0);
+   signal ram_q      : std_logic_vector(15 downto 0);
+   signal q_win      : std_logic_vector(15 downto 0);
+begin
+
+   i_cdc_freeze : entity work.cdc_stable
+      generic map (G_DATA_SIZE => 1, G_REGISTER_SRC => true)
+      port map (src_clk_i => qnice_clk_i, src_data_i(0) => frozen_q, dst_clk_i => clk_i, dst_data_o(0) => frozen);
+
+   p_trace : process (clk_i)
+   begin
+      if rising_edge(clk_i) then
+         ram_we <= '0';
+         fp_req_d <= fp_stb_i;
+         if fp_stb_i /= fp_req_d then
+            fp_cnt  <= fp_cnt + 1;
+            fp_last <= fp_addr_i;
+         end if;
+         berr_d <= berr_i;
+         if berr_i = '1' and berr_d = '0' then
+            berr_cnt <= berr_cnt + 1;
+         end if;
+
+         if w_busy = '1' then
+            ram_we <= '1';
+            ram_wa <= std_logic_vector(wp) & std_logic_vector(w_idx);
+            case w_idx is
+               when "00"   => ram_wd <= w_addr(31 downto 16);
+               when "01"   => ram_wd <= w_addr(15 downto 0);
+               when "10"   => ram_wd <= w_data;
+               when others => ram_wd <= w_flags;
+            end case;
+            if w_idx = "11" then
+               w_busy <= '0';
+               wp     <= wp + 1;
+            end if;
+            w_idx <= w_idx + 1;
+         elsif stb_i = '1' and frozen = '0' then
+            w_busy  <= '1';
+            w_idx   <= (others => '0');
+            w_addr  <= addr_i;
+            w_data  <= data_i;
+            w_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(fp_cnt(7 downto 0));
+         end if;
+
+         if rst_i = '1' then
+            wp       <= (others => '0');
+            w_busy   <= '0';
+            fp_cnt   <= (others => '0');
+            berr_cnt <= (others => '0');
+         end if;
+      end if;
+   end process p_trace;
+
+   status_c <= std_logic_vector(berr_cnt) &
+               "0000000000000" & frozen & (not resetout_n_i) & overlay_i &
+               "000000" & fp_last(25 downto 16) & fp_last(15 downto 2) & "00" &
+               std_logic_vector(fp_cnt(31 downto 16)) & std_logic_vector(fp_cnt(15 downto 0)) &
+               "000000" & std_logic_vector(wp);
+
+   i_cdc_status : entity work.cdc_stable
+      generic map (G_DATA_SIZE => 7 * 16, G_REGISTER_SRC => true)
+      port map (src_clk_i => clk_i, src_data_i => status_c, dst_clk_i => qnice_clk_i, dst_data_o => status_q);
+
+   i_ring : entity work.dualport_2clk_ram
+      generic map (
+         ADDR_WIDTH       => 12,
+         DATA_WIDTH       => 16,
+         RAM_STYLE_SELECT => "block",
+         FALLING_B        => true
+      )
+      port map (
+         clock_a   => clk_i,
+         address_a => ram_wa,
+         data_a    => ram_wd,
+         wren_a    => ram_we,
+         q_a       => open,
+         clock_b   => qnice_clk_i,
+         address_b => qnice_addr_i(11 downto 0),
+         q_b       => ram_q
+      ); -- i_ring
+
+   -- QNICE side: window 0 the ring, window 1 the status words (read), word 7 (write) freeze
+   p_qnice : process (qnice_clk_i)
+      variable v_w : natural range 0 to 15;
+   begin
+      if falling_edge(qnice_clk_i) then
+         v_w := to_integer(unsigned(qnice_addr_i(3 downto 0)));
+         if qnice_addr_i(27 downto 12) = x"0001" then
+            if v_w <= 6 then
+               q_win <= status_q(v_w * 16 + 15 downto v_w * 16);
+            else
+               q_win <= (others => '0');
+            end if;
+            if qnice_ce_i = '1' and qnice_we_i = '1' and v_w = 7 then
+               frozen_q <= qnice_data_i(0);
+            end if;
+         end if;
+         if qnice_rst_i = '1' then
+            frozen_q <= '0';
+         end if;
+      end if;
+   end process p_qnice;
+
+   qnice_data_o <= ram_q when qnice_addr_i(27 downto 12) = x"0000" else q_win;
+
+end architecture synthesis;

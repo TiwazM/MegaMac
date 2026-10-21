@@ -408,6 +408,18 @@ signal main_blt_din           : std_logic_vector(15 downto 0);
 signal main_blt_dout          : std_logic_vector(15 downto 0);
 signal main_blt_busy          : std_logic;
 
+-- the access trace (mac_trace.vhd)
+signal main_trace_stb         : std_logic;
+signal main_trace_addr        : std_logic_vector(31 downto 0);
+signal main_trace_data        : std_logic_vector(15 downto 0);
+signal main_trace_rd          : std_logic;
+signal main_trace_uds_n       : std_logic;
+signal main_trace_lds_n       : std_logic;
+signal main_cpu_berr          : std_logic;
+signal main_cpu_resetout_n    : std_logic;
+signal qnice_trace_ce         : std_logic;
+signal qnice_trace_data       : std_logic_vector(15 downto 0);
+
 -- CPU state
 signal main_cpu_cacr          : std_logic_vector(31 downto 0);
 signal main_cpu_overlay       : std_logic;
@@ -685,6 +697,14 @@ begin
          blt_rs_o             => main_blt_rs,
          blt_din_o            => main_blt_din,
          blt_dout_i           => main_blt_dout,
+         trace_stb_o          => main_trace_stb,
+         trace_addr_o         => main_trace_addr,
+         trace_data_o         => main_trace_data,
+         trace_rd_o           => main_trace_rd,
+         trace_uds_n_o        => main_trace_uds_n,
+         trace_lds_n_o        => main_trace_lds_n,
+         cpu_berr_o           => main_cpu_berr,
+         cpu_resetout_n_o     => main_cpu_resetout_n,
          cpu_cacr_o           => main_cpu_cacr,
          cpu_overlay_o        => main_cpu_overlay,
          dbg_cpu_addr_o       => main_dbg_cpu_addr,
@@ -717,6 +737,35 @@ begin
 
    fb_format_o  <= '0' & main_rtg_format;
    fb_pal_clk_o <= main_clk;
+
+   ---------------------------------------------------------------------------------------------
+   -- The CPU access trace: the last 1024 16-bit bus cycles and the counters, for the
+   -- firmware's "Debug: CPU trace" page (C_DEV_MAC_TRACE)
+   ---------------------------------------------------------------------------------------------
+
+   i_mac_trace : entity work.mac_trace
+      port map (
+         clk_i          => main_clk,
+         rst_i          => main_reset_m2m_i,
+         stb_i          => main_trace_stb,
+         addr_i         => main_trace_addr,
+         data_i         => main_trace_data,
+         rd_i           => main_trace_rd,
+         uds_n_i        => main_trace_uds_n,
+         lds_n_i        => main_trace_lds_n,
+         fp_stb_i       => main_fp_req,
+         fp_addr_i      => main_fp_addr,
+         overlay_i      => main_cpu_overlay,
+         resetout_n_i   => main_cpu_resetout_n,
+         berr_i         => main_cpu_berr,
+         qnice_clk_i    => qnice_clk_i,
+         qnice_rst_i    => qnice_rst_i,
+         qnice_addr_i   => qnice_dev_addr_i,
+         qnice_data_i   => qnice_dev_data_i,
+         qnice_ce_i     => qnice_trace_ce,
+         qnice_we_i     => qnice_dev_we_i,
+         qnice_data_o   => qnice_trace_data
+      ); -- i_mac_trace
 
    ---------------------------------------------------------------------------------------------
    -- The memory: ROM + RAM in the board SDRAM (mac_sdram.vhd); the instance names
@@ -1161,6 +1210,7 @@ begin
       qnice_dev_wait_o <= '0';
       qnice_rom_ce     <= '0';
       qnice_ide_ce     <= '0';
+      qnice_trace_ce   <= '0';
 
       case qnice_dev_id_i is
 
@@ -1178,6 +1228,11 @@ begin
             qnice_ide_ce     <= qnice_dev_ce_i;
             qnice_dev_data_o <= qnice_ide_data;
             qnice_dev_wait_o <= qnice_ide_wait;
+
+         -- the access trace: registered readout (falling edge), zero wait states
+         when C_DEV_MAC_TRACE =>
+            qnice_trace_ce   <= qnice_dev_ce_i;
+            qnice_dev_data_o <= qnice_trace_data;
 
          when others => null;
       end case;

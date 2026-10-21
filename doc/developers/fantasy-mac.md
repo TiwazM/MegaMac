@@ -5,7 +5,7 @@ the MEGA65 R6 into a 68040 colour Macintosh that Apple never built. Johan
 Smolinski's Megamiga stays the `upstream` remote: CPU, SDRAM, RTG and IDE
 fixes are pulled from there; nothing merges back.
 
-Status: plan agreed, decisions below taken. M0 and M1 are done; M2 (VIA, interrupts, ROM boot to the video probe) is next.
+Status: plan agreed, decisions below taken. M0 and M1 are done; M2 (VIAs, interrupts, I/O slice, trace) builds; first ROM run on the board in progress.
 
 ## Goal
 
@@ -189,6 +189,47 @@ build `~/megamac-builds/M1-R6` (+ `MegaMac-M1-R6.cor`). **Hardware-confirmed 202
 Not in M1: interrupts (`ipl` = none), VIA/SCC/ADB/ASC/SWIM, Mac video, sound, keyboard,
 mouse. Known Megamiga/AP68040 warnings carried over: `sdram_ctrl.v` -> `cpu_cache_new`
 port widths 25/28.
+
+## M2: VIAs, interrupts, the I/O slice and the trace (2026-10-21)
+
+The Quadra 800's I/O, modelled on QEMU's q800 (`hw/m68k/q800.c`, `hw/misc/mac_via.c`,
+`q800-glue.c`, `djmemc.c`, `iosb.c`, `include/hw/misc/mac_via.h`), lives in
+`CORE/vhdl/mac_io.vhd`; `mac_bus.v` hands it every access to the 256 KB I/O slice
+(`$50000000-$53FFFFFF`, repeated every 256 KB, so `$50F00000` lands there too) by its
+slice offset; the IDE board keeps slice offset `$20000-$3FFFF`.
+
+| Slice offset | Device | M2 behaviour |
+|---|---|---|
+| `$00000` | VIA1 (6522, reg at reg*512) | `rtl_mac/via6522.vhd` (Gideon Zweijtzer, from MacPlus_MiSTer) on a 783.36 kHz E clock; accesses wait for E falling. PA reads carry the Quadra 800 ID (bits $56 = $12), PA7 SCC WREQ = 1; PB0 RTC data = 1 (no RTC yet), PB3 ADB int = 1 (no ADB); CA1 = 60.15 Hz VBL pulse, CA2 = 1 Hz pulse. |
+| `$02000` | VIA2 | PA = $7F (no slot IRQs), PB6 sound jack = 1; CA1 (slot), CA2 (SCSI DRQ), CB1 (ASC), CB2 (SCSI IRQ) idle. |
+| `$08000`/`$0A000` | SONIC PROM / SONIC | none: reads $FFFF |
+| `$0C000` | SCC | stub: reads $04 (RR0 Tx empty), writes ignored |
+| `$0E000` | djMEMC | 14 x 32-bit registers, written values read back (QEMU does the same; the ROM sizes RAM by itself) |
+| `$10000` | SCSI 53C96 (+ PDMA `$10100`) | stub: reads 0 |
+| `$14000` | ASC/EASC | stub: VERSION $B0 (EASC), FIFO IRQ status $0F (both FIFOs empty), other registers $800-$81F stored, FIFO writes swallowed |
+| `$18000` | IOSB | 7 x 32-bit registers at $100 stride, CONFIG resets to 1 (BCLK 33 MHz) |
+| `$1E000` | SWIM | stub: reads 0 |
+| `$5FFFFFFC` (not in the slice) | machine ID | `$A55A2BAD` |
+
+Interrupt glue (`q800-glue.c`): VIA1 -> level 1, VIA2 -> level 2 in classic mode; with
+VIA1 PB6 (vMystery) driven 0 the glue is in A/UX mode and VIA1 -> level 6. Highest
+pending wins; `ipl` registered twice into the island.
+
+**The trace** (`mac_trace.vhd`, QNICE device `C_DEV_MAC_TRACE` 0x0108): a ring of the
+last 1024 16-bit bus cycles (address, data, read/write, strobes, the low byte of the
+fp-access counter) in 2 BRAM tiles, plus the fp access counter, the last fp address
+(SDRAM long address), the overlay flag, the RESET-instruction state and a bus-timeout
+counter. The menu line "Debug: CPU trace" (firmware `TRACE_PAGE`) freezes the ring and
+shows the counters and the last 30 cycles on a full-screen page; any key closes it.
+With the ROM in SDRAM nearly every fetch goes through the fp port, so "how far the ROM
+gets" reads as: the fp counter grows (the CPU runs), and the I/O side shows which
+device the ROM is talking to - VIA1 first, then djMEMC/IOSB, VIA2, ASC (the chime),
+then the slot probe and SCSI.
+
+**Build (R6)**: elaborates, implementation first pass OK, WNS +0.260 / WHS +0.036, 63.8k LUTs,
+91.5 BRAM tiles. Reference build `~/megamac-builds/M2-R6` (+ `MegaMac-M2-R6.cor`).
+
+Not in M2: RTC/PRAM, ADB, real SCC/ASC/SCSI, Mac video (M3), bus errors.
 
 ## M0 result (2026-10-21)
 

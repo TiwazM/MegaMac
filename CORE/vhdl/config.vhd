@@ -185,7 +185,7 @@ constant OPTM_S_SAVING     : string := "<Saving>";          -- the internal writ
 -- Size of menu and menu items: one line per item, the index = M2M$CFM_DATA bit = settings-file
 -- byte = C_MENU_* constant in mega65.vhd (keep both in step). Headlines get their separator
 -- line drawn automatically (OPTM_HEADLINE_LINE).
-constant OPTM_SIZE         : natural := 17;
+constant OPTM_SIZE         : natural := 18;
 constant OPTM_DX           : natural := 23;
 constant OPTM_DY           : natural := 14;
 
@@ -205,15 +205,17 @@ constant OPTM_ITEMS        : string :=
    "\n"                     &  -- 12: Line
    " Back to main menu\n"   &  -- 13: close the submenu
    "\n"                     &  -- 14: Line
-   " About & Help\n"        &  -- 15: help screen
-   " Close Menu\n";            -- 16
+   " Debug: CPU trace\n"    &  -- 15: the access trace page (m2m-rom.asm TRACE_PAGE)
+   " About & Help\n"        &  -- 16: help screen
+   " Close Menu\n";            -- 17
 
 -- menu groups (monotonic increasing; single-select items need unique identifiers)
 constant OPTM_G_ROM        : integer := 1;   -- the Macintosh ROM (manual CRT/ROM load 0)
 constant OPTM_G_HDMI       : integer := 2;   -- HDMI mode radio
 constant OPTM_G_HDMIDVI    : integer := 3;   -- DVI (no sound)
 constant OPTM_G_RTGNATIVE  : integer := 4;   -- native resolution
-constant OPTM_G_About      : integer := 5;   -- help screen
+constant OPTM_G_TRACE      : integer := 5;   -- Debug: CPU trace (momentary)
+constant OPTM_G_About      : integer := 6;   -- help screen
 
 -- Smart dependencies (M2M-UPSTREAM osm-deps): tag a line so that it is only visible
 -- while one of the items of a "mother" group is selected. This is a pure VISIBILITY
@@ -292,8 +294,9 @@ constant OPTM_GROUPS       : OPTM_GTYPE := ( OPTM_G_TEXT + OPTM_G_HEADLINE,     
                                              OPTM_G_LINE,                                          -- 12
                                              OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 13: Back to main menu
                                              OPTM_G_LINE,                                          -- 14
-                                             OPTM_G_About + OPTM_G_HELP,                           -- 15: About & Help
-                                             OPTM_G_CLOSE                                          -- 16: Close Menu
+                                             OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 15: Debug: CPU trace
+                                             OPTM_G_About + OPTM_G_HELP,                           -- 16: About & Help
+                                             OPTM_G_CLOSE                                          -- 17: Close Menu
                                            );
 
 -- M2M-UPSTREAM menu-rows: the layout word of every item (SEL_OPTM_ROWS):

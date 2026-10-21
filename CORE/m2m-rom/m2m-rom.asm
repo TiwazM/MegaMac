@@ -71,9 +71,15 @@ PREP_START      XOR     R8, R8
                 XOR     R9, R9
                 RET
 
-; OSM_SEL_POST / OSM_SEL_PRE: a menu selection; R8 = R9 = 0: OK
-OSM_SEL_POST    XOR     R8, R8
+; OSM_SEL_POST: a menu selection (R8 = group, R9 = item); the "Debug: CPU trace"
+; line opens the trace page. R8 = R9 = 0: OK
+OSM_SEL_POST    INCRB
+                CMP     MAC_OPTM_G_TRACE, R8
+                RBRA    _OSP_RET, !Z
+                RSUB    TRACE_PAGE, 1
+_OSP_RET        XOR     R8, R8
                 XOR     R9, R9
+                DECRB
                 RET
 
 OSM_SEL_PRE     XOR     R8, R8
@@ -191,6 +197,205 @@ FAR_CALL        INCRB
                 RET
 
 ; ----------------------------------------------------------------------------
+; The CPU access trace page (mac_trace.vhd, device MAC_DEV_TRACE): freezes the
+; ring, shows the counters and the last TRACE_ROWS bus cycles (newest last),
+; waits for a key, unfreezes. Window 0 = the ring (entry n at word 4n: address
+; hi, address lo, data, flags), window 1 = status (wp, fp lo/hi, fp address
+; lo/hi, flags, bus errors; word 7 written = freeze).
+; ----------------------------------------------------------------------------
+
+TRACE_ROWS      .EQU    30
+
+TRACE_PAGE      SYSCALL(enter, 1)
+                MOVE    M2M$RAMROM_DEV, R0      ; R0/R1: the device registers,
+                MOVE    @R0, R5                 ; R5/R6: as they were
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    @R1, R6
+                MOVE    MAC_DEV_TRACE, @R0
+                MOVE    1, @R1                  ; status window
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     7, R2
+                MOVE    1, @R2                  ; freeze
+
+                RSUB    SCR$OSM_M_ON, 1
+                RSUB    FRAME_FULLSCR, 1
+                MOVE    TRACE_HDR, R8
+                MOVE    1, R9
+                MOVE    1, R10
+                RSUB    SCR$PRINTSTRXY, 1
+
+                ; status line: "fp=HHHHLLLL at=HHHHLLLL wp=WWWW fl=FFFF be=BBBB"
+                MOVE    TRACE_LINE, R9
+                MOVE    TRACE_S1, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    M2M$RAMROM_DATA, R2
+                MOVE    R2, R3
+                ADD     2, R3
+                MOVE    @R3, R8                 ; fp count hi
+                RSUB    _TR_HEX4, 1
+                MOVE    R2, R3
+                ADD     1, R3
+                MOVE    @R3, R8                 ; fp count lo
+                RSUB    _TR_HEX4, 1
+                MOVE    TRACE_S2, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    R2, R3
+                ADD     4, R3
+                MOVE    @R3, R8                 ; fp address hi
+                RSUB    _TR_HEX4, 1
+                MOVE    R2, R3
+                ADD     3, R3
+                MOVE    @R3, R8                 ; fp address lo
+                RSUB    _TR_HEX4, 1
+                MOVE    TRACE_S3, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    @R2, R8                 ; wp
+                MOVE    R8, R7                  ; R7: wp
+                RSUB    _TR_HEX4, 1
+                MOVE    TRACE_S4, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    R2, R3
+                ADD     5, R3
+                MOVE    @R3, R8                 ; flags
+                RSUB    _TR_HEX4, 1
+                MOVE    TRACE_S5, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    R2, R3
+                ADD     6, R3
+                MOVE    @R3, R8                 ; bus errors
+                RSUB    _TR_HEX4, 1
+                MOVE    0, @R9
+                MOVE    TRACE_LINE, R8
+                MOVE    1, R9
+                MOVE    3, R10
+                RSUB    SCR$PRINTSTRXY, 1
+
+                ; the entries: TRACE_ROWS of them, ending at wp - 1
+                MOVE    0, @R1                  ; ring window
+                MOVE    R7, R4                  ; R4: entry = wp - TRACE_ROWS
+                SUB     TRACE_ROWS, R4
+                MOVE    5, R12                  ; R12: screen row
+_TR_ROW         AND     0x03FF, R4
+                MOVE    TRACE_LINE, R9
+                MOVE    R4, R8
+                RSUB    _TR_HEX4, 1             ; entry number
+                MOVE    0x20, @R9++
+                MOVE    R4, R3                  ; R3: word address of the entry
+                AND     0xFFFD, SR
+                SHL     2, R3
+                ADD     M2M$RAMROM_DATA, R3
+                MOVE    @R3++, R8               ; address hi
+                RSUB    _TR_HEX4, 1
+                MOVE    @R3++, R8               ; address lo
+                RSUB    _TR_HEX4, 1
+                MOVE    0x20, @R9++
+                MOVE    @R3++, R8               ; data
+                MOVE    R8, R10
+                MOVE    @R3, R11                ; flags
+                MOVE    R11, R8
+                AND     0x8000, R8
+                RBRA    _TR_WR, Z
+                MOVE    0x52, @R9++             ; 'R'
+                RBRA    _TR_STRB, 1
+_TR_WR          MOVE    0x57, @R9++             ; 'W'
+_TR_STRB        MOVE    R11, R8
+                AND     0x4000, R8
+                RBRA    _TR_U, !Z
+                MOVE    0x55, @R9++             ; 'U' (UDS active)
+                RBRA    _TR_L, 1
+_TR_U           MOVE    0x2D, @R9++             ; '-'
+_TR_L           MOVE    R11, R8
+                AND     0x2000, R8
+                RBRA    _TR_LN, !Z
+                MOVE    0x4C, @R9++             ; 'L'
+                RBRA    _TR_D, 1
+_TR_LN          MOVE    0x2D, @R9++
+_TR_D           MOVE    0x20, @R9++
+                MOVE    R10, R8
+                RSUB    _TR_HEX4, 1             ; data
+                MOVE    0x20, @R9++
+                MOVE    R11, R8
+                AND     0x00FF, R8
+                RSUB    _TR_HEX2, 1             ; fp count low byte
+                MOVE    0, @R9
+                MOVE    TRACE_LINE, R8
+                MOVE    1, R9
+                MOVE    R12, R10
+                RSUB    SCR$PRINTSTRXY, 1
+                ADD     1, R12
+                ADD     1, R4
+                CMP     R7, R4
+                RBRA    _TR_ROW, !Z
+
+                ; wait for a key
+_TR_KEY         RSUB    HANDLE_IO, 1
+                RSUB    KEYB$SCAN, 1
+                RSUB    KEYB$GETKEY, 1
+                CMP     0, R8
+                RBRA    _TR_KEY, Z
+
+                MOVE    1, @R1                  ; unfreeze
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     7, R2
+                MOVE    0, @R2
+                MOVE    R5, @R0                 ; the device registers as they were
+                MOVE    R6, @R1
+                RSUB    SCR$OSM_OFF, 1
+                SYSCALL(leave, 1)
+                RET
+
+; R8 -> 4 hex digits at @R9 (R9 advances); R8 preserved
+_TR_HEX4        INCRB
+                MOVE    R8, R0
+                AND     0xFFFB, SR
+                SHR     12, R0
+                RSUB    _TR_DIGIT, 1
+                MOVE    R8, R0
+                AND     0xFFFB, SR
+                SHR     8, R0
+                RSUB    _TR_DIGIT, 1
+                MOVE    R8, R0
+                AND     0xFFFB, SR
+                SHR     4, R0
+                RSUB    _TR_DIGIT, 1
+                MOVE    R8, R0
+                RSUB    _TR_DIGIT, 1
+                DECRB
+                RET
+; R8 (low byte) -> 2 hex digits at @R9
+_TR_HEX2        INCRB
+                MOVE    R8, R0
+                AND     0xFFFB, SR
+                SHR     4, R0
+                RSUB    _TR_DIGIT, 1
+                MOVE    R8, R0
+                RSUB    _TR_DIGIT, 1
+                DECRB
+                RET
+; the low nibble of R0 as a digit at @R9++
+_TR_DIGIT       AND     0x000F, R0
+                ADD     TRACE_DIGITS, R0
+                MOVE    @R0, @R9++
+                RET
+; copy the string at R8 (no terminator) to @R9
+_TR_STRCPY      INCRB
+_TR_SC_L        MOVE    @R8++, R0
+                CMP     0, R0
+                RBRA    _TR_SC_X, Z
+                MOVE    R0, @R9++
+                RBRA    _TR_SC_L, 1
+_TR_SC_X        DECRB
+                RET
+
+TRACE_DIGITS    .ASCII_W "0123456789ABCDEF"
+TRACE_HDR       .ASCII_W "MegaMac CPU trace - the last bus cycles (I/O side)"
+TRACE_S1        .ASCII_W "fp="
+TRACE_S2        .ASCII_W " at="
+TRACE_S3        .ASCII_W " wp="
+TRACE_S4        .ASCII_W " fl="
+TRACE_S5        .ASCII_W " be="
+
+; ----------------------------------------------------------------------------
 ; Core specific constants and strings
 ; ----------------------------------------------------------------------------
 
@@ -219,6 +424,9 @@ END_OF_ROM      .DW 0
                                                 ; rom-32k), the code window 0x9000-0x9FFF
 #endif
 
+; the trace page's line buffer
+TRACE_LINE      .BLOCK 64
+
 ; M2M Shell variables
 #include "../../M2M/rom/shell_vars.asm"
 
@@ -228,13 +436,13 @@ END_OF_ROM      .DW 0
 
 ; The On-Screen-Menu uses the heap for several data structures. This heap is
 ; located before the main system heap in memory. AGENTS.md hard rule 11:
-; demand = 20 + characters of OPTM_ITEMS (207, \n = 2) + 1 + 4 x OPTM_SIZE (17)
-; + 1 = 297, plus (vdrives 0 + submenus 1 + manual ROMs 1 + 1) x (OPTM_DX + 2 =
-; 25) = 75: 372, rounded up to the next 32 = 384.
-MENU_HEAP_SIZE  .EQU 384
+; demand = 20 + characters of OPTM_ITEMS (226, \n = 2) + 1 + 4 x OPTM_SIZE (18)
+; + 1 = 320, plus (vdrives 0 + submenus 1 + manual ROMs 1 + 1) x (OPTM_DX + 2 =
+; 25) = 75: 395, rounded up to the next 32 = 416.
+MENU_HEAP_SIZE  .EQU 416
 
 #ifndef RELEASE
-HEAP_SIZE       .EQU 6784                       ; 7168 - 384
+HEAP_SIZE       .EQU 6752                       ; 7168 - 416
 HEAP            .BLOCK 1
 #else
 ; The combined total (MENU_HEAP_SIZE + HEAP_SIZE) must leave STACK_SIZE words
@@ -242,7 +450,7 @@ HEAP            .BLOCK 1
 ; variables end around 0xA5xx, so 0xFED0 - 0x600 (stack) - 0xA600 = 0x58D0 =
 ; 22736 words would fit; 20480 keeps 2000 words of margin. Recheck HEAP in
 ; m2m-rom.lis whenever variables are added.
-HEAP_SIZE       .EQU 20096                      ; 20480 - 384
+HEAP_SIZE       .EQU 20064                      ; 20480 - 416
 HEAP            .BLOCK 1
 
 ; Megamiga: 0xFED0 since the FAT32 write layer grew the device handle

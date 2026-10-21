@@ -61,6 +61,7 @@ constant C_HMAP_SIZE          : std_logic_vector(15 downto 0) := x"0400";     --
 
 constant C_DEV_MAC_ROM        : std_logic_vector(15 downto 0) := x"0100";     -- the Macintosh ROM loader (mac_sdram.vhd) + CSR
 constant C_DEV_MAC_IDE        : std_logic_vector(15 downto 0) := x"0107";     -- the IDE board's firmware interface (ide_board.vhd)
+constant C_DEV_MAC_TRACE      : std_logic_vector(15 downto 0) := x"0108";     -- the CPU access trace (mac_trace.vhd)
 
 ----------------------------------------------------------------------------------------------------------
 -- Virtual drives: none (disks are IDE images handled by the firmware's ATA server)

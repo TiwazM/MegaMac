@@ -23,7 +23,8 @@
 -- forces them); port B bit 6 (vMystery) selects the interrupt glue's A/UX mode.
 -- Interrupts: VIA1 -> level 1 (A/UX: 6), VIA2 -> level 2; the 60.15 Hz VBL on
 -- VIA1 CA1, the one-second tick on CA2. VIA2's CA1/CA2/CB1/CB2 (slot, SCSI DRQ,
--- ASC, SCSI IRQ) are idle. No RTC/PRAM yet (data bit reads 1), no ADB (M3).
+-- ASC, SCSI IRQ) are idle. The RTC/PRAM chip hangs on port B bits 0..2 (mac_rtc.vhd);
+-- no ADB yet (M3).
 ----------------------------------------------------------------------------------
 
 library ieee;
@@ -85,6 +86,8 @@ architecture synthesis of mac_io is
    signal via2_pb_o, via2_pb_t, via2_pb_i : std_logic_vector(7 downto 0);
    signal via1_irq, via2_irq : std_logic;
    signal via1_pb_eff : std_logic_vector(7 downto 0);
+   signal sec_tick   : std_logic := '0';
+   signal rtc_data   : std_logic;
 
    -- access state machine
    type t_state is (S_IDLE, S_VIA_WAIT, S_VIA_DONE, S_ACK);
@@ -131,6 +134,7 @@ begin
          if vbl_cnt < C_PULSE then vbl_n <= '0'; else vbl_n <= '1'; end if;
          if sec_cnt = C_SEC_PERIOD - 1 then sec_cnt <= 0; else sec_cnt <= sec_cnt + 1; end if;
          if sec_cnt < C_PULSE then sec_n <= '0'; else sec_n <= '1'; end if;
+         if sec_cnt = 0 then sec_tick <= '1'; else sec_tick <= '0'; end if;
       end if;
    end process p_eclk;
 
@@ -187,9 +191,9 @@ begin
       ); -- i_via1
 
    -- VIA1 inputs: PA7 SCC WREQ (1 = none), PA6/PA4/PA2/PA1 the machine ID (forced on reads
-   -- below), PB0 RTC data (1: no RTC yet), PB3 ADB interrupt (1 = none), the rest 1
+   -- below), PB0 RTC data as the chip drives it, PB3 ADB interrupt (1 = none), the rest 1
    via1_pa_i <= x"92";
-   via1_pb_i <= x"FF";
+   via1_pb_i <= "1111111" & rtc_data;
    -- the Quadra 800 ID on reads of ORA (reg 1) and ORA without handshake (reg 15)
    via1_dout_id <= (via1_dout and not x"56") or x"12" when via_reg = x"1" or via_reg = x"F" else via1_dout;
 
@@ -197,6 +201,19 @@ begin
    via1_pb_eff <= (via1_pb_o and via1_pb_t) or (not via1_pb_t);
    auxmode     <= via1_pb_eff(6);
    auxmode_o   <= auxmode;
+
+   -- the RTC/PRAM chip on PB0 (data), PB1 (clock), PB2 (enable, low)
+   i_rtc : entity work.mac_rtc
+      port map (
+         clk_i       => clk_i,
+         rst_i       => rst_i,
+         sec_tick_i  => sec_tick,
+         enb_n_i     => via1_pb_eff(2),
+         sclk_i      => via1_pb_eff(1),
+         data_i      => via1_pb_o(0),
+         data_host_i => via1_pb_t(0),
+         data_o      => rtc_data
+      ); -- i_rtc
 
    i_via2 : entity work.via6522
       port map (

@@ -43,3 +43,7 @@ M2M/rom/*.rom
 M2M/video_filters/*.out
 __pycache__
 build_*.out
+
+# nvc analysis library (local VHDL checks)
+work/
+CORE/elab_*.out

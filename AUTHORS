@@ -1,3 +1,38 @@
+MegaMac - a 68040 colour Macintosh for the MEGA65
+=================================================
+
+done in 2026 by Steve Hanff (Tiwaz)    github.com/TiwazM
+
+MegaMac is a fork of Megamiga by Johan Smolinski (github.com/johansmolinski),
+itself a fork of AExp by sy2002. It is licensed under the terms of GNU/GPL v3,
+for more information please read the file LICENSE. Parts of MegaMac are
+licensed under other Free-software licenses as described in the source code.
+
+Kept from Megamiga/AExp: the MiSTer2MEGA65 framework and the QNICE firmware,
+the AP68040 pipelined CPU and its bus island, Minimig's SDRAM controller, the
+RTG graphics card and blitter, the IDE/SD sector engine.
+
+MegaMac additionally uses:
+---------------------------
+
+  * The 6522 VIA, done by Gideon Zweijtzer (GPL 3.0), as used by
+    MiSTer-devel/MacPlus_MiSTer
+    https://github.com/MiSTer-devel/MacPlus_MiSTer
+
+  * QEMU's q800 machine (hw/m68k/q800.c, hw/misc/mac_via.c, djmemc.c, iosb.c,
+    q800-glue.c), by Laurent Vivier and Mark Cave-Ayland, as the reference for
+    the I/O slice, the RTC/PRAM protocol and the interrupt glue
+    https://gitlab.com/qemu-project/qemu
+
+  * Anthropic Claude (Fable) wrote most of the code and documentation in
+    pair-programming sessions with Steve
+
+The Macintosh ROM is not part of MegaMac. Macintosh and Apple are trademarks of
+Apple Inc.; MegaMac is not affiliated with Apple.
+
+The text below is the AUTHORS file of AExp/Megamiga, kept as it was.
+
+
 Amiga 500 for MEGA65 aka AExp
 =============================
 

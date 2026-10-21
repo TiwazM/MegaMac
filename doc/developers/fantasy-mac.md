@@ -229,6 +229,13 @@ then the slot probe and SCSI.
 **Build (R6)**: elaborates, implementation first pass OK, WNS +0.260 / WHS +0.036, 63.8k LUTs,
 91.5 BRAM tiles. Reference build `~/megamac-builds/M2-R6` (+ `MegaMac-M2-R6.cor`).
 
+Lesson from the first trace page: the Shell's SCR$ routines print through the RAMROM
+window with their own device, so a page that reads a device must re-select it after
+every print (it showed its own screen text as "trace" data). `CORE/patch_firmware.sh`
+(firmware into a built bitstream without synthesis) still expects Megamiga's
+`m2m-rodata.rom` and has not been adapted; a firmware-only change is rebuilt with
+`REF=<build>` instead (incremental, the placement is reused).
+
 Not in M2: RTC/PRAM, ADB, real SCC/ASC/SCSI, Mac video (M3), bus errors.
 
 ## M0 result (2026-10-21)

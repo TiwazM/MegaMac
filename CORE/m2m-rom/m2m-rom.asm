@@ -225,6 +225,10 @@ TRACE_PAGE      SYSCALL(enter, 1)
                 RSUB    SCR$PRINTSTRXY, 1
 
                 ; status line: "fp=HHHHLLLL at=HHHHLLLL wp=WWWW fl=FFFF be=BBBB"
+                ; (the SCR$ routines print through the RAMROM window with their
+                ; own device: select ours again after every print)
+                MOVE    MAC_DEV_TRACE, @R0
+                MOVE    1, @R1
                 MOVE    TRACE_LINE, R9
                 MOVE    TRACE_S1, R8
                 RSUB    _TR_STRCPY, 1
@@ -276,6 +280,8 @@ TRACE_PAGE      SYSCALL(enter, 1)
                 SUB     TRACE_ROWS, R4
                 MOVE    5, R12                  ; R12: screen row
 _TR_ROW         AND     0x03FF, R4
+                MOVE    MAC_DEV_TRACE, @R0      ; our device, ring window (after the print)
+                MOVE    0, @R1
                 MOVE    TRACE_LINE, R9
                 MOVE    R4, R8
                 RSUB    _TR_HEX4, 1             ; entry number
@@ -334,7 +340,8 @@ _TR_KEY         RSUB    HANDLE_IO, 1
                 CMP     0, R8
                 RBRA    _TR_KEY, Z
 
-                MOVE    1, @R1                  ; unfreeze
+                MOVE    MAC_DEV_TRACE, @R0      ; unfreeze
+                MOVE    1, @R1
                 MOVE    M2M$RAMROM_DATA, R2
                 ADD     7, R2
                 MOVE    0, @R2

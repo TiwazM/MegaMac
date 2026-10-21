@@ -19,6 +19,10 @@ Status: plan agreed, decisions below taken. No HDL has been changed yet; M0 (sto
   microcontroller. Alternatives if the 800 fights back: Mac IIci (68030-class
   ROM, RBV video, 5380 SCSI; Basilisk II's favourite) or Quadra 605 / LC 475
   (68LC040, but Egret ADB and more exotic video).
+- **System 7.5.5 is the first-release target**: the release is done when a
+  stock 7.5.5 install boots from the SD card, in colour, with keyboard, mouse,
+  sound and PRAM working. Earlier systems (7.1) are bring-up steps, later ones
+  (7.6, 8.1) come after the release.
 - Colour framebuffer from day one, QuickDraw acceleration later.
 - Storage from the SD card, SCSI-compatible to the OS.
 - Fantasy GPU in whatever is left of the XC7A200T.
@@ -102,7 +106,7 @@ The ROM is never modified on the SD card.
 | M2 | ROM + RAM + VIA1/VIA2 + interrupt glue + stubs: the ROM runs to the point of probing video/SCSI (visible in a QNICE debug trace or simulation). |
 | M3 | Framebuffer: happy Mac / "?" floppy icon on HDMI (ROM video driver via DAFB emulation or our patched driver on RTG VRAM). ADB keyboard and mouse move the cursor. |
 | M4 | Boots Mac OS 7.1 from an SD-backed disk image (option A or B). PRAM persists. |
-| M5 | Sound, SCC serial over PMOD, 7.5/7.6/8.1, MMU on, VM on. |
+| M5 | **Release 1: System 7.5.5** boots and runs from a stock install on the SD card: sound, PRAM, keyboard, mouse, colour video; MMU on. SCC serial over PMOD, Virtual Memory, 7.6 and 8.1 come after the release. |
 | M6 | QuickDraw acceleration: a Mac-side driver/INIT replaces the QuickDraw bottleneck procs (StdRect, StdBits, CopyBits) and hands fills/blits to `rtg_blitter`. Then grow the blitter into the fantasy GPU. |
 
 ## Risks
@@ -145,6 +149,9 @@ The ROM is never modified on the SD card.
    separate core on the SD card.
 4. Name: **MegaMac** (menus, releases, `CORE_VERSION` branding), repo
    github.com/TiwazM/MegaMac.
+5. First release target: **System 7.5.5** (decided 2026-10-21). It is the
+   last System 7 that runs on every 68040 Mac, needs no 68040 FPU, and is the
+   version QEMU q800 and Basilisk II are most exercised with.
 
 ## M0 result (2026-10-21)
 

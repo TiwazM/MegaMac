@@ -290,6 +290,20 @@ low-memory write capture (commit `95c1f24`, bitstream kept as
 `~/megamac-builds/M2-capture-R6.bit`, WHS -0.056 on the HyperRAM RWDS input path) was not
 needed in the end.
 
+**Fourth run (RTC build, 2026-10-22 00:40, WNS +0.156 / WHS +0.029)**: past the PRAM.
+The fp counter goes on to `0x03B208E8` (10 M accesses further, last fp access in RAM at
+`$308030`), then the CPU sits in a loop reading the word at `$50F0A000` = SONIC register 0
+(the command register) and getting `$FFFF`, with no memory traffic at all (the loop runs
+from the instruction cache; the fp byte in every ring entry is the same). The ROM's
+hardware table at `$40803590` lists the SONIC at `$50F0A000` and its PROM at `$50F08000`;
+the ROM resets the chip and waits for a command-register bit to clear, which $FFFF never
+does. Fix (commit `0456505`): a register model of the DP83932 in `mac_io.vhd` (64
+registers at a 4-byte stride, command register after QEMU's dp8393x.c, ISR write-1-to-
+clear, SR = 4) plus the address PROM; no DMA, no packets, no interrupt. The trace page
+pages through the ring with Up/Down now (1024 entries, 30 per page). The ROM's own
+polling code was not located (47 candidate loops; the driver's C code at `$408D0AF6`
+addresses registers at base + 2 + reg * stride, the loop reads base + 0).
+
 Not in M2: ADB, real SCC/ASC/SCSI, Mac video (M3), bus errors.
 
 ## M0 result (2026-10-21)

@@ -184,7 +184,7 @@ Memory map of the M1 bus (the island's fp port serves RAM and ROM, the 16-bit si
 **Build (R6, Vivado 2026.1)**: elaborates (`elab_check.tcl`), synthesis 7.5 min with no
 critical warnings, implementation first pass OK, WNS +0.056 / WHS +0.036, 20 min in all,
 63.0k LUTs (47%), 89.5 BRAM tiles, 81 DSPs - about a third less than Megamiga. Reference
-build `~/megamac-builds/M1-R6` (+ `MegaMac-M1-R6.cor`). On the board over JTAG: see below.
+build `~/megamac-builds/M1-R6` (+ `MegaMac-M1-R6.cor`). **Hardware-confirmed 2026-10-21** on the R6 over JTAG: the grey checkerboard on HDMI, Help opens the MegaMac menu with the ROM: line.
 
 Not in M1: interrupts (`ipl` = none), VIA/SCC/ADB/ASC/SWIM, Mac video, sound, keyboard,
 mouse. Known Megamiga/AP68040 warnings carried over: `sdram_ctrl.v` -> `cpu_cache_new`

@@ -253,7 +253,41 @@ copy (reads back what was written = "RAM"), so the ROM found 64 MB, put its boot
 top and wrote it into its own image. Fix: RAM is 32 MB (`$00000000-$01FFFFFF`), a clean power
 of two; everything above answers as no memory (reads $FFFF).
 
-Not in M2: RTC/PRAM, ADB, real SCC/ASC/SCSI, Mac video (M3), bus errors.
+**Third run (32 MB, 2026-10-21/22)**: the ROM runs 61.3 M aligned accesses deterministically
+(fp counter `0x03A81757`/`60` on every run), serves VBL (Ticks at `$16A` counts) and the VIA
+timers, then stops with no bus activity right after `$40800490` computed the boot stack
+`a7 = ((MemTop + SysZone) / 2 & ~1) - $400` with SysZone = `$38000000`, i.e. a stack at
+`$1CFFFC00`, above the RAM - the next exception stacks into "no memory" and the island
+halts on the double fault (`P_HALT`; the ROM's `_SetApplBase` A-line at `$40800266`).
+SysZone was no bug: the ROM has two `_InitZone` parameter blocks, `$2000-$3800` at
+`$4080050A` and `$38000000-$38001800` at `$40800518`, and picks the second when bits 2
+and 4 of the low-memory byte `$1EFC` are set (`$408004B0`). `$1EFC` is the ROM's copy of
+**PRAM byte `$8A`**, read through `_ReadXPRam` at `$4080CC60` (via `$408011A0`, the first
+thing the `$408001DC` boot path does) over the RTC chip's serial line on VIA1 PB0..2.
+With no RTC, PB0 read 1 and every PRAM byte came back `$FF`: bits 2/4 moved the heap,
+bit 7 (`$40804414`) also switched the caches off. A copyback-and-CINVA theory was ruled
+out first: the island's copyback applies only where the MMU/TTR says CM = 01, and the
+ROM runs the boot with the MMU off and DTT0/DTT1 (`$807FC040`/`$500FC040`) marking the
+I/O areas noncacheable.
+
+Fix (commit `f500e07`): `CORE/vhdl/mac_rtc.vhd`, the RTC/PRAM chip after QEMU's
+`mac_via.c` (bits in on the rising clock edge while DDRB0 = 1, bits out on the falling edge,
+MSB first; seconds registers 0..3, test/write-protect, the 20 classic bytes, the extended
+sector commands with the address byte, write-protect bit); 256 bytes of PRAM starting as
+zeros (the ROM finds byte `$10` is not `$A8` and writes its defaults), seconds from a
+constant 2026-10-22. nvc testbench (scratch `rtc_tb/tb_rtc.vhd`: 13 checks) passes; the
+ROM's own primitives (`$dd8` table + `$34`, hardware-specific) were not needed to confirm
+the bit assignment because QEMU boots this ROM with exactly this model. M3 sets the time
+from the MEGA65 RTC and keeps the PRAM on the SD card through the firmware.
+
+Tools for reading the ROM on this Mac: capstone in the scratch venv (`romdis.py`
+start-end, `romwords.py`, `xref.py` target... for bsr/bra/jsr(pc) and the ROM's
+`lea abs.l,a0 ; jsr (d8,pc,a0.l)` idiom - the target is lea address + value). The
+low-memory write capture (commit `95c1f24`, bitstream kept as
+`~/megamac-builds/M2-capture-R6.bit`, WHS -0.056 on the HyperRAM RWDS input path) was not
+needed in the end.
+
+Not in M2: ADB, real SCC/ASC/SCSI, Mac video (M3), bus errors.
 
 ## M0 result (2026-10-21)
 

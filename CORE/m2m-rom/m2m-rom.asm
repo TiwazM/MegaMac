@@ -88,7 +88,28 @@ OSM_SEL_PRE     XOR     R8, R8
 
 ; HANDLE_CORE_IO (M2M-UPSTREAM core-io-hook): a time slice in the main loop
 ; and every wait loop; nothing to do yet. Must preserve all registers.
-HANDLE_CORE_IO  RET
+HANDLE_CORE_IO  INCRB
+                MOVE    IO$UART_SRA, R0
+                MOVE    @R0, R1
+                AND     0x0001, R1              ; a byte from the serial port?
+                RBRA    _HCIO_RET, Z
+                MOVE    IO$UART_RHRA, R0
+                MOVE    @R0, R1
+                CMP     0x0074, R1              ; 't': the trace over the UART
+                RBRA    _HCIO_RET, !Z
+                MOVE    R8, @--R13              ; (contract: every register preserved)
+                MOVE    R9, @--R13
+                MOVE    R10, @--R13
+                MOVE    R11, @--R13
+                MOVE    R12, @--R13
+                RSUB    TRACE_DUMP, 1
+                MOVE    @R13++, R12
+                MOVE    @R13++, R11
+                MOVE    @R13++, R10
+                MOVE    @R13++, R9
+                MOVE    @R13++, R8
+_HCIO_RET       DECRB
+                RET
 
 ; CFG_SIGCHECK / CFG_SIGSET (M2M-UPSTREAM cfg-strings): the signature of the
 ; settings file. M1 keeps no signature: every file is taken as made for this
@@ -213,11 +234,7 @@ TRACE_PAGE      SYSCALL(enter, 1)
                 MOVE    @R0, R5                 ; R5/R6: as they were
                 MOVE    M2M$RAMROM_4KWIN, R1
                 MOVE    @R1, R6
-                MOVE    MAC_DEV_TRACE, @R0
-                MOVE    1, @R1                  ; status window
-                MOVE    M2M$RAMROM_DATA, R2
-                ADD     7, R2
-                MOVE    1, @R2                  ; freeze
+                RSUB    _TR_FREEZE, 1
 
                 RSUB    SCR$OSM_M_ON, 1
                 RSUB    FRAME_FULLSCR, 1
@@ -228,9 +245,111 @@ TRACE_PAGE      SYSCALL(enter, 1)
 
                 ; status line: "fp=HHHHLLLL at=HHHHLLLL wp=WWWW fl=FFFF be=BBBB"
                 ; (the SCR$ routines print through the RAMROM window with their
-                ; own device: select ours again after every print)
-                MOVE    MAC_DEV_TRACE, @R0
+                ; own device: _TR_STATUS and _TR_FMT select ours again)
+                RSUB    _TR_STATUS, 1           ; TRACE_LINE: the status, R7 = wp
+                MOVE    TRACE_LINE, R8
+                MOVE    1, R9
+                MOVE    3, R10
+                RSUB    SCR$PRINTSTRXY, 1
+
+                ; the entries: TRACE_ROWS of them, ending at R2 - 1 (R2: the
+                ; page end, wp to start with; Up/Down move it by a page)
+                MOVE    R7, R2
+_TR_PAGE        MOVE    R2, R4                  ; R4: entry = end - TRACE_ROWS
+                SUB     TRACE_ROWS, R4
+                MOVE    5, R12                  ; R12: screen row
+_TR_ROW         AND     0x03FF, R4
+                RSUB    _TR_FMT, 1              ; TRACE_LINE: entry R4
+                MOVE    TRACE_LINE, R8
+                MOVE    1, R9
+                MOVE    R12, R10
+                RSUB    SCR$PRINTSTRXY, 1
+                ADD     1, R12
+                ADD     1, R4
+                CMP     R2, R4
+                RBRA    _TR_ROW, !Z
+
+                ; wait for a key: Up = older page, Down = newer, else close
+_TR_KEY         RSUB    HANDLE_IO, 1
+                RSUB    KEYB$SCAN, 1
+                RSUB    KEYB$GETKEY, 1
+                CMP     0, R8
+                RBRA    _TR_KEY, Z
+                CMP     M2M$KEY_UP, R8
+                RBRA    _TR_OLDER, Z
+                CMP     M2M$KEY_DOWN, R8
+                RBRA    _TR_NEWER, Z
+                RBRA    _TR_CLOSE, 1
+_TR_OLDER       SUB     TRACE_ROWS, R2
+                AND     0x03FF, R2
+                RBRA    _TR_PAGE, 1
+_TR_NEWER       ADD     TRACE_ROWS, R2
+                AND     0x03FF, R2
+                RBRA    _TR_PAGE, 1
+
+_TR_CLOSE       RSUB    _TR_UNFREEZE, 1
+                MOVE    R5, @R0                 ; the device registers as they were
+                MOVE    R6, @R1
+                RSUB    SCR$OSM_OFF, 1
+                SYSCALL(leave, 1)
+                RET
+
+; ----------------------------------------------------------------------------
+; The trace over the UART (the MEGA65's USB serial port, 115200 8N1, where the
+; monitor's puts goes): a 't' received by HANDLE_CORE_IO freezes the ring and
+; prints the status line and all 1024 entries, oldest first, between "TRACE"
+; and "END", then unfreezes. Nobody has to be at the board for it.
+; ----------------------------------------------------------------------------
+TRACE_DUMP      SYSCALL(enter, 1)
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    @R0, R5
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    @R1, R6
+                RSUB    _TR_FREEZE, 1
+                MOVE    TRACE_UHDR, R8
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
+                RSUB    _TR_STATUS, 1
+                MOVE    TRACE_LINE, R8
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
+                MOVE    R7, R4                  ; the oldest entry = wp
+                MOVE    1024, R2
+_TR_DROW        AND     0x03FF, R4
+                RSUB    _TR_FMT, 1
+                MOVE    TRACE_LINE, R8
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
+                ADD     1, R4
+                SUB     1, R2
+                RBRA    _TR_DROW, !Z
+                MOVE    TRACE_UEND, R8
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
+                RSUB    _TR_UNFREEZE, 1
+                MOVE    R5, @R0
+                MOVE    R6, @R1
+                SYSCALL(leave, 1)
+                RET
+
+; freeze / unfreeze the ring (status window word 7); R0/R1 = the device registers
+_TR_FREEZE      MOVE    MAC_DEV_TRACE, @R0
                 MOVE    1, @R1
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     7, R2
+                MOVE    1, @R2
+                RET
+_TR_UNFREEZE    MOVE    MAC_DEV_TRACE, @R0
+                MOVE    1, @R1
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     7, R2
+                MOVE    0, @R2
+                RET
+
+; the status line into TRACE_LINE, R7 = wp (R0/R1 = the device registers)
+_TR_STATUS      MOVE    MAC_DEV_TRACE, @R0
+                MOVE    1, @R1
+
                 MOVE    TRACE_LINE, R9
                 MOVE    TRACE_S1, R8
                 RSUB    _TR_STRCPY, 1
@@ -271,21 +390,10 @@ TRACE_PAGE      SYSCALL(enter, 1)
                 MOVE    @R3, R8                 ; bus errors
                 RSUB    _TR_HEX4, 1
                 MOVE    0, @R9
-                MOVE    TRACE_LINE, R8
-                MOVE    1, R9
-                MOVE    3, R10
-                RSUB    SCR$PRINTSTRXY, 1
+                RET
 
-                ; the entries: TRACE_ROWS of them, ending at R2 - 1 (R2: the
-                ; page end, wp to start with; Up/Down move it by a page)
-                MOVE    R7, R2
-_TR_PAGE        MOVE    MAC_DEV_TRACE, @R0
-                MOVE    0, @R1                  ; ring window
-                MOVE    R2, R4                  ; R4: entry = end - TRACE_ROWS
-                SUB     TRACE_ROWS, R4
-                MOVE    5, R12                  ; R12: screen row
-_TR_ROW         AND     0x03FF, R4
-                MOVE    MAC_DEV_TRACE, @R0      ; our device, ring window (after the print)
+; entry R4 of the ring as one line into TRACE_LINE (R0/R1 = the device registers)
+_TR_FMT         MOVE    MAC_DEV_TRACE, @R0
                 MOVE    0, @R1
                 MOVE    TRACE_LINE, R9
                 MOVE    R4, R8
@@ -348,43 +456,6 @@ _TR_D           MOVE    0x20, @R9++
                 AND     0x00FF, R8
                 RSUB    _TR_HEX2, 1             ; fp count low byte
                 MOVE    0, @R9
-                MOVE    TRACE_LINE, R8
-                MOVE    1, R9
-                MOVE    R12, R10
-                RSUB    SCR$PRINTSTRXY, 1
-                ADD     1, R12
-                ADD     1, R4
-                CMP     R2, R4
-                RBRA    _TR_ROW, !Z
-
-                ; wait for a key: Up = older page, Down = newer, else close
-_TR_KEY         RSUB    HANDLE_IO, 1
-                RSUB    KEYB$SCAN, 1
-                RSUB    KEYB$GETKEY, 1
-                CMP     0, R8
-                RBRA    _TR_KEY, Z
-                CMP     M2M$KEY_UP, R8
-                RBRA    _TR_OLDER, Z
-                CMP     M2M$KEY_DOWN, R8
-                RBRA    _TR_NEWER, Z
-                RBRA    _TR_CLOSE, 1
-_TR_OLDER       SUB     TRACE_ROWS, R2
-                AND     0x03FF, R2
-                RBRA    _TR_PAGE, 1
-_TR_NEWER       ADD     TRACE_ROWS, R2
-                AND     0x03FF, R2
-                RBRA    _TR_PAGE, 1
-
-_TR_CLOSE
-                MOVE    MAC_DEV_TRACE, @R0      ; unfreeze
-                MOVE    1, @R1
-                MOVE    M2M$RAMROM_DATA, R2
-                ADD     7, R2
-                MOVE    0, @R2
-                MOVE    R5, @R0                 ; the device registers as they were
-                MOVE    R6, @R1
-                RSUB    SCR$OSM_OFF, 1
-                SYSCALL(leave, 1)
                 RET
 
 ; R8 -> 4 hex digits at @R9 (R9 advances); R8 preserved
@@ -437,6 +508,8 @@ TRACE_S2        .ASCII_W " at="
 TRACE_S3        .ASCII_W " wp="
 TRACE_S4        .ASCII_W " fl="
 TRACE_S5        .ASCII_W " be="
+TRACE_UHDR      .ASCII_W "TRACE"
+TRACE_UEND      .ASCII_W "END"
 
 ; ----------------------------------------------------------------------------
 ; Core specific constants and strings

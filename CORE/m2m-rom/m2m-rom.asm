@@ -93,6 +93,8 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   a  record every bus cycle (the default)  v  record only $F9xxxxxx (the video board)
 ;   i  record only $50xxxxxx (the I/O slice) m  record only $00xxxxxx-$03xxxxxx (RAM)
 ;   V  record only $F980xxxx (the DAFB registers, no VRAM)
+;   s  dump the packed 1-bit screen (VRAM + $1000, 480 rows x 80 bytes, stride 1024) as hex
+;   S  dump the expander's 8-bit shadow screen (VRAM + $200000, 480 rows x 640 bytes)
 HANDLE_CORE_IO  INCRB
                 MOVE    IO$UART_SRA, R0
                 MOVE    @R0, R1
@@ -114,6 +116,27 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_M, Z
                 CMP     0x0056, R1              ; 'V': the DAFB registers only
                 RBRA    _HCIO_VV, Z
+                CMP     0x0073, R1              ; 's': the 1-bit screen over the UART
+                RBRA    _HCIO_S, Z
+                CMP     0x0053, R1              ; 'S': the shadow screen
+                RBRA    _HCIO_SS, Z
+                RBRA    _HCIO_RET, 1
+
+_HCIO_S         MOVE    0, R1
+                RBRA    _HCIO_SD, 1
+_HCIO_SS        MOVE    1, R1
+_HCIO_SD        MOVE    R8, @--R13              ; (contract: every register preserved)
+                MOVE    R9, @--R13
+                MOVE    R10, @--R13
+                MOVE    R11, @--R13
+                MOVE    R12, @--R13
+                MOVE    R1, R8
+                RSUB    SCREEN_DUMP, 1
+                MOVE    @R13++, R12
+                MOVE    @R13++, R11
+                MOVE    @R13++, R10
+                MOVE    @R13++, R9
+                MOVE    @R13++, R8
                 RBRA    _HCIO_RET, 1
 
 _HCIO_T         MOVE    R8, @--R13              ; (contract: every register preserved)
@@ -391,6 +414,72 @@ _TR_DROW        AND     0x03FF, R4
                 SYSCALL(leave, 1)
                 RET
 
+; ----------------------------------------------------------------------------
+; The screen over the UART (CORE/tools/screenshot.py): R8 = 0 the packed 1-bit
+; screen (VRAM + $1000: HyperRAM byte $401000, 480 rows of 80 bytes at a stride of
+; 1024), R8 = 1 the expander's 8-bit shadow (VRAM + $200000, 480 rows of 640
+; bytes). The HyperRAM is QNICE device M2M$HYPERRAM in 8 KB windows (window =
+; byte address / 8192, word = (byte address mod 8192) / 2; a word's low byte is
+; the even Macintosh byte). "SCREEN1 640 480" / "SCREEN8 640 480", one row of
+; hex words per line, "END".
+; ----------------------------------------------------------------------------
+SCREEN_DUMP     SYSCALL(enter, 1)
+                MOVE    R8, R12                 ; R12: 0 packed, 1 shadow
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    @R0, R5
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    @R1, R6
+                MOVE    SCREEN_H1, R8
+                CMP     0, R12
+                RBRA    _SD_H, Z
+                MOVE    SCREEN_H8, R8
+_SD_H           SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
+                MOVE    0, R4                   ; R4: the row
+_SD_ROW         MOVE    R4, R2                  ; window: $200 (+ $100 shadow) + row / 8
+                AND     0xFFFB, SR
+                SHR     3, R2
+                ADD     0x0200, R2
+                CMP     0, R12
+                RBRA    _SD_WIN, Z
+                ADD     0x0100, R2
+_SD_WIN         MOVE    M2M$HYPERRAM, @R0
+                MOVE    R2, @R1
+                MOVE    R4, R3                  ; word in the window: (row mod 8) * 512 (+ $800 packed)
+                AND     0x0007, R3
+                AND     0xFFFD, SR
+                SHL     9, R3
+                CMP     0, R12
+                RBRA    _SD_WOFF, !Z
+                ADD     0x0800, R3
+_SD_WOFF        ADD     M2M$RAMROM_DATA, R3
+                MOVE    2, R7                   ; R7: chunks of 20 words per row: 2 packed
+                CMP     0, R12
+                RBRA    _SD_CHUNK, Z
+                MOVE    16, R7                  ;                                  16 shadow
+_SD_CHUNK       MOVE    TRACE_LINE, R9
+                MOVE    20, R10
+_SD_W           MOVE    @R3++, R8
+                RSUB    _TR_HEX4, 1
+                SUB     1, R10
+                RBRA    _SD_W, !Z
+                MOVE    0, @R9
+                MOVE    TRACE_LINE, R8
+                SYSCALL(puts, 1)
+                SUB     1, R7
+                RBRA    _SD_CHUNK, !Z
+                SYSCALL(crlf, 1)
+                ADD     1, R4
+                CMP     480, R4
+                RBRA    _SD_ROW, !Z
+                MOVE    TRACE_UEND, R8
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
+                MOVE    R5, @R0
+                MOVE    R6, @R1
+                SYSCALL(leave, 1)
+                RET
+
 ; freeze / unfreeze the ring (status window word 7); R0/R1 = the device registers
 _TR_FREEZE      MOVE    MAC_DEV_TRACE, @R0
                 MOVE    1, @R1
@@ -597,6 +686,8 @@ TRACE_S5        .ASCII_W " be="
 TRACE_S6        .ASCII_W " pc="
 TRACE_S7        .ASCII_W " h="
 TRACE_UHDR      .ASCII_W "TRACE"
+SCREEN_H1       .ASCII_W "SCREEN1 640 480"
+SCREEN_H8       .ASCII_W "SCREEN8 640 480"
 TRACE_UEND      .ASCII_W "END"
 
 ; ----------------------------------------------------------------------------
@@ -629,7 +720,7 @@ END_OF_ROM      .DW 0
 #endif
 
 ; the trace page's line buffer
-TRACE_LINE      .BLOCK 80
+TRACE_LINE      .BLOCK 96
 
 ; M2M Shell variables
 #include "../../M2M/rom/shell_vars.asm"

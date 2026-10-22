@@ -439,6 +439,14 @@ the 256-entry default palette (the 6x6x6 cube, the ramps) and later the two-entr
 model's decode (depth 1, 640x480, base `$1000`, stride `$400`) matches. A command sent
 within ~10 s of a JTAG load is lost (the firmware is still loading the ROM): send it later.
 
+**Expander build (2026-10-22 14:40, WNS +0.074 / WHS +0.016, `~/megamac-builds/M3-vexp-R6`)**:
+the ROM boots and draws as before with the expander in the VRAM path (the gray fill's packed
+writes at 3 s, the boot scan after it - every write's 1 + 8 expansion completed, or the CPU
+would have stalled). The shadow writes go from the expander to rtg_vram and are not on the
+traced bus, so the picture on the HDMI output is unverified until Steve looks: expected the
+Macintosh gray desktop with the blinking question-mark disk at 640x480, shown 1:1 (the RTG
+native-resolution switch sees 640x480 from the DAFB).
+
 ## M0 result (2026-10-21)
 
 Stock Megamiga 0.6.4 (`33df1e8`) builds for the R6 under Vivado 2026.1 in the

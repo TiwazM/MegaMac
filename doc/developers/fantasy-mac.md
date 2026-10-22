@@ -327,7 +327,30 @@ set). A first version clocked the real shift register bit by bit on CB1/CB2; it 
 state changes the ROM makes 2 us apart and was dropped. Benches `CORE/sim/mac/run.sh`
 (nvc: tb_rtc 13 checks, tb_adb 23 checks against the real VIA, driven like the ROM's code).
 
-Not in M2: ADB devices (keyboard, mouse), real SCC/ASC/SCSI, Mac video (M3), bus errors.
+**The trace over the serial port (2026-10-22, commit `f59014c`)**: the QNICE UART (115200
+8N1) sits on the MEGA65's USB serial, the second FTDI channel next to the JTAG one
+(`/dev/cu.usbserial-101` on Steve's Mac). `HANDLE_CORE_IO` watches it: a `t` freezes the
+ring and prints the status line and all 1024 entries, oldest first (`TRACE_DUMP`; the
+screen page and the dump share `_TR_STATUS`/`_TR_FMT`); `CORE/tools/tracedump.py` sends
+the `t` and saves the text. No one has to be at the board any more. **And the PC**
+(commit `adab5ae`): the island's debug view (`debug_status[31:0]`, the WB-stage PC, and
+`debug_halted`) is fetched into the trace over a toggle handshake from the CPU clock,
+written next to every ring entry (window 2, hi/lo) and into the status (words 8..10);
+the page and the dump print it. With the code in the caches the bus shows only I/O - the
+PC says where the ROM is.
+
+**Sixth run (ADB build, 2026-10-22 10:00)**: past the ADB. Two serial dumps 8 s apart: the
+fp counter climbs (`0x287329` -> `0x29AAAA`), the ring holds nothing but one loop: a long
+read of `$50F03A00` (VIA2 IFR, all four mirrored bytes), then a byte read of `$50F10040`
+(53C96 register 4, STATUS) = 0, over and over - the SCSI Manager's wait for the chip's
+interrupt or status after it configured it (CFG1 <- `$47` at `$408D1602`, the IFR pointer
+`$50F03A00` stored at `$408D1610`; VIA2 CA2 = SCSI DRQ, CB2 = SCSI IRQ as in QEMU). The
+53C96 stub reads 0 and never raises anything. Next: the 53C96 register model after QEMU's
+`hw/scsi/esp.c` (commands RESET/BUSRESET/NOP/FLUSH/SEL*/DISSEL/ENSEL, RSTAT/RINTR/RSEQ/
+RFLAGS, interrupt into VIA2 CB2) - with no targets every selection times out, which is
+what the ROM expects from an empty bus; the disk comes behind it (M4).
+
+Not in M2: ADB devices (keyboard, mouse), real SCC/ASC, Mac video (M3), bus errors.
 
 ## M0 result (2026-10-21)
 

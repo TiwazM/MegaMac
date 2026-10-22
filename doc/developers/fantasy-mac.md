@@ -447,6 +447,18 @@ traced bus, so the picture on the HDMI output is unverified until Steve looks: e
 Macintosh gray desktop with the blinking question-mark disk at 640x480, shown 1:1 (the RTG
 native-resolution switch sees 640x480 from the DAFB).
 
+**The first screenshot (2026-10-22 15:1x, no camera)**: the firmware's serial `s` / `S` dump
+the packed 1-bit screen / the expander's shadow out of the HyperRAM through QNICE's
+`M2M$HYPERRAM` window (device 4, 8 KB windows), `CORE/tools/screenshot.py` makes a PNG.
+The shadow shows a **Sad Mac**, `0000000F` / `00000033`: system error 51, "unserviceable
+slot interrupt". The DAFB's VBL interrupt was put on VIA2 port A bit 0 = NuBus slot 9; on
+the Quadra 800 the built-in video has its own line, port A **bit 6** (QEMU
+`VIA2_NUBUS_IRQ_INTVIDEO` = 6; bits 0..5 = slots 9..E), so the ROM's slot dispatcher
+(`$40806EF4`) found no handler and raised 51. Fixed in mac_io.vhd, building. The shadow
+also proves the expander: the whole Sad Mac screen (black, the icon, the codes) is in it,
+identical in shape to the packed screen. The ROM's earlier "boot scan" was this Sad Mac's
+loop, which still services SCSI through traps.
+
 ## M0 result (2026-10-21)
 
 Stock Megamiga 0.6.4 (`33df1e8`) builds for the R6 under Vivado 2026.1 in the

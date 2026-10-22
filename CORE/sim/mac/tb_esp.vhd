@@ -11,23 +11,24 @@ architecture sim of tb_esp is
    signal done : boolean := false;
    signal stb, pdma, rw : std_logic := '0';
    signal reg  : std_logic_vector(3 downto 0) := x"0";
-   signal wd, rd : std_logic_vector(7 downto 0) := x"00";
-   signal irq, drq : std_logic;
+   signal wd, rd : std_logic_vector(15 downto 0) := x"0000";
+   signal irq, drq, wait_s : std_logic;
 begin
    clk <= not clk after T/2 when not done;
    uut : entity work.mac_esp
       port map (clk_i => clk, rst_i => rst, stb_i => stb, pdma_i => pdma, reg_i => reg, rw_i => rw,
-                wdata_i => wd, rdata_o => rd, irq_o => irq, drq_o => drq);
+                uds_n_i => '0', lds_n_i => '1', wdata_i => wd, rdata_o => rd, wait_o => wait_s, irq_o => irq, drq_o => drq,
+                sel_ok_i => '0', bsy_i => '0', phase_i => "000", tx_rdy_i => '0', rx_valid_i => '0', rx_data_i => x"00");
    process
       variable errs : integer := 0;
       variable v : std_logic_vector(7 downto 0);
       procedure wr(r : std_logic_vector(3 downto 0); d : std_logic_vector(7 downto 0)) is
       begin
-         reg <= r; wd <= d; rw <= '0'; stb <= '1'; wait for T; stb <= '0'; wait for T;
+         reg <= r; wd <= d & x"00"; rw <= '0'; stb <= '1'; wait for T; stb <= '0'; wait for T;
       end;
       procedure rdr(r : std_logic_vector(3 downto 0); d : out std_logic_vector(7 downto 0)) is
       begin
-         reg <= r; rw <= '1'; stb <= '1'; wait for T/4; d := rd; wait for 3*T/4; stb <= '0'; wait for T;
+         reg <= r; rw <= '1'; stb <= '1'; wait for T/4; d := rd(15 downto 8); wait for 3*T/4; stb <= '0'; wait for T;
       end;
       procedure check(cond : boolean; what : string) is
       begin
@@ -65,8 +66,8 @@ begin
       wr(x"3", x"01");                                   -- FLUSH
       rdr(x"7", v); check(v = x"00", "FLUSH: FIFO empty");
       wr(x"3", x"10");                                   -- TRANSFER INFO while disconnected
-      rdr(x"4", v); check(v(7) = '1' and v(6) = '1', "illegal command: STATUS bits 7 and 6");
-      rdr(x"5", v);
+      rdr(x"4", v); check(v(7) = '1', "illegal command: STATUS bit 7");
+      rdr(x"5", v); check(v = x"40", "illegal command: interrupt register ILLEGAL");
       rdr(x"4", v); check(v = x"00", "cleared by the interrupt read");
       wr(x"3", x"45");                                   -- DISABLE SELECTION
       check(irq = '1', "DISSEL raises the interrupt");

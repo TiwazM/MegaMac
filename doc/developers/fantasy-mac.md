@@ -107,7 +107,7 @@ The ROM is never modified on the SD card.
 | M1 | Fork skeleton: Amiga chipset removed, CPU island + SDRAM + RTG + IDE + M2M still build and meet timing with a dummy bus. New `mega65.vhd`/`main.vhd` menu with one "Macintosh" profile. |
 | M2 | ROM + RAM + VIA1/VIA2 + interrupt glue + stubs: the ROM runs to the point of probing video/SCSI (visible in a QNICE debug trace or simulation). **Done 2026-10-22**: RTC/PRAM, SONIC and 53C96 register models, the ADB transceiver; the ROM sits in its boot-device scan. |
 | M3 | Framebuffer: happy Mac / "?" floppy icon on HDMI (ROM video driver via DAFB emulation or our patched driver on RTG VRAM), 8-bit CLUT at 640x480 to start. ADB keyboard and mouse move the cursor. |
-| M4 | Boots Mac OS 7.1 from an SD-backed disk image (option A or B). PRAM persists. The disk is a raw image with an Apple partition map and driver (made with QEMU's q800), SCSI ID 0 behind the 53C96 model: selection, command, data through the pseudo-DMA window, status, message; sectors from Megamiga's SD sector engine. **CD-ROM** (Steve, 2026-10-22): a second target (type 5, 2048-byte blocks) serving an `.iso`/`.toast` from the SD card, answering INQUIRY as an Apple CD 300/600 so Apple's CD-ROM extension accepts it; HFS CDs mount directly, ISO 9660 through Foreign File Access. |
+| M4 | Boots Mac OS from an SD-backed disk image. PRAM persists. The disk is a raw image with an Apple partition map and driver, SCSI ID 0 behind the 53C96 model: selection, command, data through the pseudo-DMA window, status, message; sectors from Megamiga's SD sector engine. The image is made *on the core*: Apple's install CD boots as the CD-ROM target, HD SC Setup formats a blank image file, the installer fills it (no QEMU needed; a ready-made image works too). **CD-ROM** (Steve, 2026-10-22): a second target (type 5, 2048-byte blocks) serving an `.iso`/`.toast` from the SD card, answering INQUIRY as an Apple CD 300/600 so Apple's CD-ROM extension accepts it; HFS CDs mount directly, ISO 9660 through Foreign File Access. |
 | M5 | **Release 1: System 7.5.5** boots and runs from a stock install on the SD card: sound, PRAM, keyboard, mouse, colour video; MMU on. **Color QuickDraw** sees a real colour display: the video driver offers the Macintosh pixel formats - 1/2/4/8-bit CLUT, 16-bit (5:5:5) and 32-bit direct colour, 640x480 and 800x600 at least - and the Monitors control panel switches depth and resolution live (the RTG framebuffer and the ascal native modes already do 8/16/32 bit). SCC serial over PMOD, Virtual Memory, 7.6 and 8.1 come after the release. |
 | M6 | **QuickDraw acceleration by the blitter**: a Mac-side driver/INIT replaces the QuickDraw bottleneck procs (StdRect, StdBits, CopyBits, ScrollRect) and hands rectangle fills, bitmap copies and scrolling to `rtg_blitter`, with the CPU path as the fallback for what the blitter does not do (depth conversion, masks). Measured with a QuickDraw benchmark before and after. |
 | M7 | **The fantasy GPU**: grow the blitter into a 2D engine in the leftover fabric (lines, pattern fills, transparency / alpha, colour-key copies, hardware cursor) and, if the XC7A200T still has room, a small 3D unit reached through a QuickDraw 3D / RAVE driver. Steve's model (2026-10-22): **3dfx Voodoo 1 inspired, Glide compatible** - no geometry stage (the 68040 does the transforms, as the Pentium did), a triangle setup unit, one texture mapping unit (perspective-correct, bilinear, Gouraud, 16-bit Z, alpha blending, fog), a 16-bit 5:6:5 render buffer in the HyperRAM, register interface in the RTG slice; the driver is a Macintosh Glide library (3dfx shipped Voodoo cards and Glide for the Mac in 1998/99, so Glide games and the Mesa-on-Glide OpenGL exist) with RAVE on top of it. The command queue and VRAM path are the blitter's. |
@@ -491,6 +491,77 @@ with the standard CLUT, the DAFB model, the ROM's own driver. M3's first bar ("t
 Mac / ? icon on HDMI") is reached in the framebuffer; the HDMI output itself is Steve's to
 confirm this evening (the scaler shows this very buffer 1:1 through the native 640x480
 mode). Next: keyboard and mouse on the board, then M4's disk.
+
+## M4: the disk (started 2026-10-22)
+
+**The plan changed on 2026-10-22 (Steve: "can't we install from the core later?")**: no
+bootable image made with QEMU. The Quadra 800 ROM boots from a SCSI CD-ROM, so the core
+boots Apple's **System 7.5.3 install CD** (an `.iso`/`.toast` on the SD card) as a CD-ROM
+target, Apple HD SC Setup / Drive Setup on that CD formats a **blank image file** (a
+zero-filled file of the wanted size, `mkfile 500m disk.img` on a Mac or `dd`) as the SCSI
+hard disk, and the installer puts the system on it. Both targets are therefore built at
+once, and QEMU is not needed at all. A ready-made bootable image (the emaculation /
+QEMU q800 ones) works as the disk image too, as long as it has an Apple partition map and
+driver.
+
+**What was built (2026-10-22, benches pass, Vivado elaboration OK, first build running):**
+
+- `CORE/vhdl/mac_scsi.vhd`: two SCSI targets on a byte-level bus to the 53C96 model - the
+  hard disk (ID 0, IDE unit 0) and the CD-ROM (ID 3, IDE unit 1). It is also the **ATA host
+  of Megamiga's IDE board** (`ide_board.vhd` + `ide_engine.vhd`, now driven by this block
+  instead of the CPU's $50020000 window): READ(6/10/12) and WRITE(6/10/12) become READ/WRITE
+  SECTORS in LBA mode, up to 256 sectors per ATA command, the sector engine streams the SD
+  blocks, the data register's words go to the 53C96 FIFO byte by byte (D15..D8 first: the
+  board hands sector byte 0 on the upper byte). Commands after QEMU's `scsi-disk.c` with the
+  q800 quirks: TEST UNIT READY, REQUEST SENSE, INQUIRY (` SEAGATE ST225N` / `MATSHITA CD-ROM
+  CR-8005`, the strings QEMU's q800 uses because Apple's tools know those drives), MODE SENSE
+  6/10 (pages 1, 4, 8, $30 `APPLE COMPUTER, INC`, 0; CD: 1, $E, $2A, $30; $3F; block
+  descriptor), MODE SELECT 6/10 (the block descriptor switches the CD between 2048 and 512-byte
+  blocks, as Apple's CD driver does), READ CAPACITY, READ TOC (one data track), VERIFY/SEEK/
+  START STOP/PREVENT ALLOW/RESERVE/RELEASE/FORMAT/REZERO/SEND DIAGNOSTIC/SYNCHRONIZE CACHE as
+  no-ops, CHECK CONDITION + sense for the rest (invalid opcode, LBA out of range, write
+  protected on the CD, medium error from the board, hardware error after a 2.4 s ATA timeout).
+  LUNs other than 0: INQUIRY type $7F. The target enters the data phase only when the board
+  has the first sector (or takes data), so an error goes straight to STATUS, and it polls the
+  board's final status before it hands over the last word, so STATUS follows the last byte at
+  once.
+- `CORE/vhdl/mac_esp.vhd` rewritten as an initiator: SELECT with/without ATN (and "stop"),
+  the message and command bytes out of the FIFO (or through the PDMA window, as the ROM does
+  with TC = 1 + CDB length and CMD $C2), TRANSFER INFORMATION with the counter (STATUS.TC, bus
+  service when the target changes the phase, or when the counter is spent and the FIFO drained
+  - after a 63-clock grace so the status register already shows the new phase), PAD, ICCS
+  (status + message byte into the FIFO, FC), MESSAGE ACCEPTED (DC, FIFO cleared), ILLEGAL for
+  an initiator command without a target, bus reset drops the target. PDMA accesses are 16-bit
+  (two bytes, the first on D15..D8) or 8-bit; one the FIFO cannot serve yet gets wait states
+  (`wait_o`, mac_io holds the bus cycle, 74 ms timeout) - the real Quadra holds the bus until
+  DRQ too. DRQ as in QEMU (2 bytes free / 2 bytes there, DMA commands only). Found by the
+  bench: a byte the host pushes and the target takes in the same clock is not in the FIFO
+  array yet - the target may only take bytes that were there before.
+- `mega65.vhd`: QNICE device `C_DEV_MAC_SCSI` ($0109): per unit flags (present, CD-ROM,
+  write-protected) and the image's sectors, through `cdc_stable` into the core clock; the
+  IDE board answers `C_DEV_MAC_IDE1` ($010A) too, the "CD:" line's device.
+- Firmware: `" Disk:%s"` / `" CD:%s"` menu lines (manual loads 1 and 2; OPTM_SIZE 20, menu
+  heap 512, the settings file gets a new signature); `DISK_PREP` mounts the image: extent map
+  (`FAT32$FILE_MAP`, up to 511 extents) into window 1 of the IDE device, engine registers
+  (sectors, cluster base, shift, mode = file + slot), the board's present bits, the SCSI
+  words, the handle moved to EOF so the Shell streams nothing (Megamiga's trick), then the
+  Macintosh is reset so its ROM scans the bus again. Errors: not a whole number of sectors,
+  too fragmented, FAT error.
+- At start (`PREP_START`) the firmware mounts `/megamac/disk.img` and `/megamac/cd.iso` from
+  the card of the settings file when they exist (`DISK_AUTO`: `f32_fopen` + `DISK_PREP`), so a
+  prepared card boots without the menu; the menu lines replace them.
+- Bench `CORE/sim/mac/tb_scsi.vhd`: a stand-in for the IDE board (task file, READ/WRITE
+  SECTORS with a per-sector pattern, BSY between sectors, ERR above sector $FFFF) and the
+  host's register sequences: empty ID, TUR, INQUIRY x2, READ CAPACITY x2, READ(10) 2 blocks,
+  READ(6) on the CD (2048 -> 4 ATA sectors), WRITE(10), WRITE on the CD (DATA PROTECT), bad
+  opcode + REQUEST SENSE (then NO SENSE), out of range, MODE SENSE(6) $3F / (10) $2A, MODE
+  SELECT to 512-byte blocks and the capacity/read after it, READ TOC, a medium error, the
+  non-DMA (FIFO) selection, a bus reset mid-command. `run.sh` runs all six benches.
+
+**Open for M4** (in this order): hardware test with a CD image and a blank disk image on the
+SD card; the images remembered in the settings file and mounted at start (cfg-strings, as
+Megamiga's profiles do), SPACE to eject the CD (UNIT ATTENTION / media change for the Apple
+CD driver), the write-protect flag; READ TOC in MSF for audio CDs is not done (data CDs only).
 
 ## M0 result (2026-10-21)
 

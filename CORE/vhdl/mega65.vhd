@@ -331,12 +331,12 @@ signal main_rst               : std_logic;
 -- On-screen menu: bit = line number in config.vhd OPTM_ITEMS (make_rom.sh exports these)
 ---------------------------------------------------------------------------------------------
 
-constant C_MENU_HDMI_720_60   : natural := 5;
-constant C_MENU_HDMI_720_50   : natural := 6;
-constant C_MENU_HDMI_640_60   : natural := 7;
-constant C_MENU_HDMI_800_60   : natural := 8;
-constant C_MENU_HDMI_DVI      : natural := 10;
-constant C_MENU_RTG_NATIVE    : natural := 11;
+constant C_MENU_HDMI_720_60   : natural := 7;
+constant C_MENU_HDMI_720_50   : natural := 8;
+constant C_MENU_HDMI_640_60   : natural := 9;
+constant C_MENU_HDMI_800_60   : natural := 10;
+constant C_MENU_HDMI_DVI      : natural := 12;
+constant C_MENU_RTG_NATIVE    : natural := 13;
 
 ---------------------------------------------------------------------------------------------
 -- Core clock domain
@@ -427,6 +427,11 @@ signal main_cpu_berr          : std_logic;
 signal main_cpu_resetout_n    : std_logic;
 signal qnice_trace_ce         : std_logic;
 signal qnice_trace_data       : std_logic_vector(15 downto 0);
+
+-- M4: the SCSI targets' configuration (C_DEV_MAC_SCSI -> mac_scsi.vhd)
+signal qnice_scsi_cfg         : std_logic_vector(69 downto 0) := (others => '0');
+signal qnice_scsi_data        : std_logic_vector(15 downto 0);
+signal main_scsi_cfg          : std_logic_vector(69 downto 0);
 
 -- CPU state
 signal main_cpu_cacr          : std_logic_vector(31 downto 0);
@@ -690,6 +695,7 @@ begin
          ide_ready_i          => main_ide_ready,
          ide_rst_o            => main_ide_rst,
          ide_irq_i            => main_ide_irq,
+         scsi_cfg_i           => main_scsi_cfg,
          rtg_ena_o            => fb_ena_o,
          rtg_hsize_o          => fb_hsize_o,
          rtg_vsize_o          => fb_vsize_o,
@@ -784,6 +790,60 @@ begin
          qnice_we_i     => qnice_dev_we_i,
          qnice_data_o   => qnice_trace_data
       ); -- i_mac_trace
+
+   ---------------------------------------------------------------------------------------------
+   -- M4: the SCSI targets' configuration, QNICE device C_DEV_MAC_SCSI (window 0, word
+   -- addresses): 0 unit 0 flags (bit 0 present, 1 CD-ROM, 2 write-protected), 1/2 unit 0
+   -- sectors lo/hi (512-byte sectors of the image), 3..5 the same for unit 1. The firmware
+   -- writes the sectors first and the flags last (the flags first when it removes a unit);
+   -- the words cross into the core clock through cdc_stable. mac_io.vhd / mac_scsi.vhd.
+   ---------------------------------------------------------------------------------------------
+
+   p_scsi_cfg : process (qnice_clk_i)
+   begin
+      if falling_edge(qnice_clk_i) then
+         if qnice_dev_ce_i = '1' and qnice_dev_we_i = '1' and qnice_dev_id_i = C_DEV_MAC_SCSI and
+            qnice_dev_addr_i(27 downto 12) = x"0000" then
+            case qnice_dev_addr_i(3 downto 0) is
+               when x"0" => qnice_scsi_cfg(34 downto 32) <= qnice_dev_data_i(2 downto 0);
+               when x"1" => qnice_scsi_cfg(15 downto 0)  <= qnice_dev_data_i;
+               when x"2" => qnice_scsi_cfg(31 downto 16) <= qnice_dev_data_i;
+               when x"3" => qnice_scsi_cfg(69 downto 67) <= qnice_dev_data_i(2 downto 0);
+               when x"4" => qnice_scsi_cfg(50 downto 35) <= qnice_dev_data_i;
+               when x"5" => qnice_scsi_cfg(66 downto 51) <= qnice_dev_data_i;
+               when others => null;
+            end case;
+         end if;
+         if qnice_rst_i = '1' then
+            qnice_scsi_cfg <= (others => '0');
+         end if;
+      end if;
+   end process p_scsi_cfg;
+
+   p_scsi_rd : process (all)
+   begin
+      case qnice_dev_addr_i(3 downto 0) is
+         when x"0"   => qnice_scsi_data <= x"000" & '0' & qnice_scsi_cfg(34 downto 32);
+         when x"1"   => qnice_scsi_data <= qnice_scsi_cfg(15 downto 0);
+         when x"2"   => qnice_scsi_data <= qnice_scsi_cfg(31 downto 16);
+         when x"3"   => qnice_scsi_data <= x"000" & '0' & qnice_scsi_cfg(69 downto 67);
+         when x"4"   => qnice_scsi_data <= qnice_scsi_cfg(50 downto 35);
+         when x"5"   => qnice_scsi_data <= qnice_scsi_cfg(66 downto 51);
+         when others => qnice_scsi_data <= (others => '0');
+      end case;
+   end process p_scsi_rd;
+
+   i_cdc_scsi_cfg : entity work.cdc_stable
+      generic map (
+         G_DATA_SIZE    => 70,
+         G_REGISTER_SRC => false              -- qnice_scsi_cfg is a register
+      )
+      port map (
+         src_clk_i     => qnice_clk_i,
+         src_data_i    => qnice_scsi_cfg,
+         dst_clk_i     => main_clk,
+         dst_data_o    => main_scsi_cfg
+      ); -- i_cdc_scsi_cfg
 
    ---------------------------------------------------------------------------------------------
    -- The memory: ROM + RAM in the board SDRAM (mac_sdram.vhd); the instance names
@@ -1268,7 +1328,8 @@ begin
                qnice_dev_wait_o <= qnice_rom_wait;
             end if;
 
-         when C_DEV_MAC_IDE =>
+         -- (C_DEV_MAC_IDE1 is the same board: the "CD:" menu line's device, M4)
+         when C_DEV_MAC_IDE | C_DEV_MAC_IDE1 =>
             qnice_ide_ce     <= qnice_dev_ce_i;
             qnice_dev_data_o <= qnice_ide_data;
             qnice_dev_wait_o <= qnice_ide_wait;
@@ -1277,6 +1338,10 @@ begin
          when C_DEV_MAC_TRACE =>
             qnice_trace_ce   <= qnice_dev_ce_i;
             qnice_dev_data_o <= qnice_trace_data;
+
+         -- M4: the SCSI targets' configuration
+         when C_DEV_MAC_SCSI =>
+            qnice_dev_data_o <= qnice_scsi_data;
 
          when others => null;
       end case;

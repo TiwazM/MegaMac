@@ -49,11 +49,276 @@ SUBMENU_SUMMARY XOR     R8, R8
 FILTER_FILES    XOR     R8, R8
                 RET
 
-; PREP_LOAD_IMAGE: the Macintosh ROM: no parsing, image type 0
-; (M1: any file is accepted; the loader writes the first 1 MB)
-PREP_LOAD_IMAGE XOR     R8, R8
+; PREP_LOAD_IMAGE: R8 = file handle, R9 = context, R10 = the menu line's group.
+; The Macintosh ROM: no parsing, image type 0 (M1: any file is accepted; the
+; loader writes the first 1 MB). The "Disk:" and "CD:" lines (M4): the image is
+; mounted behind the SCSI target (DISK_PREP) and the Shell streams nothing.
+PREP_LOAD_IMAGE INCRB
+                CMP     MAC_OPTM_G_DISK, R10
+                RBRA    _PLI_DISK, Z
+                CMP     MAC_OPTM_G_CD, R10
+                RBRA    _PLI_CD, Z
+                XOR     R8, R8
                 XOR     R9, R9
+                DECRB
                 RET
+_PLI_DISK       XOR     R9, R9                  ; unit 0: the hard disk
+                RBRA    _PLI_MOUNT, 1
+_PLI_CD         MOVE    1, R9                   ; unit 1: the CD-ROM
+_PLI_MOUNT      RSUB    DISK_PREP, 1
+                DECRB
+                RET
+
+; ----------------------------------------------------------------------------
+; M4: the SCSI disk and CD-ROM images (mac_scsi.vhd behind the 53C96, served
+; by the IDE board's sector engine: ide_board.vhd / ide_engine.vhd)
+;
+; DISK_PREP: mount the image file R8 (an open handle of the Shell) as unit R9
+; (0 = the hard disk, SCSI ID 0; 1 = the CD-ROM, SCSI ID 3):
+;   1. the unit goes away (SCSI flags 0, engine mode 0) while it changes;
+;   2. the file's extent map goes into window 1 of the IDE device (unit 1 at
+;      +2048 words; up to 511 extents, FAT32$FILE_MAP format);
+;   3. the engine gets size, cluster base and shift, then mode = file, and the
+;      board the unit as present;
+;   4. the SCSI target gets the size and the flags (present, CD-ROM for unit 1);
+;   5. the handle is moved to its end, so that the Shell's streaming of the
+;      "ROM" into the device reads EOF at once (Megamiga's HDF_PREP trick);
+;   6. the Macintosh is reset, so that its ROM scans the SCSI bus again.
+; Output: R8 = 0 (OK) or an error code with R9 = the message; R10..R12 kept.
+; ----------------------------------------------------------------------------
+
+DISK_PREP       INCRB
+                MOVE    R10, @--SP              ; the Shell keeps the ROM id in
+                MOVE    R11, @--SP              ; R12 across PREP_LOAD_IMAGE
+                MOVE    R12, @--SP
+                MOVE    R8, R0                  ; R0: the handle
+                MOVE    R9, R6                  ; R6: the unit
+
+                ; the size: a whole number of 512-byte sectors, at least one
+                MOVE    R0, R1
+                ADD     FAT32$FDH_SIZE_LO, R1
+                MOVE    @R1, R2                 ; R3:R2 the size in bytes
+                MOVE    R0, R1
+                ADD     FAT32$FDH_SIZE_HI, R1
+                MOVE    @R1, R3
+                MOVE    R2, R1
+                AND     0x01FF, R1
+                RBRA    _DP_BADSZ, !Z
+                CMP     0, R3
+                RBRA    _DP_SZOK, !Z
+                CMP     0, R2
+                RBRA    _DP_BADSZ, Z
+_DP_SZOK        MOVE    R2, R4                  ; R5:R4 = size >> 9 (sectors)
+                AND     0xFFFB, SR              ; (C = 0: shift in zeros)
+                SHR     9, R4
+                MOVE    R3, R5
+                AND     0xFFFD, SR              ; (X = 0)
+                SHL     7, R5
+                OR      R5, R4
+                MOVE    R3, R5
+                AND     0xFFFB, SR
+                SHR     9, R5
+
+                ; 1. the unit goes away while it changes
+                MOVE    R6, R8
+                RSUB    SCSI_UNIT, 1            ; R8: the unit's SCSI words
+                MOVE    0, @R8                  ; flags = 0 (RAMROM: the SCSI device)
+                MOVE    R6, R8
+                RSUB    ENG_UNIT, 1             ; R8: the unit's engine registers (IDE device)
+                MOVE    ENG_MODE_OFF, @R8
+
+                ; 2. the extent map into window 1 of the IDE device
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    1, @R1
+                MOVE    R0, R8
+                MOVE    M2M$RAMROM_DATA, R9
+                CMP     0, R6
+                RBRA    _DP_MAP, Z
+                ADD     ENG_MAP_WORDS, R9
+_DP_MAP         MOVE    ENG_MAP_WORDS, R10
+                RSUB    FAT32$FILE_MAP, 1
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    0, @R1
+                CMP     0, R9
+                RBRA    _DP_MAPOK, Z
+                CMP     FAT32$ERR_MAPSIZE, R9
+                RBRA    _DP_FRAG, Z
+                MOVE    R9, R8                  ; another FAT32 error: its code
+                MOVE    DISK_ERR_FAT, R9
+                RBRA    _DP_RET, 1
+
+                ; 3. the engine: sectors, base = DEV_CLUSTER - (2 << shift),
+                ; shift = log2(sectors per cluster), then the mode
+_DP_MAPOK       MOVE    @R0, R1                 ; R1: the device handle (FDH_DEVICE = 0)
+                MOVE    R1, R2
+                ADD     FAT32$DEV_SECT_PER_CLUS, R2
+                MOVE    @R2, R2                 ; R2: sectors per cluster
+                XOR     R3, R3                  ; R3: the shift
+_DP_SHL         CMP     R2, 1
+                RBRA    _DP_SHD, !N             ; R2 <= 1: done
+                AND     0xFFFB, SR
+                SHR     1, R2
+                ADD     1, R3
+                RBRA    _DP_SHL, 1
+_DP_SHD         MOVE    2, R7
+                AND     0xFFFD, SR
+                SHL     R3, R7                  ; R7: 2 << shift
+                MOVE    R1, R2
+                ADD     FAT32$DEV_CLUSTER_LO, R2
+                MOVE    @R2++, R9               ; R10:R9 = DEV_CLUSTER
+                MOVE    @R2, R10                ; (FAT32$DEV_CLUSTER_HI follows)
+                SUB     R7, R9
+                SUBC    0, R10
+                MOVE    R6, R8
+                RSUB    ENG_UNIT, 1             ; R8: the unit's registers (window 0)
+                MOVE    R8, R2
+                MOVE    ENG_MODE_OFF, @R2++     ; mode (off, until everything is there)
+                MOVE    R4, @R2++               ; sectors lo
+                MOVE    R5, @R2++               ; sectors hi
+                MOVE    R9, @R2++               ; base lo
+                MOVE    R10, @R2++              ; base hi
+                MOVE    R3, @R2++               ; shift
+                MOVE    0, @R2++                ; no multiple count
+                MOVE    0, @R2                  ; no CHS geometry
+                MOVE    ENG_SKIP0, R2
+                ADD     R6, R2
+                MOVE    0, @R2                  ; no blocks in front of the image
+                MOVE    R1, R8                  ; the card the file is on
+                RSUB    SDC$SLOT, 1             ; R8: the slot
+                AND     0xFFFD, SR
+                SHL     2, R8
+                OR      ENG_MODE_FILE, R8
+                MOVE    R6, R9
+                MOVE    R8, R7
+                MOVE    R9, R8
+                RSUB    ENG_UNIT, 1
+                MOVE    R7, @R8                 ; mode last
+                MOVE    DISK_UNITS, R1          ; the unit present, the board enabled
+                MOVE    1, R2
+                AND     0xFFFD, SR
+                SHL     R6, R2
+                OR      R2, @R1
+                MOVE    @R1, R2                 ; IDE_CTRL: bit 0 master, bit 1 board, bit 2 slave
+                AND     0x0001, R2
+                OR      0x0002, R2
+                MOVE    @R1, R7
+                AND     0x0002, R7
+                AND     0xFFFD, SR
+                SHL     1, R7
+                OR      R7, R2
+                MOVE    IDE_CTRL, R1
+                MOVE    R2, @R1
+
+                ; 4. the SCSI target: sectors, then the flags
+                MOVE    R6, R8
+                RSUB    SCSI_UNIT, 1            ; R8: flags, sectors lo, hi
+                MOVE    R8, R1
+                ADD     1, R1
+                MOVE    R4, @R1++
+                MOVE    R5, @R1
+                MOVE    SCSI_FL_PRESENT, R1
+                CMP     0, R6
+                RBRA    _DP_FLG, Z
+                OR      SCSI_FL_CDROM, R1
+_DP_FLG         MOVE    R1, @R8
+
+                ; 5. the handle to its end: the Shell reads EOF at once
+                MOVE    R0, R8
+                MOVE    R0, R9
+                ADD     FAT32$FDH_SIZE_LO, R9
+                MOVE    @R9, R9
+                MOVE    R0, R10
+                ADD     FAT32$FDH_SIZE_HI, R10
+                MOVE    @R10, R10
+                RSUB    FAT32$FILE_SEEK, 1
+                CMP     0, R9
+                RBRA    _DP_SEEKOK, Z
+                MOVE    R9, R8
+                MOVE    DISK_ERR_FAT, R9
+                RBRA    _DP_RET, 1
+
+                ; 6. the Macintosh starts over and finds the disk
+_DP_SEEKOK      RSUB    MAC_RESET, 1
+                XOR     R8, R8
+                XOR     R9, R9
+                RBRA    _DP_RET, 1
+
+_DP_BADSZ       MOVE    DISK_E_SIZE, R8
+                MOVE    DISK_ERR_SIZE, R9
+                RBRA    _DP_RET, 1
+_DP_FRAG        MOVE    DISK_E_FRAG, R8
+                MOVE    DISK_ERR_FRAG, R9
+
+_DP_RET         MOVE    @SP++, R12
+                MOVE    @SP++, R11
+                MOVE    @SP++, R10
+                DECRB
+                RET
+
+; ENG_UNIT: R8 = unit -> R8 = the address of its engine registers in the IDE
+; device's window 0 (selected). SCSI_UNIT: the same for the SCSI device's words
+; (flags, sectors lo, sectors hi). Other registers preserved.
+ENG_UNIT        INCRB
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_IDE, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    0, @R0
+                CMP     0, R8
+                RBRA    _EU_0, Z
+                MOVE    IDE_ENG_U1, R8
+                DECRB
+                RET
+_EU_0           MOVE    IDE_ENG_U0, R8
+                DECRB
+                RET
+
+SCSI_UNIT       INCRB
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_SCSI, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    0, @R0
+                CMP     0, R8
+                RBRA    _SU_0, Z
+                MOVE    SCSI_U1, R8
+                DECRB
+                RET
+_SU_0           MOVE    SCSI_U0, R8
+                DECRB
+                RET
+
+; MAC_RESET: the core into reset for ~10 ms and out (the ROM boots again)
+MAC_RESET       INCRB
+                MOVE    M2M$CSR, R0
+                OR      M2M$CSR_RESET, @R0
+                MOVE    3, R2
+_MR_D           MOVE    0xFFFF, R1
+_MR_D1          SUB     1, R1
+                RBRA    _MR_D1, !Z
+                SUB     1, R2
+                RBRA    _MR_D, !Z
+                AND     M2M$CSR_UN_RESET, @R0
+                DECRB
+                RET
+
+; the IDE board's firmware registers (ide_board.vhd, window 0 of MAC_DEV_IDE)
+IDE_CTRL        .EQU    0x8118                  ; bit 0 master, 1 board enabled, 2 slave
+IDE_ENG_U0      .EQU    0x8120                  ; sector engine, unit 0: mode, sectors
+IDE_ENG_U1      .EQU    0x8128                  ; lo/hi, base lo/hi, shift, mult, geom
+ENG_SKIP0       .EQU    0x8138                  ; unit 0/1: blocks in front of the image
+ENG_MODE_OFF    .EQU    0
+ENG_MODE_FILE   .EQU    1                       ; (bit 2: the SD slot)
+ENG_MAP_WORDS   .EQU    2048                    ; the extent map of a unit (window 1)
+; the SCSI targets' configuration (mega65.vhd, window 0 of MAC_DEV_SCSI)
+SCSI_U0         .EQU    0x8000                  ; flags, sectors lo, sectors hi
+SCSI_U1         .EQU    0x8003
+SCSI_FL_PRESENT .EQU    1
+SCSI_FL_CDROM   .EQU    2
+SCSI_FL_WPROT   .EQU    4
+DISK_E_SIZE     .EQU    0x0E01
+DISK_E_FRAG     .EQU    0x0E02
+DISK_ERR_SIZE   .ASCII_W "The image is not a whole number of 512-byte sectors.\n"
+DISK_ERR_FRAG   .ASCII_W "The image is too fragmented (more than 511 extents):\ncopy it to a freshly formatted card.\n"
+DISK_ERR_FAT    .ASCII_W "Reading the image's cluster chain failed.\n"
 
 ; BROWSE_EXTRA (M2M-UPSTREAM cfg-strings): entries of the browser that are no
 ; files. None here. Input: R8 index, R9 context, R10 group, R11 slot;
@@ -66,10 +331,56 @@ BROWSE_EXTRA    XOR     R8, R8
 ; Core specific callback functions: Custom tasks
 ; ----------------------------------------------------------------------------
 
-; PREP_START: right before the core starts; R8 = R9 = 0: OK
-PREP_START      XOR     R8, R8
+; PREP_START: right before the core starts. M4: the images with the fixed names
+; /megamac/disk.img and /megamac/cd.iso on the card of the settings file are
+; mounted (DISK_PREP), so that a card with them boots without the menu; the
+; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
+PREP_START      INCRB
+                MOVE    DISK_AUTO_DISK, R8
                 XOR     R9, R9
+                RSUB    DISK_AUTO, 1
+                MOVE    DISK_AUTO_CD, R8
+                MOVE    1, R9
+                RSUB    DISK_AUTO, 1
+                XOR     R8, R8
+                XOR     R9, R9
+                DECRB
                 RET
+
+; DISK_AUTO: open the file R8 (a path) on the home card and mount it as unit R9;
+; silently nothing when it is not there. Registers preserved.
+DISK_AUTO       INCRB
+                MOVE    R8, R0                  ; R0: the name
+                MOVE    R9, R1                  ; R1: the unit
+                MOVE    R10, R2
+                MOVE    R11, R3
+                MOVE    R12, R4
+                RSUB    SDC$HOMEDEV, 1          ; R8: device handle, R9: 0 = mounted
+                CMP     0, R9
+                RBRA    _DA_RET, !Z
+                MOVE    DISK_FDH, R9            ; the handle
+                MOVE    R0, R10                 ; the name
+                XOR     R11, R11                ; / separates the path
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10                  ; R10: 0 = open
+                RBRA    _DA_RET, !Z
+                MOVE    DISK_FDH, R8
+                MOVE    R1, R9
+                RSUB    DISK_PREP, 1
+                CMP     0, R8
+                RBRA    _DA_RET, Z
+                MOVE    R9, R8                  ; the error on the serial log
+                SYSCALL(puts, 1)
+_DA_RET         MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R10
+                MOVE    R3, R11
+                MOVE    R4, R12
+                DECRB
+                RET
+
+DISK_AUTO_DISK  .ASCII_W "/megamac/disk.img"
+DISK_AUTO_CD    .ASCII_W "/megamac/cd.iso"
 
 ; OSM_SEL_POST: a menu selection (R8 = group, R9 = item); the "Debug: CPU trace"
 ; line opens the trace page. R8 = R9 = 0: OK
@@ -728,6 +1039,10 @@ END_OF_ROM      .DW 0
 ; the trace page's line buffer
 TRACE_LINE      .BLOCK 96
 
+; M4: the mounted SCSI units (bit 0 the disk, bit 1 the CD-ROM)
+DISK_UNITS      .BLOCK 1
+DISK_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; the handle of an image mounted at start
+
 ; M2M Shell variables
 #include "../../M2M/rom/shell_vars.asm"
 
@@ -737,13 +1052,13 @@ TRACE_LINE      .BLOCK 96
 
 ; The On-Screen-Menu uses the heap for several data structures. This heap is
 ; located before the main system heap in memory. AGENTS.md hard rule 11:
-; demand = 20 + characters of OPTM_ITEMS (226, \n = 2) + 1 + 4 x OPTM_SIZE (18)
-; + 1 = 320, plus (vdrives 0 + submenus 1 + manual ROMs 1 + 1) x (OPTM_DX + 2 =
-; 25) = 75: 395, rounded up to the next 32 = 416.
-MENU_HEAP_SIZE  .EQU 416
+; demand = 20 + characters of OPTM_ITEMS (264, \n = 2) + 1 + 4 x OPTM_SIZE (20)
+; + 1 = 366, plus (vdrives 0 + submenus 1 + manual ROMs 3 + 1) x (OPTM_DX + 2 =
+; 25) = 125: 491, rounded up to the next 32 = 512 (M4: the Disk:/CD: lines).
+MENU_HEAP_SIZE  .EQU 512
 
 #ifndef RELEASE
-HEAP_SIZE       .EQU 6752                       ; 7168 - 416
+HEAP_SIZE       .EQU 6656                       ; 7168 - 512
 HEAP            .BLOCK 1
 #else
 ; The combined total (MENU_HEAP_SIZE + HEAP_SIZE) must leave STACK_SIZE words
@@ -751,7 +1066,7 @@ HEAP            .BLOCK 1
 ; variables end around 0xA5xx, so 0xFED0 - 0x600 (stack) - 0xA600 = 0x58D0 =
 ; 22736 words would fit; 20480 keeps 2000 words of margin. Recheck HEAP in
 ; m2m-rom.lis whenever variables are added.
-HEAP_SIZE       .EQU 20064                      ; 20480 - 416
+HEAP_SIZE       .EQU 19968                      ; 20480 - 512
 HEAP            .BLOCK 1
 
 ; Megamiga: 0xFED0 since the FAT32 write layer grew the device handle

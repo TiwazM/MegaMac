@@ -19,7 +19,7 @@ in [doc/developers/fantasy-mac.md](doc/developers/fantasy-mac.md).
 | M1 | Amiga chipset out; the CPU island on a Macintosh bus, ROM and RAM in the SDRAM, the RTG framebuffer, the IDE engine, the menu and the firmware | done (2026-10-21) |
 | M2 | VIA1/VIA2, interrupt glue, the I/O slice, RTC/PRAM, SONIC, SCSI chip and ADB transceiver models, a CPU trace (screen and serial) with the PC | done (2026-10-22): the ROM reaches its boot-device scan |
 | M3 | Framebuffer: the happy Mac on HDMI; ADB keyboard and mouse | the ROM's "no boot disk" screen (640x480, 8 bit, the DAFB model) is in the framebuffer (2026-10-22); keyboard and mouse devices built, untested |
-| M4 | Boots Mac OS 7.1 from a disk image on the SD card; PRAM persists | |
+| M4 | Boots Mac OS from a disk image on the SD card; PRAM persists | the SCSI disk and CD-ROM targets behind the 53C96 and the "Disk:" / "CD:" menu lines are built and pass their bench (2026-10-22); the plan is to boot Apple's install CD and install onto a blank image from inside the Mac - untested on the board |
 | M5 | **Release 1: System 7.5.5** from a stock install: sound, PRAM, keyboard, mouse, MMU on; Color QuickDraw with the Macintosh pixel formats from 1-bit to 32-bit colour | |
 | M6 | QuickDraw acceleration: rectangle fills, bitmap copies and scrolling go to the blitter | |
 | M7 | The fantasy GPU: 2D acceleration beyond the blitter, then a Voodoo 1 inspired, Glide compatible 3D unit if the FPGA has room | |
@@ -29,6 +29,12 @@ What you need
 
 * A MEGA65 **R6** (the R4 and R5 projects are kept in sync but untested; the
   R3 has no SDRAM and cannot run MegaMac).
+* For the disk (M4, untested): a blank image file for the hard disk (`mkfile 500m
+  disk.img` on a Mac, or `dd if=/dev/zero of=disk.img bs=1m count=500`) and the
+  `.iso`/`.toast` of a bootable System 7.5 install CD; as `/megamac/disk.img` and
+  `/megamac/cd.iso` they are mounted at start, other files through the `Disk:` and
+  `CD:` menu lines. The Mac formats the blank image itself (Apple HD SC Setup or
+  Drive Setup from the CD) and installs onto it.
 * A Quadra 800 ROM image (the 1 MB ROM with checksum `F1ACAD13`, shared by
   the Centris 610/650 and Quadra 800) as `/megamac/quadra800.rom` on the SD
   card. The ROM is Apple's and is **not** part of MegaMac.

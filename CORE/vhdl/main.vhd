@@ -63,6 +63,8 @@ entity main is
       ide_ready_i             : in  std_logic;
       ide_rst_o               : out std_logic;
       ide_irq_i               : in  std_logic;
+      -- M4: the SCSI targets' configuration (mega65.vhd's C_DEV_MAC_SCSI; mac_io.vhd)
+      scsi_cfg_i              : in  std_logic_vector(69 downto 0) := (others => '0');
 
       -- RTG framebuffer registers (-> the framework's fb_* ports)
       rtg_ena_o               : out std_logic;
@@ -325,14 +327,16 @@ begin
          io_din       => io_din,
          io_dout      => io_dout,
          io_ack       => io_ack,
-         ide_sel      => ide_sel_o,
-         ide_rw       => ide_rw_o,
-         ide_addr     => ide_addr_o,
-         ide_uds_n    => ide_uds_n_o,
-         ide_lds_n    => ide_lds_n_o,
-         ide_din      => ide_data_o,
-         ide_dout     => ide_data_i,
-         ide_ready    => ide_ready_i,
+         -- (M4: the IDE board belongs to the SCSI targets now; the CPU's window
+         -- $50020000-$5003FFFF reads 0)
+         ide_sel      => open,
+         ide_rw       => open,
+         ide_addr     => open,
+         ide_uds_n    => open,
+         ide_lds_n    => open,
+         ide_din      => open,
+         ide_dout     => x"0000",
+         ide_ready    => '1',
          ipl_n        => ipl_n,
          trace_stb    => trace_stb_o,
          trace_addr   => trace_addr_o,
@@ -382,7 +386,17 @@ begin
          mouse_take_o => mouse_take,
          auxmode_o  => open,
          via1_irq_o => open,
-         via2_irq_o => open
+         via2_irq_o => open,
+         scsi_cfg_i   => scsi_cfg_i,
+         ata_sel_o    => ide_sel_o,
+         ata_rw_o     => ide_rw_o,
+         ata_addr_o   => ide_addr_o,
+         ata_uds_n_o  => ide_uds_n_o,
+         ata_lds_n_o  => ide_lds_n_o,
+         ata_data_o   => ide_data_o,
+         ata_data_i   => ide_data_i,
+         ata_ready_i  => ide_ready_i,
+         scsi_act_o   => open
       ); -- i_mac_io
 
    -- the ADB devices' sources: the MEGA65 keyboard and the DB9 mouse

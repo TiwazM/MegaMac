@@ -185,37 +185,41 @@ constant OPTM_S_SAVING     : string := "<Saving>";          -- the internal writ
 -- Size of menu and menu items: one line per item, the index = M2M$CFM_DATA bit = settings-file
 -- byte = C_MENU_* constant in mega65.vhd (keep both in step). Headlines get their separator
 -- line drawn automatically (OPTM_HEADLINE_LINE).
-constant OPTM_SIZE         : natural := 18;
+constant OPTM_SIZE         : natural := 20;
 constant OPTM_DX           : natural := 23;
 constant OPTM_DY           : natural := 14;
 
 constant OPTM_ITEMS        : string :=
    " MegaMac\n"             &  --  0: Headline
    " ROM:%s\n"              &  --  1: load the Macintosh ROM (manual CRT/ROM load 0); cursor start
-   "\n"                     &  --  2: Line
-   " HDMI: %s\n"            &  --  3: HDMI submenu
-   " HDMI Settings\n"       &  --  4: Headline
-   " 720p 60 Hz 16:9\n"     &  --  5: C_MENU_HDMI_720_60 (default)
-   " 720p 50 Hz 16:9\n"     &  --  6: C_MENU_HDMI_720_50
-   " 640x480 60 Hz\n"       &  --  7: C_MENU_HDMI_640_60
-   " 800x600 60 Hz\n"       &  --  8: C_MENU_HDMI_800_60
-   "\n"                     &  --  9: Line
-   " DVI (no sound)\n"      &  -- 10: C_MENU_HDMI_DVI
-   " Native resolution\n"   &  -- 11: C_MENU_RTG_NATIVE: HDMI shows the framebuffer 1:1
-   "\n"                     &  -- 12: Line
-   " Back to main menu\n"   &  -- 13: close the submenu
+   " Disk:%s\n"             &  --  2: the SCSI hard disk image (manual load 1, device C_DEV_MAC_IDE; M4)
+   " CD:%s\n"               &  --  3: the SCSI CD-ROM image (manual load 2, device C_DEV_MAC_IDE1; M4)
+   "\n"                     &  --  4: Line
+   " HDMI: %s\n"            &  --  5: HDMI submenu
+   " HDMI Settings\n"       &  --  6: Headline
+   " 720p 60 Hz 16:9\n"     &  --  7: C_MENU_HDMI_720_60 (default)
+   " 720p 50 Hz 16:9\n"     &  --  8: C_MENU_HDMI_720_50
+   " 640x480 60 Hz\n"       &  --  9: C_MENU_HDMI_640_60
+   " 800x600 60 Hz\n"       &  -- 10: C_MENU_HDMI_800_60
+   "\n"                     &  -- 11: Line
+   " DVI (no sound)\n"      &  -- 12: C_MENU_HDMI_DVI
+   " Native resolution\n"   &  -- 13: C_MENU_RTG_NATIVE: HDMI shows the framebuffer 1:1
    "\n"                     &  -- 14: Line
-   " Debug: CPU trace\n"    &  -- 15: the access trace page (m2m-rom.asm TRACE_PAGE)
-   " About & Help\n"        &  -- 16: help screen
-   " Close Menu\n";            -- 17
+   " Back to main menu\n"   &  -- 15: close the submenu
+   "\n"                     &  -- 16: Line
+   " Debug: CPU trace\n"    &  -- 17: the access trace page (m2m-rom.asm TRACE_PAGE)
+   " About & Help\n"        &  -- 18: help screen
+   " Close Menu\n";            -- 19
 
 -- menu groups (monotonic increasing; single-select items need unique identifiers)
 constant OPTM_G_ROM        : integer := 1;   -- the Macintosh ROM (manual CRT/ROM load 0)
-constant OPTM_G_HDMI       : integer := 2;   -- HDMI mode radio
-constant OPTM_G_HDMIDVI    : integer := 3;   -- DVI (no sound)
-constant OPTM_G_RTGNATIVE  : integer := 4;   -- native resolution
-constant OPTM_G_TRACE      : integer := 5;   -- Debug: CPU trace (momentary)
-constant OPTM_G_About      : integer := 6;   -- help screen
+constant OPTM_G_DISK       : integer := 2;   -- the SCSI hard disk image (manual load 1)
+constant OPTM_G_CD         : integer := 3;   -- the SCSI CD-ROM image (manual load 2)
+constant OPTM_G_HDMI       : integer := 4;   -- HDMI mode radio
+constant OPTM_G_HDMIDVI    : integer := 5;   -- DVI (no sound)
+constant OPTM_G_RTGNATIVE  : integer := 6;   -- native resolution
+constant OPTM_G_TRACE      : integer := 7;   -- Debug: CPU trace (momentary)
+constant OPTM_G_About      : integer := 8;   -- help screen
 
 -- Smart dependencies (M2M-UPSTREAM osm-deps): tag a line so that it is only visible
 -- while one of the items of a "mother" group is selected. This is a pure VISIBILITY
@@ -281,22 +285,24 @@ type OPTM_GTYPE is array (0 to OPTM_SIZE - 1) of integer range 0 to 2**OPTM_GTC-
 
 constant OPTM_GROUPS       : OPTM_GTYPE := ( OPTM_G_TEXT + OPTM_G_HEADLINE,                       --  0: Headline "MegaMac"
                                              OPTM_G_ROM + OPTM_G_LOAD_ROM + OPTM_G_START,          --  1: ROM:%s
-                                             OPTM_G_LINE,                                          --  2
-                                             OPTM_G_SUBMENU,                                       --  3: HDMI: %s
-                                             OPTM_G_TEXT + OPTM_G_HEADLINE,                        --  4: Headline "HDMI Settings"
-                                             OPTM_G_HDMI + OPTM_G_STDSEL,                          --  5: 720p 60 Hz
-                                             OPTM_G_HDMI,                                          --  6: 720p 50 Hz
-                                             OPTM_G_HDMI,                                          --  7: 640x480 60 Hz
-                                             OPTM_G_HDMI,                                          --  8: 800x600 60 Hz
-                                             OPTM_G_LINE,                                          --  9
-                                             OPTM_G_HDMIDVI + OPTM_G_SINGLESEL,                    -- 10: DVI (no sound)
-                                             OPTM_G_RTGNATIVE + OPTM_G_SINGLESEL + OPTM_G_STDSEL,  -- 11: Native resolution
-                                             OPTM_G_LINE,                                          -- 12
-                                             OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 13: Back to main menu
+                                             OPTM_G_DISK + OPTM_G_LOAD_ROM,                        --  2: Disk:%s
+                                             OPTM_G_CD + OPTM_G_LOAD_ROM,                          --  3: CD:%s
+                                             OPTM_G_LINE,                                          --  4
+                                             OPTM_G_SUBMENU,                                       --  5: HDMI: %s
+                                             OPTM_G_TEXT + OPTM_G_HEADLINE,                        --  6: Headline "HDMI Settings"
+                                             OPTM_G_HDMI + OPTM_G_STDSEL,                          --  7: 720p 60 Hz
+                                             OPTM_G_HDMI,                                          --  8: 720p 50 Hz
+                                             OPTM_G_HDMI,                                          --  9: 640x480 60 Hz
+                                             OPTM_G_HDMI,                                          -- 10: 800x600 60 Hz
+                                             OPTM_G_LINE,                                          -- 11
+                                             OPTM_G_HDMIDVI + OPTM_G_SINGLESEL,                    -- 12: DVI (no sound)
+                                             OPTM_G_RTGNATIVE + OPTM_G_SINGLESEL + OPTM_G_STDSEL,  -- 13: Native resolution
                                              OPTM_G_LINE,                                          -- 14
-                                             OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 15: Debug: CPU trace
-                                             OPTM_G_About + OPTM_G_HELP,                           -- 16: About & Help
-                                             OPTM_G_CLOSE                                          -- 17: Close Menu
+                                             OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 15: Back to main menu
+                                             OPTM_G_LINE,                                          -- 16
+                                             OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 17: Debug: CPU trace
+                                             OPTM_G_About + OPTM_G_HELP,                           -- 18: About & Help
+                                             OPTM_G_CLOSE                                          -- 19: Close Menu
                                            );
 
 -- M2M-UPSTREAM menu-rows: the layout word of every item (SEL_OPTM_ROWS):

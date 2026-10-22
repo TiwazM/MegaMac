@@ -1,0 +1,972 @@
+----------------------------------------------------------------------------------
+-- MegaMac: the SCSI targets behind the 53C96 (increment M4, 2026-10-22)
+--
+-- Two targets on the Quadra's SCSI bus, a hard disk (SCSI ID G_ID_DISK, unit 0 of
+-- the IDE board) and a CD-ROM (G_ID_CD, unit 1), both served from images on the SD
+-- card by Megamiga's IDE board + sector engine (ide_board.vhd / ide_engine.vhd):
+-- this block is the SCSI initiator's counterpart AND the ATA host of that board.
+-- A READ(10) becomes READ SECTORS commands on the board's register file (LBA mode,
+-- up to 256 sectors each), the data words come out of its data register and go to
+-- the 53C96's FIFO byte by byte (D15..D8 first: the board hands sector byte 0 on the
+-- upper byte, RIPPLE's byte-swapped bus); a WRITE(10) the other way round.
+--
+-- The bus between mac_esp.vhd and this block is a byte-level SCSI bus: a selection
+-- (ID, ATN), the phase the target drives (DO 0, DI 1, CD 2, ST 3, MO 6, MI 7, the
+-- 53C96's status bits), bytes from the initiator (tx: message out, command, data
+-- out) and bytes to it (rx: data in, status, message in), MESSAGE ACCEPTED and the
+-- bus reset. Timing is the FIFO's: the initiator pops a byte for the target only
+-- while tx_rdy_o, the target offers rx_valid_o until rx_ack_i.
+--
+-- Commands (the ones Mac OS, its ROM, Apple HD SC Setup / Drive Setup and the Apple
+-- CD-ROM driver use; QEMU's hw/scsi/scsi-disk.c with the q800 quirks is the model):
+-- TEST UNIT READY, REQUEST SENSE (18 bytes), INQUIRY (36 bytes: " SEAGATE ST225N" /
+-- "MATSHITA CD-ROM CR-8005", the drives QEMU's q800 announces because Apple's tools
+-- know them), MODE SENSE 6/10 (pages 1, 4, 8, $30 "APPLE COMPUTER, INC", 0 for the
+-- disk; 1, $E, $2A, $30 for the CD; $3F = all; a block descriptor unless DBD), MODE
+-- SELECT 6/10 (a block descriptor sets the block size, 512 or 2048; pages ignored),
+-- READ CAPACITY, READ 6/10/12, WRITE 6/10/12 (not on the CD or a write-protected
+-- image: DATA PROTECT), VERIFY, SEEK, START STOP, PREVENT ALLOW, RESERVE, RELEASE,
+-- FORMAT UNIT, REZERO, SEND DIAGNOSTIC, SYNCHRONIZE CACHE (all GOOD, nothing done),
+-- READ TOC (one data track; LBA addresses even when MSF is asked). Everything else:
+-- CHECK CONDITION, ILLEGAL REQUEST / INVALID COMMAND OPERATION CODE. LUNs other
+-- than 0 answer INQUIRY with type $7F and every other command with LOGICAL UNIT NOT
+-- SUPPORTED.
+--
+-- Configuration (from the firmware through mega65.vhd's C_DEV_MAC_SCSI): per unit
+-- present, CD-ROM, write-protected and the image's size in 512-byte sectors. The
+-- firmware sets up the sector engine (unit mode, extent map) first and this block
+-- last; a unit that is not present is not selected (the 53C96 reports a disconnect,
+-- as for an empty ID). An ATA command the board does not finish within
+-- 2 ** G_TMO_LOG2 clocks (2.4 s) ends the SCSI command with a HARDWARE ERROR.
+----------------------------------------------------------------------------------
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity mac_scsi is
+   generic (
+      G_ID_DISK   : natural := 0;
+      G_ID_CD     : natural := 3;
+      G_TMO_LOG2  : natural := 26
+   );
+   port (
+      clk_i          : in  std_logic;
+      rst_i          : in  std_logic;
+
+      -- the units (quasi-static; read when a command is decoded)
+      u0_present_i   : in  std_logic;
+      u0_cdrom_i     : in  std_logic;
+      u0_wprot_i     : in  std_logic;
+      u0_sects_i     : in  std_logic_vector(31 downto 0);
+      u1_present_i   : in  std_logic;
+      u1_cdrom_i     : in  std_logic;
+      u1_wprot_i     : in  std_logic;
+      u1_sects_i     : in  std_logic_vector(31 downto 0);
+
+      -- the SCSI bus (mac_esp.vhd)
+      sel_stb_i      : in  std_logic;                      -- a selection attempt
+      sel_id_i       : in  std_logic_vector(2 downto 0);
+      sel_atn_i      : in  std_logic;
+      sel_ok_o       : out std_logic;                      -- (with sel_stb_i) a target answers
+      bsy_o          : out std_logic;
+      phase_o        : out std_logic_vector(2 downto 0);
+      tx_stb_i       : in  std_logic;                      -- a byte from the initiator
+      tx_data_i      : in  std_logic_vector(7 downto 0);
+      tx_rdy_o       : out std_logic;                      -- ... may come now
+      rx_valid_o     : out std_logic;                      -- a byte for the initiator
+      rx_data_o      : out std_logic_vector(7 downto 0);
+      rx_ack_i       : in  std_logic;                      -- ... was taken
+      msgacc_i       : in  std_logic;                      -- MESSAGE ACCEPTED: bus free
+      busrst_i       : in  std_logic;                      -- bus / chip reset
+
+      -- the ATA host port (ide_board.vhd's core-side bus)
+      ata_sel_o      : out std_logic;
+      ata_rw_o       : out std_logic;
+      ata_addr_o     : out std_logic_vector(18 downto 1);
+      ata_uds_n_o    : out std_logic;
+      ata_lds_n_o    : out std_logic;
+      ata_data_o     : out std_logic_vector(15 downto 0);
+      ata_data_i     : in  std_logic_vector(15 downto 0);
+      ata_ready_i    : in  std_logic;
+
+      activity_o     : out std_logic
+   );
+end entity mac_scsi;
+
+architecture synthesis of mac_scsi is
+
+   -- phases
+   constant PH_DO : std_logic_vector(2 downto 0) := "000";
+   constant PH_DI : std_logic_vector(2 downto 0) := "001";
+   constant PH_CD : std_logic_vector(2 downto 0) := "010";
+   constant PH_ST : std_logic_vector(2 downto 0) := "011";
+   constant PH_MO : std_logic_vector(2 downto 0) := "110";
+   constant PH_MI : std_logic_vector(2 downto 0) := "111";
+
+   -- sense keys / codes
+   constant SK_NONE     : std_logic_vector(3 downto 0) := x"0";
+   constant SK_MEDIUM   : std_logic_vector(3 downto 0) := x"3";
+   constant SK_HARDWARE : std_logic_vector(3 downto 0) := x"4";
+   constant SK_ILLEGAL  : std_logic_vector(3 downto 0) := x"5";
+   constant SK_PROTECT  : std_logic_vector(3 downto 0) := x"7";
+
+   -- ATA registers (offset 0x1000 + n * 0x200, byte on D15..D8)
+   constant ATA_DATA : natural := 0;
+   constant ATA_ERR  : natural := 1;
+   constant ATA_SCNT : natural := 2;
+   constant ATA_LBA0 : natural := 3;
+   constant ATA_LBA1 : natural := 4;
+   constant ATA_LBA2 : natural := 5;
+   constant ATA_DEVH : natural := 6;
+   constant ATA_CMD  : natural := 7;
+
+   type t_state is (
+      S_FREE, S_MSGOUT, S_CMD, S_DECODE, S_BUILD, S_DIN, S_DOUT, S_MSEL,
+      S_XFER_SETUP, S_ATA_TF, S_ATA_POLL, S_RD_WORD, S_RD_CHK, S_RD_LPOLL, S_RD_B0, S_RD_B1, S_WR_B0, S_WR_B1, S_WR_WORD,
+      S_SECT_END, S_STATUS, S_MSGIN, S_WAIT_ACC
+   );
+   signal state     : t_state := S_FREE;
+   signal ret_state : t_state := S_FREE;        -- after an ATA access
+
+   -- ATA access sub-machine
+   type t_ata is (A_IDLE, A_GO, A_GAP);
+   signal ata_st    : t_ata := A_IDLE;
+   signal ata_sel   : std_logic := '0';
+   signal ata_rw    : std_logic := '1';
+   signal ata_reg   : natural range 0 to 7 := 0;
+   signal ata_wdata : std_logic_vector(15 downto 0) := (others => '0');
+   signal ata_rdata : std_logic_vector(15 downto 0) := (others => '0');
+   signal tmo       : unsigned(G_TMO_LOG2 downto 0) := (others => '0');
+
+   -- the connection
+   signal unit      : std_logic := '0';
+   signal lun       : unsigned(2 downto 0) := (others => '0');
+   signal phase     : std_logic_vector(2 downto 0) := PH_DO;
+   signal bsy       : std_logic := '0';
+   type t_cdb is array (0 to 11) of std_logic_vector(7 downto 0);
+   signal cdb       : t_cdb := (others => (others => '0'));
+   signal cdb_n     : natural range 0 to 12 := 0;
+   signal cdb_len   : natural range 6 to 12 := 6;
+   signal status    : std_logic_vector(7 downto 0) := (others => '0');
+   signal rx_valid  : std_logic := '0';
+   signal rx_data   : std_logic_vector(7 downto 0) := (others => '0');
+   signal tx_rdy    : std_logic := '0';
+   signal sel_ok    : std_logic;
+
+   -- per unit: sense, block size shift (0 = 512, 2 = 2048)
+   type t_sense is record key : std_logic_vector(3 downto 0); asc, ascq : std_logic_vector(7 downto 0); end record;
+   type t_sense_arr is array (0 to 1) of t_sense;
+   signal sense     : t_sense_arr := (others => (x"0", x"00", x"00"));
+   type t_shift_arr is array (0 to 1) of natural range 0 to 2;
+   signal bs_shift  : t_shift_arr := (0, 2);
+
+   -- the unit of the current command
+   signal u_cdrom, u_wprot : std_logic := '0';
+   signal u_sects   : unsigned(31 downto 0) := (others => '0');
+   signal u_shift   : natural range 0 to 2 := 0;
+
+   -- generated data: a 256-byte buffer
+   type t_buf is array (0 to 255) of std_logic_vector(7 downto 0);
+   signal buf       : t_buf := (others => (others => '0'));
+   signal buf_len   : natural range 0 to 256 := 0;       -- bytes built
+   signal xfer_len  : natural range 0 to 256 := 0;       -- bytes to move (min with the allocation)
+   signal buf_idx   : natural range 0 to 256 := 0;
+   signal buf_rd    : std_logic_vector(7 downto 0);
+
+   -- the builder
+   type t_kind is (K_INQ, K_SENSE, K_CAP, K_TOC, K_MODE);
+   signal kind      : t_kind := K_INQ;
+   type t_bstep is (B_HDR, B_BD, B_PAGE, B_FIX, B_DONE);
+   signal bstep     : t_bstep := B_DONE;
+   signal b_i       : natural range 0 to 255 := 0;        -- byte within the piece
+   signal b_pi      : natural range 0 to 7 := 0;          -- page list index
+   signal b_pg    : std_logic_vector(5 downto 0) := (others => '0');
+   signal ms_hdr    : natural range 4 to 8 := 4;          -- MODE SENSE header length
+   signal ms_bd     : natural range 0 to 8 := 0;          -- block descriptor length
+   signal ms_all    : std_logic := '0';                   -- page $3F
+   signal ms_page   : std_logic_vector(5 downto 0) := (others => '0');
+   signal toc_fmt   : std_logic_vector(3 downto 0) := (others => '0');
+   signal inq_lun   : std_logic := '0';                   -- INQUIRY of a LUN that is not there
+
+   -- data transfer
+   signal lba       : unsigned(31 downto 0) := (others => '0');   -- ATA sector
+   signal remain    : unsigned(32 downto 0) := (others => '0');   -- ATA sectors left
+   signal chunk     : unsigned(8 downto 0) := (others => '0');    -- sectors of this ATA command
+   signal words     : unsigned(7 downto 0) := (others => '0');    -- words left in the sector
+   signal is_write  : std_logic := '0';
+   signal tf_step   : natural range 0 to 5 := 0;
+   signal word      : std_logic_vector(15 downto 0) := (others => '0');
+   signal lpolled   : std_logic := '0';                   -- READ: the board's final status came before the last word
+
+   function f_pad(s : string; n : natural) return string is
+      variable r : string(1 to n) := (others => ' ');
+   begin
+      r(1 to s'length) := s;
+      return r;
+   end function;
+   constant C_INQ_DISK : string := " SEAGATE" & f_pad("          ST225N", 16) & "1.0 ";
+   constant C_INQ_CD   : string := "MATSHITA" & f_pad("CD-ROM CR-8005", 16) & "1.0k";
+   constant C_APPLE    : string := f_pad("APPLE COMPUTER, INC", 22);
+
+   function f_chr(s : string; i : natural) return std_logic_vector is    -- byte i (from 0)
+   begin
+      return std_logic_vector(to_unsigned(character'pos(s(s'low + i)), 8));
+   end function;
+
+   function f_sel(u, a, b : std_logic) return std_logic is
+   begin
+      if u = '0' then return a; else return b; end if;
+   end function;
+
+   -- the length of a mode page's parameters (bytes after the 2-byte page header)
+   function f_page_len(p : std_logic_vector(5 downto 0)) return natural is
+   begin
+      case p is
+         when "000000" => return 2;        -- vendor specific (QEMU's q800 disk)
+         when "000001" => return 10;       -- read/write error recovery
+         when "000100" => return 22;       -- rigid disk geometry
+         when "001000" => return 18;       -- caching
+         when "001110" => return 14;       -- CD audio control
+         when "101010" => return 20;       -- CD capabilities
+         when "110000" => return 30;       -- Apple vendor
+         when others   => return 0;
+      end case;
+   end function;
+
+   -- page lists for $3F (disk: the vendor page 0 last, as the standard wants)
+   type t_plist is array (0 to 4) of std_logic_vector(5 downto 0);
+   constant C_PL_DISK : t_plist := ("000001", "000100", "001000", "110000", "000000");
+   constant C_PL_CD   : t_plist := ("000001", "001110", "101010", "110000", "111111");
+   constant C_PL_DISK_N : natural := 5;
+   constant C_PL_CD_N   : natural := 4;
+
+   function f_has_page(p : std_logic_vector(5 downto 0); cd : std_logic) return boolean is
+   begin
+      if cd = '1' then
+         return p = "000001" or p = "001110" or p = "101010" or p = "110000";
+      else
+         return p = "000000" or p = "000001" or p = "000100" or p = "001000" or p = "110000";
+      end if;
+   end function;
+
+   -- byte i (0 = page code) of mode page p
+   function f_page_byte(p : std_logic_vector(5 downto 0); i : natural; sects : unsigned(31 downto 0);
+                        shift : natural) return std_logic_vector is
+      variable cyl : unsigned(23 downto 0);
+   begin
+      if i = 0 then return "00" & p; end if;
+      if i = 1 then return std_logic_vector(to_unsigned(f_page_len(p), 8)); end if;
+      case p is
+         when "000001" =>
+            if i = 2 then return x"80"; end if;                            -- AWRE
+         when "000100" =>
+            -- 16 heads x 32 sectors = 512 blocks per cylinder
+            cyl := resize(shift_right(sects, 9), 24);
+            case i is
+               when 2  => return std_logic_vector(cyl(23 downto 16));
+               when 3  => return std_logic_vector(cyl(15 downto 8));
+               when 4  => return std_logic_vector(cyl(7 downto 0));
+               when 5  => return x"10";                                    -- heads
+               when 20 => return x"15";                                    -- 5400 rpm
+               when 21 => return x"18";
+               when others => null;
+            end case;
+         when "101010" =>
+            case i is
+               when 2  => return x"3B";
+               when 4  => return x"7F";
+               when 5  => return x"FF";
+               when 6  => return x"2D";
+               when 8  => return x"22";
+               when 9  => return x"60";
+               when 11 => return x"02";
+               when 12 => return x"08";
+               when 14 => return x"0B";
+               when 18 => return x"0B";
+               when 20 => return x"0B";
+               when others => null;
+            end case;
+         when "110000" =>
+            if i >= 10 then return f_chr(C_APPLE, i - 10); end if;
+         when others => null;
+      end case;
+      return x"00";
+   end function;
+
+begin
+
+   bsy_o      <= bsy;
+   phase_o    <= phase;
+   tx_rdy_o   <= tx_rdy;
+   rx_valid_o <= rx_valid;
+   rx_data_o  <= rx_data;
+   sel_ok     <= '1' when (unsigned(sel_id_i) = G_ID_DISK and u0_present_i = '1') or
+                          (unsigned(sel_id_i) = G_ID_CD   and u1_present_i = '1') else '0';
+   sel_ok_o   <= sel_ok;
+
+   ata_sel_o   <= ata_sel;
+   ata_rw_o    <= ata_rw;
+   ata_addr_o  <= std_logic_vector(to_unsigned(16#1000# + ata_reg * 16#200#, 19)(18 downto 1));
+   ata_uds_n_o <= '0';
+   ata_lds_n_o <= '0';
+   ata_data_o  <= ata_wdata;
+   activity_o  <= '1' when state = S_RD_WORD or state = S_RD_B0 or state = S_RD_B1 or state = S_WR_B0 or
+                           state = S_WR_B1 or state = S_WR_WORD or state = S_ATA_POLL or state = S_ATA_TF else '0';
+
+   buf_rd <= buf(buf_idx) when buf_idx < 256 else x"00";
+
+   p_main : process (clk_i)
+      variable v_byte  : std_logic_vector(7 downto 0);
+      variable v_u     : natural range 0 to 1;
+      variable v_n     : unsigned(32 downto 0);
+      variable v_lba   : unsigned(31 downto 0);
+      variable v_alloc : natural range 0 to 65535;
+      variable v_plist : t_plist;
+      variable v_pn    : natural range 0 to 5;
+      variable v_len   : natural range 0 to 256;
+      variable v_blen  : unsigned(23 downto 0);
+
+      -- start an ATA register access; the result lands in ata_rdata, then ret_state
+      procedure ata(reg : natural; rw : std_logic; d : std_logic_vector(15 downto 0); nxt : t_state) is
+      begin
+         ata_reg   <= reg;
+         ata_rw    <= rw;
+         ata_wdata <= d;
+         ata_sel   <= '1';
+         ata_st    <= A_GO;
+         ret_state <= nxt;
+      end procedure;
+
+      procedure set_sense(k : std_logic_vector(3 downto 0); a, q : std_logic_vector(7 downto 0)) is
+      begin
+         sense(v_u) <= (k, a, q);
+         status     <= x"02";              -- CHECK CONDITION
+      end procedure;
+
+      procedure to_status is
+      begin
+         phase <= PH_ST;
+         state <= S_STATUS;
+      end procedure;
+
+      -- generated data: build, then DATA IN of min(alloc, built)
+      procedure gen(k : t_kind; alloc : natural) is
+      begin
+         kind    <= k;
+         if alloc > 256 then xfer_len <= 256; else xfer_len <= alloc; end if;
+         b_i     <= 0;
+         b_pi    <= 0;
+         buf_len <= 0;
+         bstep   <= B_HDR;
+         state   <= S_BUILD;
+      end procedure;
+   begin
+      if rising_edge(clk_i) then
+         v_u := to_integer(unsigned'("" & unit));
+
+         ------------------------------------------------------------------
+         -- the ATA access sub-machine
+         ------------------------------------------------------------------
+         case ata_st is
+            when A_IDLE => null;
+            when A_GO =>
+               tmo <= tmo + 1;
+               if ata_ready_i = '1' then
+                  ata_rdata <= ata_data_i;
+                  ata_sel   <= '0';
+                  ata_st    <= A_GAP;
+               elsif tmo(G_TMO_LOG2) = '1' then       -- no answer at all (cannot happen)
+                  ata_sel   <= '0';
+                  ata_rdata <= x"FFFF";
+                  ata_st    <= A_GAP;
+               end if;
+            when A_GAP =>
+               ata_st <= A_IDLE;
+               state  <= ret_state;
+         end case;
+
+         ------------------------------------------------------------------
+         -- the target
+         ------------------------------------------------------------------
+         if ata_st = A_IDLE then
+            case state is
+
+               when S_FREE =>
+                  bsy      <= '0';
+                  tx_rdy   <= '0';
+                  rx_valid <= '0';
+                  if sel_stb_i = '1' and sel_ok = '1' then
+                     if unsigned(sel_id_i) = G_ID_DISK then unit <= '0'; else unit <= '1'; end if;
+                     lun   <= (others => '0');
+                     bsy   <= '1';
+                     cdb_n <= 0;
+                     if sel_atn_i = '1' then
+                        phase  <= PH_MO;
+                        tx_rdy <= '1';
+                        state  <= S_MSGOUT;
+                     else
+                        phase  <= PH_CD;
+                        tx_rdy <= '1';
+                        state  <= S_CMD;
+                     end if;
+                  end if;
+
+               when S_MSGOUT =>
+                  if tx_stb_i = '1' then
+                     if tx_data_i(7) = '1' then                        -- IDENTIFY
+                        lun <= unsigned(tx_data_i(2 downto 0));
+                     end if;
+                     phase <= PH_CD;
+                     state <= S_CMD;
+                  end if;
+
+               when S_CMD =>
+                  if tx_stb_i = '1' then
+                     cdb(cdb_n) <= tx_data_i;
+                     if cdb_n = 0 then
+                        case tx_data_i(7 downto 5) is
+                           when "000"  => cdb_len <= 6;
+                           when "001" | "010" => cdb_len <= 10;
+                           when "101"  => cdb_len <= 12;
+                           when others => cdb_len <= 6;
+                        end case;
+                     end if;
+                     if cdb_n + 1 = cdb_len then
+                        tx_rdy <= '0';
+                        state  <= S_DECODE;
+                     end if;
+                     cdb_n <= cdb_n + 1;
+                  end if;
+
+               when S_DECODE =>
+                  -- the unit's parameters
+                  if unit = '0' then
+                     u_cdrom <= u0_cdrom_i; u_wprot <= u0_wprot_i or u0_cdrom_i; u_sects <= unsigned(u0_sects_i);
+                  else
+                     u_cdrom <= u1_cdrom_i; u_wprot <= u1_wprot_i or u1_cdrom_i; u_sects <= unsigned(u1_sects_i);
+                  end if;
+                  u_shift <= bs_shift(v_u);
+                  status  <= x"00";                                      -- GOOD unless told otherwise
+                  inq_lun <= '0';
+                  if cdb(1)(7 downto 5) /= "000" then                    -- the LUN in the CDB (SCSI-1)
+                     lun <= unsigned(cdb(1)(7 downto 5));
+                  end if;
+                  if cdb(0) /= x"03" then
+                     sense(v_u) <= (SK_NONE, x"00", x"00");              -- a new command clears the sense
+                  end if;
+                  -- the next state is set below; the data phases need the unit's values, which
+                  -- are registered this clock, so S_XFER_SETUP / S_BUILD read them next clock
+                  if lun /= 0 or cdb(1)(7 downto 5) /= "000" then
+                     if cdb(0) = x"12" then
+                        inq_lun <= '1';
+                        gen(K_INQ, to_integer(unsigned(cdb(4))));
+                     else
+                        set_sense(SK_ILLEGAL, x"25", x"00");             -- LOGICAL UNIT NOT SUPPORTED
+                        to_status;
+                     end if;
+                  else
+                     case cdb(0) is
+                        when x"00" | x"01" | x"04" | x"0B" | x"16" | x"17" | x"1B" | x"1D" | x"1E" | x"2B" | x"2F" | x"35" =>
+                           to_status;                                    -- GOOD, nothing to do
+                        when x"03" =>                                    -- REQUEST SENSE
+                           v_alloc := to_integer(unsigned(cdb(4)));
+                           if v_alloc = 0 then v_alloc := 4; end if;
+                           gen(K_SENSE, v_alloc);
+                        when x"12" =>                                    -- INQUIRY
+                           if cdb(1)(0) = '1' or cdb(2) /= x"00" then
+                              set_sense(SK_ILLEGAL, x"24", x"00");       -- INVALID FIELD IN CDB (no EVPD pages)
+                              to_status;
+                           else
+                              gen(K_INQ, to_integer(unsigned(cdb(4))));
+                           end if;
+                        when x"25" =>                                    -- READ CAPACITY
+                           gen(K_CAP, 8);
+                        when x"1A" | x"5A" =>                            -- MODE SENSE 6 / 10
+                           if cdb(0) = x"1A" then
+                              ms_hdr  <= 4;
+                              v_alloc := to_integer(unsigned(cdb(4)));
+                           else
+                              ms_hdr  <= 8;
+                              v_alloc := to_integer(unsigned(cdb(7)) & unsigned(cdb(8)));
+                           end if;
+                           if cdb(1)(3) = '1' then ms_bd <= 0; else ms_bd <= 8; end if;
+                           ms_page <= cdb(2)(5 downto 0);
+                           if cdb(2)(5 downto 0) = "111111" then
+                              ms_all <= '1';
+                              gen(K_MODE, v_alloc);
+                           elsif f_has_page(cdb(2)(5 downto 0), f_sel(unit, u0_cdrom_i, u1_cdrom_i)) then
+                              ms_all <= '0';
+                              gen(K_MODE, v_alloc);
+                           else
+                              set_sense(SK_ILLEGAL, x"24", x"00");
+                              to_status;
+                           end if;
+                        when x"15" | x"55" =>                            -- MODE SELECT 6 / 10
+                           if cdb(0) = x"15" then
+                              ms_hdr  <= 4;
+                              v_alloc := to_integer(unsigned(cdb(4)));
+                           else
+                              ms_hdr  <= 8;
+                              v_alloc := to_integer(unsigned(cdb(7)) & unsigned(cdb(8)));
+                           end if;
+                           if v_alloc = 0 then
+                              to_status;
+                           else
+                              if v_alloc > 256 then xfer_len <= 256; else xfer_len <= v_alloc; end if;
+                              buf_idx <= 0;
+                              phase   <= PH_DO;
+                              tx_rdy  <= '1';
+                              state   <= S_DOUT;
+                           end if;
+                        when x"08" | x"0A" | x"28" | x"2A" | x"A8" | x"AA" =>   -- READ / WRITE 6 / 10 / 12
+                           is_write <= cdb(0)(1);
+                           if cdb(0)(7 downto 5) = "000" then
+                              v_lba := resize(unsigned(cdb(1)(4 downto 0)) & unsigned(cdb(2)) & unsigned(cdb(3)), 32);
+                              v_n   := resize(unsigned(cdb(4)), 33);
+                              if v_n = 0 then v_n := to_unsigned(256, 33); end if;
+                           else
+                              v_lba := unsigned(cdb(2)) & unsigned(cdb(3)) & unsigned(cdb(4)) & unsigned(cdb(5));
+                              if cdb(0)(7 downto 5) = "101" then
+                                 v_n := resize(unsigned(cdb(6)) & unsigned(cdb(7)) & unsigned(cdb(8)) & unsigned(cdb(9)), 33);
+                              else
+                                 v_n := resize(unsigned(cdb(7)) & unsigned(cdb(8)), 33);
+                              end if;
+                           end if;
+                           lba    <= v_lba;
+                           remain <= v_n;
+                           state  <= S_XFER_SETUP;
+                        when x"43" =>                                    -- READ TOC (CD)
+                           if f_sel(unit, u0_cdrom_i, u1_cdrom_i) = '0' then
+                              set_sense(SK_ILLEGAL, x"20", x"00");
+                              to_status;
+                           else
+                              if cdb(2)(3 downto 0) /= "0000" then
+                                 toc_fmt <= cdb(2)(3 downto 0);
+                              else
+                                 toc_fmt <= "00" & cdb(9)(7 downto 6);
+                              end if;
+                              gen(K_TOC, to_integer(unsigned(cdb(7)) & unsigned(cdb(8))));
+                           end if;
+                        when others =>
+                           set_sense(SK_ILLEGAL, x"20", x"00");          -- INVALID COMMAND OPERATION CODE
+                           to_status;
+                     end case;
+                  end if;
+
+               ------------------------------------------------------------
+               -- generated data
+               ------------------------------------------------------------
+               when S_BUILD =>
+                  case kind is
+                     when K_INQ =>
+                        if inq_lun = '1' and b_i = 0 then v_byte := x"7F";
+                        elsif b_i = 0 then if u_cdrom = '1' then v_byte := x"05"; else v_byte := x"00"; end if;
+                        elsif b_i = 1 then v_byte := u_cdrom & "0000000";
+                        elsif b_i = 2 then v_byte := x"02";
+                        elsif b_i = 3 then v_byte := x"02";
+                        elsif b_i = 4 then v_byte := x"1F";
+                        elsif b_i = 7 then v_byte := x"10";
+                        elsif b_i >= 8 and b_i < 36 then
+                           if u_cdrom = '1' then v_byte := f_chr(C_INQ_CD, b_i - 8); else v_byte := f_chr(C_INQ_DISK, b_i - 8); end if;
+                        else v_byte := x"00"; end if;
+                        buf(b_i) <= v_byte;
+                        if b_i = 35 then buf_len <= 36; bstep <= B_DONE; else b_i <= b_i + 1; end if;
+                     when K_SENSE =>
+                        case b_i is
+                           when 0  => v_byte := x"70";
+                           when 2  => v_byte := x"0" & sense(v_u).key;
+                           when 7  => v_byte := x"0A";
+                           when 12 => v_byte := sense(v_u).asc;
+                           when 13 => v_byte := sense(v_u).ascq;
+                           when others => v_byte := x"00";
+                        end case;
+                        buf(b_i) <= v_byte;
+                        if b_i = 17 then
+                           buf_len <= 18;
+                           bstep   <= B_DONE;
+                           sense(v_u) <= (SK_NONE, x"00", x"00");
+                        else
+                           b_i <= b_i + 1;
+                        end if;
+                     when K_CAP =>
+                        v_n := resize(shift_right(u_sects, u_shift), 33) - 1;
+                        case b_i is
+                           when 0 => v_byte := std_logic_vector(v_n(31 downto 24));
+                           when 1 => v_byte := std_logic_vector(v_n(23 downto 16));
+                           when 2 => v_byte := std_logic_vector(v_n(15 downto 8));
+                           when 3 => v_byte := std_logic_vector(v_n(7 downto 0));
+                           when 6 => if u_shift = 2 then v_byte := x"08"; else v_byte := x"02"; end if;
+                           when others => v_byte := x"00";
+                        end case;
+                        buf(b_i) <= v_byte;
+                        if b_i = 7 then buf_len <= 8; bstep <= B_DONE; else b_i <= b_i + 1; end if;
+                     when K_TOC =>
+                        v_n := resize(shift_right(u_sects, u_shift), 33);   -- the lead-out
+                        if toc_fmt = "0001" then
+                           -- session info: one session, its first track
+                           case b_i is
+                              when 1 => v_byte := x"0A";
+                              when 2 | 3 | 6 => v_byte := x"01";
+                              when 5 => v_byte := x"14";
+                              when others => v_byte := x"00";
+                           end case;
+                           buf(b_i) <= v_byte;
+                           if b_i = 11 then buf_len <= 12; bstep <= B_DONE; else b_i <= b_i + 1; end if;
+                        else
+                           -- one data track (1) and the lead-out (AA)
+                           case b_i is
+                              when 1  => v_byte := x"12";
+                              when 2 | 3 | 6 => v_byte := x"01";
+                              when 5 | 13 => v_byte := x"14";
+                              when 14 => v_byte := x"AA";
+                              when 16 => v_byte := std_logic_vector(v_n(31 downto 24));
+                              when 17 => v_byte := std_logic_vector(v_n(23 downto 16));
+                              when 18 => v_byte := std_logic_vector(v_n(15 downto 8));
+                              when 19 => v_byte := std_logic_vector(v_n(7 downto 0));
+                              when others => v_byte := x"00";
+                           end case;
+                           buf(b_i) <= v_byte;
+                           if b_i = 19 then buf_len <= 20; bstep <= B_DONE; else b_i <= b_i + 1; end if;
+                        end if;
+                     when K_MODE =>
+                        if u_cdrom = '1' then v_plist := C_PL_CD; v_pn := C_PL_CD_N;
+                        else v_plist := C_PL_DISK; v_pn := C_PL_DISK_N; end if;
+                        case bstep is
+                           when B_HDR =>
+                              -- the length fields are patched in B_FIX; the device-specific byte
+                              -- (6: byte 2, 10: byte 3) carries write protection
+                              v_byte := x"00";
+                              if (ms_hdr = 4 and b_i = 2) or (ms_hdr = 8 and b_i = 3) then
+                                 if u_wprot = '1' and u_cdrom = '0' then v_byte := x"80"; end if;
+                              end if;
+                              if (ms_hdr = 4 and b_i = 3) or (ms_hdr = 8 and b_i = 7) then
+                                 v_byte := std_logic_vector(to_unsigned(ms_bd, 8));
+                              end if;
+                              buf(buf_len) <= v_byte;
+                              buf_len <= buf_len + 1;
+                              if b_i + 1 = ms_hdr then
+                                 b_i <= 0;
+                                 if ms_bd = 8 then bstep <= B_BD; else bstep <= B_PAGE; end if;
+                              else
+                                 b_i <= b_i + 1;
+                              end if;
+                           when B_BD =>
+                              v_n := resize(shift_right(u_sects, u_shift), 33);
+                              if v_n > 16#FFFFFF# then v_n := (others => '0'); end if;
+                              case b_i is
+                                 when 1 => v_byte := std_logic_vector(v_n(23 downto 16));
+                                 when 2 => v_byte := std_logic_vector(v_n(15 downto 8));
+                                 when 3 => v_byte := std_logic_vector(v_n(7 downto 0));
+                                 when 6 => if u_shift = 2 then v_byte := x"08"; else v_byte := x"02"; end if;
+                                 when others => v_byte := x"00";
+                              end case;
+                              buf(buf_len) <= v_byte;
+                              buf_len <= buf_len + 1;
+                              if b_i = 7 then b_i <= 0; bstep <= B_PAGE; else b_i <= b_i + 1; end if;
+                           when B_PAGE =>
+                              if ms_all = '1' then b_pg <= v_plist(b_pi); else b_pg <= ms_page; end if;
+                              if b_i = 0 then
+                                 -- (b_pg is set this clock: the first byte is the code itself)
+                                 if ms_all = '1' then v_byte := "00" & v_plist(b_pi); else v_byte := "00" & ms_page; end if;
+                              else
+                                 v_byte := f_page_byte(b_pg, b_i, u_sects, u_shift);
+                              end if;
+                              if buf_len < 256 then
+                                 buf(buf_len) <= v_byte;
+                                 buf_len <= buf_len + 1;
+                              end if;
+                              if b_i + 1 = f_page_len(b_pg) + 2 then
+                                 b_i <= 0;
+                                 if ms_all = '1' and b_pi + 1 < v_pn then
+                                    b_pi <= b_pi + 1;
+                                 else
+                                    bstep <= B_FIX;
+                                 end if;
+                              else
+                                 b_i <= b_i + 1;
+                              end if;
+                           when B_FIX =>
+                              if ms_hdr = 4 then
+                                 buf(0) <= std_logic_vector(to_unsigned(buf_len - 1, 8));
+                              else
+                                 buf(0) <= std_logic_vector(to_unsigned(buf_len - 2, 16)(15 downto 8));
+                                 buf(1) <= std_logic_vector(to_unsigned(buf_len - 2, 16)(7 downto 0));
+                              end if;
+                              bstep <= B_DONE;
+                           when others => null;
+                        end case;
+                  end case;
+                  if bstep = B_DONE then
+                     if xfer_len > buf_len then xfer_len <= buf_len; end if;
+                     if xfer_len = 0 or buf_len = 0 then
+                        to_status;
+                     else
+                        buf_idx  <= 0;
+                        phase    <= PH_DI;
+                        state    <= S_DIN;
+                     end if;
+                  end if;
+
+               when S_DIN =>
+                  -- the buffer, byte by byte
+                  if rx_valid = '0' then
+                     rx_data  <= buf_rd;
+                     rx_valid <= '1';
+                  elsif rx_ack_i = '1' then
+                     rx_valid <= '0';
+                     if buf_idx + 1 >= xfer_len then
+                        to_status;
+                     else
+                        buf_idx <= buf_idx + 1;
+                     end if;
+                  end if;
+
+               when S_DOUT =>
+                  -- MODE SELECT parameters into the buffer
+                  if tx_stb_i = '1' then
+                     buf(buf_idx) <= tx_data_i;
+                     if buf_idx + 1 >= xfer_len then
+                        tx_rdy <= '0';
+                        state  <= S_MSEL;
+                     else
+                        buf_idx <= buf_idx + 1;
+                     end if;
+                  end if;
+
+               when S_MSEL =>
+                  -- a block descriptor of 8 bytes: its block length sets the unit's block size
+                  if ms_hdr = 4 then v_len := to_integer(unsigned(buf(3)));
+                  else v_len := to_integer(unsigned(buf(6)) & unsigned(buf(7))); end if;
+                  if v_len = 8 and xfer_len >= ms_hdr + 8 then
+                     v_blen := unsigned(buf(ms_hdr + 5)) & unsigned(buf(ms_hdr + 6)) & unsigned(buf(ms_hdr + 7));
+                     if v_blen = 512 then
+                        bs_shift(v_u) <= 0;
+                     elsif v_blen = 2048 then
+                        bs_shift(v_u) <= 2;
+                     end if;
+                  end if;
+                  to_status;
+
+               ------------------------------------------------------------
+               -- READ / WRITE through the IDE board
+               ------------------------------------------------------------
+               when S_XFER_SETUP =>
+                  -- blocks -> ATA sectors; range check
+                  v_n   := shift_left(remain, u_shift);
+                  v_lba := shift_left(lba, u_shift);
+                  if is_write = '1' and u_wprot = '1' then
+                     set_sense(SK_PROTECT, x"27", x"00");                 -- WRITE PROTECTED
+                     to_status;
+                  elsif resize(v_lba, 33) + v_n > resize(u_sects, 33) then
+                     set_sense(SK_ILLEGAL, x"21", x"00");                 -- LBA OUT OF RANGE
+                     to_status;
+                  elsif v_n = 0 then
+                     to_status;
+                  else
+                     lba     <= v_lba;
+                     remain  <= v_n;
+                     if v_n > 256 then chunk <= to_unsigned(256, 9); else chunk <= v_n(8 downto 0); end if;
+                     tf_step <= 0;
+                     lpolled <= '0';
+                     state   <= S_ATA_TF;
+                  end if;
+
+               when S_ATA_TF =>
+                  -- the task file: device/head (LBA mode, the unit, LBA 27..24), LBA 23..0,
+                  -- the sector count (0 = 256), then the command
+                  case tf_step is
+                     when 0 => ata(ATA_DEVH, '0', "111" & unit & std_logic_vector(lba(27 downto 24)) & x"00", S_ATA_TF);
+                     when 1 => ata(ATA_LBA2, '0', std_logic_vector(lba(23 downto 16)) & x"00", S_ATA_TF);
+                     when 2 => ata(ATA_LBA1, '0', std_logic_vector(lba(15 downto 8)) & x"00", S_ATA_TF);
+                     when 3 => ata(ATA_LBA0, '0', std_logic_vector(lba(7 downto 0)) & x"00", S_ATA_TF);
+                     when 4 => ata(ATA_SCNT, '0', std_logic_vector(chunk(7 downto 0)) & x"00", S_ATA_TF);
+                     when 5 =>
+                        if is_write = '1' then
+                           ata(ATA_CMD, '0', x"3000", S_ATA_POLL);          -- WRITE SECTORS
+                        else
+                           ata(ATA_CMD, '0', x"2000", S_ATA_POLL);          -- READ SECTORS
+                        end if;
+                  end case;
+                  if tf_step = 5 then tmo <= (others => '0'); end if;
+                  if tf_step < 5 then tf_step <= tf_step + 1; end if;
+                  -- (the phase stays COMMAND until the board has the first sector or takes
+                  -- data: an error goes straight to STATUS, as a real drive does)
+
+               when S_ATA_POLL =>
+                  -- the status: BSY -> again; ERR -> fail; DRQ -> a sector; else the command is done
+                  if ata_rdata(15) = '1' and ata_reg = ATA_CMD and ata_rw = '1' then
+                     if tmo(G_TMO_LOG2) = '1' then
+                        set_sense(SK_HARDWARE, x"44", x"00");              -- INTERNAL TARGET FAILURE
+                        to_status;
+                     else
+                        ata(ATA_CMD, '1', x"0000", S_ATA_POLL);
+                        tmo <= tmo + 1;
+                     end if;
+                  elsif ata_reg /= ATA_CMD or ata_rw = '0' then
+                     ata(ATA_CMD, '1', x"0000", S_ATA_POLL);               -- the first status read
+                  elsif ata_rdata(8) = '1' then
+                     if is_write = '1' then
+                        set_sense(SK_MEDIUM, x"03", x"00");                -- PERIPHERAL DEVICE WRITE FAULT
+                     else
+                        set_sense(SK_MEDIUM, x"11", x"00");                -- UNRECOVERED READ ERROR
+                     end if;
+                     to_status;
+                  elsif ata_rdata(11) = '1' and chunk /= 0 then
+                     words <= (others => '0');
+                     if is_write = '1' then
+                        phase  <= PH_DO;
+                        tx_rdy <= '1';
+                        state  <= S_WR_B0;
+                     else
+                        phase  <= PH_DI;
+                        state  <= S_RD_WORD;
+                     end if;
+                  elsif chunk = 0 then
+                     -- the ATA command is over (status without DRQ)
+                     if remain = 0 then
+                        to_status;
+                     else
+                        if remain > 256 then chunk <= to_unsigned(256, 9); else chunk <= remain(8 downto 0); end if;
+                        tf_step <= 0;
+                        state   <= S_ATA_TF;
+                     end if;
+                  else
+                     -- ready without DRQ although sectors are left: the board gave up
+                     set_sense(SK_HARDWARE, x"44", x"00");
+                     to_status;
+                  end if;
+
+               when S_RD_WORD =>
+                  ata(ATA_DATA, '1', x"0000", S_RD_CHK);
+
+               when S_RD_CHK =>
+                  -- the last word of the whole transfer: the board's final status first, so
+                  -- that the STATUS phase follows the last byte at once
+                  word <= ata_rdata;
+                  if words = 255 and chunk = 1 and remain = 1 then
+                     ata(ATA_CMD, '1', x"0000", S_RD_LPOLL);
+                  else
+                     state <= S_RD_B0;
+                  end if;
+
+               when S_RD_LPOLL =>
+                  if ata_rdata(15) = '1' then
+                     if tmo(G_TMO_LOG2) = '1' then
+                        set_sense(SK_HARDWARE, x"44", x"00");
+                        lpolled <= '1';
+                        state   <= S_RD_B0;
+                     else
+                        tmo <= tmo + 1;
+                        ata(ATA_CMD, '1', x"0000", S_RD_LPOLL);
+                     end if;
+                  else
+                     if ata_rdata(8) = '1' then
+                        set_sense(SK_MEDIUM, x"11", x"00");
+                     end if;
+                     lpolled <= '1';
+                     state   <= S_RD_B0;
+                  end if;
+
+               when S_RD_B0 =>
+                  if rx_valid = '0' then
+                     rx_data  <= word(15 downto 8);
+                     rx_valid <= '1';
+                  elsif rx_ack_i = '1' then
+                     rx_valid <= '0';
+                     state    <= S_RD_B1;
+                  end if;
+
+               when S_RD_B1 =>
+                  if rx_valid = '0' then
+                     rx_data  <= word(7 downto 0);
+                     rx_valid <= '1';
+                  elsif rx_ack_i = '1' then
+                     rx_valid <= '0';
+                     if lpolled = '1' then
+                        to_status;
+                     elsif words = 255 then
+                        state <= S_SECT_END;
+                     else
+                        words <= words + 1;
+                        state <= S_RD_WORD;
+                     end if;
+                  end if;
+
+               when S_WR_B0 =>
+                  if tx_stb_i = '1' then
+                     word(15 downto 8) <= tx_data_i;
+                     state <= S_WR_B1;
+                  end if;
+
+               when S_WR_B1 =>
+                  if tx_stb_i = '1' then
+                     tx_rdy <= '0';
+                     ata(ATA_DATA, '0', word(15 downto 8) & tx_data_i, S_WR_WORD);
+                  end if;
+
+               when S_WR_WORD =>
+                  if words = 255 then
+                     state <= S_SECT_END;
+                  else
+                     words  <= words + 1;
+                     tx_rdy <= '1';
+                     state  <= S_WR_B0;
+                  end if;
+
+               when S_SECT_END =>
+                  lba    <= lba + 1;
+                  remain <= remain - 1;
+                  chunk  <= chunk - 1;
+                  tmo    <= (others => '0');
+                  ata(ATA_CMD, '1', x"0000", S_ATA_POLL);
+
+               ------------------------------------------------------------
+               -- STATUS, MESSAGE IN, bus free
+               ------------------------------------------------------------
+               when S_STATUS =>
+                  tx_rdy <= '0';
+                  if rx_valid = '0' then
+                     rx_data  <= status;
+                     rx_valid <= '1';
+                  elsif rx_ack_i = '1' then
+                     rx_valid <= '0';
+                     phase    <= PH_MI;
+                     state    <= S_MSGIN;
+                  end if;
+
+               when S_MSGIN =>
+                  if rx_valid = '0' then
+                     rx_data  <= x"00";                                   -- COMMAND COMPLETE
+                     rx_valid <= '1';
+                  elsif rx_ack_i = '1' then
+                     rx_valid <= '0';
+                     state    <= S_WAIT_ACC;
+                  end if;
+
+               when S_WAIT_ACC =>
+                  if msgacc_i = '1' then
+                     bsy   <= '0';
+                     state <= S_FREE;
+                  end if;
+
+            end case;
+         end if;
+
+         if busrst_i = '1' or rst_i = '1' then
+            state    <= S_FREE;
+            bsy      <= '0';
+            tx_rdy   <= '0';
+            rx_valid <= '0';
+            phase    <= PH_DO;
+            if rst_i = '1' then
+               ata_st   <= A_IDLE;
+               ata_sel  <= '0';
+               sense    <= (others => (x"0", x"00", x"00"));
+               bs_shift <= (0, 2);
+            end if;
+         end if;
+      end if;
+   end process p_main;
+
+end architecture synthesis;

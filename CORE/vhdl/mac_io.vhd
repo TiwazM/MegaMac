@@ -9,7 +9,7 @@
 --   $02000  VIA2  (6522)                                  $0E000  djMEMC  (register file)
 --   $08000  SONIC PROM (the Ethernet address)             $10000  SCSI 53C96 (stub: 0)
 --   $0A000  SONIC (register model, no DMA)                $14000  ASC/EASC sound (stub)
---   $10000  SCSI 53C96: mac_esp.vhd (register model, no targets; the stub above is gone)
+--   $10000  SCSI 53C96: mac_esp.vhd, with the disk and CD-ROM targets of mac_scsi.vhd (M4)
 --   $18000  IOSB (register file)                          $1E000  SWIM (stub: 0)
 --   $20000-$3FFFF  the IDE board (decoded in mac_bus.v, not here)
 --
@@ -70,7 +70,20 @@ entity mac_io is
       mouse_take_o   : out std_logic;
       auxmode_o      : out std_logic;
       via1_irq_o     : out std_logic;
-      via2_irq_o     : out std_logic
+      via2_irq_o     : out std_logic;
+      -- M4: the SCSI targets (mac_scsi.vhd): their configuration and the ATA host port
+      -- to the IDE board in the parent; bits 31..0 unit 0 sectors, 34..32 unit 0 flags
+      -- (present, CD-ROM, write-protected), 66..35 / 69..67 the same for unit 1
+      scsi_cfg_i     : in  std_logic_vector(69 downto 0) := (others => '0');
+      ata_sel_o      : out std_logic;
+      ata_rw_o       : out std_logic;
+      ata_addr_o     : out std_logic_vector(18 downto 1);
+      ata_uds_n_o    : out std_logic;
+      ata_lds_n_o    : out std_logic;
+      ata_data_o     : out std_logic_vector(15 downto 0);
+      ata_data_i     : in  std_logic_vector(15 downto 0) := (others => '0');
+      ata_ready_i    : in  std_logic := '0';
+      scsi_act_o     : out std_logic
    );
 end entity mac_io;
 
@@ -115,11 +128,18 @@ architecture synthesis of mac_io is
    signal adb_sr_data : std_logic_vector(7 downto 0);
    signal via1_sr_acc : std_logic;                        -- the VIA takes a shift register access now
    signal esp_stb    : std_logic := '0';
-   signal esp_rdata  : std_logic_vector(7 downto 0);
-   signal esp_irq, esp_drq : std_logic;
+   signal esp_rdata  : std_logic_vector(15 downto 0);
+   signal esp_irq, esp_drq, esp_wait : std_logic;
+   -- the SCSI bus between the 53C96 and the targets
+   signal scsi_sel_stb, scsi_sel_atn, scsi_sel_ok, scsi_bsy, scsi_tx_stb, scsi_tx_rdy : std_logic;
+   signal scsi_rx_valid, scsi_rx_ack, scsi_msgacc, scsi_busrst : std_logic;
+   signal scsi_sel_id : std_logic_vector(2 downto 0);
+   signal scsi_phase  : std_logic_vector(2 downto 0);
+   signal scsi_tx_data, scsi_rx_data : std_logic_vector(7 downto 0);
 
    -- access state machine
-   type t_state is (S_IDLE, S_VIA_WAIT, S_VIA_DONE, S_ACK);
+   type t_state is (S_IDLE, S_VIA_WAIT, S_VIA_DONE, S_ESP_WAIT, S_ACK);
+   signal esp_tmo    : unsigned(20 downto 0) := (others => '0');   -- a PDMA access the FIFO cannot serve: 74 ms, then it goes through
    signal state      : t_state := S_IDLE;
    signal ack        : std_logic := '0';
    signal dout       : std_logic_vector(15 downto 0) := (others => '0');
@@ -271,17 +291,73 @@ begin
    -- the SCSI controller: registers at $10000 + reg * 16, the pseudo-DMA window at $10100
    i_esp : entity work.mac_esp
       port map (
-         clk_i    => clk_i,
-         rst_i    => rst_i,
-         stb_i    => esp_stb,
-         pdma_i   => addr_i(8),
-         reg_i    => addr_i(7 downto 4),
-         rw_i     => rw_i,
-         wdata_i  => data_i(15 downto 8),
-         rdata_o  => esp_rdata,
-         irq_o    => esp_irq,
-         drq_o    => esp_drq
+         clk_i      => clk_i,
+         rst_i      => rst_i,
+         stb_i      => esp_stb,
+         pdma_i     => addr_i(8),
+         reg_i      => addr_i(7 downto 4),
+         rw_i       => rw_i,
+         uds_n_i    => uds_n_i,
+         lds_n_i    => lds_n_i,
+         wdata_i    => data_i,
+         rdata_o    => esp_rdata,
+         wait_o     => esp_wait,
+         irq_o      => esp_irq,
+         drq_o      => esp_drq,
+         sel_stb_o  => scsi_sel_stb,
+         sel_id_o   => scsi_sel_id,
+         sel_atn_o  => scsi_sel_atn,
+         sel_ok_i   => scsi_sel_ok,
+         bsy_i      => scsi_bsy,
+         phase_i    => scsi_phase,
+         tx_stb_o   => scsi_tx_stb,
+         tx_data_o  => scsi_tx_data,
+         tx_rdy_i   => scsi_tx_rdy,
+         rx_valid_i => scsi_rx_valid,
+         rx_data_i  => scsi_rx_data,
+         rx_ack_o   => scsi_rx_ack,
+         msgacc_o   => scsi_msgacc,
+         busrst_o   => scsi_busrst
       ); -- i_esp
+
+   -- the SCSI targets: the hard disk (ID 0) and the CD-ROM (ID 3), both images on the SD
+   -- card behind the IDE board + sector engine of the parent (M4)
+   i_scsi : entity work.mac_scsi
+      port map (
+         clk_i        => clk_i,
+         rst_i        => rst_i,
+         u0_present_i => scsi_cfg_i(32),
+         u0_cdrom_i   => scsi_cfg_i(33),
+         u0_wprot_i   => scsi_cfg_i(34),
+         u0_sects_i   => scsi_cfg_i(31 downto 0),
+         u1_present_i => scsi_cfg_i(67),
+         u1_cdrom_i   => scsi_cfg_i(68),
+         u1_wprot_i   => scsi_cfg_i(69),
+         u1_sects_i   => scsi_cfg_i(66 downto 35),
+         sel_stb_i    => scsi_sel_stb,
+         sel_id_i     => scsi_sel_id,
+         sel_atn_i    => scsi_sel_atn,
+         sel_ok_o     => scsi_sel_ok,
+         bsy_o        => scsi_bsy,
+         phase_o      => scsi_phase,
+         tx_stb_i     => scsi_tx_stb,
+         tx_data_i    => scsi_tx_data,
+         tx_rdy_o     => scsi_tx_rdy,
+         rx_valid_o   => scsi_rx_valid,
+         rx_data_o    => scsi_rx_data,
+         rx_ack_i     => scsi_rx_ack,
+         msgacc_i     => scsi_msgacc,
+         busrst_i     => scsi_busrst,
+         ata_sel_o    => ata_sel_o,
+         ata_rw_o     => ata_rw_o,
+         ata_addr_o   => ata_addr_o,
+         ata_uds_n_o  => ata_uds_n_o,
+         ata_lds_n_o  => ata_lds_n_o,
+         ata_data_o   => ata_data_o,
+         ata_data_i   => ata_data_i,
+         ata_ready_i  => ata_ready_i,
+         activity_o   => scsi_act_o
+      ); -- i_scsi
 
    -- the RTC/PRAM chip on PB0 (data), PB1 (clock), PB2 (enable, low)
    i_rtc : entity work.mac_rtc
@@ -389,6 +465,11 @@ begin
                if sel_i = '1' then
                   if sel_via1 = '1' or sel_via2 = '1' then
                      state <= S_VIA_WAIT;
+                  elsif sel_esp = '1' and addr_i(12 downto 9) = "0000" and esp_wait = '1' then
+                     -- a PDMA access the FIFO cannot serve yet: wait states (the real
+                     -- Quadra holds the bus until DRQ too)
+                     esp_tmo <= (others => '0');
+                     state   <= S_ESP_WAIT;
                   else
                      -- everything else: one clock
                      dout <= (others => '0');
@@ -429,7 +510,7 @@ begin
                         -- the 53C96: byte registers on the even byte; the access strobes the
                         -- model in the clock it answers (side effects: FIFO, interrupt register)
                         if addr_i(12 downto 9) = "0000" then
-                           dout    <= esp_rdata & esp_rdata;
+                           dout    <= esp_rdata;
                            esp_stb <= '1';
                         end if;
                      elsif sel_scc = '1' then
@@ -484,6 +565,16 @@ begin
                   -- the 6522 takes the access at the E clock's falling edge
                   if e_falling = '1' then
                      state <= S_VIA_DONE;
+                  end if;
+
+               when S_ESP_WAIT =>
+                  if esp_wait = '0' or esp_tmo(20) = '1' then
+                     dout    <= esp_rdata;
+                     esp_stb <= '1';
+                     ack     <= '1';
+                     state   <= S_ACK;
+                  else
+                     esp_tmo <= esp_tmo + 1;
                   end if;
 
                when S_VIA_DONE =>

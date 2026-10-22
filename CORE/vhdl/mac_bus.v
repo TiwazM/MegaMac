@@ -107,7 +107,9 @@ module mac_bus
 	output     [31:0] cacr,
 	output            overlay,      // the ROM answers at 0 (after reset)
 	output     [31:0] dbg_addr,
-	output      [1:0] dbg_state
+	output      [1:0] dbg_state,
+	output     [31:0] dbg_pc,       // the last retired instruction (clk_cpu domain!)
+	output            dbg_halted    // the core halted (double fault; clk_cpu domain)
 );
 
 // ---------------------------------------------------------------- island
@@ -183,6 +185,8 @@ ap040_island #(
 	.nresetout(f_rst_out),
 	.cacr_out(a_cacr),
 	.vbr_out(f_vbr),
+	.dbg_pc(dbg_pc),
+	.dbg_halted(dbg_halted),
 	.cache_maint(a_maint)
 );
 

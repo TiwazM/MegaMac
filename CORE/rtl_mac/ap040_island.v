@@ -137,6 +137,10 @@ module ap040_island
 	output reg        nresetout,
 	output reg [31:0] cacr_out,
 	output reg [31:0] vbr_out,
+	// MegaMac 2026-10-22: the core's debug view for the access trace (clk_cpu domain):
+	// the PC of the last retired instruction and the halted flag (double fault)
+	output     [31:0] dbg_pc,
+	output            dbg_halted,
 	output reg        cache_maint
 );
 
@@ -174,6 +178,8 @@ wire [31:0] wk_addr, wk_wdat;
 reg         wk_ack, wk_berr;
 reg  [31:0] wk_data;
 wire [31:0] c_cacr, c_vbr;
+wire [255:0] c_dbgs;                       // MegaMac: debug_status, [31:0] = the WB-stage PC
+assign dbg_pc = c_dbgs[31:0];
 wire        c_resetout, c_maint;
 wire        f_req;                        // the fill channel (FASTRAM = 1)
 wire [31:4] f_addr;
@@ -422,8 +428,8 @@ ap040_pipe_tg68k_compat #(
 	.vbr_out(c_vbr),
 	.debug_busy(),
 	.debug_fault(),
-	.debug_halted(),
-	.debug_status(),
+	.debug_halted(dbg_halted),
+	.debug_status(c_dbgs),
 	.debug_status2(),
 
 	.m_req(m_req),

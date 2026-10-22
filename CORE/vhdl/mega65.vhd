@@ -409,6 +409,8 @@ signal main_blt_dout          : std_logic_vector(15 downto 0);
 signal main_blt_busy          : std_logic;
 
 -- the access trace (mac_trace.vhd)
+signal main_cpu_pc            : std_logic_vector(31 downto 0);   -- clk_cpu domain
+signal main_cpu_halted        : std_logic;                       -- clk_cpu domain
 signal main_trace_stb         : std_logic;
 signal main_trace_addr        : std_logic_vector(31 downto 0);
 signal main_trace_data        : std_logic_vector(15 downto 0);
@@ -709,6 +711,8 @@ begin
          cpu_overlay_o        => main_cpu_overlay,
          dbg_cpu_addr_o       => main_dbg_cpu_addr,
          dbg_cpu_state_o      => main_dbg_cpu_state,
+         dbg_cpu_pc_o         => main_cpu_pc,
+         dbg_cpu_halted_o     => main_cpu_halted,
          video_ce_o           => video_ce_o,
          video_ce_ovl_o       => video_ce_ovl_o,
          video_red_o          => video_red_o,
@@ -760,6 +764,9 @@ begin
          overlay_i      => main_cpu_overlay,
          resetout_n_i   => main_cpu_resetout_n,
          berr_i         => main_cpu_berr,
+         cpu_clk_i      => main_clkcpu,
+         pc_i           => main_cpu_pc,
+         halted_i       => main_cpu_halted,
          qnice_clk_i    => qnice_clk_i,
          qnice_rst_i    => qnice_rst_i,
          qnice_addr_i   => qnice_dev_addr_i,

@@ -389,6 +389,23 @@ _TR_STATUS      MOVE    MAC_DEV_TRACE, @R0
                 ADD     6, R3
                 MOVE    @R3, R8                 ; bus errors
                 RSUB    _TR_HEX4, 1
+                MOVE    TRACE_S6, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    R2, R3
+                ADD     8, R3
+                MOVE    @R3, R8                 ; the last retired PC hi
+                RSUB    _TR_HEX4, 1
+                MOVE    R2, R3
+                ADD     9, R3
+                MOVE    @R3, R8                 ; lo
+                RSUB    _TR_HEX4, 1
+                MOVE    TRACE_S7, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    R2, R3
+                ADD     10, R3
+                MOVE    @R3, R8                 ; bit 0: halted
+                AND     0x0001, R8
+                RSUB    _TR_HEX2, 1
                 MOVE    0, @R9
                 RET
 
@@ -455,6 +472,16 @@ _TR_D           MOVE    0x20, @R9++
                 MOVE    R11, R8
                 AND     0x00FF, R8
                 RSUB    _TR_HEX2, 1             ; fp count low byte
+                MOVE    0x20, @R9++
+                MOVE    2, @R1                  ; the PC ring: entry R4 at word 2 * R4
+                MOVE    R4, R3
+                AND     0xFFFD, SR
+                SHL     1, R3
+                ADD     M2M$RAMROM_DATA, R3
+                MOVE    @R3++, R8               ; PC hi
+                RSUB    _TR_HEX4, 1
+                MOVE    @R3, R8                 ; PC lo
+                RSUB    _TR_HEX4, 1
                 MOVE    0, @R9
                 RET
 
@@ -508,6 +535,8 @@ TRACE_S2        .ASCII_W " at="
 TRACE_S3        .ASCII_W " wp="
 TRACE_S4        .ASCII_W " fl="
 TRACE_S5        .ASCII_W " be="
+TRACE_S6        .ASCII_W " pc="
+TRACE_S7        .ASCII_W " h="
 TRACE_UHDR      .ASCII_W "TRACE"
 TRACE_UEND      .ASCII_W "END"
 
@@ -541,7 +570,7 @@ END_OF_ROM      .DW 0
 #endif
 
 ; the trace page's line buffer
-TRACE_LINE      .BLOCK 64
+TRACE_LINE      .BLOCK 80
 
 ; M2M Shell variables
 #include "../../M2M/rom/shell_vars.asm"

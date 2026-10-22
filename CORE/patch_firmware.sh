@@ -21,7 +21,10 @@
 # What cannot: anything in the HDL - config.vhd (menu, help texts, CORE_VERSION) is
 # hardware too - and a firmware change that needs a matching HDL change.
 #
-# Vivado must be on the PATH (source settings64.sh first).
+# Vivado must be on the PATH (source settings64.sh first). MegaMac runs it in the build
+# container, where ~/megamac-builds is /builds:
+#   BUILD_CMD='./patch_firmware.sh save /builds/<name>/fw' CORE/docker-build.sh
+#   BUILD_CMD='./patch_firmware.sh patch /builds/<name>/fw /builds/<name>/fw/patched.bit' CORE/docker-build.sh
 
 set -eu
 cd "$(dirname "$0")"
@@ -50,14 +53,16 @@ save)
     mkdir -p "${dir}"
     cp "${dcp}" "${dir}/routed.dcp"
     cp "${impl}/mega65_${b}.bit" "${dir}/"
-    cp m2m-rom/m2m-rom.rom m2m-rom/m2m-rodata.rom "${dir}/"
+    cp m2m-rom/m2m-rom.rom "${dir}/"
+    # MegaMac has no read-only data image; Megamiga builds have one
+    if [ -f m2m-rom/m2m-rodata.rom ]; then cp m2m-rom/m2m-rodata.rom "${dir}/"; fi
     # code banks (M2M-UPSTREAM code-banks); builds before them have no bank image
     if [ -f m2m-rom/m2m-banks.rom ]; then cp m2m-rom/m2m-banks.rom "${dir}/"; fi
     echo "saved ${board} build to ${dir}"
     ;;
 patch)
     out=${3:-${dir}/patched.bit}
-    for f in routed.dcp m2m-rom.rom m2m-rodata.rom; do
+    for f in routed.dcp m2m-rom.rom; do
         [ -f "${dir}/${f}" ] || die "${dir}/${f} missing - was the build saved with 'save'?"
     done
     command -v vivado >/dev/null 2>&1 || die "vivado is not on the PATH - source settings64.sh first"
@@ -68,7 +73,9 @@ patch)
     grep "Shell ROM" "${tmp}/make_rom.log" || true
     tohex "${dir}/m2m-rom.rom" "${tmp}/rom_ref.hex"
     tohex m2m-rom/m2m-rom.rom "${tmp}/rom_new.hex"
-    if cmp -s "${dir}/m2m-rodata.rom" m2m-rom/m2m-rodata.rom; then
+    if [ ! -f m2m-rom/m2m-rodata.rom ] && [ ! -f "${dir}/m2m-rodata.rom" ]; then
+        rref=-; rnew=-                      # MegaMac: no read-only data image
+    elif cmp -s "${dir}/m2m-rodata.rom" m2m-rom/m2m-rodata.rom; then
         rref=-; rnew=-
     else
         tohex "${dir}/m2m-rodata.rom" "${tmp}/rod_ref.hex"; rref=${tmp}/rod_ref.hex

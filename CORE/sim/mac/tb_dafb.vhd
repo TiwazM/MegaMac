@@ -112,8 +112,8 @@ begin
       check(irq = '0', "no interrupt while masked");
       wl(16#104#, x"00000004");
       check(irq = '1', "interrupt with the mask");
-      wl(16#10C#, x"00000004");
-      rw(16#10A#, v); check(v(2) = '0' and irq = '0', "cleared");
+      wl(16#10C#, x"00000000");
+      rw(16#10A#, v); check(v(2) = '0' and irq = '0', "cleared by any write to $10C (the ROM writes 0)");
       -- $303: the ROM's CLUT test, ignored
       wb(16#303#, x"55"); rw(16#302#, v); check(v = x"0000", "$300.. reads 0");
       if errs = 0 then report "PASS mac_dafb"; else report "FAILED mac_dafb" severity failure; end if;

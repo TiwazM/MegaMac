@@ -471,6 +471,12 @@ QEMU's device answers any access with the register's low bits, i.e. the DAFB's r
 half and gave the high word (0) at `$108`. The same rule silently dropped the LUT index the
 ROM writes as a word at `$200`. Fixed (commit `5839130`): every word access is the
 register's bits 15..0. Building.
+That build still spun at `$8CEE`: the loop is `$408FCBEA`, `clr.l $10C` then wait while
+status bit 2 is SET - the driver clears the VBL by writing ZERO to INTR CLEAR, as QEMU's
+device does on any write; the model cleared only 1-bits. (The trace shows one half of each
+long access to the DAFB: a cycle that completes within the 4 clocks the ring needs per entry
+is dropped - the low word with the bit was invisible. A FIFO in the trace, later.) Fixed:
+any write to `$10C` clears the VBL bit. Building.
 
 ## M0 result (2026-10-21)
 

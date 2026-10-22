@@ -19,7 +19,7 @@
 --        CTRL2 pick 640x480 or 800x600 at 1/2/4/8/24 bit; 8 bit is what we show today,
 --        the others keep the picture off), $01C SENSE (read: the VGA monitor's answer
 --        to the lines the host drives, QEMU's extended sense with code 7 / ext 5)
---   $104 INTR MASK, $108 INTR STATUS (bit 2 = VBL, 60.15 Hz), $10C INTR CLEAR (write 1s)
+--   $104 INTR MASK, $108 INTR STATUS (bit 2 = VBL, 60.15 Hz), $10C INTR CLEAR (any write)
 --   $200 LUT INDEX (write: entry * 3), $210..$213 LUT (one byte per access, R, G, B,
 --        the index advances; a complete triplet goes to the framebuffer's palette)
 --   the rest of $000..$1FF reads back what was written (the timing registers at
@@ -199,8 +199,9 @@ begin
                   if v_hi then v_val(31 downto 16) := v_word; else v_val(15 downto 0) := v_word; end if;
 
                   if v_reg = 67 then
-                     -- INTR CLEAR: the status bits written as 1
-                     regs(C_R_ISTAT) <= regs(C_R_ISTAT) and not v_val;
+                     -- INTR CLEAR: any write clears the VBL (QEMU; the ROM's driver writes 0 with
+                     -- clr.l and then waits for the bit to go, 2026-10-22)
+                     regs(C_R_ISTAT)(2) <= '0';
                   else
                      regs(v_reg) <= v_val;
                   end if;

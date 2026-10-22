@@ -9,7 +9,11 @@
 -- with the size, depth, base, stride and palette this block hands out, where
 -- Megamiga's RTG register block used to).
 --
--- Registers (byte offsets, longs; 16-bit bus cycles, either half, bytes by the strobes):
+-- Registers (byte offsets; the ROM accesses them as 16-bit words at either half of
+-- the long, and QEMU's device answers every access with the register's low bits, so
+-- here a register is 16 bits wide and both word addresses alias it; bytes by the
+-- strobes - the ROM waits for the VBL with a word read at $108 and sets the LUT
+-- index with a word write at $200, 2026-10-22):
 --   $000 VADDR1, $004 VADDR2, $008 CTRL1, $00C CTRL2 (a non-zero write of a CTRL
 --        register looks the mode up: QEMU's table, VGA rows - the low bytes of CTRL1 and
 --        CTRL2 pick 640x480 or 800x600 at 1/2/4/8/24 bit; 8 bit is what we show today,
@@ -163,7 +167,7 @@ begin
          end if;
 
          v_reg := to_integer(unsigned(rs_i(8 downto 2)));
-         v_hi  := rs_i(1) = '0';
+         v_hi  := false;                                  -- both halves are the register's 16 bits
 
          if aen_i = '0' then
             busy <= '0';
@@ -183,7 +187,7 @@ begin
                if v_hi then v_word := v_val(31 downto 16); else v_word := v_val(15 downto 0); end if;
 
                if rd_i = '1' then
-                  if v_reg = C_R_SENSE and not v_hi then
+                  if v_reg = C_R_SENSE then
                      dout_r <= x"00" & "00000" & sense_read(v_val(2 downto 0));
                   else
                      dout_r <= v_word;
@@ -241,7 +245,7 @@ begin
                ------------------------------------------------------------
                -- $200: the LUT index
                ------------------------------------------------------------
-               if wr_i = '1' and lds_n_i = '0' and not v_hi then
+               if wr_i = '1' and lds_n_i = '0' then
                   lut_idx <= to_integer(unsigned(din_i(7 downto 0))) * 3;
                   lut_ent <= unsigned(din_i(7 downto 0));
                   lut_ch  <= 0;

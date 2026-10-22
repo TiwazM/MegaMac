@@ -94,7 +94,7 @@ begin
       wl(16#0C#, x"0000071E"); wl(16#08#, x"00000100");
       check(ena = '1' and unsigned(hsize) = 640 and base = x"00600000", "640x480 1 bit: the shadow screen as the picture");
       -- the palette: entry 1 = 12 34 56 through $200 / $213
-      wb(16#203#, x"01");
+      acc(16#200#, false, x"0001", '0', '0', v);              -- the ROM: a word at $200
       wb(16#213#, x"12"); wb(16#213#, x"34");
       check(pal_count = 0, "no palette write before the triplet is complete");
       wb(16#213#, x"56");
@@ -105,9 +105,10 @@ begin
       check(pal_count = 2 and last_pal_a = x"02" and last_pal_dw = x"AABBCC", "the index advanced: entry 2");
       wb(16#203#, x"01"); rw(16#212#, v); check(v(7 downto 0) = x"12", "LUT read back: entry 1 red");
       rw(16#212#, v); check(v(7 downto 0) = x"34", "and green");
-      -- the VBL: no interrupt without the mask
+      -- the VBL: no interrupt without the mask; the ROM reads the status as a word at $108
       wait for 2500*T;
-      rw(16#10A#, v); check(v(2) = '1', "VBL status bit set");
+      rw(16#108#, v); check(v(2) = '1', "VBL status bit set (word at $108)");
+      rw(16#10A#, v); check(v(2) = '1', "and the same at $10A");
       check(irq = '0', "no interrupt while masked");
       wl(16#104#, x"00000004");
       check(irq = '1', "interrupt with the mask");

@@ -462,6 +462,16 @@ With the dump's row addressing fixed (the packed screen starts half a HyperRAM w
 packed screen vs shadow, **0 of 307,200 pixels differ** - the expander mirrors the 1-bit
 screen exactly.
 
+**Interrupt on PA6 (2026-10-22 16:5x, first pass WHS -0.019 on the HyperRAM RWDS lane, tested
+anyway)**: no Sad Mac - the screenshot is the gray desktop, the whole screen, no icon yet. The
+trace: the CPU in a tight loop at RAM `$8CEE` (the video driver): word write `$10C` <- 0,
+word read `$108`, forever - the driver waits for the VBL status bit in the WORD at `$108`.
+QEMU's device answers any access with the register's low bits, i.e. the DAFB's registers are
+16 bits wide and both word addresses alias them; the model held the bit in the long's low
+half and gave the high word (0) at `$108`. The same rule silently dropped the LUT index the
+ROM writes as a word at `$200`. Fixed (commit `5839130`): every word access is the
+register's bits 15..0. Building.
+
 ## M0 result (2026-10-21)
 
 Stock Megamiga 0.6.4 (`33df1e8`) builds for the R6 under Vivado 2026.1 in the

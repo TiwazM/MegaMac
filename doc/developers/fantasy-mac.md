@@ -304,7 +304,30 @@ pages through the ring with Up/Down now (1024 entries, 30 per page). The ROM's o
 polling code was not located (47 candidate loops; the driver's C code at `$408D0AF6`
 addresses registers at base + 2 + reg * stride, the loop reads base + 0).
 
-Not in M2: ADB, real SCC/ASC/SCSI, Mac video (M3), bus errors.
+**Fifth run (SONIC build, 2026-10-22 01:12, WNS +0.129 / WHS +0.036)**: past the SONIC.
+The morning's trace page: fp `0x0523F461`, Ticks (`$16A`) = `0x001809D9` = 7.3 hours of
+60.15 Hz VBLs served since the load; the ring holds one VBL handler and one Timer 1 handler
+per frame (IFR `$C2`, IER `$A7`, the Lvl1DT entries `$4080A296` / `$40809F4A`, Ticks
+incremented through the fp port, the flag cleared), and nothing from the main code: no
+memory, no I/O. IER `$A7` has the shift-register interrupt enabled, and on the Quadra the
+shift register is the ADB transceiver. The ROM's ADB manager (`$40814912`, interrupt
+driven; init handshake at `$40814CC8`, the byte sender at `$408148D8`: write SR, then
+change the state bits PB5..4) waits for shift-register interrupts that nothing produced,
+and the boot spins on the ADB busy flag (`$DE0` bit 0) - a RAM variable, cached, invisible.
+
+Fix (commit `040079e`, the start of M3): `CORE/vhdl/mac_adb.vhd`, the ADB transceiver after
+QEMU's `mac_via.c` (every state change is one transfer, completed at once: shift out takes
+the byte from the VIA's register, shift in puts the next reply byte there and sets the
+flag where QEMU raises adb_data_ready; the NetBSD case; the autopoll in IDLE every 20 ms).
+No devices on the bus yet: every command gets a bus timeout, as with nothing plugged in.
+`via6522.vhd` got transceiver ports (`sr_o`, `sr_load_i`, `sr_done_i`) and, like QEMU's VIA,
+keeps the shift-register flag on a write (the 6522 clears it; the ROM's handshake at
+`$40814DB4` writes the register and then waits for the flag that the state change before
+set). A first version clocked the real shift register bit by bit on CB1/CB2; it lost
+state changes the ROM makes 2 us apart and was dropped. Benches `CORE/sim/mac/run.sh`
+(nvc: tb_rtc 13 checks, tb_adb 23 checks against the real VIA, driven like the ROM's code).
+
+Not in M2: ADB devices (keyboard, mouse), real SCC/ASC/SCSI, Mac video (M3), bus errors.
 
 ## M0 result (2026-10-21)
 

@@ -367,6 +367,34 @@ captured from here - the start of M3 (Mac video).
 
 Not in M2: ADB devices (keyboard, mouse), real SCC/ASC, Mac video (M3), bus errors.
 
+## M3: the Macintosh video, ADB devices (started 2026-10-22)
+
+**What the ROM does with the video**, captured with the filtered trace (`v`, then `r`,
+freeze 3 s after the reset; the whole boot to the SCSI scan is ~2.6 M fp accesses, a few
+seconds): the ROM copies its DAFB driver into RAM (`$6D3E..$788C`; in the ROM at
+`$408F8F90..`, mode tables at `$408F9DBC`/`$408F9E04`), runs a walking-bit test on the
+CLUT through byte writes at `$F9800303`/`$F9800313` (612 + 14 writes, no reads), writes
+the mode registers (`$04` W/R/W, `$00`, the low words at `$0A` and `$12`, `$10` R/W, `$122` R,
+`$16A`, `$100`, the timing registers `$126..$166` from the mode table, `$20` x5, `$104`),
+probes the VRAM size with signatures at the end of each 512 KB (`$F907FFFC`, `$F90FFFFC`,
+`$F917FFFC`, `$F91FFFFC`, write, read back), then `$120`/`$100` again and the monitor
+sense dance on `$1C` (write, read, 11 rounds). With our RTG registers answering, `$1C` read
+0 = "21-inch colour" and the driver programmed and abandoned a mode nobody could show.
+QEMU's `hw/display/macfb.c` has the register semantics (VADDR1/2 `$00`/`$04`, CTRL1/2
+`$08`/`$0C` with the mode table on their low bytes, SENSE `$1C` with the extended sense
+for VGA = code 7 / ext 5, INTR MASK/STAT/CLEAR `$104`/`$108`/`$10C`, LUT INDEX `$200`,
+LUT `$210`, VBL 60.15 Hz) and boots this ROM, so that is the model.
+
+**`CORE/vhdl/mac_dafb.vhd`** (commit after `1178d96`): QEMU's registers (128 longs stored,
+sense computed for a VGA monitor, CTRL writes look the VGA rows up: 640x480 / 800x600 at
+1/2/4/8/24 bit, LUT with the triplet going to the framework's palette, VBL into the status
+register, interrupt = status & mask) in place of Megamiga's `rtg.v` on the same bus and
+framebuffer ports (`main.vhd` `i_dafb`); the picture is on for 8 bit (ascal format 3, base =
+VRAM + the mode's offset, stride from the table), off for the other depths until they get a
+path (1/2/4 bit need an expander; 24 bit a format). The interrupt is VIA2's slot 9 line
+(CA1 and port A bit 0, low). `rtg.v` left the projects. Bench `tb_dafb` (21 checks).
+What the ROM picks with a VGA monitor (depth from PRAM?) is the next capture.
+
 ## M0 result (2026-10-21)
 
 Stock Megamiga 0.6.4 (`33df1e8`) builds for the R6 under Vivado 2026.1 in the

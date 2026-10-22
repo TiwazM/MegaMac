@@ -404,6 +404,16 @@ quadrature decoder in the core (signed X/Y deltas + button) feeds an ADB mouse d
 keyboard: the MEGA65 matrix from the M2M keyboard module, a table to Apple Extended
 Keyboard ADB codes, an ADB keyboard device at address 2 (key transitions, register 2 LEDs);
 Help stays the framework's menu key.
+**Done 2026-10-22 (commit `3b6e7b9`, untested on the board)**: `mac_mouse.vhd` (the
+quadrature decoder on the raw DB9 lines, deltas clamped at +/-63, cleared when the device
+takes them), `mac_keyboard.vhd` (the 80 MEGA65 keys to Apple key codes through a table, a
+16-entry FIFO of transitions; Caps Lock from the latched key 72; MEGA = Command, ALT =
+Option, CTRL = Control, RUN/STOP = Escape, RESTORE = forward Delete, CLR/HOME = Home;
+HELP sends nothing) and the devices in `mac_adb.vhd`: Talk 0 (one key transition + $FF /
+button + dy, 1 + dx), Talk 2 ($FF $FF), Talk 3 ($6x address, handler 2 / 1), Listen 3
+(address moves $FE/$FD/$00, handler changes 1..3 / 1..2), bus reset to the defaults,
+service requests when the other device has data, the autopoll's Talk 0 with data. The
+mouse's sign conventions are a guess until the pointer moves on the board.
 
 ## M0 result (2026-10-21)
 

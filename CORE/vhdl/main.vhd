@@ -227,6 +227,10 @@ architecture synthesis of main is
    signal rtg_aen, rtg_rd, rtg_wr, rtg_ready, rtg_rst : std_logic;
    signal bus_uds_n, bus_lds_n : std_logic;
    signal dafb_irq         : std_logic;
+   signal kbd_valid, kbd_up, kbd_pop : std_logic;
+   signal kbd_code         : std_logic_vector(6 downto 0);
+   signal mouse_dx, mouse_dy : signed(7 downto 0);
+   signal mouse_btn, mouse_take : std_logic;
    signal rtg_rs           : std_logic_vector(11 downto 1);
    signal rtg_din, rtg_dout : std_logic_vector(15 downto 0);
    signal blt_sel          : std_logic;
@@ -364,10 +368,46 @@ begin
          ack_o      => io_ack,
          ipl_n_o    => ipl_n,
          slot_irq_i => dafb_irq,
+         kbd_valid_i  => kbd_valid,
+         kbd_up_i     => kbd_up,
+         kbd_code_i   => kbd_code,
+         kbd_pop_o    => kbd_pop,
+         mouse_dx_i   => mouse_dx,
+         mouse_dy_i   => mouse_dy,
+         mouse_btn_i  => mouse_btn,
+         mouse_take_o => mouse_take,
          auxmode_o  => open,
          via1_irq_o => open,
          via2_irq_o => open
       ); -- i_mac_io
+
+   -- the ADB devices' sources: the MEGA65 keyboard and the DB9 mouse
+   i_keyboard : entity work.mac_keyboard
+      port map (
+         clk_i           => clk_main_i,
+         rst_i           => mac_io_rst,
+         key_num_i       => kb_key_num_i,
+         key_pressed_n_i => kb_key_pressed_n_i,
+         ev_valid_o      => kbd_valid,
+         ev_up_o         => kbd_up,
+         ev_code_o       => kbd_code,
+         ev_pop_i        => kbd_pop
+      ); -- i_keyboard
+
+   i_mouse : entity work.mac_mouse
+      port map (
+         clk_i    => clk_main_i,
+         rst_i    => mac_io_rst,
+         up_n_i   => joy_1_up_n_i,
+         down_n_i => joy_1_down_n_i,
+         left_n_i => joy_1_left_n_i,
+         right_n_i=> joy_1_right_n_i,
+         fire_n_i => joy_1_fire_n_i,
+         take_i   => mouse_take,
+         dx_o     => mouse_dx,
+         dy_o     => mouse_dy,
+         btn_o    => mouse_btn
+      ); -- i_mouse
 
    -- peripherals reset with the machine and with the RESET instruction
    ide_rst_proc : process (clk_main_i)

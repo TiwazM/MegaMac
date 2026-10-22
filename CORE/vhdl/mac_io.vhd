@@ -26,7 +26,8 @@
 -- VIA1 CA1, the one-second tick on CA2. VIA2's CA1 and PA0 carry the video board's
 -- (slot 9) interrupt, CA2/CB2 the SCSI chip's DRQ/IRQ, CB1 (ASC) is idle. The RTC/PRAM chip hangs on port B bits 0..2 (mac_rtc.vhd),
 -- the ADB transceiver on the shift register (the VIA's transceiver ports), port B
--- bits 5..4 (state) and bit 3 (vADBInt) (mac_adb.vhd; no devices on its bus yet, M3).
+-- bits 5..4 (state) and bit 3 (vADBInt) (mac_adb.vhd, with the keyboard and the mouse
+-- from mac_keyboard.vhd / mac_mouse.vhd in main.vhd).
 --
 -- SONIC (DP83932, QEMU hw/net/dp8393x.c): 64 16-bit registers at a 4-byte stride
 -- (either half of the long reads the register), the command register with QEMU's
@@ -58,6 +59,15 @@ entity mac_io is
 
       ipl_n_o        : out std_logic_vector(2 downto 0);  -- to the CPU (active low level)
       slot_irq_i     : in  std_logic := '0';              -- the video board (slot 9) interrupt, high
+      -- the ADB devices' sources
+      kbd_valid_i    : in  std_logic := '0';
+      kbd_up_i       : in  std_logic := '0';
+      kbd_code_i     : in  std_logic_vector(6 downto 0) := (others => '0');
+      kbd_pop_o      : out std_logic;
+      mouse_dx_i     : in  signed(7 downto 0) := (others => '0');
+      mouse_dy_i     : in  signed(7 downto 0) := (others => '0');
+      mouse_btn_i    : in  std_logic := '0';
+      mouse_take_o   : out std_logic;
       auxmode_o      : out std_logic;
       via1_irq_o     : out std_logic;
       via2_irq_o     : out std_logic
@@ -247,7 +257,15 @@ begin
          sr_load_o       => adb_sr_load,
          sr_data_o       => adb_sr_data,
          sr_done_o       => adb_sr_done,
-         int_n_o         => adb_int_n
+         int_n_o         => adb_int_n,
+         kbd_valid_i     => kbd_valid_i,
+         kbd_up_i        => kbd_up_i,
+         kbd_code_i      => kbd_code_i,
+         kbd_pop_o       => kbd_pop_o,
+         mouse_dx_i      => mouse_dx_i,
+         mouse_dy_i      => mouse_dy_i,
+         mouse_btn_i     => mouse_btn_i,
+         mouse_take_o    => mouse_take_o
       ); -- i_adb
 
    -- the SCSI controller: registers at $10000 + reg * 16, the pseudo-DMA window at $10100

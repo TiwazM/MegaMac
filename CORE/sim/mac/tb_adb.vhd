@@ -29,6 +29,16 @@ architecture sim of tb_adb is
    signal sr_data  : std_logic_vector(7 downto 0);
    signal sr_acc   : std_logic;
    signal int_n    : std_logic;
+   signal kbd_valid, kbd_up, kbd_pop : std_logic := '0';
+   signal kbd_code : std_logic_vector(6 downto 0) := (others => '0');
+   signal mouse_dx, mouse_dy : signed(7 downto 0) := (others => '0');
+   signal mouse_btn, mouse_take : std_logic := '0';
+   -- the stimulus (one driver each: the clocked process below owns the device signals)
+   signal kbd_load, mouse_load : std_logic := '0';
+   signal kbd_up_s : std_logic := '0';
+   signal kbd_code_s : std_logic_vector(6 downto 0) := (others => '0');
+   signal mouse_dx_s, mouse_dy_s : signed(7 downto 0) := (others => '0');
+   signal mouse_btn_s : std_logic := '0';
 begin
    clk <= not clk after T/2 when not done;
 
@@ -67,7 +77,20 @@ begin
          sr_wr_i => sr_acc and wen, sr_wdata_i => din,
          via_shift_out_i => cb2_t,
          sr_i => via_sr, sr_load_o => sr_load, sr_data_o => sr_data, sr_done_o => sr_done,
-         int_n_o => int_n);
+         int_n_o => int_n,
+         kbd_valid_i => kbd_valid, kbd_up_i => kbd_up, kbd_code_i => kbd_code, kbd_pop_o => kbd_pop,
+         mouse_dx_i => mouse_dx, mouse_dy_i => mouse_dy, mouse_btn_i => mouse_btn, mouse_take_o => mouse_take);
+
+   -- the keyboard FIFO and the mouse counters as the real modules behave
+   process (clk)
+   begin
+      if rising_edge(clk) then
+         if kbd_load = '1' then kbd_valid <= '1'; kbd_up <= kbd_up_s; kbd_code <= kbd_code_s;
+         elsif kbd_pop = '1' then kbd_valid <= '0'; end if;
+         if mouse_load = '1' then mouse_dx <= mouse_dx_s; mouse_dy <= mouse_dy_s; mouse_btn <= mouse_btn_s;
+         elsif mouse_take = '1' then mouse_dx <= (others => '0'); mouse_dy <= (others => '0'); end if;
+      end if;
+   end process;
 
    p_host : process
       variable errs : integer := 0;
@@ -153,7 +176,7 @@ begin
       wr(x"0", x"FF");                    -- IDLE: no flag
       rd(x"D", f);
       check(f(2) = '0', "send in IDLE: no flag");
-      wr(x"A", x"3F");                    -- SR <- Talk register 3 of address 3
+      wr(x"A", x"5F");                    -- SR <- Talk register 3 of address 5 (nobody there)
       wr(x"0", x"CF");                    -- NEW: the command
       wait_sr(50, n);
       check(n >= 0, "command byte: SR flag");
@@ -168,21 +191,21 @@ begin
       wait_sr(50, n);
       check(n >= 0, "reply byte 1: SR flag");
       rd(x"A", v);
-      check(v = x"FF", "reply byte 1: $FF");
+      check(v = x"FF", "reply byte 1: $FF (got " & to_hstring(v) & ")");
       rd(x"0", v);
       check(v(3) = '0', "reply byte 1: vADBInt low = bus timeout");
       orb_bit(4, '1'); orb_bit(5, '0');   -- EVEN (through IDLE for one write)
       wait_sr(50, n);
       check(n >= 0, "reply byte 2: SR flag");
       rd(x"A", v);
-      check(v = x"FF", "reply byte 2: $FF");
+      check(v = x"FF", "reply byte 2: $FF (got " & to_hstring(v) & ")");
       rd(x"0", v);
       check(v(3) = '1', "reply byte 2: vADBInt high (no SRQ)");
       orb_bit(5, '1'); orb_bit(4, '0');   -- ODD
       wait_sr(50, n);
       check(n >= 0, "end of reply: SR flag");
       rd(x"A", v);
-      check(v = x"FF", "end of reply: $FF");
+      check(v = x"FF", "end of reply: $FF (got " & to_hstring(v) & ")");
       rd(x"0", v);
       check(v(3) = '0', "end of reply: vADBInt low");
 
@@ -192,20 +215,82 @@ begin
       wait_sr(1000, n);
       check(n >= 0, "autopoll in IDLE: SR flag within " & integer'image(n) & " us");
       rd(x"A", v);
-      check(v = x"3F", "autopoll: the Talk command byte");
+      check(v = x"5F", "autopoll: the Talk command byte (got " & to_hstring(v) & ")");
       rd(x"0", v);
       check(v(3) = '0', "autopoll: vADBInt low");
       wr(x"0", x"DF");                    -- EVEN: read the reply
       wait_sr(50, n);
       check(n >= 0, "autopoll reply byte 1: SR flag");
       rd(x"A", v);
-      check(v = x"FF", "autopoll reply byte 1: $FF");
+      check(v = x"FF", "autopoll reply byte 1: $FF (got " & to_hstring(v) & ")");
       wr(x"0", x"FF");                    -- IDLE: no flag until the next poll
       rd(x"A", v);
       wait for 20 us;
       rd(x"D", f);
       check(f(2) = '0', "IDLE: no flag right away");
 
+      -- a transaction as the manager does it: Talk, then the reply bytes
+      -- (a procedure in a process cannot see the signals' latest values in time: inline)
+      -- keyboard Talk 3: handler 2 at address 2
+      acr_bit(4, '1'); wr(x"0", x"FF"); rd(x"A", v); wr(x"A", x"2F"); wr(x"0", x"CF");   -- Talk 2,3 in NEW
+      wait_sr(50, n); rd(x"A", v);
+      acr_bit(4, '0'); rd(x"A", v); orb_bit(5, '1'); orb_bit(4, '0');                   -- ODD: byte 1
+      wait_sr(50, n); rd(x"A", v); check(v = x"62", "keyboard Talk 3: $62 (address 2) (got " & to_hstring(v) & ")");
+      rd(x"0", f); check(f(3) = '1', "keyboard Talk 3: no timeout");
+      orb_bit(4, '1'); orb_bit(5, '0');                                                  -- EVEN: byte 2
+      wait_sr(50, n); rd(x"A", v); check(v = x"02", "keyboard Talk 3: handler 2 (got " & to_hstring(v) & ")");
+      orb_bit(5, '1'); orb_bit(4, '0');                                                  -- ODD: the end
+      wait_sr(50, n); rd(x"A", v); check(v = x"00", "keyboard Talk 3: end marker 0 (no timeout) (got " & to_hstring(v) & ")");
+      -- a key: Talk 0 of the keyboard delivers it
+      kbd_up_s <= '0'; kbd_code_s <= "0000001"; kbd_load <= '1'; wait for 2*T; kbd_load <= '0';   -- S pressed
+      acr_bit(4, '1'); wr(x"0", x"FF"); rd(x"A", v); wr(x"A", x"2C"); wr(x"0", x"CF");   -- Talk 2,0
+      wait_sr(50, n); rd(x"A", v);
+      acr_bit(4, '0'); rd(x"A", v); orb_bit(5, '1'); orb_bit(4, '0');
+      wait_sr(50, n); rd(x"A", v); check(v = x"01", "key: S down = $01 (got " & to_hstring(v) & ")");
+      check(kbd_valid = '0', "the event was popped");
+      orb_bit(4, '1'); orb_bit(5, '0');
+      wait_sr(50, n); rd(x"A", v); check(v = x"FF", "key: second byte $FF (got " & to_hstring(v) & ")");
+      orb_bit(5, '1'); orb_bit(4, '0'); wait_sr(50, n); rd(x"A", v);
+      -- the mouse: Talk 0 at address 3 with a movement
+      mouse_dx_s <= to_signed(5, 8); mouse_dy_s <= to_signed(-3, 8); mouse_btn_s <= '1';
+      mouse_load <= '1'; wait for 2*T; mouse_load <= '0';
+      acr_bit(4, '1'); wr(x"0", x"FF"); rd(x"A", v); wr(x"A", x"3C"); wr(x"0", x"CF");   -- Talk 3,0
+      wait_sr(50, n); rd(x"A", v);
+      acr_bit(4, '0'); rd(x"A", v); orb_bit(5, '1'); orb_bit(4, '0');
+      wait_sr(50, n); rd(x"A", v); check(v = x"7D", "mouse: button down, dy -3 = $7D (got " & to_hstring(v) & ")");
+      check(mouse_dx = 0 and mouse_dy = 0, "the deltas were taken");
+      orb_bit(4, '1'); orb_bit(5, '0');
+      wait_sr(50, n); rd(x"A", v); check(v = x"85", "mouse: dx +5 = $85 (got " & to_hstring(v) & ")");
+      orb_bit(5, '1'); orb_bit(4, '0'); wait_sr(50, n); rd(x"A", v);
+      -- the mouse again with nothing new: a timeout
+      acr_bit(4, '1'); wr(x"0", x"FF"); rd(x"A", v); wr(x"A", x"3C"); wr(x"0", x"CF");
+      wait_sr(50, n); rd(x"A", v);
+      acr_bit(4, '0'); rd(x"A", v); orb_bit(5, '1'); orb_bit(4, '0');
+      wait_sr(50, n); rd(x"A", v); rd(x"0", f); check(f(3) = '0', "mouse quiet: bus timeout");
+      orb_bit(4, '1'); orb_bit(5, '0'); wait_sr(50, n); rd(x"A", v);
+      orb_bit(5, '1'); orb_bit(4, '0'); wait_sr(50, n); rd(x"A", v);
+      -- a service request: the keyboard has a key while the mouse is polled
+      kbd_up_s <= '1'; kbd_code_s <= "0000001"; kbd_load <= '1'; wait for 2*T; kbd_load <= '0';
+      acr_bit(4, '1'); wr(x"0", x"FF"); rd(x"A", v); wr(x"A", x"3C"); wr(x"0", x"CF");
+      wait_sr(50, n); rd(x"A", v);
+      acr_bit(4, '0'); rd(x"A", v); orb_bit(5, '1'); orb_bit(4, '0'); wait_sr(50, n); rd(x"A", v);
+      orb_bit(4, '1'); orb_bit(5, '0'); wait_sr(50, n); rd(x"A", v);
+      rd(x"0", f); check(f(3) = '0', "SRQ: vADBInt low on the second byte");
+      orb_bit(5, '1'); orb_bit(4, '0'); wait_sr(50, n); rd(x"A", v);
+      -- Listen 3: the manager moves the keyboard to address 8 (handler $FE = change if free)
+      acr_bit(4, '1'); wr(x"0", x"FF"); rd(x"A", v); wr(x"A", x"2B"); wr(x"0", x"CF");   -- Listen 2,3
+      wait_sr(50, n); rd(x"A", v);
+      wr(x"A", x"68"); orb_bit(4, '1');                                                  -- EVEN: address 8
+      wait_sr(50, n); rd(x"A", v);
+      wr(x"A", x"FE"); orb_bit(5, '1'); orb_bit(4, '0');                                 -- ODD: $FE
+      wait_sr(50, n); rd(x"A", v);
+      wr(x"0", x"FF");
+      acr_bit(4, '1'); rd(x"A", v); wr(x"A", x"8F"); wr(x"0", x"CF");                    -- Talk 8,3
+      wait_sr(50, n); rd(x"A", v);
+      acr_bit(4, '0'); rd(x"A", v); orb_bit(5, '1'); orb_bit(4, '0');
+      wait_sr(50, n); rd(x"A", v); check(v = x"68", "keyboard moved to address 8 (got " & to_hstring(v) & ")");
+      orb_bit(4, '1'); orb_bit(5, '0'); wait_sr(50, n); rd(x"A", v);
+      orb_bit(5, '1'); orb_bit(4, '0'); wait_sr(50, n); rd(x"A", v);
       if errs = 0 then report "PASS mac_adb"; else report "FAILED mac_adb" severity failure; end if;
       done <= true; wait;
    end process;

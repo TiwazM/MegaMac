@@ -355,6 +355,12 @@ signal main_fram_lds_n        : std_logic;
 signal main_fram_wrdata       : std_logic_vector(15 downto 0);
 signal main_fram_rddata       : std_logic_vector(15 downto 0);
 signal main_fram_ready        : std_logic;
+signal main_vexp_depth        : std_logic_vector(1 downto 0);
+signal main_vexp_base         : std_logic_vector(21 downto 0);
+signal main_vexp_lines        : std_logic_vector(11 downto 0);
+signal vx_sel, vx_we, vx_lds_n, vx_uds_n, vx_ready : std_logic;
+signal vx_addr                : std_logic_vector(21 downto 1);
+signal vx_wrdata, vx_rddata   : std_logic_vector(15 downto 0);
 signal main_sdram_fram_sel    : std_logic;
 signal main_sdram_rddata      : std_logic_vector(15 downto 0);
 signal main_sdram_ready       : std_logic;
@@ -694,6 +700,9 @@ begin
          rtg_pal_dw_o         => fb_pal_dw_o,
          rtg_pal_wr_o         => fb_pal_wr_o,
          rtg_pal_dr_i         => fb_pal_dr_i,
+         vexp_depth_o         => main_vexp_depth,
+         vexp_base_o          => main_vexp_base,
+         vexp_lines_o         => main_vexp_lines,
          blt_sel_o            => main_blt_sel,
          blt_wr_o             => main_blt_wr,
          blt_rs_o             => main_blt_rs,
@@ -938,18 +947,44 @@ begin
 
    main_vram_rst <= main_reset_core_i or main_rst;
 
+   -- MegaMac: the pixel expander between the CPU and the VRAM (the 1/2/4-bit screens)
+   i_vexp : entity work.mac_vexp
+      port map (
+         clk_i     => main_clk,
+         rst_i     => main_vram_rst,
+         depth_i   => main_vexp_depth,
+         base_i    => main_vexp_base,
+         lines_i   => main_vexp_lines,
+         c_sel_i   => main_fram_sel and main_fram_rtg,
+         c_we_i    => main_fram_we,
+         c_addr_i  => main_fram_addr(21 downto 1),
+         c_lds_n_i => main_fram_lds_n,
+         c_uds_n_i => main_fram_uds_n,
+         c_data_i  => main_fram_wrdata,
+         c_data_o  => main_vram_rddata,
+         c_ready_o => main_vram_ready,
+         v_sel_o   => vx_sel,
+         v_we_o    => vx_we,
+         v_addr_o  => vx_addr,
+         v_lds_n_o => vx_lds_n,
+         v_uds_n_o => vx_uds_n,
+         v_data_o  => vx_wrdata,
+         v_data_i  => vx_rddata,
+         v_ready_i => vx_ready
+      ); -- i_vexp
+
    i_rtg_vram : entity work.rtg_vram
       port map (
          clk_i                 => main_clk,
          rst_i                 => main_vram_rst,
-         sel_i                 => main_fram_sel and main_fram_rtg,
-         we_i                  => main_fram_we,
-         addr_i                => main_fram_addr(21 downto 1),
-         lds_n_i               => main_fram_lds_n,
-         uds_n_i               => main_fram_uds_n,
-         data_i                => main_fram_wrdata,
-         data_o                => main_vram_rddata,
-         ready_o               => main_vram_ready,
+         sel_i                 => vx_sel,
+         we_i                  => vx_we,
+         addr_i                => vx_addr,
+         lds_n_i               => vx_lds_n,
+         uds_n_i               => vx_uds_n,
+         data_i                => vx_wrdata,
+         data_o                => vx_rddata,
+         ready_o               => vx_ready,
          inval_i               => main_blt_busy,
          avm_write_o           => main_vram_avm_write,
          avm_read_o            => main_vram_avm_read,

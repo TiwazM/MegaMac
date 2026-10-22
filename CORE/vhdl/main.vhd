@@ -75,6 +75,10 @@ entity main is
       rtg_pal_dw_o            : out std_logic_vector(23 downto 0);
       rtg_pal_wr_o            : out std_logic;
       rtg_pal_dr_i            : in  std_logic_vector(23 downto 0);
+      -- the pixel expander's mode (mac_vexp.vhd in the parent, from the DAFB)
+      vexp_depth_o            : out std_logic_vector(1 downto 0);
+      vexp_base_o             : out std_logic_vector(21 downto 0);
+      vexp_lines_o            : out std_logic_vector(11 downto 0);
       -- the blitter registers (rtg_blitter.vhd in the parent)
       blt_sel_o               : out std_logic;
       blt_wr_o                : out std_logic;
@@ -454,7 +458,10 @@ begin
          stride_o => rtg_stride_o,
          pal_a_o  => rtg_pal_a_o,
          pal_dw_o => rtg_pal_dw_o,
-         pal_wr_o => rtg_pal_wr_o
+         pal_wr_o => rtg_pal_wr_o,
+         exp_depth_o => vexp_depth_o,
+         exp_base_o  => vexp_base_o,
+         exp_lines_o => vexp_lines_o
       ); -- i_dafb
 
    ---------------------------------------------------------------------------

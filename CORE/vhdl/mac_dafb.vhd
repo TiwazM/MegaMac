@@ -31,6 +31,7 @@ use ieee.numeric_std.all;
 entity mac_dafb is
    generic (
       G_VRAM_BASE   : unsigned(31 downto 0) := x"00400000";   -- the VRAM in the HyperRAM (byte address)
+      G_SHADOW      : unsigned(21 downto 0) := to_unsigned(16#200000#, 22);   -- the expander's 8-bit shadow screen
       G_VBL_PERIOD  : natural := 471_738                       -- 28.375 MHz / 60.15 Hz
    );
    port (
@@ -59,7 +60,13 @@ entity mac_dafb is
       stride_o       : out std_logic_vector(13 downto 0);
       pal_a_o        : out std_logic_vector(7 downto 0);
       pal_dw_o       : out std_logic_vector(23 downto 0);
-      pal_wr_o       : out std_logic
+      pal_wr_o       : out std_logic;
+
+      -- the pixel expander (mac_vexp.vhd): the depth (0 = none, 1/2/3 = 1/2/4 bit), the
+      -- packed screen's byte offset in the VRAM and its height
+      exp_depth_o    : out std_logic_vector(1 downto 0);
+      exp_base_o     : out std_logic_vector(21 downto 0);
+      exp_lines_o    : out std_logic_vector(11 downto 0)
    );
 end entity mac_dafb;
 
@@ -123,8 +130,13 @@ begin
    hsize_o  <= std_logic_vector(m_w);
    vsize_o  <= std_logic_vector(m_h);
    format_o <= "00011";                                    -- ascal: 8 bpp with the palette
-   base_o   <= std_logic_vector(G_VRAM_BASE + resize(m_off, 32));
+   -- 8 bit: the packed screen itself; 1/2/4 bit: the expander's shadow (row 0 at its start)
+   base_o   <= std_logic_vector(G_VRAM_BASE + resize(m_off, 32)) when m_depth = 8 else
+               std_logic_vector(G_VRAM_BASE + resize(G_SHADOW, 32));
    stride_o <= std_logic_vector(m_stride);
+   exp_depth_o <= "01" when m_depth = 1 else "10" when m_depth = 2 else "11" when m_depth = 4 else "00";
+   exp_base_o  <= std_logic_vector(resize(m_off, 22));
+   exp_lines_o <= std_logic_vector(m_h);
    pal_a_o  <= pal_a_r;
    pal_dw_o <= pal_dw_r;
    pal_wr_o <= pal_wr_r;
@@ -200,9 +212,9 @@ begin
                         m_w <= to_unsigned(640, 12); m_h <= to_unsigned(480, 12);
                         m_stride <= to_unsigned(16#400#, 14); m_off <= x"1000";
                         case v_c2 is
-                           when x"1E"  => m_depth <= 1;  m_ena <= '0';
-                           when x"0E"  => m_depth <= 2;  m_ena <= '0';
-                           when x"06"  => m_depth <= 4;  m_ena <= '0';
+                           when x"1E"  => m_depth <= 1;  m_ena <= '1';
+                           when x"0E"  => m_depth <= 2;  m_ena <= '1';
+                           when x"06"  => m_depth <= 4;  m_ena <= '1';
                            when x"02"  => m_depth <= 8;  m_ena <= '1';
                            when x"FF"  => m_depth <= 24; m_ena <= '0'; m_stride <= to_unsigned(16#1000#, 14);
                            when others => null;
@@ -211,9 +223,9 @@ begin
                         m_w <= to_unsigned(800, 12); m_h <= to_unsigned(600, 12);
                         m_stride <= to_unsigned(16#340#, 14); m_off <= x"0E00";
                         case v_c2 is
-                           when x"0E"  => m_depth <= 1;  m_ena <= '0';
-                           when x"06"  => m_depth <= 2;  m_ena <= '0';
-                           when x"02"  => m_depth <= 4;  m_ena <= '0';
+                           when x"0E"  => m_depth <= 1;  m_ena <= '1';
+                           when x"06"  => m_depth <= 2;  m_ena <= '1';
+                           when x"02"  => m_depth <= 4;  m_ena <= '1';
                            when x"00"  => m_depth <= 8;  m_ena <= '1';
                            when others => null;
                         end case;

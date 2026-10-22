@@ -92,7 +92,7 @@ begin
       wl(16#08#, x"000000D0"); wl(16#0C#, x"00000700");
       check(ena = '1' and unsigned(hsize) = 800 and unsigned(stride) = 16#340# and base = x"00400E00", "800x600 8 bit");
       wl(16#0C#, x"0000071E"); wl(16#08#, x"00000100");
-      check(ena = '0' and unsigned(hsize) = 640, "640x480 1 bit: known, picture off for now");
+      check(ena = '1' and unsigned(hsize) = 640 and base = x"00600000", "640x480 1 bit: the shadow screen as the picture");
       -- the palette: entry 1 = 12 34 56 through $200 / $213
       wb(16#203#, x"01");
       wb(16#213#, x"12"); wb(16#213#, x"34");

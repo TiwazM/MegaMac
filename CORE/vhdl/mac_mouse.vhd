@@ -64,10 +64,11 @@ begin
             v_dx := (others => '0'); v_dy := (others => '0');
          end if;
          -- clamp at +/- 63, the ADB report's range
-         if step(hq, v_h) = 1 and v_dx < 63 then v_dx := v_dx + 1;
-         elsif step(hq, v_h) = -1 and v_dx > -63 then v_dx := v_dx - 1; end if;
-         if step(vq, v_v) = 1 and v_dy < 63 then v_dy := v_dy + 1;
-         elsif step(vq, v_v) = -1 and v_dy > -63 then v_dy := v_dy - 1; end if;
+         -- (both axes were backwards on the board with a mouSTer in Amiga mode, 2026-10-22)
+         if step(hq, v_h) = 1 and v_dx > -63 then v_dx := v_dx - 1;
+         elsif step(hq, v_h) = -1 and v_dx < 63 then v_dx := v_dx + 1; end if;
+         if step(vq, v_v) = 1 and v_dy > -63 then v_dy := v_dy - 1;
+         elsif step(vq, v_v) = -1 and v_dy < 63 then v_dy := v_dy + 1; end if;
          hq <= v_h; vq <= v_v;
          dx <= v_dx; dy <= v_dy;
          if rst_i = '1' then

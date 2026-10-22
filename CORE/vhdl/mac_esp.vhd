@@ -267,6 +267,7 @@ begin
                end if;
             else
                if pdma_i = '1' then
+                  -- (mac_io holds a PDMA write until the FIFO has the room)
                   if wide = '1' then
                      v_push := 2; v_p0 := wdata_i(15 downto 8); v_p1 := wdata_i(7 downto 0);
                   elsif uds_n_i = '0' then
@@ -283,7 +284,7 @@ begin
                   case reg_i is
                      when x"0" => stc(7 downto 0)   <= unsigned(v_b); stat(C_STAT_TC) <= '0';
                      when x"1" => stc(15 downto 8)  <= unsigned(v_b); stat(C_STAT_TC) <= '0';
-                     when x"2" => v_push := 1; v_p0 := v_b;
+                     when x"2" => if f_cnt /= 16 then v_push := 1; v_p0 := v_b; end if;   -- (a full FIFO drops the byte, as QEMU does)
                      when x"3" =>
                         cmd <= v_b;
                         dma <= v_b(7);

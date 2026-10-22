@@ -255,6 +255,173 @@ _DP_RET         MOVE    @SP++, R12
                 DECRB
                 RET
 
+; ----------------------------------------------------------------------------
+; M4 bench: a minimal ATA server for the IDE board, so that a unit announced by
+; the serial 'D' (no image, engine off) answers the Macintosh ROM: READ SECTORS
+; delivers zero sectors - sector 0 with an Apple Driver Descriptor Record ("ER",
+; 512-byte blocks, 4096 blocks, no driver) so the ROM reads on and gives up
+; cleanly - WRITE SECTORS swallows the data, anything else is aborted (ERR/ABRT).
+; One time slice per HANDLE_CORE_IO (the ide_board.vhd firmware interface:
+; events word, task file, buffer, commit). Registers preserved.
+; ----------------------------------------------------------------------------
+IDE_EVENTS      .EQU    0x8100                  ; toggles: 0 command, 1 buffer done, 2 reset, 3 ack
+IDE_TF_CMD      .EQU    0x8101
+IDE_TF_SCNT     .EQU    0x8103
+IDE_TF_LBA0     .EQU    0x8104
+IDE_NSTAT       .EQU    0x8110
+IDE_NERR        .EQU    0x8111
+IDE_NFLAGS      .EQU    0x8112
+IDE_COMMIT      .EQU    0x811F
+
+ATA_STEP        INCRB
+                MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they were
+                MOVE    @R0, R6
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    @R1, R7
+                MOVE    MAC_DEV_IDE, @R0
+                MOVE    0, @R1
+                MOVE    IDE_EVENTS, R0
+                MOVE    @R0, R1                 ; R1: the events now
+                MOVE    ATA_LAST_EV, R2
+                MOVE    @R2, R3
+                XOR     R1, R3                  ; R3: the toggles since the last look
+                MOVE    R1, @R2
+                MOVE    R3, R4
+                AND     0x0004, R4              ; a reset: forget the command
+                RBRA    _AS_NORST, Z
+                MOVE    ATA_LEFT, R4
+                MOVE    0, @R4
+_AS_NORST       MOVE    R3, R4
+                AND     0x0001, R4              ; a command
+                RBRA    _AS_CMD, !Z
+                MOVE    R3, R4
+                AND     0x0002, R4              ; a buffer done
+                RBRA    _AS_BUF, !Z
+                RBRA    _AS_RET, 1
+
+_AS_CMD         MOVE    IDE_TF_SCNT, R0
+                MOVE    @R0, R1
+                AND     0x00FF, R1
+                RBRA    _AS_CNT, !Z
+                MOVE    256, R1
+_AS_CNT         MOVE    ATA_LEFT, R0
+                MOVE    R1, @R0
+                MOVE    IDE_TF_LBA0, R0         ; the LBA, 24 bits
+                MOVE    @R0++, R1
+                AND     0x00FF, R1
+                MOVE    @R0++, R2
+                AND     0x00FF, R2
+                AND     0xFFFD, SR
+                SHL     8, R2
+                OR      R2, R1
+                MOVE    ATA_LBA_LO, R2
+                MOVE    R1, @R2
+                MOVE    @R0, R1
+                AND     0x00FF, R1
+                MOVE    ATA_LBA_HI, R2
+                MOVE    R1, @R2
+                MOVE    IDE_TF_CMD, R0
+                MOVE    @R0, R1
+                AND     0x00FF, R1
+                MOVE    ATA_WRITE, R0
+                MOVE    0, @R0
+                CMP     0x0020, R1              ; READ SECTORS
+                RBRA    _AS_RDSEC, Z
+                CMP     0x0030, R1              ; WRITE SECTORS
+                RBRA    _AS_WRSEC, Z
+                MOVE    0x0051, R1              ; anything else: ERR, ABRT
+                MOVE    0x0004, R2
+                MOVE    0, R3
+                RSUB    ATA_COMMIT, 1
+                RBRA    _AS_RET, 1
+_AS_WRSEC       MOVE    1, @R0                  ; the CPU fills the buffer
+                MOVE    0x0058, R1
+                MOVE    0, R2
+                MOVE    1, R3                   ; flags: CPU -> buffer
+                RSUB    ATA_COMMIT, 1
+                RBRA    _AS_RET, 1
+
+_AS_BUF         MOVE    ATA_LEFT, R0            ; a sector went through
+                CMP     0, @R0
+                RBRA    _AS_RET, Z              ; (the END flag ended a read already)
+                MOVE    ATA_WRITE, R1
+                CMP     0, @R1
+                RBRA    _AS_RDSEC, Z            ; read: the next sector
+                SUB     1, @R0                  ; write: one less to take
+                CMP     0, @R0
+                RBRA    _AS_WRMORE, !Z
+                MOVE    0x0050, R1              ; all taken: ready
+                MOVE    0, R2
+                MOVE    0, R3
+                RSUB    ATA_COMMIT, 1
+                RBRA    _AS_RET, 1
+_AS_WRMORE      MOVE    0x0058, R1
+                MOVE    0, R2
+                MOVE    1, R3
+                RSUB    ATA_COMMIT, 1
+                RBRA    _AS_RET, 1
+
+                ; a sector for the CPU: zeros, the DDR in sector 0
+_AS_RDSEC       MOVE    M2M$RAMROM_DATA, R0
+                MOVE    256, R1
+_AS_Z           MOVE    0, @R0++
+                SUB     1, R1
+                RBRA    _AS_Z, !Z
+                MOVE    ATA_LBA_LO, R0
+                MOVE    ATA_LBA_HI, R1
+                CMP     0, @R0
+                RBRA    _AS_NODDR, !Z
+                CMP     0, @R1
+                RBRA    _AS_NODDR, !Z
+                MOVE    M2M$RAMROM_DATA, R2
+                MOVE    0x4552, @R2++           ; "ER"
+                MOVE    0x0200, @R2++           ; sbBlkSize 512
+                MOVE    0x0000, @R2++           ; sbBlkCount 4096
+                MOVE    0x1000, @R2++
+                MOVE    0x0001, @R2++           ; sbDevType
+                MOVE    0x0001, @R2             ; sbDevId (sbDrvrCount stays 0: no driver)
+_AS_NODDR       ADD     1, @R0                  ; the next sector
+                ADDC    0, @R1
+                MOVE    ATA_LEFT, R0
+                SUB     1, @R0
+                MOVE    0, R3
+                CMP     0, @R0
+                RBRA    _AS_RDC, !Z
+                MOVE    8, R3                   ; the last one: END
+_AS_RDC         MOVE    0x0058, R1
+                MOVE    0, R2
+                RSUB    ATA_COMMIT, 1
+
+_AS_RET         MOVE    M2M$RAMROM_DEV, R0
+                MOVE    R6, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    R7, @R0
+                DECRB
+                RET
+
+; ATA_COMMIT: status R1, error R2, flags R3 to the board (IDE device, window 0
+; selected) and wait for the acknowledge toggle (bit 3). R0..R3 clobbered.
+ATA_COMMIT      MOVE    IDE_NSTAT, R0
+                MOVE    R1, @R0
+                MOVE    IDE_NERR, R0
+                MOVE    R2, @R0
+                MOVE    IDE_NFLAGS, R0
+                MOVE    R3, @R0
+                MOVE    IDE_COMMIT, R0
+                MOVE    1, @R0
+                MOVE    IDE_EVENTS, R0
+                MOVE    ATA_LAST_EV, R1
+                MOVE    2000, R2
+_AC_W           MOVE    @R0, R3
+                XOR     @R1, R3
+                AND     0x0008, R3
+                RBRA    _AC_ACK, !Z
+                SUB     1, R2
+                RBRA    _AC_W, !Z
+                RET                             ; (no acknowledge: cannot happen)
+_AC_ACK         XOR     0x0008, @R1
+                RET
+
 ; ENG_UNIT: R8 = unit -> R8 = the address of its engine registers in the IDE
 ; device's window 0 (selected). SCSI_UNIT: the same for the SCSI device's words
 ; (flags, sectors lo, sectors hi). Other registers preserved.
@@ -406,11 +573,14 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   V  record only $F980xxxx (the DAFB registers, no VRAM)
 ;   f VVVVVVVVMMMMMMMM  include filter: record only (address and mask) = (value and mask)
 ;   x VVVVVVVVMMMMMMMM  exclude filter: never record where it matches (mask 0 = off)
+;   w AAAAAAAADDDD      freeze the trace when the newest entry is address A with data D
 ;   D  announce a SCSI disk of 4096 sectors without an image (M4 bench)  d  print the SCSI words
 ;   s  dump the packed 1-bit screen (VRAM + $1000, 480 rows x 80 bytes, stride 1024) as hex
 ;   S  dump the expander's 8-bit shadow screen (VRAM + $200000, 480 rows x 640 bytes)
 ;   P  dump the packed screen as 8-bit pixels (VRAM + $1000, 480 rows x 640 bytes)
 HANDLE_CORE_IO  INCRB
+                RSUB    ATA_STEP, 1             ; M4 bench: the zero-sector ATA server
+                RSUB    TRACE_WATCH, 1          ; 'w': freeze the trace at an access
                 MOVE    IO$UART_SRA, R0
                 MOVE    @R0, R1
                 AND     0x0001, R1              ; a byte from the serial port?
@@ -424,6 +594,10 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_F, Z
                 CMP     0x0078, R1              ; 'x': exclude filter, 16 hex digits follow
                 RBRA    _HCIO_F, Z
+                CMP     0x0077, R1              ; 'w': watch, 12 hex digits (address, data)
+                RBRA    _HCIO_F, Z
+                CMP     0x0057, R1              ; 'W': reset the Macintosh and spin on the watch
+                RBRA    _HCIO_WSPIN, Z
                 CMP     0x0074, R1              ; 't': the trace over the UART
                 RBRA    _HCIO_T, Z
                 CMP     0x0072, R1              ; 'r': reset the core
@@ -450,6 +624,43 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_DD, Z
                 RBRA    _HCIO_RET, 1
 
+                ; 'W': the armed watch, but polled in a tight loop for up to ~10 s right
+                ; after a reset of the Macintosh (the main loop is too slow for a loop of
+                ; a few microseconds); the shell stands still meanwhile
+_HCIO_WSPIN     RSUB    MAC_RESET, 1
+                MOVE    M2M$RAMROM_DEV, R0      ; the ring unfrozen; it keeps its old entries,
+                MOVE    MAC_DEV_TRACE, @R0      ; so only entries from now on are looked at
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    1, @R0
+                MOVE    M2M$RAMROM_DATA, R0
+                ADD     7, R0
+                MOVE    0, @R0
+                MOVE    M2M$RAMROM_DATA, R0
+                MOVE    WATCH_WP, R1
+                MOVE    @R0, @R1
+                MOVE    WATCH_ON, R0
+                MOVE    1, @R0
+                MOVE    0x0000, R1              ; R2:R1 iterations
+                MOVE    0x0080, R2
+_HWS_L          RSUB    ATA_STEP, 1             ; (the disk keeps answering meanwhile)
+                RSUB    TRACE_WATCH, 1
+                CMP     0, @R0
+                RBRA    _HWS_D, Z               ; frozen
+                SUB     1, R1
+                SUBC    0, R2
+                RBRA    _HWS_L, !N
+                MOVE    0, @R0                  ; gave up
+_HWS_D          MOVE    R8, @--SP               ; report: iterations left (hi lo)
+                MOVE    0x0057, R8
+                SYSCALL(putc, 1)
+                MOVE    R2, R8
+                SYSCALL(puthex, 1)
+                MOVE    R1, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+                MOVE    @SP++, R8
+                RBRA    _HCIO_RET, 1
+
 _HCIO_DD        MOVE    R8, @--SP
                 MOVE    R9, @--SP
                 MOVE    R10, @--SP
@@ -466,6 +677,35 @@ _HCIO_DD1       MOVE    @R0++, R8
                 MOVE    0, R8
                 RSUB    ENG_UNIT, 1
                 MOVE    IDE_CTRL, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    M2M$RAMROM_DEV, R0      ; the trace: write pointer, flags, the watch
+                MOVE    MAC_DEV_TRACE, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    1, @R0
+                MOVE    M2M$RAMROM_DATA, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    M2M$RAMROM_DATA, R0
+                ADD     5, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    WATCH_ON, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    TRF_BUF, R0
+                MOVE    @R0++, R8
+                SYSCALL(puthex, 1)
+                MOVE    @R0++, R8
+                SYSCALL(puthex, 1)
                 MOVE    @R0, R8
                 SYSCALL(puthex, 1)
                 SYSCALL(crlf, 1)
@@ -598,7 +838,14 @@ _HX_DIG         MOVE    TRF_CNT, R3
                 OR      R2, R7
                 MOVE    R7, @R6
                 ADD     1, @R3
-                CMP     16, @R3
+                MOVE    TRF_STATE, R4
+                CMP     0x0077, @R4             ; 'w' takes 12 digits
+                RBRA    _HX_NW, !Z
+                CMP     12, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    0, @R4                  ; the watch is set (address hi, lo, data);
+                RBRA    _HCIO_RET, 1            ; 'W' starts it
+_HX_NW          CMP     16, @R3
                 RBRA    _HCIO_RET, !Z
                 MOVE    TRF_STATE, R3           ; all 16: write words 11.. ('f') / 15.. ('x')
                 MOVE    @R3, R2
@@ -612,6 +859,52 @@ _HX_WR          RSUB    TRF_WRITE, 1
 _HX_BAD         MOVE    TRF_STATE, R3
                 MOVE    0, @R3
 _HCIO_RET       DECRB
+                RET
+
+; TRACE_WATCH: while armed ('w' + address and data, in TRF_BUF), look at the
+; newest ring entry every time slice and freeze the trace when it is that
+; access - the firmware catches a flooding loop within its first iterations,
+; so the ring holds what led there. Registers preserved.
+TRACE_WATCH     INCRB
+                MOVE    WATCH_ON, R0
+                CMP     0, @R0
+                RBRA    _TW_RET, Z
+                MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they were
+                MOVE    @R0, R6
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    @R1, R7
+                MOVE    MAC_DEV_TRACE, @R0
+                MOVE    1, @R1                  ; the status: word 0 = the write pointer
+                MOVE    M2M$RAMROM_DATA, R2
+                MOVE    @R2, R2
+                MOVE    WATCH_WP, R3            ; nothing new since the last look?
+                CMP     @R3, R2
+                RBRA    _TW_NO, Z
+                MOVE    R2, @R3
+                SUB     1, R2                   ; the newest entry
+                AND     0x03FF, R2
+                AND     0xFFFD, SR
+                SHL     2, R2                   ; 4 words per entry
+                ADD     M2M$RAMROM_DATA, R2
+                MOVE    0, @R1                  ; the ring
+                MOVE    TRF_BUF, R3
+                CMP     @R2++, @R3++            ; address hi
+                RBRA    _TW_NO, !Z
+                CMP     @R2++, @R3++            ; address lo
+                RBRA    _TW_NO, !Z
+                CMP     @R2, @R3                ; data
+                RBRA    _TW_NO, !Z
+                MOVE    1, @R1                  ; freeze
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     7, R2
+                MOVE    1, @R2
+                MOVE    WATCH_ON, R2
+                MOVE    0, @R2
+_TW_NO          MOVE    M2M$RAMROM_DEV, R0
+                MOVE    R6, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    R7, @R0
+_TW_RET         DECRB
                 RET
 
 ; TRF_WRITE: TRF_BUF (value hi, value lo, mask hi, mask lo) into the trace's filter
@@ -1170,9 +1463,17 @@ TRACE_LINE      .BLOCK 96
 TRF_STATE       .BLOCK 1
 TRF_CNT         .BLOCK 1
 TRF_BUF         .BLOCK 4
+WATCH_ON        .BLOCK 1                        ; 'w': the trace freezes at the access in TRF_BUF
+WATCH_WP        .BLOCK 1                        ; the write pointer at the last look
 
 ; M4: the mounted SCSI units (bit 0 the disk, bit 1 the CD-ROM)
 DISK_UNITS      .BLOCK 1
+; the bench ATA server (ATA_STEP)
+ATA_LAST_EV     .BLOCK 1
+ATA_LEFT        .BLOCK 1
+ATA_WRITE       .BLOCK 1
+ATA_LBA_LO      .BLOCK 1
+ATA_LBA_HI      .BLOCK 1
 DISK_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; the handle of an image mounted at start
 
 ; M2M Shell variables

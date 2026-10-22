@@ -119,6 +119,8 @@ architecture synthesis of mac_io is
    signal via2_pa_o, via2_pa_t, via2_pa_i : std_logic_vector(7 downto 0);
    signal via2_pb_o, via2_pb_t, via2_pb_i : std_logic_vector(7 downto 0);
    signal via1_irq, via2_irq : std_logic;
+   signal via2_ier   : std_logic_vector(6 downto 0) := (others => '0');   -- a shadow of VIA2's IER
+   signal via2_scsi_irq, via2_irq_all : std_logic;
    signal via1_pb_eff : std_logic_vector(7 downto 0);
    signal sec_tick   : std_logic := '0';
    signal rtc_data   : std_logic;
@@ -392,13 +394,13 @@ begin
          port_b_i => via2_pb_i,
          ca1_i    => not slot_irq_i,  -- the slot interrupt line (the built-in video, port A bit 6)
          ca2_o    => open,
-         ca2_i    => not esp_drq,     -- SCSI DRQ (negative edge)
+         ca2_i    => '1',             -- (SCSI DRQ: IFR bit 0 follows the level, see p_via2_scsi)
          ca2_t    => open,
          cb1_o    => open,
          cb1_i    => '1',             -- ASC: none
          cb1_t    => open,
          cb2_o    => open,
-         cb2_i    => not esp_irq,     -- SCSI IRQ (negative edge)
+         cb2_i    => '1',             -- (SCSI IRQ: IFR bit 3 follows the level, see p_via2_scsi)
          cb2_t    => open,
          irq      => via2_irq
       ); -- i_via2
@@ -412,7 +414,31 @@ begin
    via2_pb_i <= x"40";
 
    via1_irq_o <= via1_irq;
-   via2_irq_o <= via2_irq;
+   -- M4 (2026-10-22, on the board): the ROM never clears VIA2's SCSI flags. Its
+   -- SCSISelect takes the DRQ flag as "selected", its data loop as "16 bytes there",
+   -- and a flag left over from the last command made the next selection of an empty
+   -- ID look successful (then SCSICmd failed and SCSIComplete looped for ever). QEMU's
+   -- VIA2 (mac_via.c, via2_irq_request) sets AND clears IFR bits 0 (DRQ) and 3 (IRQ)
+   -- with the LEVEL of the lines, so they are not 6522 edge flags here either: the IFR
+   -- read shows the lines, bit 7 and the interrupt include them through the IER.
+   p_via2_ier : process (clk_i)
+   begin
+      if rising_edge(clk_i) then
+         if via_wen = '1' and sel_via2 = '1' and via_reg = x"E" then
+            if data_i(15) = '1' then
+               via2_ier <= via2_ier or data_i(14 downto 8);
+            else
+               via2_ier <= via2_ier and not data_i(14 downto 8);
+            end if;
+         end if;
+         if rst_i = '1' then
+            via2_ier <= (others => '0');
+         end if;
+      end if;
+   end process p_via2_ier;
+   via2_scsi_irq <= (esp_drq and via2_ier(0)) or (esp_irq and via2_ier(3));
+   via2_irq_all  <= via2_irq or via2_scsi_irq;
+   via2_irq_o    <= via2_irq_all;
 
    ---------------------------------------------------------------------------
    -- Interrupt glue (QEMU q800-glue.c): classic mode VIA1 -> 1, VIA2 -> 2;
@@ -423,7 +449,7 @@ begin
       if rising_edge(clk_i) then
          if via1_irq = '1' and auxmode = '0' then
             ipl <= "110";
-         elsif via2_irq = '1' then
+         elsif via2_irq_all = '1' then
             ipl <= "010";
          elsif via1_irq = '1' then
             ipl <= "001";
@@ -449,6 +475,7 @@ begin
       variable v_pr   : natural range 0 to 7;
       variable v_cr   : std_logic_vector(15 downto 0);
       variable v_isr  : std_logic_vector(15 downto 0);
+      variable v_b    : std_logic_vector(7 downto 0);
    begin
       if rising_edge(clk_i) then
          ack <= '0';
@@ -581,7 +608,13 @@ begin
                   if sel_via1 = '1' then
                      dout <= via1_dout_id & via1_dout_id;
                   else
-                     dout <= via2_dout & via2_dout;
+                     v_b := via2_dout;
+                     if via_reg = x"D" then                                   -- IFR: the SCSI lines
+                        v_b(0) := esp_drq;
+                        v_b(3) := esp_irq;
+                        v_b(7) := via2_dout(7) or via2_scsi_irq;
+                     end if;
+                     dout <= v_b & v_b;
                   end if;
                   ack   <= '1';
                   state <= S_ACK;

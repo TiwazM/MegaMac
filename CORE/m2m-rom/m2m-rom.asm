@@ -95,6 +95,7 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   V  record only $F980xxxx (the DAFB registers, no VRAM)
 ;   s  dump the packed 1-bit screen (VRAM + $1000, 480 rows x 80 bytes, stride 1024) as hex
 ;   S  dump the expander's 8-bit shadow screen (VRAM + $200000, 480 rows x 640 bytes)
+;   P  dump the packed screen as 8-bit pixels (VRAM + $1000, 480 rows x 640 bytes)
 HANDLE_CORE_IO  INCRB
                 MOVE    IO$UART_SRA, R0
                 MOVE    @R0, R1
@@ -120,11 +121,15 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_S, Z
                 CMP     0x0053, R1              ; 'S': the shadow screen
                 RBRA    _HCIO_SS, Z
+                CMP     0x0050, R1              ; 'P': the packed screen, 8 bits per pixel
+                RBRA    _HCIO_SP, Z
                 RBRA    _HCIO_RET, 1
 
 _HCIO_S         MOVE    0, R1
                 RBRA    _HCIO_SD, 1
 _HCIO_SS        MOVE    1, R1
+                RBRA    _HCIO_SD, 1
+_HCIO_SP        MOVE    2, R1
 _HCIO_SD        MOVE    R8, @--R13              ; (contract: every register preserved)
                 MOVE    R9, @--R13
                 MOVE    R10, @--R13
@@ -418,13 +423,14 @@ _TR_DROW        AND     0x03FF, R4
 ; The screen over the UART (CORE/tools/screenshot.py): R8 = 0 the packed 1-bit
 ; screen (VRAM + $1000: HyperRAM byte $401000, 480 rows of 80 bytes at a stride of
 ; 1024), R8 = 1 the expander's 8-bit shadow (VRAM + $200000, 480 rows of 640
-; bytes). The HyperRAM is QNICE device M2M$HYPERRAM in 8 KB windows (window =
+;bytes), R8 = 2 the packed screen as 8-bit pixels (VRAM + $1000, 640 bytes a row).
+; The HyperRAM is QNICE device M2M$HYPERRAM in 8 KB windows (window =
 ; byte address / 8192, word = (byte address mod 8192) / 2; a word's low byte is
 ; the even Macintosh byte). "SCREEN1 640 480" / "SCREEN8 640 480", one row of
 ; hex words per line, "END".
 ; ----------------------------------------------------------------------------
 SCREEN_DUMP     SYSCALL(enter, 1)
-                MOVE    R8, R12                 ; R12: 0 packed, 1 shadow
+                MOVE    R8, R12                 ; R12: 0 packed 1-bit, 1 shadow, 2 packed 8-bit
                 MOVE    M2M$RAMROM_DEV, R0
                 MOVE    @R0, R5
                 MOVE    M2M$RAMROM_4KWIN, R1
@@ -437,15 +443,15 @@ _SD_H           SYSCALL(puts, 1)
                 SYSCALL(crlf, 1)
                 MOVE    0, R4                   ; R4: the row
 _SD_ROW         MOVE    R4, R2                  ; the packed screen starts $1000 = 4 rows into its
-                CMP     0, R12                  ; window: count from row + 4 there
-                RBRA    _SD_RW, !Z
+                CMP     1, R12                  ; window: count from row + 4 there (not the shadow)
+                RBRA    _SD_RW, Z
                 ADD     4, R2
 _SD_RW          MOVE    R2, R3                  ; R3: that row (for the word offset)
                 AND     0xFFFB, SR              ; window: $200 (+ $100 shadow) + row / 8
                 SHR     3, R2
                 ADD     0x0200, R2
-                CMP     0, R12
-                RBRA    _SD_WIN, Z
+                CMP     1, R12
+                RBRA    _SD_WIN, !Z
                 ADD     0x0100, R2
 _SD_WIN         MOVE    M2M$HYPERRAM, @R0
                 MOVE    R2, @R1
@@ -453,10 +459,10 @@ _SD_WIN         MOVE    M2M$HYPERRAM, @R0
                 AND     0xFFFD, SR
                 SHL     9, R3
                 ADD     M2M$RAMROM_DATA, R3
-                MOVE    2, R7                   ; R7: chunks of 20 words per row: 2 packed
+                MOVE    2, R7                   ; R7: chunks of 20 words per row: 2 for 1 bit
                 CMP     0, R12
                 RBRA    _SD_CHUNK, Z
-                MOVE    16, R7                  ;                                  16 shadow
+                MOVE    16, R7                  ;                                  16 for 8 bit
 _SD_CHUNK       MOVE    TRACE_LINE, R9
                 MOVE    20, R10
 _SD_W           MOVE    @R3++, R8

@@ -26,6 +26,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('-p', '--port', default='/dev/cu.usbserial-101')
     ap.add_argument('-S', '--shadow', action='store_true', help='the 8-bit shadow screen instead of the packed 1-bit one')
+    ap.add_argument('-P', '--packed8', action='store_true', help='the packed screen read as 8-bit pixels (the DAFB in 8-bit mode)')
     ap.add_argument('-o', '--out', default='screen.png')
     ap.add_argument('-t', '--timeout', type=float, default=60.0)
     a = ap.parse_args()
@@ -39,7 +40,7 @@ def main():
     attr[6][termios.VMIN] = 0; attr[6][termios.VTIME] = 0
     termios.tcsetattr(fd, termios.TCSANOW, attr)
     termios.tcflush(fd, termios.TCIOFLUSH)
-    os.write(fd, b'S' if a.shadow else b's')
+    os.write(fd, b'S' if a.shadow else (b'P' if a.packed8 else b's'))
     buf = b''
     deadline = time.time() + a.timeout
     while time.time() < deadline:

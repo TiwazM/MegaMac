@@ -17,7 +17,7 @@ in [doc/developers/fantasy-mac.md](doc/developers/fantasy-mac.md).
 |---|---|---|
 | M0 | Stock Megamiga builds with Vivado 2026.1 in Docker and runs on the R6 | done (2026-10-21) |
 | M1 | Amiga chipset out; the CPU island on a Macintosh bus, ROM and RAM in the SDRAM, the RTG framebuffer, the IDE engine, the menu and the firmware | done (2026-10-21) |
-| M2 | VIA1/VIA2, interrupt glue, the I/O slice, RTC/PRAM, a CPU trace page to see how far the ROM gets | in progress |
+| M2 | VIA1/VIA2, interrupt glue, the I/O slice, RTC/PRAM, SONIC, SCSI chip and ADB transceiver models, a CPU trace (screen and serial) with the PC | done (2026-10-22): the ROM reaches its boot-device scan |
 | M3 | Framebuffer: the happy Mac on HDMI; ADB keyboard and mouse | |
 | M4 | Boots Mac OS 7.1 from a disk image on the SD card; PRAM persists | |
 | M5 | **Release 1: System 7.5.5** from a stock install: sound, PRAM, keyboard, mouse, MMU on; Color QuickDraw with the Macintosh pixel formats from 1-bit to 32-bit colour | |

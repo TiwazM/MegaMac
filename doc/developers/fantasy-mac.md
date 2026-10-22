@@ -105,7 +105,7 @@ The ROM is never modified on the SD card.
 |---|---|
 | M0 | Stock Megamiga 0.6.4 builds for R6 in the Docker Vivado and runs on the board (proves toolchain, timing margin baseline, incremental build reference). |
 | M1 | Fork skeleton: Amiga chipset removed, CPU island + SDRAM + RTG + IDE + M2M still build and meet timing with a dummy bus. New `mega65.vhd`/`main.vhd` menu with one "Macintosh" profile. |
-| M2 | ROM + RAM + VIA1/VIA2 + interrupt glue + stubs: the ROM runs to the point of probing video/SCSI (visible in a QNICE debug trace or simulation). |
+| M2 | ROM + RAM + VIA1/VIA2 + interrupt glue + stubs: the ROM runs to the point of probing video/SCSI (visible in a QNICE debug trace or simulation). **Done 2026-10-22**: RTC/PRAM, SONIC and 53C96 register models, the ADB transceiver; the ROM sits in its boot-device scan. |
 | M3 | Framebuffer: happy Mac / "?" floppy icon on HDMI (ROM video driver via DAFB emulation or our patched driver on RTG VRAM), 8-bit CLUT at 640x480 to start. ADB keyboard and mouse move the cursor. |
 | M4 | Boots Mac OS 7.1 from an SD-backed disk image (option A or B). PRAM persists. |
 | M5 | **Release 1: System 7.5.5** boots and runs from a stock install on the SD card: sound, PRAM, keyboard, mouse, colour video; MMU on. **Color QuickDraw** sees a real colour display: the video driver offers the Macintosh pixel formats - 1/2/4/8-bit CLUT, 16-bit (5:5:5) and 32-bit direct colour, 640x480 and 800x600 at least - and the Monitors control panel switches depth and resolution live (the RTG framebuffer and the ascal native modes already do 8/16/32 bit). SCC serial over PMOD, Virtual Memory, 7.6 and 8.1 come after the release. |
@@ -349,6 +349,21 @@ interrupt or status after it configured it (CFG1 <- `$47` at `$408D1602`, the IF
 `hw/scsi/esp.c` (commands RESET/BUSRESET/NOP/FLUSH/SEL*/DISSEL/ENSEL, RSTAT/RINTR/RSEQ/
 RFLAGS, interrupt into VIA2 CB2) - with no targets every selection times out, which is
 what the ROM expects from an empty bus; the disk comes behind it (M4).
+
+**Seventh run (SCSI build, 2026-10-22 11:50, WNS +0.248): M2 is done.** The dump with the
+PC column shows the SCSI Manager's selection (`$408D1948`: TCLO <- 1, CMD <- `$C1` = DMA
+select), VIA2's flags `$48` (CB2 = the SCSI interrupt), the chip's STATUS `$80` and
+INTERRUPT `$20` (disconnected) - QEMU's sequence - and then the ROM racing on: 15 M fp
+accesses in 8 s. Three dumps 15 s apart give the same six PCs in the same proportions:
+`$408D1668` (the Manager's register restore), `$408D1750`, `$408099B2`/`$408099CE`/
+`$40809A76` (the A-trap dispatcher, `$1E00`/`$400` tables) and `$40807470`: the ROM calls
+the SCSI Manager through traps in a loop, i.e. it is in its **boot-device scan**, the state
+of a real Quadra behind the blinking question mark. "The ROM runs to its video and SCSI
+probes" was M2's bar; it is past both. What the ROM did with the video (the DAFB at
+`$F9800000`, our RTG registers) happened long before the ring's 1024 entries: the next
+build adds an address filter to the trace (status words 11/12, serial commands `v`/`i`/
+`m`/`a`) and a serial `r` that resets the Macintosh, so the boot's video accesses can be
+captured from here - the start of M3 (Mac video).
 
 Not in M2: ADB devices (keyboard, mouse), real SCC/ASC, Mac video (M3), bus errors.
 

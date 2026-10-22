@@ -484,6 +484,13 @@ black in the standard CLUT) - with the VBL working, the driver finished its setu
 the screen at 8 bit (PRAM's default for a colour monitor), which the scaler shows directly
 (the 1-bit expander served the ROM's startup screen before that). Serial `P` dumps the
 packed screen as 8-bit pixels for the screenshot.
+**17:0x, 2026-10-22: the question-mark disk.** The 8-bit dump of the packed screen shows the
+Macintosh "no boot disk" screen as Apple drew it: the 50% gray desktop, the floppy icon with
+the blinking "?" in the centre, the arrow pointer in the top-left corner - 640x480 at 8 bits
+with the standard CLUT, the DAFB model, the ROM's own driver. M3's first bar ("the happy
+Mac / ? icon on HDMI") is reached in the framebuffer; the HDMI output itself is Steve's to
+confirm this evening (the scaler shows this very buffer 1:1 through the native 640x480
+mode). Next: keyboard and mouse on the board, then M4's disk.
 
 ## M0 result (2026-10-21)
 

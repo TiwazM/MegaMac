@@ -458,6 +458,9 @@ the Quadra 800 the built-in video has its own line, port A **bit 6** (QEMU
 also proves the expander: the whole Sad Mac screen (black, the icon, the codes) is in it,
 identical in shape to the packed screen. The ROM's earlier "boot scan" was this Sad Mac's
 loop, which still services SCSI through traps.
+With the dump's row addressing fixed (the packed screen starts half a HyperRAM window in):
+packed screen vs shadow, **0 of 307,200 pixels differ** - the expander mirrors the 1-bit
+screen exactly.
 
 ## M0 result (2026-10-21)
 

@@ -431,6 +431,13 @@ same stride; the DAFB hands the scaler the shadow (8 bit, the DAFB palette) for 
 and the packed screen for 8 bit. One write costs 1 + 8/4/2, a byte write expands its byte,
 reads pass through. Bench `tb_vexp` (14 checks). The firmware patch flow works
 (`patch_firmware.sh`, 3 min); serial `V` filters the trace to the DAFB registers alone.
+With `V` (1024 DAFB accesses, 4 s after a reset): CTRL1 low word <- `$0100`, `$12` <- `$0030`,
+CTRL2 low word <- `$061E` (low byte `$1E` = QEMU's VGA 1-bit row), `$0C`/`$10`/`$18` written 0,
+`$16A` <- `$2A`, the timing registers `$126..$14A` <- 026E 0190 0030 031F 005F 006B 007E 0088
+0308 031E (640x480), `$200` <- 0 and `$222` <- `$80`, INTR CLEAR / INTR STAT, `$20` x5, then
+the 256-entry default palette (the 6x6x6 cube, the ramps) and later the two-entry one. The
+model's decode (depth 1, 640x480, base `$1000`, stride `$400`) matches. A command sent
+within ~10 s of a JTAG load is lost (the firmware is still loading the ROM): send it later.
 
 ## M0 result (2026-10-21)
 

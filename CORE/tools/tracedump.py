@@ -8,6 +8,7 @@ Mac): a 't' makes it freeze the trace ring and print the status line and all
 m2m-rom.asm). No pyserial needed: termios does.
 
     CORE/tools/tracedump.py [-p /dev/cu.usbserial-101] [-o trace.txt] [-t 15]
+    CORE/tools/tracedump.py -c vr        # filter: the video board, then reset the Mac
 """
 import argparse, os, sys, termios, time, select
 
@@ -17,6 +18,9 @@ def main():
     ap.add_argument('-o', '--out', default=None, help='file for the dump (default: stdout)')
     ap.add_argument('-t', '--timeout', type=float, default=15.0, help='seconds to wait for END')
     ap.add_argument('-n', '--last', type=int, default=0, help='print only the last N entries')
+    ap.add_argument('-c', '--cmd', default=None,
+                    help="send these command bytes instead of a dump: r = reset the Mac, a/v/i/m = "
+                         "trace filter all / video board $F9 / I/O slice $50 / RAM; e.g. -c vr")
     a = ap.parse_args()
 
     fd = os.open(a.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -31,6 +35,14 @@ def main():
     attr[6][termios.VTIME] = 0
     termios.tcsetattr(fd, termios.TCSANOW, attr)
     termios.tcflush(fd, termios.TCIOFLUSH)
+
+    if a.cmd:
+        for ch in a.cmd:
+            os.write(fd, ch.encode('ascii'))
+            time.sleep(0.05)
+        os.close(fd)
+        print('sent: ' + a.cmd)
+        return
 
     os.write(fd, b't')
     buf = b''

@@ -415,6 +415,23 @@ button + dy, 1 + dx), Talk 2 ($FF $FF), Talk 3 ($6x address, handler 2 / 1), Lis
 service requests when the other device has data, the autopoll's Talk 0 with data. The
 mouse's sign conventions are a guess until the pointer moves on the board.
 
+**DAFB build (2026-10-22, WNS +0.040 after the XDC fix: the false path for the
+framebuffer registers named `i_rtg`, which is gone - `i_dafb` now; two builds before it
+failed by 4 ns on 59 ps "requirements" into the scaler's clocks)**: the ROM takes the DAFB
+and **draws**: the ring 3 s after a reset is full of VRAM writes of `$AAAA`/`$5555` rows
+(the gray desktop dither) at a 1024-byte stride from `$F9072830` on (PCs `$75B2..$75D2`,
+the driver in RAM), the palette it loads has two entries (`$200` <- 0, then `$213` <- FF FF FF
+and 00 00 00: white, black), and 10 s in it redraws a shape at `$F9040xxx` every blink (byte
+patterns `E7`/`DB`/`D3`, PC `$4080251A`): **the question-mark disk**. So the ROM boots in
+**1-bit mode** (640x480, base VRAM + `$1000`, stride `$400`), which the scaler cannot show.
+Hence `CORE/vhdl/mac_vexp.vhd` (commit `db58235`): between main.vhd's VRAM port and
+`rtg_vram`, every CPU write into the packed screen (the DAFB says depth, base, height) is
+followed by its pixels expanded to a byte each into a shadow screen at VRAM + `$200000`,
+same stride; the DAFB hands the scaler the shadow (8 bit, the DAFB palette) for 1/2/4 bit
+and the packed screen for 8 bit. One write costs 1 + 8/4/2, a byte write expands its byte,
+reads pass through. Bench `tb_vexp` (14 checks). The firmware patch flow works
+(`patch_firmware.sh`, 3 min); serial `V` filters the trace to the DAFB registers alone.
+
 ## M0 result (2026-10-21)
 
 Stock Megamiga 0.6.4 (`33df1e8`) builds for the R6 under Vivado 2026.1 in the

@@ -14,4 +14,8 @@ original file carries a dated "MegaMac" comment with the original kept.
 - amiga_clk.v  the 7.09 MHz phase generator the SDRAM controller is slotted on
 - bram.vhd  the dual-port RAMs (dpram) the SDRAM controller cache uses (Minimig)
 - via6522.vhd  the 6522 VIA (Gideon Zweijtzer, GPL 3.0), as used by MiSTer-devel/MacPlus_MiSTer
-  (rtl/via6522.vhd, master of 2026-10-21), unchanged
+  (rtl/via6522.vhd, master of 2026-10-21). MegaMac 2026-10-22: three ports for an external
+  transceiver (`sr_o`, `sr_load_i`/`sr_load_data_i`, `sr_done_i`), marked "MegaMac" in the
+  code; unconnected they leave the VIA as it was - except that a write of the shift
+  register no longer clears its interrupt flag (QEMU's VIA behaviour, which the ROM's ADB
+  handshake relies on)

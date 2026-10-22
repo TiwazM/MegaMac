@@ -55,7 +55,16 @@ port (
     cb2_i       : in  std_logic;
     cb2_t       : out std_logic;
 
-    irq         : out std_logic );
+    irq         : out std_logic;
+
+    -- MegaMac 2026-10-22: the shift register for an external transceiver that completes
+    -- transfers by itself (the Macintosh ADB transceiver, mac_adb.vhd, after QEMU's
+    -- mac_via.c): sr_o shows the register, sr_load_i loads it with sr_load_data_i and
+    -- sr_done_i sets the shift-register interrupt flag. Unconnected = the original VIA.
+    sr_o           : out std_logic_vector(7 downto 0);
+    sr_load_i      : in  std_logic := '0';
+    sr_load_data_i : in  std_logic_vector(7 downto 0) := X"00";
+    sr_done_i      : in  std_logic := '0' );
     
 end via6522;
 
@@ -320,7 +329,10 @@ begin
                     timer_b_flag <= '0';
                 
                 when X"A" => -- Serial port
-                    serial_flag <= '0';
+                    -- MegaMac 2026-10-22: a write leaves the flag (the 6522 clears it; QEMU's
+                    -- VIA, whose ADB transceiver mac_adb.vhd follows, does not - the ROM's ADB
+                    -- handshake writes the register and then waits for the flag it set before)
+                    null;
                     
                 when X"B" => -- ACR (Auxiliary Control Register)
                     acr <= data_in;
@@ -657,6 +669,8 @@ begin
             if rising_edge(clock) then
                 if reset = '1' then
                     shift_reg <= X"FF";
+                elsif sr_load_i = '1' then                 -- MegaMac: the transceiver's byte
+                    shift_reg <= sr_load_data_i;
                 elsif falling = '1' then
                     if wen = '1' and addr = X"A" then
                         shift_reg <= data_in;
@@ -670,7 +684,9 @@ begin
         end process;        
 
         -- tell people that we're ready!
-        serial_event <= shift_tick_r and not shift_active and rising and serport_en;
+        -- MegaMac: or the transceiver's completion (sr_done_i)
+        serial_event <= (shift_tick_r and not shift_active and rising and serport_en) or sr_done_i;
+        sr_o <= shift_reg;
 
         process(clock)
         begin

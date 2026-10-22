@@ -23,8 +23,9 @@
 -- forces them); port B bit 6 (vMystery) selects the interrupt glue's A/UX mode.
 -- Interrupts: VIA1 -> level 1 (A/UX: 6), VIA2 -> level 2; the 60.15 Hz VBL on
 -- VIA1 CA1, the one-second tick on CA2. VIA2's CA1/CA2/CB1/CB2 (slot, SCSI DRQ,
--- ASC, SCSI IRQ) are idle. The RTC/PRAM chip hangs on port B bits 0..2 (mac_rtc.vhd);
--- no ADB yet (M3).
+-- ASC, SCSI IRQ) are idle. The RTC/PRAM chip hangs on port B bits 0..2 (mac_rtc.vhd),
+-- the ADB transceiver on the shift register (the VIA's transceiver ports), port B
+-- bits 5..4 (state) and bit 3 (vADBInt) (mac_adb.vhd; no devices on its bus yet, M3).
 --
 -- SONIC (DP83932, QEMU hw/net/dp8393x.c): 64 16-bit registers at a 4-byte stride
 -- (either half of the long reads the register), the command register with QEMU's
@@ -96,6 +97,11 @@ architecture synthesis of mac_io is
    signal via1_pb_eff : std_logic_vector(7 downto 0);
    signal sec_tick   : std_logic := '0';
    signal rtc_data   : std_logic;
+   signal via1_cb2_t : std_logic;
+   signal via1_sr    : std_logic_vector(7 downto 0);
+   signal adb_sr_load, adb_sr_done, adb_int_n : std_logic;
+   signal adb_sr_data : std_logic_vector(7 downto 0);
+   signal via1_sr_acc : std_logic;                        -- the VIA takes a shift register access now
 
    -- access state machine
    type t_state is (S_IDLE, S_VIA_WAIT, S_VIA_DONE, S_ACK);
@@ -201,14 +207,18 @@ begin
          cb1_t    => open,
          cb2_o    => open,
          cb2_i    => '1',
-         cb2_t    => open,
+         cb2_t    => via1_cb2_t,
+         sr_o           => via1_sr,
+         sr_load_i      => adb_sr_load,
+         sr_load_data_i => adb_sr_data,
+         sr_done_i      => adb_sr_done,
          irq      => via1_irq
       ); -- i_via1
 
    -- VIA1 inputs: PA7 SCC WREQ (1 = none), PA6/PA4/PA2/PA1 the machine ID (forced on reads
-   -- below), PB0 RTC data as the chip drives it, PB3 ADB interrupt (1 = none), the rest 1
+   -- below), PB0 RTC data as the chip drives it, PB3 the ADB transceiver's vADBInt, the rest 1
    via1_pa_i <= x"92";
-   via1_pb_i <= "1111111" & rtc_data;
+   via1_pb_i <= "1111" & adb_int_n & "11" & rtc_data;
    -- the Quadra 800 ID on reads of ORA (reg 1) and ORA without handshake (reg 15)
    via1_dout_id <= (via1_dout and not x"56") or x"12" when via_reg = x"1" or via_reg = x"F" else via1_dout;
 
@@ -216,6 +226,24 @@ begin
    via1_pb_eff <= (via1_pb_o and via1_pb_t) or (not via1_pb_t);
    auxmode     <= via1_pb_eff(6);
    auxmode_o   <= auxmode;
+
+   -- the ADB transceiver: state on PB5..4, the VIA's shift register through its
+   -- transceiver ports (the ACR's shift direction shows on cb2_t)
+   via1_sr_acc <= '1' when state = S_VIA_WAIT and e_falling = '1' and sel_via1 = '1' and via_reg = x"A" else '0';
+   i_adb : entity work.mac_adb
+      port map (
+         clk_i           => clk_i,
+         rst_i           => rst_i,
+         state_i         => via1_pb_eff(5 downto 4),
+         sr_wr_i         => via1_sr_acc and not rw_i,
+         sr_wdata_i      => data_i(15 downto 8),
+         via_shift_out_i => via1_cb2_t,
+         sr_i            => via1_sr,
+         sr_load_o       => adb_sr_load,
+         sr_data_o       => adb_sr_data,
+         sr_done_o       => adb_sr_done,
+         int_n_o         => adb_int_n
+      ); -- i_adb
 
    -- the RTC/PRAM chip on PB0 (data), PB1 (clock), PB2 (enable, low)
    i_rtc : entity work.mac_rtc

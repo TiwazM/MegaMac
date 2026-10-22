@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# MegaMac: the nvc benches of the I/O models (brew install nvc). Each prints PASS or FAILED.
+set -e
+cd "$(dirname "$0")"
+R=../../
+W=$(mktemp -d)
+nvc --std=2008 --work=work:"$W"/work -a $R/rtl_mac/via6522.vhd $R/vhdl/mac_rtc.vhd $R/vhdl/mac_adb.vhd tb_rtc.vhd tb_adb.vhd
+for tb in tb_rtc tb_adb; do
+    nvc --std=2008 --work=work:"$W"/work -e $tb
+    nvc --std=2008 --work=work:"$W"/work -r --stop-time=5ms $tb 2>&1 | grep -E 'PASS|FAIL' | sed 's/^.*Report //'
+done
+rm -rf "$W"

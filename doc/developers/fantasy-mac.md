@@ -395,6 +395,16 @@ path (1/2/4 bit need an expander; 24 bit a format). The interrupt is VIA2's slot
 (CA1 and port A bit 0, low). `rtg.v` left the projects. Bench `tb_dafb` (21 checks).
 What the ROM picks with a VGA monitor (depth from PRAM?) is the next capture.
 
+**ADB devices (plan, Steve 2026-10-22)**: the mouse is a USB mouse behind a mouSTer, i.e.
+an Amiga quadrature mouse on the DB9 port - Megamiga's raw joyport path (M2M exception 6)
+delivers the lines, the counting (Paula's JOY0DAT) is gone with the chipset: a small
+quadrature decoder in the core (signed X/Y deltas + button) feeds an ADB mouse device
+(address 3, Talk register 0: button, Y, X, 7 bits each) on the transceiver's bus in
+`mac_adb.vhd` (device side after MacPlus_MiSTer's `adb.sv` / QEMU's adb-mouse). The
+keyboard: the MEGA65 matrix from the M2M keyboard module, a table to Apple Extended
+Keyboard ADB codes, an ADB keyboard device at address 2 (key transitions, register 2 LEDs);
+Help stays the framework's menu key.
+
 ## M0 result (2026-10-21)
 
 Stock Megamiga 0.6.4 (`33df1e8`) builds for the R6 under Vivado 2026.1 in the

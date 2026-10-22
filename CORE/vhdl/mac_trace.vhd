@@ -15,8 +15,9 @@
 -- [8..9] the PC of the last retired instruction hi/lo, [10] bit 0 = the core is
 -- halted (double fault), [11] write: the address filter value (address bits 31..16),
 -- [12] write: its mask - a bus cycle is recorded only where (address 31..16 and mask)
--- = (value and mask); mask 0 = everything (the fp samples and the low-memory writes
--- are not filtered). Window 2 = the PC ring: entry n at word 2n: [0] PC 31..16,
+-- = (value and mask); mask 0 = everything, and only then are the fp samples and the
+-- low-memory writes recorded too (they would flood a filtered ring: the VBL handler
+-- writes low memory six times a frame). Window 2 = the PC ring: entry n at word 2n: [0] PC 31..16,
 -- [1] PC 15..0 - the retired PC at (or just before) the moment the entry was written.
 --
 -- The PC comes from the island's debug view (the WB stage, clk_cpu domain, 2026-10-22):
@@ -160,7 +161,7 @@ begin
             end if;
             -- a write into the Macintosh low memory $0000-$03FF (SDRAM $100000-$1003FF): the
             -- vectors and the system globals (MemTop $10C, TheZone $118, SysZone $2A6 ...)
-            if fp_we_i = '1' and fp_addr_i(25 downto 10) = x"0400" then
+            if fp_we_i = '1' and fp_addr_i(25 downto 10) = x"0400" and filt(31 downto 16) = x"0000" then
                lm_pend <= '1';
                lm_half <= '0';
                lm_addr <= fp_addr_i;
@@ -198,13 +199,13 @@ begin
             w_addr  <= addr_i;
             w_data  <= data_i;
             w_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(fp_cnt(7 downto 0));
-         elsif fp_sample = '1' and frozen = '0' then
+         elsif fp_sample = '1' and frozen = '0' and filt(31 downto 16) = x"0000" then
             w_busy  <= '1';
             w_idx   <= (others => '0');
             w_addr  <= "000000" & fp_last & "00";
             w_data  <= std_logic_vector(fp_cnt(31 downto 16));
             w_flags <= "0001" & "0000" & std_logic_vector(fp_cnt(7 downto 0));
-         elsif lm_pend = '1' and frozen = '0' then
+         elsif lm_pend = '1' and frozen = '0' and filt(31 downto 16) = x"0000" then
             -- two entries: the high half (flag bit 11) and the low half (bits 11 and 10)
             w_busy  <= '1';
             w_idx   <= (others => '0');

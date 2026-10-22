@@ -92,6 +92,7 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   t  dump the trace ring (TRACE_DUMP)      r  reset the Macintosh (the core)
 ;   a  record every bus cycle (the default)  v  record only $F9xxxxxx (the video board)
 ;   i  record only $50xxxxxx (the I/O slice) m  record only $00xxxxxx-$03xxxxxx (RAM)
+;   V  record only $F980xxxx (the DAFB registers, no VRAM)
 HANDLE_CORE_IO  INCRB
                 MOVE    IO$UART_SRA, R0
                 MOVE    @R0, R1
@@ -111,6 +112,8 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_I, Z
                 CMP     0x006D, R1              ; 'm': RAM
                 RBRA    _HCIO_M, Z
+                CMP     0x0056, R1              ; 'V': the DAFB registers only
+                RBRA    _HCIO_VV, Z
                 RBRA    _HCIO_RET, 1
 
 _HCIO_T         MOVE    R8, @--R13              ; (contract: every register preserved)
@@ -148,6 +151,9 @@ _HCIO_I         MOVE    0x5000, R1
                 RBRA    _HCIO_FILT, 1
 _HCIO_M         MOVE    0x0000, R1
                 MOVE    0xFC00, R2
+                RBRA    _HCIO_FILT, 1
+_HCIO_VV        MOVE    0xF980, R1
+                MOVE    0xFFFF, R2
 _HCIO_FILT      MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they were
                 MOVE    @R0, R3
                 MOVE    M2M$RAMROM_4KWIN, R4

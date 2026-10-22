@@ -79,6 +79,8 @@ architecture synthesis of mac_dafb is
    type t_lut is array (0 to 767) of std_logic_vector(7 downto 0);
    signal lut        : t_lut := (others => (others => '0'));
    signal lut_idx    : natural range 0 to 767 := 0;
+   signal lut_ent    : unsigned(7 downto 0) := (others => '0');      -- lut_idx / 3
+   signal lut_ch     : natural range 0 to 2 := 0;                    -- lut_idx mod 3
    signal lut_r, lut_g : std_logic_vector(7 downto 0) := (others => '0');
 
    -- the mode
@@ -229,6 +231,8 @@ begin
                ------------------------------------------------------------
                if wr_i = '1' and lds_n_i = '0' and not v_hi then
                   lut_idx <= to_integer(unsigned(din_i(7 downto 0))) * 3;
+                  lut_ent <= unsigned(din_i(7 downto 0));
+                  lut_ch  <= 0;
                elsif rd_i = '1' then
                   dout_r <= (others => '0');
                end if;
@@ -238,19 +242,27 @@ begin
                -- $210..$213: one palette byte per access, the index advances
                ------------------------------------------------------------
                if lut_idx = 767 then v_next := 0; else v_next := lut_idx + 1; end if;
+               if rd_i = '1' or wr_i = '1' then
+                  -- the index advances: byte, channel, entry
+                  lut_idx <= v_next;
+                  if lut_ch = 2 then
+                     lut_ch  <= 0;
+                     lut_ent <= lut_ent + 1;                     -- wraps with the index
+                  else
+                     lut_ch  <= lut_ch + 1;
+                  end if;
+               end if;
                if rd_i = '1' then
                   dout_r  <= lut(lut_idx) & lut(lut_idx);
-                  lut_idx <= v_next;
                elsif wr_i = '1' then
                   if lds_n_i = '0' then v_byte := din_i(7 downto 0); else v_byte := din_i(15 downto 8); end if;
                   lut(lut_idx) <= v_byte;
-                  lut_idx <= v_next;
-                  case lut_idx mod 3 is
+                  case lut_ch is
                      when 0 => lut_r <= v_byte;
                      when 1 => lut_g <= v_byte;
                      when others =>
-                        -- the triplet is complete: entry lut_idx / 3 to the framebuffer's palette
-                        pal_a_r  <= std_logic_vector(to_unsigned(lut_idx / 3, 8));
+                        -- the triplet is complete: the entry to the framebuffer's palette
+                        pal_a_r  <= std_logic_vector(lut_ent);
                         pal_dw_r <= lut_r & lut_g & v_byte;
                         pal_wr_r <= '1';
                   end case;
@@ -263,6 +275,8 @@ begin
             busy     <= '0';
             ready_r  <= '0';
             lut_idx  <= 0;
+            lut_ent  <= (others => '0');
+            lut_ch   <= 0;
             regs(C_R_IMASK) <= (others => '0');
             regs(C_R_ISTAT) <= (others => '0');
             regs(C_R_SENSE) <= (others => '0');

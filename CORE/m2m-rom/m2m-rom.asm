@@ -434,6 +434,51 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_SS, Z
                 CMP     0x0050, R1              ; 'P': the packed screen, 8 bits per pixel
                 RBRA    _HCIO_SP, Z
+                CMP     0x0044, R1              ; 'D': a SCSI disk without an image (M4 bench)
+                RBRA    _HCIO_D, Z
+                CMP     0x0064, R1              ; 'd': the SCSI words and IDE_CTRL on the UART
+                RBRA    _HCIO_DD, Z
+                RBRA    _HCIO_RET, 1
+
+_HCIO_DD        MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    R10, @--SP
+                MOVE    0, R8
+                RSUB    SCSI_UNIT, 1
+                MOVE    R8, R0
+                MOVE    6, R1
+_HCIO_DD1       MOVE    @R0++, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                SUB     1, R1
+                RBRA    _HCIO_DD1, !Z
+                MOVE    0, R8
+                RSUB    ENG_UNIT, 1
+                MOVE    IDE_CTRL, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+                MOVE    @SP++, R10
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
+                RBRA    _HCIO_RET, 1
+
+                ; 'D': unit 0 announced present with 4096 sectors but no image behind it: the
+                ; ROM's selection, INQUIRY, READ CAPACITY ... can be traced; a READ times out
+                ; in the target (HARDWARE ERROR) because the engine is off
+_HCIO_D         MOVE    R8, @--SP
+                MOVE    0, R8
+                RSUB    SCSI_UNIT, 1
+                MOVE    R8, R0
+                MOVE    SCSI_FL_PRESENT, @R0++  ; flags
+                MOVE    0x1000, @R0++           ; sectors lo
+                MOVE    0, @R0                  ; sectors hi
+                MOVE    0, R8
+                RSUB    ENG_UNIT, 1
+                MOVE    IDE_CTRL, R0
+                MOVE    0x0003, @R0             ; master present, board enabled
+                MOVE    @SP++, R8
                 RBRA    _HCIO_RET, 1
 
 _HCIO_S         MOVE    0, R1

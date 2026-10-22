@@ -443,9 +443,19 @@ begin
                end if;
             end if;
 
+            -- a selection runs out of bytes: the target asks for another command (or
+            -- message) byte while the FIFO is empty and the counter spent - the sequence
+            -- stops with bus service and step 3 (2 in the message phase), as the real chip
+            -- does. The Quadra ROM probes every ID with TC = 1 and one command byte and
+            -- waits for exactly this interrupt (2026-10-22: the first dialogue on the board).
+            if act = A_SEL and (phase_i = PH_MO or phase_i = PH_CD) and tx_rdy_i = '1' and f_cnt = 0 and
+               v_push = 0 and tx_stb = '0' and (dma = '0' or v_tc = 0) and satns = '0' then
+               if phase_i = PH_MO then seq <= x"02"; else seq <= x"03"; end if;
+               raise_intr(x"10");
+               act <= A_NONE;
             -- the target changed the phase: a selection is complete when it leaves the
             -- command phase (BS|FC, step 4); a transfer ends (BS)
-            if phase_i /= phase_q then
+            elsif phase_i /= phase_q then
                case act is
                   when A_SEL =>
                      if phase_q = PH_CD then

@@ -55,10 +55,12 @@ def main():
                     break
     os.close(fd)
     text = buf.decode('ascii', 'replace').replace('\r\n', '\n').replace('\r', '\n')
+    open(a.out + '.hex', 'w').write(text)
     lines = [l for l in text.split('\n') if l.strip()]
     hdr = [i for i, l in enumerate(lines) if l.startswith('SCREEN')]
     if not hdr:
-        sys.stderr.write('no SCREEN header (%d bytes)\n' % len(buf)); sys.exit(1)
+        open(a.out + '.raw', 'wb').write(buf)
+        sys.stderr.write('no SCREEN header (%d bytes, raw saved next to the output)\n' % len(buf)); sys.exit(1)
     kind, w, h = lines[hdr[0]].split()
     w, h = int(w), int(h)
     rows_hex = [l for l in lines[hdr[0] + 1:] if l != 'END'][:h]

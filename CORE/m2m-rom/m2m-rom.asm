@@ -436,8 +436,12 @@ SCREEN_DUMP     SYSCALL(enter, 1)
 _SD_H           SYSCALL(puts, 1)
                 SYSCALL(crlf, 1)
                 MOVE    0, R4                   ; R4: the row
-_SD_ROW         MOVE    R4, R2                  ; window: $200 (+ $100 shadow) + row / 8
-                AND     0xFFFB, SR
+_SD_ROW         MOVE    R4, R2                  ; the packed screen starts $1000 = 4 rows into its
+                CMP     0, R12                  ; window: count from row + 4 there
+                RBRA    _SD_RW, !Z
+                ADD     4, R2
+_SD_RW          MOVE    R2, R3                  ; R3: that row (for the word offset)
+                AND     0xFFFB, SR              ; window: $200 (+ $100 shadow) + row / 8
                 SHR     3, R2
                 ADD     0x0200, R2
                 CMP     0, R12
@@ -445,14 +449,10 @@ _SD_ROW         MOVE    R4, R2                  ; window: $200 (+ $100 shadow) +
                 ADD     0x0100, R2
 _SD_WIN         MOVE    M2M$HYPERRAM, @R0
                 MOVE    R2, @R1
-                MOVE    R4, R3                  ; word in the window: (row mod 8) * 512 (+ $800 packed)
-                AND     0x0007, R3
+                AND     0x0007, R3              ; word in the window: (row mod 8) * 512
                 AND     0xFFFD, SR
                 SHL     9, R3
-                CMP     0, R12
-                RBRA    _SD_WOFF, !Z
-                ADD     0x0800, R3
-_SD_WOFF        ADD     M2M$RAMROM_DATA, R3
+                ADD     M2M$RAMROM_DATA, R3
                 MOVE    2, R7                   ; R7: chunks of 20 words per row: 2 packed
                 CMP     0, R12
                 RBRA    _SD_CHUNK, Z

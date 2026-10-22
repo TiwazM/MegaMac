@@ -23,8 +23,8 @@
 -- VIA1 port A reads carry the Quadra 800 machine ID (bits $56 = $12, as QEMU
 -- forces them); port B bit 6 (vMystery) selects the interrupt glue's A/UX mode.
 -- Interrupts: VIA1 -> level 1 (A/UX: 6), VIA2 -> level 2; the 60.15 Hz VBL on
--- VIA1 CA1, the one-second tick on CA2. VIA2's CA1/CA2/CB1/CB2 (slot, SCSI DRQ,
--- ASC, SCSI IRQ) are idle. The RTC/PRAM chip hangs on port B bits 0..2 (mac_rtc.vhd),
+-- VIA1 CA1, the one-second tick on CA2. VIA2's CA1 and PA0 carry the video board's
+-- (slot 9) interrupt, CA2/CB2 the SCSI chip's DRQ/IRQ, CB1 (ASC) is idle. The RTC/PRAM chip hangs on port B bits 0..2 (mac_rtc.vhd),
 -- the ADB transceiver on the shift register (the VIA's transceiver ports), port B
 -- bits 5..4 (state) and bit 3 (vADBInt) (mac_adb.vhd; no devices on its bus yet, M3).
 --
@@ -57,6 +57,7 @@ entity mac_io is
       ack_o          : out std_logic;                     -- one clock: data_o valid / write taken
 
       ipl_n_o        : out std_logic_vector(2 downto 0);  -- to the CPU (active low level)
+      slot_irq_i     : in  std_logic := '0';              -- the video board (slot 9) interrupt, high
       auxmode_o      : out std_logic;
       via1_irq_o     : out std_logic;
       via2_irq_o     : out std_logic
@@ -295,7 +296,7 @@ begin
          port_b_o => via2_pb_o,
          port_b_t => via2_pb_t,
          port_b_i => via2_pb_i,
-         ca1_i    => '1',             -- slot interrupts: none
+         ca1_i    => not slot_irq_i,  -- a slot interrupt (the video board, slot 9)
          ca2_o    => open,
          ca2_i    => not esp_drq,     -- SCSI DRQ (negative edge)
          ca2_t    => open,
@@ -310,7 +311,7 @@ begin
 
    -- VIA2 inputs: PA0-5 slot IRQs (1 = none), PA6 vRAM0 = 1, PA7 vRAM1 = 0 (QEMU: $7F);
    -- PB6 sound jack (1 = nothing inserted), the rest 0
-   via2_pa_i <= x"7F";
+   via2_pa_i <= "0111111" & not slot_irq_i;               -- PA0 = slot 9 (low = interrupting)
    via2_pb_i <= x"40";
 
    via1_irq_o <= via1_irq;

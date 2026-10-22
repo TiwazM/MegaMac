@@ -10,7 +10,8 @@ original file carries a dated "MegaMac" comment with the original kept.
   (Adam Polkosnik, Renee Cousins, Paul Honig; GPL-2.0-or-later / GPL-3.0-or-later,
   see the file headers and AGENTS.md "cpu040")
 - sdram_ctrl.v, cpu_cache_new.v  Minimig's SDRAM controller (GPL)
-- rtg.v  the RTG register block (Megamiga)
+- rtg.v  the RTG register block (Megamiga); out of the projects since 2026-10-22, the DAFB
+  model (vhdl/mac_dafb.vhd) drives the framebuffer instead; kept for reference
 - amiga_clk.v  the 7.09 MHz phase generator the SDRAM controller is slotted on
 - bram.vhd  the dual-port RAMs (dpram) the SDRAM controller cache uses (Minimig)
 - via6522.vhd  the 6522 VIA (Gideon Zweijtzer, GPL 3.0), as used by MiSTer-devel/MacPlus_MiSTer

@@ -216,31 +216,6 @@ architecture synthesis of main is
       );
    end component mac_bus;
 
-   component rtg is
-      port (
-         clk      : in  std_logic;
-         present  : in  std_logic;
-         aen      : in  std_logic;
-         rd       : in  std_logic;
-         wr       : in  std_logic;
-         reset    : in  std_logic;
-         rs       : in  std_logic_vector(11 downto 1);
-         ready    : out std_logic;
-         data_in  : in  std_logic_vector(15 downto 0);
-         data_out : out std_logic_vector(15 downto 0);
-         ena      : out std_logic;
-         hsize    : out std_logic_vector(11 downto 0);
-         vsize    : out std_logic_vector(11 downto 0);
-         format   : out std_logic_vector( 4 downto 0);
-         base     : out std_logic_vector(31 downto 0);
-         stride   : out std_logic_vector(13 downto 0);
-         pal_clk  : out std_logic;
-         pal_dw   : out std_logic_vector(23 downto 0);
-         pal_dr   : in  std_logic_vector(23 downto 0);
-         pal_a    : out std_logic_vector( 7 downto 0);
-         pal_wr   : out std_logic
-      );
-   end component rtg;
 
    signal mac_rst          : std_logic := '1';     -- registered system reset (core clock)
    signal cpu_reset_n      : std_logic;
@@ -250,6 +225,8 @@ architecture synthesis of main is
    signal eclk             : std_logic_vector(9 downto 0);
 
    signal rtg_aen, rtg_rd, rtg_wr, rtg_ready, rtg_rst : std_logic;
+   signal bus_uds_n, bus_lds_n : std_logic;
+   signal dafb_irq         : std_logic;
    signal rtg_rs           : std_logic_vector(11 downto 1);
    signal rtg_din, rtg_dout : std_logic_vector(15 downto 0);
    signal blt_sel          : std_logic;
@@ -353,8 +330,8 @@ begin
          trace_addr   => trace_addr_o,
          trace_data   => trace_data_o,
          trace_rd     => trace_rd_o,
-         trace_uds_n  => trace_uds_n_o,
-         trace_lds_n  => trace_lds_n_o,
+         trace_uds_n  => bus_uds_n,
+         trace_lds_n  => bus_lds_n,
          berr         => cpu_berr_o,
          reset_out_n  => cpu_reset_out_n,
          cacr         => cpu_cacr_o,
@@ -386,6 +363,7 @@ begin
          data_o     => io_dout,
          ack_o      => io_ack,
          ipl_n_o    => ipl_n,
+         slot_irq_i => dafb_irq,
          auxmode_o  => open,
          via1_irq_o => open,
          via2_irq_o => open
@@ -406,36 +384,38 @@ begin
    -- in mac_bus. A reset switches the framebuffer off.
    ---------------------------------------------------------------------------
    rtg_rst <= not (cpu_reset_n and cpu_reset_out_n);
+   trace_uds_n_o <= bus_uds_n;
+   trace_lds_n_o <= bus_lds_n;
 
    blt_sel_o <= blt_sel;
    blt_wr_o  <= rtg_wr;
    blt_rs_o  <= rtg_rs(7 downto 1);
    blt_din_o <= rtg_din;
 
-   i_rtg : rtg
+   i_dafb : entity work.mac_dafb
       port map (
-         clk      => clk_main_i,
-         present  => '1',
-         aen      => rtg_aen,
-         rd       => rtg_rd,
-         wr       => rtg_wr,
-         reset    => rtg_rst,
-         rs       => rtg_rs,
-         ready    => rtg_ready,
-         data_in  => rtg_din,
-         data_out => rtg_dout,
-         ena      => rtg_ena_o,
-         hsize    => rtg_hsize_o,
-         vsize    => rtg_vsize_o,
-         format   => rtg_format_o,
-         base     => rtg_base_o,
-         stride   => rtg_stride_o,
-         pal_clk  => open,
-         pal_dw   => rtg_pal_dw_o,
-         pal_dr   => rtg_pal_dr_i,
-         pal_a    => rtg_pal_a_o,
-         pal_wr   => rtg_pal_wr_o
-      ); -- i_rtg
+         clk_i    => clk_main_i,
+         rst_i    => rtg_rst,
+         aen_i    => rtg_aen,
+         rd_i     => rtg_rd,
+         wr_i     => rtg_wr,
+         uds_n_i  => bus_uds_n,
+         lds_n_i  => bus_lds_n,
+         rs_i     => rtg_rs,
+         din_i    => rtg_din,
+         dout_o   => rtg_dout,
+         ready_o  => rtg_ready,
+         irq_o    => dafb_irq,
+         ena_o    => rtg_ena_o,
+         hsize_o  => rtg_hsize_o,
+         vsize_o  => rtg_vsize_o,
+         format_o => rtg_format_o,
+         base_o   => rtg_base_o,
+         stride_o => rtg_stride_o,
+         pal_a_o  => rtg_pal_a_o,
+         pal_dw_o => rtg_pal_dw_o,
+         pal_wr_o => rtg_pal_wr_o
+      ); -- i_dafb
 
    ---------------------------------------------------------------------------
    -- Video for the framework's analog output and OSM (HDMI shows the framebuffer)

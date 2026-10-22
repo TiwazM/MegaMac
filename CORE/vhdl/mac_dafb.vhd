@@ -1,0 +1,274 @@
+----------------------------------------------------------------------------------
+-- MegaMac: the DAFB, the Quadra 800's built-in video controller (increment M3, 2026-10-22)
+--
+-- The ROM's video driver (copied into RAM at boot, in ROM at $408F8xxx..) runs the
+-- DAFB through its registers at $F9800000 and draws into the VRAM at $F9000000.
+-- This is the register model of QEMU's hw/display/macfb.c (GPL-2.0-or-later,
+-- Laurent Vivier), which boots this ROM, with a VGA monitor on the sense lines; the
+-- picture itself is the framework's framebuffer (ascal reads the VRAM in the HyperRAM
+-- with the size, depth, base, stride and palette this block hands out, where
+-- Megamiga's RTG register block used to).
+--
+-- Registers (byte offsets, longs; 16-bit bus cycles, either half, bytes by the strobes):
+--   $000 VADDR1, $004 VADDR2, $008 CTRL1, $00C CTRL2 (a non-zero write of a CTRL
+--        register looks the mode up: QEMU's table, VGA rows - the low bytes of CTRL1 and
+--        CTRL2 pick 640x480 or 800x600 at 1/2/4/8/24 bit; 8 bit is what we show today,
+--        the others keep the picture off), $01C SENSE (read: the VGA monitor's answer
+--        to the lines the host drives, QEMU's extended sense with code 7 / ext 5)
+--   $104 INTR MASK, $108 INTR STATUS (bit 2 = VBL, 60.15 Hz), $10C INTR CLEAR (write 1s)
+--   $200 LUT INDEX (write: entry * 3), $210..$213 LUT (one byte per access, R, G, B,
+--        the index advances; a complete triplet goes to the framebuffer's palette)
+--   the rest of $000..$1FF reads back what was written (the timing registers at
+--   $120..$16B and all the others the ROM uses); $300..$3FF (the ROM's CLUT test
+--   writes) is ignored and reads 0, like QEMU.
+-- The interrupt goes to VIA2 as the slot 9 interrupt (CA1 + port A bit 0, low).
+----------------------------------------------------------------------------------
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity mac_dafb is
+   generic (
+      G_VRAM_BASE   : unsigned(31 downto 0) := x"00400000";   -- the VRAM in the HyperRAM (byte address)
+      G_VBL_PERIOD  : natural := 471_738                       -- 28.375 MHz / 60.15 Hz
+   );
+   port (
+      clk_i          : in  std_logic;
+      rst_i          : in  std_logic;
+
+      -- the register bus (mac_bus.v: aen until ready)
+      aen_i          : in  std_logic;
+      rd_i           : in  std_logic;
+      wr_i           : in  std_logic;
+      uds_n_i        : in  std_logic;
+      lds_n_i        : in  std_logic;
+      rs_i           : in  std_logic_vector(11 downto 1);
+      din_i          : in  std_logic_vector(15 downto 0);
+      dout_o         : out std_logic_vector(15 downto 0);
+      ready_o        : out std_logic;
+
+      irq_o          : out std_logic;                      -- the slot interrupt (high = active)
+
+      -- the framebuffer (ascal through the framework)
+      ena_o          : out std_logic;
+      hsize_o        : out std_logic_vector(11 downto 0);
+      vsize_o        : out std_logic_vector(11 downto 0);
+      format_o       : out std_logic_vector(4 downto 0);
+      base_o         : out std_logic_vector(31 downto 0);
+      stride_o       : out std_logic_vector(13 downto 0);
+      pal_a_o        : out std_logic_vector(7 downto 0);
+      pal_dw_o       : out std_logic_vector(23 downto 0);
+      pal_wr_o       : out std_logic
+   );
+end entity mac_dafb;
+
+architecture synthesis of mac_dafb is
+
+   -- the 128 longs of $000..$1FF
+   type t_regs is array (0 to 127) of std_logic_vector(31 downto 0);
+   signal regs       : t_regs := (others => (others => '0'));
+
+   constant C_R_CTRL1  : natural := 2;
+   constant C_R_CTRL2  : natural := 3;
+   constant C_R_SENSE  : natural := 7;
+   constant C_R_IMASK  : natural := 65;     -- $104
+   constant C_R_ISTAT  : natural := 66;     -- $108
+
+   -- the palette: 768 bytes, the index advances per access
+   type t_lut is array (0 to 767) of std_logic_vector(7 downto 0);
+   signal lut        : t_lut := (others => (others => '0'));
+   signal lut_idx    : natural range 0 to 767 := 0;
+   signal lut_r, lut_g : std_logic_vector(7 downto 0) := (others => '0');
+
+   -- the mode
+   signal m_ena      : std_logic := '0';
+   signal m_w, m_h   : unsigned(11 downto 0) := (others => '0');
+   signal m_depth    : natural range 0 to 24 := 0;
+   signal m_stride   : unsigned(13 downto 0) := (others => '0');
+   signal m_off      : unsigned(15 downto 0) := (others => '0');
+
+   -- the VBL
+   signal vbl_cnt    : natural range 0 to G_VBL_PERIOD - 1 := 0;
+
+   -- the access
+   signal busy       : std_logic := '0';
+   signal ready_r    : std_logic := '0';
+   signal dout_r     : std_logic_vector(15 downto 0) := (others => '0');
+   signal pal_wr_r   : std_logic := '0';
+   signal pal_a_r    : std_logic_vector(7 downto 0) := (others => '0');
+   signal pal_dw_r   : std_logic_vector(23 downto 0) := (others => '0');
+
+   -- the VGA monitor's sense (QEMU macfb_sense_read, sense code 7, ext_sense 5)
+   function sense_read(w : std_logic_vector(2 downto 0)) return std_logic_vector is
+      variable nw : std_logic_vector(2 downto 0);
+   begin
+      nw := not w;
+      -- ext_sense bit 1 clear: pins 10-7 together
+      if (nw and "110") /= "000" then
+         return nw or "110";
+      end if;
+      return "000";
+   end function;
+
+begin
+
+   dout_o   <= dout_r;
+   ready_o  <= ready_r;
+   irq_o    <= '1' when (regs(C_R_ISTAT)(2 downto 0) and regs(C_R_IMASK)(2 downto 0)) /= "000" else '0';
+
+   ena_o    <= m_ena;
+   hsize_o  <= std_logic_vector(m_w);
+   vsize_o  <= std_logic_vector(m_h);
+   format_o <= "00011";                                    -- ascal: 8 bpp with the palette
+   base_o   <= std_logic_vector(G_VRAM_BASE + resize(m_off, 32));
+   stride_o <= std_logic_vector(m_stride);
+   pal_a_o  <= pal_a_r;
+   pal_dw_o <= pal_dw_r;
+   pal_wr_o <= pal_wr_r;
+
+   p_dafb : process (clk_i)
+      variable v_reg   : natural range 0 to 127;
+      variable v_hi    : boolean;                           -- the high word of the long
+      variable v_val   : std_logic_vector(31 downto 0);
+      variable v_word  : std_logic_vector(15 downto 0);
+      variable v_byte  : std_logic_vector(7 downto 0);
+      variable v_c1, v_c2 : std_logic_vector(7 downto 0);
+      variable v_next  : natural range 0 to 768;
+   begin
+      if rising_edge(clk_i) then
+         ready_r  <= '0';
+         pal_wr_r <= '0';
+
+         -- the VBL: 60.15 Hz into the status register
+         if vbl_cnt = G_VBL_PERIOD - 1 then
+            vbl_cnt <= 0;
+            regs(C_R_ISTAT)(2) <= '1';
+         else
+            vbl_cnt <= vbl_cnt + 1;
+         end if;
+
+         v_reg := to_integer(unsigned(rs_i(8 downto 2)));
+         v_hi  := rs_i(1) = '0';
+
+         if aen_i = '0' then
+            busy <= '0';
+         elsif busy = '0' then
+            ---------------------------------------------------------------
+            -- the first clock of an access: do it, answer the next clock
+            ---------------------------------------------------------------
+            busy    <= '1';
+            ready_r <= '1';
+            dout_r  <= (others => '0');
+
+            if rs_i(11 downto 9) = "000" then
+               ------------------------------------------------------------
+               -- $000..$1FF: the register longs
+               ------------------------------------------------------------
+               v_val := regs(v_reg);
+               if v_hi then v_word := v_val(31 downto 16); else v_word := v_val(15 downto 0); end if;
+
+               if rd_i = '1' then
+                  if v_reg = C_R_SENSE and not v_hi then
+                     dout_r <= x"00" & "00000" & sense_read(v_val(2 downto 0));
+                  else
+                     dout_r <= v_word;
+                  end if;
+               elsif wr_i = '1' then
+                  -- a word, or one byte of it
+                  if uds_n_i = '0' then v_word(15 downto 8) := din_i(15 downto 8); end if;
+                  if lds_n_i = '0' then v_word(7 downto 0)  := din_i(7 downto 0);  end if;
+                  if v_hi then v_val(31 downto 16) := v_word; else v_val(15 downto 0) := v_word; end if;
+
+                  if v_reg = 67 then
+                     -- INTR CLEAR: the status bits written as 1
+                     regs(C_R_ISTAT) <= regs(C_R_ISTAT) and not v_val;
+                  else
+                     regs(v_reg) <= v_val;
+                  end if;
+
+                  -- a CTRL register: the mode (QEMU's VGA table, the low bytes)
+                  if (v_reg = C_R_CTRL1 or v_reg = C_R_CTRL2) and v_val /= x"00000000" then
+                     if v_reg = C_R_CTRL1 then
+                        v_c1 := v_val(7 downto 0);  v_c2 := regs(C_R_CTRL2)(7 downto 0);
+                     else
+                        v_c1 := regs(C_R_CTRL1)(7 downto 0);  v_c2 := v_val(7 downto 0);
+                     end if;
+                     if v_c1 = x"00" then                              -- 640x480 (CTRL1 $100)
+                        m_w <= to_unsigned(640, 12); m_h <= to_unsigned(480, 12);
+                        m_stride <= to_unsigned(16#400#, 14); m_off <= x"1000";
+                        case v_c2 is
+                           when x"1E"  => m_depth <= 1;  m_ena <= '0';
+                           when x"0E"  => m_depth <= 2;  m_ena <= '0';
+                           when x"06"  => m_depth <= 4;  m_ena <= '0';
+                           when x"02"  => m_depth <= 8;  m_ena <= '1';
+                           when x"FF"  => m_depth <= 24; m_ena <= '0'; m_stride <= to_unsigned(16#1000#, 14);
+                           when others => null;
+                        end case;
+                     elsif v_c1 = x"D0" then                           -- 800x600 (CTRL1 $0D0)
+                        m_w <= to_unsigned(800, 12); m_h <= to_unsigned(600, 12);
+                        m_stride <= to_unsigned(16#340#, 14); m_off <= x"0E00";
+                        case v_c2 is
+                           when x"0E"  => m_depth <= 1;  m_ena <= '0';
+                           when x"06"  => m_depth <= 2;  m_ena <= '0';
+                           when x"02"  => m_depth <= 4;  m_ena <= '0';
+                           when x"00"  => m_depth <= 8;  m_ena <= '1';
+                           when others => null;
+                        end case;
+                     elsif v_c1 = x"40" and v_c2 = x"00" then          -- 800x600 24 bit (CTRL1 $340, CTRL2 $100)
+                        m_w <= to_unsigned(800, 12); m_h <= to_unsigned(600, 12);
+                        m_stride <= to_unsigned(16#D00#, 14); m_off <= x"0E00";
+                        m_depth <= 24; m_ena <= '0';
+                     end if;
+                  end if;
+               end if;
+
+            elsif rs_i(11 downto 4) = x"20" then
+               ------------------------------------------------------------
+               -- $200: the LUT index
+               ------------------------------------------------------------
+               if wr_i = '1' and lds_n_i = '0' and not v_hi then
+                  lut_idx <= to_integer(unsigned(din_i(7 downto 0))) * 3;
+               elsif rd_i = '1' then
+                  dout_r <= (others => '0');
+               end if;
+
+            elsif rs_i(11 downto 4) = x"21" then
+               ------------------------------------------------------------
+               -- $210..$213: one palette byte per access, the index advances
+               ------------------------------------------------------------
+               if lut_idx = 767 then v_next := 0; else v_next := lut_idx + 1; end if;
+               if rd_i = '1' then
+                  dout_r  <= lut(lut_idx) & lut(lut_idx);
+                  lut_idx <= v_next;
+               elsif wr_i = '1' then
+                  if lds_n_i = '0' then v_byte := din_i(7 downto 0); else v_byte := din_i(15 downto 8); end if;
+                  lut(lut_idx) <= v_byte;
+                  lut_idx <= v_next;
+                  case lut_idx mod 3 is
+                     when 0 => lut_r <= v_byte;
+                     when 1 => lut_g <= v_byte;
+                     when others =>
+                        -- the triplet is complete: entry lut_idx / 3 to the framebuffer's palette
+                        pal_a_r  <= std_logic_vector(to_unsigned(lut_idx / 3, 8));
+                        pal_dw_r <= lut_r & lut_g & v_byte;
+                        pal_wr_r <= '1';
+                  end case;
+               end if;
+            end if;
+            -- $300..$7FF: ignored, reads 0
+         end if;
+
+         if rst_i = '1' then
+            busy     <= '0';
+            ready_r  <= '0';
+            lut_idx  <= 0;
+            regs(C_R_IMASK) <= (others => '0');
+            regs(C_R_ISTAT) <= (others => '0');
+            regs(C_R_SENSE) <= (others => '0');
+            m_ena    <= '0';
+         end if;
+      end if;
+   end process p_dafb;
+
+end architecture synthesis;

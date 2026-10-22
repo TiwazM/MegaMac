@@ -9,6 +9,7 @@
 --   $02000  VIA2  (6522)                                  $0E000  djMEMC  (register file)
 --   $08000  SONIC PROM (the Ethernet address)             $10000  SCSI 53C96 (stub: 0)
 --   $0A000  SONIC (register model, no DMA)                $14000  ASC/EASC sound (stub)
+--   $10000  SCSI 53C96: mac_esp.vhd (register model, no targets; the stub above is gone)
 --   $18000  IOSB (register file)                          $1E000  SWIM (stub: 0)
 --   $20000-$3FFFF  the IDE board (decoded in mac_bus.v, not here)
 --
@@ -102,6 +103,9 @@ architecture synthesis of mac_io is
    signal adb_sr_load, adb_sr_done, adb_int_n : std_logic;
    signal adb_sr_data : std_logic_vector(7 downto 0);
    signal via1_sr_acc : std_logic;                        -- the VIA takes a shift register access now
+   signal esp_stb    : std_logic := '0';
+   signal esp_rdata  : std_logic_vector(7 downto 0);
+   signal esp_irq, esp_drq : std_logic;
 
    -- access state machine
    type t_state is (S_IDLE, S_VIA_WAIT, S_VIA_DONE, S_ACK);
@@ -245,6 +249,21 @@ begin
          int_n_o         => adb_int_n
       ); -- i_adb
 
+   -- the SCSI controller: registers at $10000 + reg * 16, the pseudo-DMA window at $10100
+   i_esp : entity work.mac_esp
+      port map (
+         clk_i    => clk_i,
+         rst_i    => rst_i,
+         stb_i    => esp_stb,
+         pdma_i   => addr_i(8),
+         reg_i    => addr_i(7 downto 4),
+         rw_i     => rw_i,
+         wdata_i  => data_i(15 downto 8),
+         rdata_o  => esp_rdata,
+         irq_o    => esp_irq,
+         drq_o    => esp_drq
+      ); -- i_esp
+
    -- the RTC/PRAM chip on PB0 (data), PB1 (clock), PB2 (enable, low)
    i_rtc : entity work.mac_rtc
       port map (
@@ -278,13 +297,13 @@ begin
          port_b_i => via2_pb_i,
          ca1_i    => '1',             -- slot interrupts: none
          ca2_o    => open,
-         ca2_i    => '0',             -- SCSI DRQ: none
+         ca2_i    => not esp_drq,     -- SCSI DRQ (negative edge)
          ca2_t    => open,
          cb1_o    => open,
          cb1_i    => '1',             -- ASC: none
          cb1_t    => open,
          cb2_o    => open,
-         cb2_i    => '1',             -- SCSI IRQ: none
+         cb2_i    => not esp_irq,     -- SCSI IRQ (negative edge)
          cb2_t    => open,
          irq      => via2_irq
       ); -- i_via2
@@ -335,6 +354,7 @@ begin
    begin
       if rising_edge(clk_i) then
          ack <= '0';
+         esp_stb <= '0';
          v_dj  := to_integer(unsigned(addr_i(5 downto 2)));
          v_io  := to_integer(unsigned(addr_i(10 downto 8)));
          v_asc := to_integer(unsigned(addr_i(5 downto 1)));
@@ -382,6 +402,13 @@ begin
                            elsif uds_n_i = '0' then
                               asc_regs(v_asc) <= data_i(15 downto 8);
                            end if;
+                        end if;
+                     elsif sel_esp = '1' then
+                        -- the 53C96: byte registers on the even byte; the access strobes the
+                        -- model in the clock it answers (side effects: FIFO, interrupt register)
+                        if addr_i(12 downto 9) = "0000" then
+                           dout    <= esp_rdata & esp_rdata;
+                           esp_stb <= '1';
                         end if;
                      elsif sel_scc = '1' then
                         dout <= x"0404";                                   -- RR0: Tx buffer empty

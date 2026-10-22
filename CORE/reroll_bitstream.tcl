@@ -37,12 +37,15 @@ set ckpt(opt)    $run/mega65_${b}_opt.dcp
 set ckpt(phys)   $run/mega65_${b}_physopt.dcp
 set ckpt(routed) $run/mega65_${b}_postroute_physopt.dcp
 
-foreach k {opt phys routed} {
+foreach k {opt phys} {
     if {![file exists $ckpt($k)]} {
         puts "RESULT $board REROLL-FAILED $ckpt($k) not found"
         exit 2
     }
 }
+# (the post-route checkpoint feeds only the first, post-route-phys_opt attempt; a
+# re-roll restarted by hand after an aborted one may not have it)
+set have_routed [file exists $ckpt(routed)]
 
 # The gates of build_bitstream.tcl. A board that misses timing never reaches
 # them there, so they have to be checked here.
@@ -107,9 +110,13 @@ set placements {
     Default AltSpreadLogic_low AltSpreadLogic_medium AltSpreadLogic_high
     EarlyBlockPlacement WLDrivenBlockPlacement
 }
+# (MegaMac 2026-10-22: NoTimingRelaxation went last - under the congestion of the
+# 68040 island it ground for 3 h on one placement while a new placement takes
+# 13-22 min, so the setup-only ladder now tries the placements before the
+# route-only directives, right after the cheap post-route phys_opt.)
 set routes {
-    NoTimingRelaxation AggressiveExplore MoreGlobalIterations HigherDelayCost
-    AdvancedSkewModeling
+    AggressiveExplore MoreGlobalIterations HigherDelayCost AdvancedSkewModeling
+    NoTimingRelaxation
 }
 
 # {start place route}: "opt" places anew, "phys" keeps the placement and
@@ -122,7 +129,11 @@ foreach r $routes { lappend new_routing [list phys - $r] }
 if {[is_num $whs0] && $whs0 < 0} {
     set attempts [concat $new_placement $new_routing]
 } else {
-    set attempts [concat [list {routed - -}] $new_routing $new_placement]
+    if {$have_routed} {
+        set attempts [concat [list {routed - -}] $new_placement $new_routing]
+    } else {
+        set attempts [concat $new_placement $new_routing]
+    }
 }
 set total [llength $attempts]
 

@@ -577,6 +577,31 @@ second build running. Also added: 32-bit include/exclude filters in `mac_trace.v
 13/14, 15..18) and the serial commands `f`/`x` + 16 hex digits, because the ROM's status
 poll floods the 1024-entry ring and a 16-bit filter cannot separate the SCSI registers.
 
+**Second build (M4-sel3, 2026-10-22 18:10, re-roll 2, WNS +0.070) and the first command
+on the board.** With the selection-stop rule the ROM gets past its probe. The next hang was
+mine: the firmware's trace watch was spinning instead of serving the disk, so the target timed
+out (HARDWARE ERROR) - once the zero-sector ATA server ran inside the spin, the **whole first
+command went through**: SELECT ID 0, READ(6) of block 0 (the ROM pushes the first five CDB
+bytes into the FIFO register and the sixth through the PDMA window), the data in 32 chunks of
+16 bytes - TC = 16, CMD `$90`, wait for STATUS.TC, check VIA2's IFR bit and FIFO count 16,
+four MOVE.L from the PDMA window **at `$50F50100`** (the slice repeats every 256 KB; the ROM
+reads from the second copy, writes to the first), wait for BS - then FLUSH, ICCS, status 0
++ message 0 from the FIFO, MESSAGE ACCEPTED, DC. Steve saw the question-mark screen on HDMI
+at the same time (the first photo of the core's video, 19:00). The hang after it: the ROM
+selected ID 6, got the disconnect, and went on as if selected: its SCSISelect returns at once
+when **VIA2's IFR shows the DRQ flag**, and the flag was left over from the data transfer -
+the ROM never clears it. QEMU's VIA2 (`mac_via.c`, `via2_irq_request`) sets and clears IFR
+bits 0 (DRQ) and 3 (IRQ) with the level of the lines, so `mac_io.vhd` does the same now (the
+6522 no longer sees those lines; an IER shadow feeds bit 7 and the interrupt). Also found:
+FIFO register writes into a full FIFO ran the count past 16 (dropped now, as QEMU does), the
+mouse axes were backwards (mouSTer in Amiga mode on port 1; MEGA65 mode is not read), and
+`Ticks` does advance (60/s, checked over 83 s). Firmware bench tools from this session:
+serial `D` (announce unit 0, 4096 sectors), `d` (print the SCSI words, IDE_CTRL, the trace's
+write pointer/flags/watch), `f`/`x` + 16 hex digits (include/exclude filter), `w` + 12 hex
+digits (an address and a data word), `W` (reset the Macintosh and spin on the watch while
+serving the disk: the ring freezes at the first such access, so a flooding loop no longer
+hides what led into it - the main loop is too slow for that). Third build running.
+
 **Open for M4** (in this order): hardware test with a CD image and a blank disk image on the
 SD card; the images remembered in the settings file and mounted at start (cfg-strings, as
 Megamiga's profiles do), SPACE to eject the CD (UNIT ATTENTION / media change for the Apple

@@ -476,7 +476,14 @@ status bit 2 is SET - the driver clears the VBL by writing ZERO to INTR CLEAR, a
 device does on any write; the model cleared only 1-bits. (The trace shows one half of each
 long access to the DAFB: a cycle that completes within the 4 clocks the ring needs per entry
 is dropped - the low word with the bit was invisible. A FIFO in the trace, later.) Fixed:
-any write to `$10C` clears the VBL bit. Building.
+any write to `$10C` clears the VBL bit. **Built (16:4x, WNS +0.165, `~/megamac-builds/M3-vbl-R6`): the driver is through.** The fp
+counter races (90 M accesses in a few seconds), the PCs are the SCSI Manager's selection loop
+through the trap dispatcher - the genuine boot-device scan. And the screen changed depth: the
+rows read `FF 00 FF 00 ...`, i.e. the desktop dither as **8-bit pixels** (0 = white, $FF =
+black in the standard CLUT) - with the VBL working, the driver finished its setup and runs
+the screen at 8 bit (PRAM's default for a colour monitor), which the scaler shows directly
+(the 1-bit expander served the ROM's startup screen before that). Serial `P` dumps the
+packed screen as 8-bit pixels for the screenshot.
 
 ## M0 result (2026-10-21)
 

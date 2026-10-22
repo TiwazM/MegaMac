@@ -133,11 +133,13 @@ set_property IOB TRUE [get_ports {sdram_a_o[*] sdram_ba_o[*] sdram_ras_n_o sdram
 ## settings that are static while the Amiga runs.
 
 ## Megamiga RTG (M2M-UPSTREAM rtg-framebuffer): MiSTer's RTG registers (CORE/i_main/i_rtg, core
-## clock) drive ascal's framebuffer-mode inputs (o_fb_ena/hsize/vsize/format/base/stride), which
+## clock; MegaMac 2026-10-22: the DAFB model CORE/i_main/i_dafb in its place - without this
+## rename the build timed the crossing at 59 ps and failed by 4 ns) drive ascal's
+## framebuffer-mode inputs (o_fb_ena/hsize/vsize/format/base/stride), which
 ## ascal samples asynchronously in its Avalon (hr_clk) and output (hdmi_clk) domains. They only
 ## change when the Picasso96 driver switches a mode; a torn value lasts one frame at most. The
 ## palette writes stay timed: ascal's pal2 RAM is written on the core clock (fb_pal_clk).
-set_false_path -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_main/i_rtg/*}] -to [get_clocks {hr_clk hdmi_clk}]
+set_false_path -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_main/i_dafb/*}] -to [get_clocks {hr_clk hdmi_clk}]
 
 ## Megamiga: CPU -> SDRAM controller, 2 cycles of the 113.5 MHz clock - the other half of MiSTer's
 ## Minimig.sdc ("-from cpu_wrapper|cpu_inst* -to ram* -setup 2 / -hold 1"; MiSTer runs the CPU at

@@ -13,7 +13,10 @@
 -- (SDRAM long address, lo/hi), [5] flags: bit 0 ROM overlay, bit 1 CPU RESET
 -- instruction active, bit 2 frozen, [6] bus timeouts, [7] write: bit 0 = freeze,
 -- [8..9] the PC of the last retired instruction hi/lo, [10] bit 0 = the core is
--- halted (double fault). Window 2 = the PC ring: entry n at word 2n: [0] PC 31..16,
+-- halted (double fault), [11] write: the address filter value (address bits 31..16),
+-- [12] write: its mask - a bus cycle is recorded only where (address 31..16 and mask)
+-- = (value and mask); mask 0 = everything (the fp samples and the low-memory writes
+-- are not filtered). Window 2 = the PC ring: entry n at word 2n: [0] PC 31..16,
 -- [1] PC 15..0 - the retired PC at (or just before) the moment the entry was written.
 --
 -- The PC comes from the island's debug view (the WB stage, clk_cpu domain, 2026-10-22):
@@ -72,6 +75,8 @@ architecture synthesis of mac_trace is
    signal berr_d     : std_logic := '0';
    signal frozen_q   : std_logic := '0';                  -- QNICE clock
    signal frozen     : std_logic;                         -- core clock
+   signal filt_q     : std_logic_vector(31 downto 0) := (others => '0');   -- QNICE clock: mask & value
+   signal filt       : std_logic_vector(31 downto 0);                      -- core clock
    signal status_q   : std_logic_vector(11 * 16 - 1 downto 0);
    signal status_c   : std_logic_vector(11 * 16 - 1 downto 0);
    -- the PC fetch: core side
@@ -108,6 +113,10 @@ begin
    i_cdc_freeze : entity work.cdc_stable
       generic map (G_DATA_SIZE => 1, G_REGISTER_SRC => true)
       port map (src_clk_i => qnice_clk_i, src_data_i(0) => frozen_q, dst_clk_i => clk_i, dst_data_o(0) => frozen);
+
+   i_cdc_filter : entity work.cdc_stable
+      generic map (G_DATA_SIZE => 32, G_REGISTER_SRC => true)
+      port map (src_clk_i => qnice_clk_i, src_data_i => filt_q, dst_clk_i => clk_i, dst_data_o => filt);
 
    -- CPU side of the PC fetch: on every request, hold the PC and the halted flag, acknowledge
    p_cpu : process (cpu_clk_i)
@@ -182,7 +191,8 @@ begin
                wp     <= wp + 1;
             end if;
             w_idx <= w_idx + 1;
-         elsif stb_i = '1' and frozen = '0' then
+         elsif stb_i = '1' and frozen = '0' and
+               (addr_i(31 downto 16) and filt(31 downto 16)) = (filt(15 downto 0) and filt(31 downto 16)) then
             w_busy  <= '1';
             w_idx   <= (others => '0');
             w_addr  <= addr_i;
@@ -282,12 +292,18 @@ begin
             else
                q_win <= (others => '0');
             end if;
-            if qnice_ce_i = '1' and qnice_we_i = '1' and v_w = 7 then
-               frozen_q <= qnice_data_i(0);
+            if qnice_ce_i = '1' and qnice_we_i = '1' then
+               case v_w is
+                  when 7      => frozen_q <= qnice_data_i(0);
+                  when 11     => filt_q(15 downto 0)  <= qnice_data_i;   -- the value
+                  when 12     => filt_q(31 downto 16) <= qnice_data_i;   -- the mask
+                  when others => null;
+               end case;
             end if;
          end if;
          if qnice_rst_i = '1' then
             frozen_q <= '0';
+            filt_q   <= (others => '0');
          end if;
       end if;
    end process p_qnice;

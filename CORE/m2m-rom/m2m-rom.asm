@@ -88,6 +88,10 @@ OSM_SEL_PRE     XOR     R8, R8
 
 ; HANDLE_CORE_IO (M2M-UPSTREAM core-io-hook): a time slice in the main loop
 ; and every wait loop; nothing to do yet. Must preserve all registers.
+; The serial commands (the MEGA65's USB serial port, 115200 8N1; CORE/tools/tracedump.py):
+;   t  dump the trace ring (TRACE_DUMP)      r  reset the Macintosh (the core)
+;   a  record every bus cycle (the default)  v  record only $F9xxxxxx (the video board)
+;   i  record only $50xxxxxx (the I/O slice) m  record only $00xxxxxx-$03xxxxxx (RAM)
 HANDLE_CORE_IO  INCRB
                 MOVE    IO$UART_SRA, R0
                 MOVE    @R0, R1
@@ -96,8 +100,20 @@ HANDLE_CORE_IO  INCRB
                 MOVE    IO$UART_RHRA, R0
                 MOVE    @R0, R1
                 CMP     0x0074, R1              ; 't': the trace over the UART
-                RBRA    _HCIO_RET, !Z
-                MOVE    R8, @--R13              ; (contract: every register preserved)
+                RBRA    _HCIO_T, Z
+                CMP     0x0072, R1              ; 'r': reset the core
+                RBRA    _HCIO_R, Z
+                CMP     0x0061, R1              ; 'a': no filter
+                RBRA    _HCIO_A, Z
+                CMP     0x0076, R1              ; 'v': the video board
+                RBRA    _HCIO_V, Z
+                CMP     0x0069, R1              ; 'i': the I/O slice
+                RBRA    _HCIO_I, Z
+                CMP     0x006D, R1              ; 'm': RAM
+                RBRA    _HCIO_M, Z
+                RBRA    _HCIO_RET, 1
+
+_HCIO_T         MOVE    R8, @--R13              ; (contract: every register preserved)
                 MOVE    R9, @--R13
                 MOVE    R10, @--R13
                 MOVE    R11, @--R13
@@ -108,6 +124,43 @@ HANDLE_CORE_IO  INCRB
                 MOVE    @R13++, R10
                 MOVE    @R13++, R9
                 MOVE    @R13++, R8
+                RBRA    _HCIO_RET, 1
+
+_HCIO_R         MOVE    M2M$CSR, R0             ; the core into reset, ~10 ms, and out
+                OR      M2M$CSR_RESET, @R0
+                MOVE    3, R2
+_HCIO_RD        MOVE    0xFFFF, R1
+_HCIO_RD1       SUB     1, R1
+                RBRA    _HCIO_RD1, !Z
+                SUB     1, R2
+                RBRA    _HCIO_RD, !Z
+                AND     M2M$CSR_UN_RESET, @R0
+                RBRA    _HCIO_RET, 1
+
+_HCIO_A         MOVE    0x0000, R1              ; value
+                MOVE    0x0000, R2              ; mask
+                RBRA    _HCIO_FILT, 1
+_HCIO_V         MOVE    0xF900, R1
+                MOVE    0xFF00, R2
+                RBRA    _HCIO_FILT, 1
+_HCIO_I         MOVE    0x5000, R1
+                MOVE    0xFC00, R2
+                RBRA    _HCIO_FILT, 1
+_HCIO_M         MOVE    0x0000, R1
+                MOVE    0xFC00, R2
+_HCIO_FILT      MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they were
+                MOVE    @R0, R3
+                MOVE    M2M$RAMROM_4KWIN, R4
+                MOVE    @R4, R5
+                MOVE    MAC_DEV_TRACE, @R0
+                MOVE    1, @R4
+                MOVE    M2M$RAMROM_DATA, R6
+                ADD     11, R6
+                MOVE    R1, @R6                 ; word 11: the value
+                ADD     1, R6
+                MOVE    R2, @R6                 ; word 12: the mask
+                MOVE    R3, @R0
+                MOVE    R5, @R4
 _HCIO_RET       DECRB
                 RET
 

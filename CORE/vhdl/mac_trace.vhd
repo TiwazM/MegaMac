@@ -14,10 +14,13 @@
 -- instruction active, bit 2 frozen, [6] bus timeouts, [7] write: bit 0 = freeze,
 -- [8..9] the PC of the last retired instruction hi/lo, [10] bit 0 = the core is
 -- halted (double fault), [11] write: the address filter value (address bits 31..16),
--- [12] write: its mask - a bus cycle is recorded only where (address 31..16 and mask)
--- = (value and mask); mask 0 = everything, and only then are the fp samples and the
--- low-memory writes recorded too (they would flood a filtered ring: the VBL handler
--- writes low memory six times a frame). Window 2 = the PC ring: entry n at word 2n: [0] PC 31..16,
+-- [12] write: its mask - a bus cycle is recorded only where (address and mask) = (value
+-- and mask); [13]/[14] (M4, 2026-10-22) value / mask of address bits 15..0 (0 = the old
+-- 16-bit filter); [15..18] an EXCLUDE filter in the same layout (value hi, mask hi, value
+-- lo, mask lo): a cycle whose address matches it is not recorded while its mask is not
+-- 0 (the ROM's status polls flood a ring otherwise). Include mask 0 = everything, and
+-- only then are the fp samples and the low-memory writes recorded too (they would flood
+-- a filtered ring: the VBL handler writes low memory six times a frame). Window 2 = the PC ring: entry n at word 2n: [0] PC 31..16,
 -- [1] PC 15..0 - the retired PC at (or just before) the moment the entry was written.
 --
 -- The PC comes from the island's debug view (the WB stage, clk_cpu domain, 2026-10-22):
@@ -76,8 +79,11 @@ architecture synthesis of mac_trace is
    signal berr_d     : std_logic := '0';
    signal frozen_q   : std_logic := '0';                  -- QNICE clock
    signal frozen     : std_logic;                         -- core clock
-   signal filt_q     : std_logic_vector(31 downto 0) := (others => '0');   -- QNICE clock: mask & value
-   signal filt       : std_logic_vector(31 downto 0);                      -- core clock
+   -- the filters (QNICE clock -> core clock): include value/mask, exclude value/mask
+   signal filt_q     : std_logic_vector(127 downto 0) := (others => '0');
+   signal filt       : std_logic_vector(127 downto 0);
+   signal inc_val, inc_mask, exc_val, exc_mask : std_logic_vector(31 downto 0);
+   signal rec_ok     : std_logic;                                          -- the filters let this address through
    signal status_q   : std_logic_vector(11 * 16 - 1 downto 0);
    signal status_c   : std_logic_vector(11 * 16 - 1 downto 0);
    -- the PC fetch: core side
@@ -116,8 +122,14 @@ begin
       port map (src_clk_i => qnice_clk_i, src_data_i(0) => frozen_q, dst_clk_i => clk_i, dst_data_o(0) => frozen);
 
    i_cdc_filter : entity work.cdc_stable
-      generic map (G_DATA_SIZE => 32, G_REGISTER_SRC => true)
+      generic map (G_DATA_SIZE => 128, G_REGISTER_SRC => true)
       port map (src_clk_i => qnice_clk_i, src_data_i => filt_q, dst_clk_i => clk_i, dst_data_o => filt);
+   inc_val  <= filt(31 downto 0);
+   inc_mask <= filt(63 downto 32);
+   exc_val  <= filt(95 downto 64);
+   exc_mask <= filt(127 downto 96);
+   rec_ok   <= '1' when (addr_i and inc_mask) = (inc_val and inc_mask) and
+                        not (exc_mask /= x"00000000" and (addr_i and exc_mask) = (exc_val and exc_mask)) else '0';
 
    -- CPU side of the PC fetch: on every request, hold the PC and the halted flag, acknowledge
    p_cpu : process (cpu_clk_i)
@@ -161,7 +173,7 @@ begin
             end if;
             -- a write into the Macintosh low memory $0000-$03FF (SDRAM $100000-$1003FF): the
             -- vectors and the system globals (MemTop $10C, TheZone $118, SysZone $2A6 ...)
-            if fp_we_i = '1' and fp_addr_i(25 downto 10) = x"0400" and filt(31 downto 16) = x"0000" then
+            if fp_we_i = '1' and fp_addr_i(25 downto 10) = x"0400" and inc_mask = x"00000000" then
                lm_pend <= '1';
                lm_half <= '0';
                lm_addr <= fp_addr_i;
@@ -192,20 +204,19 @@ begin
                wp     <= wp + 1;
             end if;
             w_idx <= w_idx + 1;
-         elsif stb_i = '1' and frozen = '0' and
-               (addr_i(31 downto 16) and filt(31 downto 16)) = (filt(15 downto 0) and filt(31 downto 16)) then
+         elsif stb_i = '1' and frozen = '0' and rec_ok = '1' then
             w_busy  <= '1';
             w_idx   <= (others => '0');
             w_addr  <= addr_i;
             w_data  <= data_i;
             w_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(fp_cnt(7 downto 0));
-         elsif fp_sample = '1' and frozen = '0' and filt(31 downto 16) = x"0000" then
+         elsif fp_sample = '1' and frozen = '0' and inc_mask = x"00000000" then
             w_busy  <= '1';
             w_idx   <= (others => '0');
             w_addr  <= "000000" & fp_last & "00";
             w_data  <= std_logic_vector(fp_cnt(31 downto 16));
             w_flags <= "0001" & "0000" & std_logic_vector(fp_cnt(7 downto 0));
-         elsif lm_pend = '1' and frozen = '0' and filt(31 downto 16) = x"0000" then
+         elsif lm_pend = '1' and frozen = '0' and inc_mask = x"00000000" then
             -- two entries: the high half (flag bit 11) and the low half (bits 11 and 10)
             w_busy  <= '1';
             w_idx   <= (others => '0');
@@ -283,10 +294,10 @@ begin
    -- QNICE side: window 0 the ring, window 1 the status words (read), word 7 (write) freeze,
    -- window 2 the PC ring
    p_qnice : process (qnice_clk_i)
-      variable v_w : natural range 0 to 15;
+      variable v_w : natural range 0 to 31;
    begin
       if falling_edge(qnice_clk_i) then
-         v_w := to_integer(unsigned(qnice_addr_i(3 downto 0)));
+         v_w := to_integer(unsigned(qnice_addr_i(4 downto 0)));
          if qnice_addr_i(27 downto 12) = x"0001" then
             if v_w <= 10 then
                q_win <= status_q(v_w * 16 + 15 downto v_w * 16);
@@ -296,8 +307,14 @@ begin
             if qnice_ce_i = '1' and qnice_we_i = '1' then
                case v_w is
                   when 7      => frozen_q <= qnice_data_i(0);
-                  when 11     => filt_q(15 downto 0)  <= qnice_data_i;   -- the value
-                  when 12     => filt_q(31 downto 16) <= qnice_data_i;   -- the mask
+                  when 11     => filt_q(31 downto 16)   <= qnice_data_i;   -- include: value hi
+                  when 12     => filt_q(63 downto 48)   <= qnice_data_i;   -- include: mask hi
+                  when 13     => filt_q(15 downto 0)    <= qnice_data_i;   -- include: value lo
+                  when 14     => filt_q(47 downto 32)   <= qnice_data_i;   -- include: mask lo
+                  when 15     => filt_q(95 downto 80)   <= qnice_data_i;   -- exclude: value hi
+                  when 16     => filt_q(127 downto 112) <= qnice_data_i;   -- exclude: mask hi
+                  when 17     => filt_q(79 downto 64)   <= qnice_data_i;   -- exclude: value lo
+                  when 18     => filt_q(111 downto 96)  <= qnice_data_i;   -- exclude: mask lo
                   when others => null;
                end case;
             end if;

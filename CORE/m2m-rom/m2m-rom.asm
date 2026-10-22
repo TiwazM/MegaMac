@@ -404,6 +404,9 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   a  record every bus cycle (the default)  v  record only $F9xxxxxx (the video board)
 ;   i  record only $50xxxxxx (the I/O slice) m  record only $00xxxxxx-$03xxxxxx (RAM)
 ;   V  record only $F980xxxx (the DAFB registers, no VRAM)
+;   f VVVVVVVVMMMMMMMM  include filter: record only (address and mask) = (value and mask)
+;   x VVVVVVVVMMMMMMMM  exclude filter: never record where it matches (mask 0 = off)
+;   D  announce a SCSI disk of 4096 sectors without an image (M4 bench)  d  print the SCSI words
 ;   s  dump the packed 1-bit screen (VRAM + $1000, 480 rows x 80 bytes, stride 1024) as hex
 ;   S  dump the expander's 8-bit shadow screen (VRAM + $200000, 480 rows x 640 bytes)
 ;   P  dump the packed screen as 8-bit pixels (VRAM + $1000, 480 rows x 640 bytes)
@@ -414,6 +417,13 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_RET, Z
                 MOVE    IO$UART_RHRA, R0
                 MOVE    @R0, R1
+                MOVE    TRF_STATE, R0           ; 'f'/'x' collecting hex digits?
+                CMP     0, @R0
+                RBRA    _HCIO_HEX, !Z
+                CMP     0x0066, R1              ; 'f': include filter, 16 hex digits follow
+                RBRA    _HCIO_F, Z
+                CMP     0x0078, R1              ; 'x': exclude filter, 16 hex digits follow
+                RBRA    _HCIO_F, Z
                 CMP     0x0074, R1              ; 't': the trace over the UART
                 RBRA    _HCIO_T, Z
                 CMP     0x0072, R1              ; 'r': reset the core
@@ -538,20 +548,91 @@ _HCIO_M         MOVE    0x0000, R1
                 RBRA    _HCIO_FILT, 1
 _HCIO_VV        MOVE    0xF980, R1
                 MOVE    0xFFFF, R2
-_HCIO_FILT      MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they were
+_HCIO_FILT      MOVE    TRF_BUF, R6             ; the letter filters: address bits 31..16
+                MOVE    R1, @R6++               ; only, no exclude filter
+                MOVE    0, @R6++
+                MOVE    R2, @R6++
+                MOVE    0, @R6
+                MOVE    11, R1
+                RSUB    TRF_WRITE, 1
+                MOVE    TRF_BUF, R6
+                MOVE    0, @R6++
+                MOVE    0, @R6++
+                MOVE    0, @R6++
+                MOVE    0, @R6
+                MOVE    15, R1
+                RSUB    TRF_WRITE, 1
+                RBRA    _HCIO_RET, 1
+
+                ; 'f' / 'x': 16 hex digits follow (value 31..0, mask 31..0); the filter
+                ; is written when the 16th digit is in, dropped at a non-hex character
+_HCIO_F         MOVE    R1, @R0                 ; TRF_STATE: the kind
+                MOVE    TRF_CNT, R0
+                MOVE    0, @R0
+                MOVE    TRF_BUF, R0
+                MOVE    0, @R0++
+                MOVE    0, @R0++
+                MOVE    0, @R0++
+                MOVE    0, @R0
+                RBRA    _HCIO_RET, 1
+_HCIO_HEX       MOVE    R1, R2
+                SUB     0x0030, R2              ; '0'..'9'
+                CMP     R2, 9
+                RBRA    _HX_DIG, !N             ; R2 <= 9
+                MOVE    R1, R2
+                AND     0xFFDF, R2              ; upper case
+                SUB     0x0037, R2              ; 'A' -> 10
+                CMP     R2, 9
+                RBRA    _HX_BAD, !N             ; R2 <= 9: not a letter A..F
+                CMP     R2, 15
+                RBRA    _HX_BAD, N              ; R2 > 15
+_HX_DIG         MOVE    TRF_CNT, R3
+                MOVE    @R3, R5
+                AND     0xFFFB, SR
+                SHR     2, R5                   ; the word: digits 0..3 -> 0, ...
+                MOVE    TRF_BUF, R6
+                ADD     R5, R6
+                MOVE    @R6, R7
+                AND     0xFFFD, SR
+                SHL     4, R7
+                OR      R2, R7
+                MOVE    R7, @R6
+                ADD     1, @R3
+                CMP     16, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    TRF_STATE, R3           ; all 16: write words 11.. ('f') / 15.. ('x')
+                MOVE    @R3, R2
+                MOVE    0, @R3
+                MOVE    11, R1
+                CMP     0x0066, R2
+                RBRA    _HX_WR, Z
+                MOVE    15, R1
+_HX_WR          RSUB    TRF_WRITE, 1
+                RBRA    _HCIO_RET, 1
+_HX_BAD         MOVE    TRF_STATE, R3
+                MOVE    0, @R3
+_HCIO_RET       DECRB
+                RET
+
+; TRF_WRITE: TRF_BUF (value hi, value lo, mask hi, mask lo) into the trace's filter
+; words R1.. (11 = include, 15 = exclude; layout there: value hi, mask hi, value lo,
+; mask lo). Keeps the device registers; R0..R7 clobbered (the caller's INCRB frame).
+TRF_WRITE       MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they were
                 MOVE    @R0, R3
                 MOVE    M2M$RAMROM_4KWIN, R4
                 MOVE    @R4, R5
                 MOVE    MAC_DEV_TRACE, @R0
                 MOVE    1, @R4
                 MOVE    M2M$RAMROM_DATA, R6
-                ADD     11, R6
-                MOVE    R1, @R6                 ; word 11: the value
-                ADD     1, R6
-                MOVE    R2, @R6                 ; word 12: the mask
+                ADD     R1, R6
+                MOVE    TRF_BUF, R7
+                MOVE    @R7++, @R6++            ; value hi -> +0
+                MOVE    @R7++, R2               ; value lo -> +2
+                MOVE    @R7++, @R6++            ; mask hi  -> +1
+                MOVE    R2, @R6++
+                MOVE    @R7, @R6                ; mask lo  -> +3
                 MOVE    R3, @R0
                 MOVE    R5, @R4
-_HCIO_RET       DECRB
                 RET
 
 ; CFG_SIGCHECK / CFG_SIGSET (M2M-UPSTREAM cfg-strings): the signature of the
@@ -1083,6 +1164,12 @@ END_OF_ROM      .DW 0
 
 ; the trace page's line buffer
 TRACE_LINE      .BLOCK 96
+
+; the serial 'f'/'x' trace filter commands: the kind while digits are collected, their
+; count, the four words (value hi, value lo, mask hi, mask lo)
+TRF_STATE       .BLOCK 1
+TRF_CNT         .BLOCK 1
+TRF_BUF         .BLOCK 4
 
 ; M4: the mounted SCSI units (bit 0 the disk, bit 1 the CD-ROM)
 DISK_UNITS      .BLOCK 1

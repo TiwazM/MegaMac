@@ -558,6 +558,25 @@ driver.
   SELECT to 512-byte blocks and the capacity/read after it, READ TOC, a medium error, the
   non-DMA (FIFO) selection, a bus reset mid-command. `run.sh` runs all six benches.
 
+**First build on the board (M4-scsi, 2026-10-22 17:20, WNS +0.189 first pass).** Without
+images the ROM's boot scan is as before: IDs 6..0 selected, all disconnect. A serial command
+`D` announces unit 0 (4096 sectors, no image behind it) and shows the ROM's real dialogue
+(disassembly at `$408D1930`, the SCSI Manager's select): BUS ID, FLUSH, TC = 1, CMD `$C1` =
+DMA SELECT WITHOUT ATN, then a loop on VIA2's IFR (the SCSI DRQ bit) and STATUS.INT with a
+timeout: **DRQ means "selected"** (the chip asks for the command byte it was promised), an
+interrupt with DC means nobody there. The command itself comes later (`$408D19E4`, SCSICmd):
+TC = 1, CMD `$90` (DMA TRANSFER INFORMATION), the first CDB bytes **into the FIFO register**,
+a wait until the FIFO is empty while the phase is still COMMAND, the LAST byte through the
+PDMA window (the one DMA byte), then the phase is checked. So in the Quadra's PDMA glue, FIFO
+writes are command bytes too and TC only counts the PDMA bytes - which is how the model
+already moved them. What it missed: with the first build the ROM then sat in a STATUS.INT
+poll (`$40899704`); the model kept the selection open waiting for the rest of the CDB, while
+the real chip, when the target asks for a byte the initiator does not have (FIFO empty,
+counter spent), stops with INTR BS, SEQ 3 (2 in the message phase). Added (benches pass),
+second build running. Also added: 32-bit include/exclude filters in `mac_trace.vhd` (words
+13/14, 15..18) and the serial commands `f`/`x` + 16 hex digits, because the ROM's status
+poll floods the 1024-entry ring and a 16-bit filter cannot separate the SCSI registers.
+
 **Open for M4** (in this order): hardware test with a CD image and a blank disk image on the
 SD card; the images remembered in the settings file and mounted at start (cfg-strings, as
 Megamiga's profiles do), SPACE to eject the CD (UNIT ATTENTION / media change for the Apple

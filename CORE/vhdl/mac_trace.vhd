@@ -171,9 +171,11 @@ begin
             if fp_cnt(15 downto 0) = x"FFFF" then
                fp_sample <= '1';
             end if;
-            -- a write into the Macintosh low memory $0000-$03FF (SDRAM $100000-$1003FF): the
-            -- vectors and the system globals (MemTop $10C, TheZone $118, SysZone $2A6 ...)
-            if fp_we_i = '1' and fp_addr_i(25 downto 10) = x"0400" and inc_mask = x"00000000" then
+            -- a write into the Macintosh low memory $0000-$0FFF (SDRAM $100000-$100FFF): the
+            -- vectors and the system globals (MemTop $10C, TheZone $118, SysZone $2A6, the
+            -- mouse's MTemp $828 / RawMouse $82C / Mouse $830, CrsrNew $8CE ...; $0400-$0FFF
+            -- since 2026-10-24, for the frozen cursor of M4)
+            if fp_we_i = '1' and fp_addr_i(25 downto 12) = "00000100000000" and inc_mask = x"00000000" then
                lm_pend <= '1';
                lm_half <= '0';
                lm_addr <= fp_addr_i;

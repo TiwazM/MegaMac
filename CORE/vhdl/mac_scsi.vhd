@@ -919,6 +919,15 @@ begin
                   remain <= remain - 1;
                   chunk  <= chunk - 1;
                   tmo    <= (others => '0');
+                  -- a WRITE's last sector: the STATUS phase at once, while the board still
+                  -- puts it on the card (tens of ms); the status byte follows when it is done
+                  -- (S_STATUS). A target that stays in DATA OUT after the last byte is one
+                  -- that wants more data to the SCSI Manager: HD SC Setup's "Unable to write
+                  -- to the disk" at "Updating driver", 2026-10-24. (A READ pre-polls the
+                  -- board before its last word, S_RD_LPOLL, for the same reason.)
+                  if is_write = '1' and remain = 1 then
+                     phase <= PH_ST;
+                  end if;
                   ata(ATA_CMD, '1', x"0000", S_ATA_POLL);
 
                ------------------------------------------------------------

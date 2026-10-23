@@ -108,7 +108,8 @@ begin
                               lba  <= lba + 1;
                               left <= left - 1;
                               status  <= x"80";
-                              bsy_cnt <= 5;
+                              -- the last sector: BSY for a long while (the card's program time)
+                              if left = 1 then bsy_cnt <= 3000; else bsy_cnt <= 5; end if;
                            else
                               ptr <= ptr + 1;
                            end if;
@@ -430,10 +431,22 @@ begin
          end if;
          rdr(x"7", v); check(v = x"00", "chunk " & integer'image(k) & ": FIFO empty");
       end loop;
-      wait for 100*T;                                            -- the board's final status, then STATUS
-      rdr(x"4", v); check(v(2 downto 0) = "011", "non-DMA write: status phase after 512 bytes");
+      -- the STATUS phase at once, while the board still writes the sector (the SCSI Manager
+      -- takes a target that stays in DATA OUT after the last byte for one that wants more)
+      rdr(x"4", v); check(v(2 downto 0) = "011", "non-DMA write: status phase right after the last byte");
+      check(wr_cnt = 2, "non-DMA write: the board got the sector");
+      wr(x"3", x"11");                                            -- ICCS: the status byte when the board is done
+      wait for 50*T;
+      rdr(x"7", v); check(v = x"00", "non-DMA write: no status byte before the board finished");
+      wait_irq("ICCS (write)");
+      rdr(x"5", v); check(v = x"08", "ICCS: FC");
+      rdr(x"2", v); check(v = x"00", "non-DMA WRITE(10): status GOOD after the board finished");
+      rdr(x"2", v); check(v = x"00", "message COMMAND COMPLETE");
+      wr(x"3", x"12");
+      wait_irq("MSGACC");
+      rdr(x"5", v); check(v = x"20", "MSGACC: DC");
+      check(bsy = '0', "bus free");
       check(wr_cnt = 2 and wr_lba = 9 and wr_w0 = x"0106" and wr_w255 = x"F7FC", "non-DMA WRITE(10): sector 9 written, bytes in order (" & integer'image(wr_cnt) & " " & integer'image(to_integer(wr_lba)) & " " & integer'image(to_integer(unsigned(wr_w255))) & ")");
-      finish(x"00", "non-DMA WRITE(10)");
 
       ---------------------------------------------------------------- WRITE on the CD: DATA PROTECT
       select_cmd(3, cdb10, "011");

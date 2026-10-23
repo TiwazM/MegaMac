@@ -414,6 +414,27 @@ begin
       check(wr_cnt = 1 and wr_lba = 7 and wr_w0 = x"0003" and wr_w255 = x"FAFD", "WRITE(10): sector 7 written, bytes in order (" & integer'image(wr_cnt) & " " & integer'image(to_integer(wr_lba)) & " " & integer'image(to_integer(unsigned(wr_w0))) & " " & integer'image(to_integer(unsigned(wr_w255))) & ")");
       finish(x"00", "WRITE(10)");
 
+      ---------------------------------------------------------------- WRITE(10) the HD SC Setup way: 16 FIFO bytes + non-DMA TI, 32 times
+      cdb10 := (x"2A", x"00", x"00", x"00", x"00", x"09", x"00", x"00", x"01", x"00");
+      for i in 0 to 511 loop buf(i) := std_logic_vector(to_unsigned((i * 5 + 1) mod 256, 8)); end loop;
+      select_cmd(0, cdb10, "000");
+      for k in 0 to 31 loop
+         for i in 0 to 15 loop wr(x"2", buf(16 * k + i)); end loop;
+         wr(x"3", x"10");                                       -- TI, no DMA
+         wait_irq("non-DMA data out chunk " & integer'image(k));
+         rdr(x"5", v);
+         if k < 31 then
+            check(v = x"10", "chunk " & integer'image(k) & ": BS after the FIFO drained");
+         else
+            check(v(4) = '1', "last chunk: BS");
+         end if;
+         rdr(x"7", v); check(v = x"00", "chunk " & integer'image(k) & ": FIFO empty");
+      end loop;
+      wait for 100*T;                                            -- the board's final status, then STATUS
+      rdr(x"4", v); check(v(2 downto 0) = "011", "non-DMA write: status phase after 512 bytes");
+      check(wr_cnt = 2 and wr_lba = 9 and wr_w0 = x"0106" and wr_w255 = x"F7FC", "non-DMA WRITE(10): sector 9 written, bytes in order (" & integer'image(wr_cnt) & " " & integer'image(to_integer(wr_lba)) & " " & integer'image(to_integer(unsigned(wr_w255))) & ")");
+      finish(x"00", "non-DMA WRITE(10)");
+
       ---------------------------------------------------------------- WRITE on the CD: DATA PROTECT
       select_cmd(3, cdb10, "011");
       finish(x"02", "WRITE on the CD: CHECK CONDITION");

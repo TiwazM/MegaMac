@@ -469,6 +469,13 @@ begin
                      act <= A_NONE;
                   when others => null;
                end case;
+            elsif act = A_TI and dma = '0' and phase_i = PH_DO and v_cnt = 0 and tx_stb = '0' and v_push = 0 then
+               -- TRANSFER INFORMATION without DMA, data out: the FIFO's bytes went to the
+               -- target, the host pushes the next ones after this interrupt (QEMU's
+               -- esp_nodma_ti_dataout; HD SC Setup writes a block as 32 x 16 bytes this
+               -- way - 2026-10-23, the first write of the partition map hung without it)
+               raise_intr(x"10");
+               act <= A_NONE;
             elsif (act = A_TI or act = A_PAD) and dma = '1' and v_tc = 0 and v_cnt < 2 and
                   (phase_i = PH_DI or phase_i = PH_DO) and not v_tcz then
                -- the counter is spent and the FIFO drained: bus service - after a grace

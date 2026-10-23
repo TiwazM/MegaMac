@@ -503,6 +503,7 @@ BROWSE_EXTRA    XOR     R8, R8
 ; mounted (DISK_PREP), so that a card with them boots without the menu; the
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
 PREP_START      INCRB
+                RSUB    CFG_SIGWARN, 1          ; a settings file was reset
                 MOVE    DISK_AUTO_DISK, R8
                 XOR     R9, R9
                 RSUB    DISK_AUTO, 1
@@ -928,12 +929,155 @@ TRF_WRITE       MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they w
                 MOVE    R5, @R4
                 RET
 
-; CFG_SIGCHECK / CFG_SIGSET (M2M-UPSTREAM cfg-strings): the signature of the
-; settings file. M1 keeps no signature: every file is taken as made for this
-; menu (C = 1), nothing is written.
-CFG_SIGCHECK    OR      0x0004, SR              ; C = 1: signature matches
+; ----------------------------------------------------------------------------
+; CFG_SIGCHECK / CFG_SIGSET / CFG_SIGWARN (M2M-UPSTREAM cfg-signature, taken
+; over from Megamiga's bank 2 on 2026-10-23): the settings file's text carries
+; "menu=XXXX", a hash of the item count and the group words of config.vhd, i.e.
+; of the menu's structure. A file without it, or with another one (a core with
+; another menu), is reset when it is loaded: OPTM_SIZE bytes, byte 0 = 0xFF
+; (the standard selectors), no text; PREP_START says so on the screen. A new
+; file gets the line at its first save. Until M4 every file was taken as made
+; for this menu: the M1 file (18 items) loaded onto the 20-item menu, no HDMI
+; option was selected, and the menu's validator stopped the core when it opened.
+; ----------------------------------------------------------------------------
+
+CFG_SIG_KEY     .ASCII_W "menu"
+CFG_SIG_LOG     .ASCII_W "Settings file: made for another menu - reset to the defaults\n"
+CFG_SIG_TXT     .ASCII_P "\n"
+                .ASCII_P " Settings reset\n"
+                .ASCII_P "\n"
+                .ASCII_P " The settings file was written by a core\n"
+                .ASCII_P " with a different menu, so its settings\n"
+                .ASCII_P " would end up on the wrong options. It was\n"
+                .ASCII_P " replaced by a new one with the defaults.\n"
+                .ASCII_P "\n"
+                .ASCII_W " Press any key to continue.\n"
+
+; CFG_SIGHEX: the signature of this menu as 4 hex digits and a zero -> the
+; buffer R8 (5 words). All registers preserved.
+CFG_SIGHEX      SYSCALL(enter, 1)
+                MOVE    R8, R7                  ; R7: buffer
+                MOVE    M2M$RAMROM_DEV, R0      ; R5/R6: the window as it was
+                MOVE    @R0, R5
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    @R1, R6
+                MOVE    M2M$CONFIG, @R0
+                MOVE    M2M$CFG_OPTM_GROUPS, @R1
+                MOVE    OPTM_ICOUNT, R2
+                MOVE    @R2, R2                 ; R2: items left
+                MOVE    R2, R3                  ; R3: hash, from the count
+                MOVE    M2M$RAMROM_DATA, R4
+_CSH_1          MOVE    R3, R8                  ; rotate left, then the
+                AND     0xFFFB, SR              ; group word
+                SHR     15, R8
+                AND     0xFFFD, SR
+                SHL     1, R3
+                OR      R8, R3
+                XOR     @R4++, R3
+                SUB     1, R2
+                RBRA    _CSH_1, !Z
+                MOVE    R5, @R0
+                MOVE    R6, @R1
+                MOVE    4, R2                   ; 4 hex digits, the high one
+_CSH_2          MOVE    R3, R8                  ; first
+                AND     0xFFFB, SR
+                SHR     12, R8
+                AND     0x000F, R8
+                ADD     0x0030, R8
+                CMP     R8, 0x0039              ; above "9"?
+                RBRA    _CSH_3, !N
+                ADD     7, R8
+_CSH_3          MOVE    R8, @R7++
+                AND     0xFFFD, SR
+                SHL     4, R3
+                SUB     1, R2
+                RBRA    _CSH_2, !Z
+                MOVE    0, @R7
+                SYSCALL(leave, 1)
                 RET
-CFG_SIGSET      RET
+
+; CFG_SIGCHECK: the settings file R8 (open, its text loaded by CFGS_LOAD)
+; -> C=1: it carries the signature of this menu. C=0: it did not and is reset
+; (CFGS_RESET = 1); the caller then treats it as a new file. Registers preserved.
+CFG_SIGCHECK    SYSCALL(enter, 1)
+                MOVE    R8, R0                  ; R0: file handle
+                SUB     10, SP                  ; SP: this menu's signature,
+                MOVE    SP, R8                  ; SP + 5: the file's
+                RSUB    CFG_SIGHEX, 1
+                MOVE    CFG_SIG_KEY, R8
+                MOVE    SP, R9
+                ADD     5, R9
+                MOVE    5, R10
+                RSUB    CFGS_GET, 1
+                MOVE    SP, R8
+                SYSCALL(strcmp, 1)
+                ADD     10, SP
+                CMP     0, R10
+                RBRA    _CSC_OK, Z
+                MOVE    CFG_SIG_LOG, R8
+                SYSCALL(puts, 1)
+                MOVE    CFGS_RESET, R8
+                MOVE    1, @R8
+                MOVE    CFGS_LEN, R8            ; no text: CFGS_SIZE makes it
+                MOVE    0, @R8                  ; OPTM_SIZE bytes long
+                MOVE    CFGS_BUF, R8
+                MOVE    0, @R8
+                MOVE    CFGS_DIRTY, R8
+                MOVE    0, @R8
+                MOVE    R0, R8
+                RSUB    CFGS_SIZE, 1
+                MOVE    R0, R8                  ; byte 0: 0xFF (on an error the
+                XOR     R9, R9                  ; defaults are used anyway and
+                XOR     R10, R10                ; the next save rewrites it)
+                SYSCALL(f32_fseek, 1)
+                CMP     0, R9
+                RBRA    _CSC_NO, !Z
+                MOVE    R0, R8
+                MOVE    0x00FF, R9
+                SYSCALL(f32_fwrite, 1)
+                CMP     0, R9
+                RBRA    _CSC_NO, !Z
+                MOVE    R0, R8
+                SYSCALL(f32_fflush, 1)
+_CSC_NO         SYSCALL(leave, 1)
+                AND     0xFFFB, SR              ; C=0
+                RET
+_CSC_OK         SYSCALL(leave, 1)
+                OR      0x0004, SR              ; C=1
+                RET
+
+; CFG_SIGSET: a new settings file: its text gets the signature of this menu
+; (CFGS_DIRTY, so the next save writes it). Registers preserved.
+CFG_SIGSET      SYSCALL(enter, 1)
+                SUB     5, SP
+                MOVE    SP, R8
+                RSUB    CFG_SIGHEX, 1
+                MOVE    SP, R9
+                MOVE    CFG_SIG_KEY, R8
+                RSUB    CFGS_SET, 1
+                ADD     5, SP
+                SYSCALL(leave, 1)
+                RET
+
+; CFG_SIGWARN: if CFG_SIGCHECK reset the settings file, say so on the screen
+; until a key is pressed (PREP_START). Registers preserved.
+CFG_SIGWARN     SYSCALL(enter, 1)
+                MOVE    CFGS_RESET, R0
+                CMP     0, @R0
+                RBRA    _CSW_RET, Z
+                MOVE    0, @R0
+                RSUB    SCR$OSM_M_ON, 1
+                RSUB    FRAME_FULLSCR, 1
+                MOVE    CFG_SIG_TXT, R8
+                RSUB    SCR$PRINTSTR, 1
+_CSW_1          RSUB    HANDLE_IO, 1
+                RSUB    KEYB$SCAN, 1
+                RSUB    KEYB$GETKEY, 1
+                CMP     0, R8
+                RBRA    _CSW_1, Z
+                RSUB    SCR$OSM_OFF, 1
+_CSW_RET        SYSCALL(leave, 1)
+                RET
 
 ; ----------------------------------------------------------------------------
 ; Core specific callback functions: Custom messages

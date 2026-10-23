@@ -44,7 +44,11 @@ case "${cmd}" in
 save)
     board=$(echo "${3:-R6}" | tr a-z A-Z); b=$(echo "${board}" | tr A-Z a-z)
     impl=CORE-${board}.runs/impl_1
-    dcp=${impl}/mega65_${b}_postroute_physopt.dcp
+    # a re-roll (reroll_bitstream.tcl) leaves the checkpoint of the design that made the
+    # bitstream as mega65_<b>_reroll.dcp; the first pass's own routed checkpoint is then the
+    # one that MISSED timing - never patch that
+    dcp=${impl}/mega65_${b}_reroll.dcp
+    [ -f "${dcp}" ] || dcp=${impl}/mega65_${b}_postroute_physopt.dcp
     [ -f "${dcp}" ] || dcp=${impl}/mega65_${b}_routed.dcp
     [ -f "${dcp}" ] || die "no routed checkpoint in ${impl}"
     [ -f "${impl}/mega65_${b}.bit" ] || die "no bitstream in ${impl}"

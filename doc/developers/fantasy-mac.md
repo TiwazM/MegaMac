@@ -602,6 +602,21 @@ digits (an address and a data word), `W` (reset the Macintosh and spin on the wa
 serving the disk: the ring freezes at the first such access, so a flooding loop no longer
 hides what led into it - the main loop is too slow for that). Third build running.
 
+**Third build (M4-via2, 2026-10-23 03:12; the first pass's router ground for 3 h on a
+congested placement and was stopped, a re-roll with ExtraPostPlacementOpt closed at WNS +0.031
+/ WHS +0.049 after 279 min).** With VIA2's SCSI flags following the lines the ROM does what a
+Quadra with an unbootable disk does: scan 6..0, select ID 0, READ(6) block 0 (512 bytes through
+the PDMA window), GOOD, MESSAGE ACCEPTED, then the scan again - for ever, behind the
+question-mark floppy, waiting for a bootable device. **The SCSI path is proven end to end on
+the board** (with the firmware's zero-sector server; the sector engine behind a real image is
+the next test, which needs an image on the SD card). Steve confirmed the mouse (mouSTer, Amiga
+mode, port 1) moves the right way now. The firmware patcher prefers a re-roll's checkpoint
+(`mega65_<b>_reroll.dcp`): the first pass's own routed checkpoint is the one that missed
+timing. Build time: the re-roll ladder tries new placements before the slow route-only
+directives now; a bad placement can still cost hours in the first pass's router - the next
+thing to try is stopping a first pass whose router reports a congestion warning and
+re-placing at once.
+
 **Open for M4** (in this order): hardware test with a CD image and a blank disk image on the
 SD card; the images remembered in the settings file and mounted at start (cfg-strings, as
 Megamiga's profiles do), SPACE to eject the CD (UNIT ATTENTION / media change for the Apple

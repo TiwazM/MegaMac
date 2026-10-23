@@ -153,7 +153,8 @@ architecture synthesis of mac_io is
    type t_regs32_8 is array (0 to 7) of std_logic_vector(31 downto 0);
    signal iosb       : t_regs32_8 := (0 => x"00000001", others => (others => '0'));   -- CONFIG: BCLK 33 MHz
    type t_regs8 is array (0 to 31) of std_logic_vector(7 downto 0);
-   signal asc_regs   : t_regs8 := (others => (others => '0'));
+   type t_asc_regs is array (0 to 63) of std_logic_vector(7 downto 0);
+   signal asc_regs   : t_asc_regs := (others => (others => '0'));
 
    -- SONIC: CR (0) resets to RST|STP|RXDIS, SR (40) = 4, EOBC (19) = $02F8
    type t_regs16_64 is array (0 to 63) of std_logic_vector(15 downto 0);
@@ -470,6 +471,7 @@ begin
       variable v_dj   : natural range 0 to 15;
       variable v_io   : natural range 0 to 7;
       variable v_asc  : natural range 0 to 31;
+      variable v_ae   : natural range 0 to 62;
       variable v_hi   : std_logic;
       variable v_sn   : natural range 0 to 63;
       variable v_pr   : natural range 0 to 7;
@@ -521,16 +523,25 @@ begin
                            end if;
                         end if;
                      elsif sel_asc = '1' then
-                        -- $800-$81F registers; the FIFO ($000-$7FF) swallows writes, reads 0
+                        -- $800-$83F: BYTE registers (QEMU hw/audio/asc.c): $800 version $B0
+                        -- (EASC), $801 mode, $802 control, $803 FIFO mode, $804 FIFO status,
+                        -- $805 wavetable control, $806 volume, $807 clock ...; a word access
+                        -- covers the even byte (D15..D8) and the odd one (D7..D0). The FIFOs
+                        -- ($000-$7FF) swallow writes and read 0; the status always says both
+                        -- FIFOs are half empty and empty ($0F, what an idle QEMU ASC reports
+                        -- every FIFO cycle), so the Sound Manager's samples go nowhere and a
+                        -- beep ends by its count. (M4, 2026-10-23: the status sat at the wrong
+                        -- offset and read 0 - the Mac froze in the beep before the "Initialize"
+                        -- confirmation of HD SC Setup.)
                         if addr_i(12 downto 6) = "1000000" then
+                           v_ae := to_integer(unsigned(addr_i(5 downto 1) & '0'));   -- the even byte
                            if rw_i = '1' then
-                              case v_asc is
-                                 when 0      => dout <= x"B0B0";                 -- EASC version
-                                 when 4      => dout <= x"0F0F";                 -- FIFO IRQ: A and B empty
-                                 when others => dout <= asc_regs(v_asc) & asc_regs(v_asc);
-                              end case;
-                           elsif uds_n_i = '0' then
-                              asc_regs(v_asc) <= data_i(15 downto 8);
+                              v_b := asc_regs(v_ae);
+                              if v_ae = 0 then v_b := x"B0"; elsif v_ae = 4 then v_b := x"0F"; end if;
+                              dout <= v_b & asc_regs(v_ae + 1);
+                           else
+                              if uds_n_i = '0' then asc_regs(v_ae)     <= data_i(15 downto 8); end if;
+                              if lds_n_i = '0' then asc_regs(v_ae + 1) <= data_i(7 downto 0);  end if;
                            end if;
                         end if;
                      elsif sel_esp = '1' then

@@ -19,8 +19,8 @@
 --
 -- Commands (the ones Mac OS, its ROM, Apple HD SC Setup / Drive Setup and the Apple
 -- CD-ROM driver use; QEMU's hw/scsi/scsi-disk.c with the q800 quirks is the model):
--- TEST UNIT READY, REQUEST SENSE (18 bytes), INQUIRY (36 bytes: " SEAGATE ST225N" /
--- "MATSHITA CD-ROM CR-8005", the drives QEMU's q800 announces because Apple's tools
+-- TEST UNIT READY, REQUEST SENSE (18 bytes), INQUIRY (36 bytes: "MEGAMAC SD DISK" /
+-- "MATSHITA CD-ROM CR-8005", the CD-ROM QEMU's q800 announces because Apple's tools
 -- know them), MODE SENSE 6/10 (pages 1, 4, 8, $30 "APPLE COMPUTER, INC", 0 for the
 -- disk; 1, $E, $2A, $30 for the CD; $3F = all; a block descriptor unless DBD), MODE
 -- SELECT 6/10 (a block descriptor sets the block size, 512 or 2048; pages ignored),
@@ -205,7 +205,11 @@ architecture synthesis of mac_scsi is
       r(1 to s'length) := s;
       return r;
    end function;
-   constant C_INQ_DISK : string := " SEAGATE" & f_pad("          ST225N", 16) & "1.0 ";
+   -- the disk is no longer QEMU's " SEAGATE ST225N": that is Apple's 20 MB HD20SC drive,
+   -- which HD SC Setup knows from its table of Apple drives and partitions at 20 MB
+   -- whatever READ CAPACITY says (an 18.6 MB volume on a 500 MB image, 2026-10-24); a
+   -- name not in the table makes it ask the drive. The Apple vendor page stays.
+   constant C_INQ_DISK : string := "MEGAMAC " & f_pad("SD DISK", 16) & "1.0 ";
    constant C_INQ_CD   : string := "MATSHITA" & f_pad("CD-ROM CR-8005", 16) & "1.0k";
    constant C_APPLE    : string := f_pad("APPLE COMPUTER, INC", 22);
 

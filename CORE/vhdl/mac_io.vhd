@@ -533,7 +533,9 @@ begin
                         -- beep ends by its count. (M4, 2026-10-23: the status sat at the wrong
                         -- offset and read 0 - the Mac froze in the beep before the "Initialize"
                         -- confirmation of HD SC Setup.)
-                        if addr_i(12 downto 6) = "1000000" then
+                        -- (offset $800: bits 12..6 = 0100000; the stub had 1000000 = $1000,
+                        -- so the status read 0 from the swallowed FIFO area - 2026-10-23)
+                        if addr_i(12 downto 6) = "0100000" then
                            v_ae := to_integer(unsigned(addr_i(5 downto 1) & '0'));   -- the even byte
                            if rw_i = '1' then
                               v_b := asc_regs(v_ae);

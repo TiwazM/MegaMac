@@ -617,6 +617,17 @@ directives now; a bad placement can still cost hours in the first pass's router 
 thing to try is stopping a first pass whose router reports a congestion warning and
 re-placing at once.
 
+**M4 reached, 2026-10-23 ~20:50: Mac OS 7.5.3 boots from the CD image.** Steve put a blank
+500 MB `disk.img` and the System 7.5.3 install CD as `cd.iso` on the card; the firmware
+mounted both at start (unit 0: 1,024,000 sectors; unit 1: 522,248 sectors, CD-ROM). The ROM
+read block 0 of the blank disk (no driver descriptor, as expected), found the CD bootable,
+loaded its driver (code running from `$800BFxxx` reads the PDMA window directly) and the
+screenshot over serial shows the Finder with the CD's window open: "System 7.5 Version 7.5.3",
+176.9 MB, the six folders. The sector engine streams the real image, the CD target answers
+Apple's driver, and the screen is the 1-bit Finder through the pixel expander. Next: Steve
+runs Apple HD SC Setup / Drive Setup from the CD on `disk.img`, installs the system, boots
+from the disk - the M5 path begins.
+
 **Open for M4** (in this order): hardware test with a CD image and a blank disk image on the
 SD card; the images remembered in the settings file and mounted at start (cfg-strings, as
 Megamiga's profiles do), SPACE to eject the CD (UNIT ATTENTION / media change for the Apple

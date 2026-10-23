@@ -629,6 +629,36 @@ Apple's driver, and the screen is the 1-bit Finder through the pixel expander. N
 runs Apple HD SC Setup / Drive Setup from the CD on `disk.img`, installs the system, boots
 from the disk - the M5 path begins.
 
+**The disk formats (2026-10-24, builds M4-asc3 / M4-nodma / M4-wrst, all 2022.2 incremental,
+15-30 min each).** Apple HD SC Setup 7.3.5 from the CD on `disk.img`, what it took:
+
+- ASC: the register window is at `$800` of the slice (bits 12..6 = `0100000`), the registers
+  are bytes, the FIFO status at `$804` reads `$0F` (both FIFOs empty). HD SC Setup's first
+  beep hung the Mac in the Sound Manager before that (the mouse "froze" at "Waiting for
+  confirmation of Initialize").
+- 53C96: bus service after a non-DMA data-out TRANSFER INFORMATION (QEMU's
+  `esp_nodma_ti_dataout`): HD SC Setup writes a block as 32 x 16 FIFO bytes + TI and waits for
+  that interrupt after each; the partition map's first write hung without it.
+- The format and the verify passed, "Updating driver" failed with "Unable to write to the
+  disk" and the cursor stood still. Traces: the CPU was in the alert's event loop, the ADB bus
+  polled (the ROM polls the last active device itself with an explicit Talk 0 after every
+  reply - that is its design, `408B2C82`, not an error), the mouse's data reached the ROM,
+  but no cursor update - the trace records low-memory writes only up to `$3FF`, so where the
+  data stops is unknown; the trace window is `$0000-$0FFF` now (MTemp `$828`, RawMouse
+  `$82C`, Mouse `$830`, CrsrNew `$8CE`). The write failure: after a WRITE's last byte the
+  target stayed in DATA OUT while the board put the sector on the card (tens of ms), and a
+  target still in DATA OUT after all its data is one that wants more to the SCSI Manager.
+  Now the phase is STATUS at once and the status byte follows when the board is done (the
+  READ path pre-polls the board before its last word for the same reason). Bench: the ATA
+  stand-in is BSY 3000 clocks after the last written sector, red before / green after.
+  **On the board: Initialize completes, the volume mounts (named "System7"), the mouse stays
+  alive** - the freeze was a consequence of the failed write, not a second bug.
+- The volume was 18.6 MB on a 500 MB image: the disk's INQUIRY said ` SEAGATE ST225N` (QEMU's
+  string), Apple's 20 MB HD20SC drive, which HD SC Setup knows from its table of Apple drives
+  and sizes from there, not from READ CAPACITY. The disk is `MEGAMAC SD DISK` now (the Apple
+  vendor page `$30` stays, that is what HD SC Setup checks); the CD keeps QEMU's MATSHITA
+  CR-8005 for the Apple CD-ROM driver.
+
 **Open for M4** (in this order): hardware test with a CD image and a blank disk image on the
 SD card; the images remembered in the settings file and mounted at start (cfg-strings, as
 Megamiga's profiles do), SPACE to eject the CD (UNIT ATTENTION / media change for the Apple

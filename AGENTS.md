@@ -20,7 +20,13 @@ verbatim so upstream merges stay easy:
 - The user is Steve, not sy2002 and not Johan. Commit as the repo-local
   git identity (`Tiwaz`); no `Co-Authored-By` trailer (hard rule 8 applies).
 - Vivado runs in Steve's Docker container with a MEGA65 patch, not in a
-  Parallels/Fedora VM. The incremental-build advice still applies.
+  Parallels/Fedora VM. The incremental-build advice still applies. **Build with
+  `VIVADO_VER=2022.2 CORE/docker-build.sh R6`** (2026-10-23): the container holds
+  2022.2 (the projects' own version, incremental compile in its free tier) next
+  to 2026.1, whose BASIC tier refuses `read_checkpoint -incremental` (error
+  12-29181). 2022.2 cannot read 2026.1 checkpoints, so `REF=` must name a 2022.2
+  build; keep the `.xpr` files in 2022.2 format (a 2026.1 run rewrites them and
+  2022.2 then opens them read-only).
 - The Amiga-specific "do not re-litigate" lists, profiles and roadmap
   describe the upstream core, not this fork's target.
 - **M1 (2026-10-21)**: the Amiga chipset, floppy, cartridges, network, share

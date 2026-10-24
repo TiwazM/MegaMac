@@ -91,6 +91,13 @@ begin
       wait for 1030 * DIV * T;
       check(irq = '1', "keep-alive interrupt with both FIFOs idle");
       rb(16#804#, v); check(v = x"0F", "keep-alive: both halves and empties ($0F)");
+      check(irq = '0', "keep-alive: the read lowered the interrupt");
+      wait for 200 * DIV * T;
+      check(irq = '0', "keep-alive: no interrupt for 200 sample times after the read (" & std_logic'image(irq) & ")");
+      rb(16#804#, v); check(v = x"00", "keep-alive: the status stays clear meanwhile (" & integer'image(to_integer(unsigned(v))) & ")");
+      wait for 1030 * DIV * T;
+      check(irq = '1', "keep-alive: the next one 1024 sample times later");
+      rb(16#804#, v);
       -- B plays on the right
       for i in 0 to 15 loop ww(16#400#, x"FFFF"); end loop; wait for 3 * DIV * T;
       check(ar /= 0 and al = 0, "FIFO B plays on the right only");

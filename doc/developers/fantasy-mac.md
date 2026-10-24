@@ -736,7 +736,26 @@ from the disk - the M5 path begins.
   CDC); a word write into a FIFO pushes two bytes over two clocks (busy_o), a window read
   takes three. The interrupt is a level on VIA2's CB1 (IFR bit 4 follows it, like the SCSI
   lines; IER bit 4 gates it). mac_io: S_ASC_WAIT until the model answers. Bench
-  `tb_asc.vhd` (25 checks). Drive Setup 1.0.x refuses
+  `tb_asc.vhd` (31 checks, among them the Sound Manager's feeder loop as traced: status
+  read, a byte into each FIFO, again, until FIFO B shows full without half = `$08` in
+  bits 3..2). First build (M4-asc, WNS +0.073): a stuck tone and a hung alert - every ASC
+  register read 0 on the board (VERSION too: the Sound Manager took the chip for the old
+  ASC) because the access sat in mac_io's one-clock chain, whose common tail acknowledges
+  in the strobe clock; dispatched next to the VIA/ESP waits now. **Build M4-asc2 (WNS
+  +0.014, 2026-10-24 late): the startup chime, the alert beep and the Sound control panel's
+  alert sounds play on HDMI.** Measured on the board: the status register is read 22 times
+  a second in the idle Finder = the keep-alive, as designed, no storm.
+- **Open: the pointer froze once** (build M4-asc2, the first boot after the bitstream load =
+  fresh PRAM): the ADB replies carried real deltas and the button worked, the cursor task
+  ran (CrsrNew set and cleared), the cursor stayed at the top-left where the ROM puts it;
+  the position globals cannot be read from the trace (low memory sits in the 040's
+  copy-back cache, only line evictions show). A plain reset of the Mac (PRAM kept) booted
+  with a working pointer through the same alert and beep. This morning's freeze during HD
+  SC Setup's alert looked the same. Cause unknown; candidates: the ROM's longer ADB init
+  with fresh PRAM against the ADB model's autopoll, something pinning the cursor
+  (CrsrPin/MouseMask), the Sound Manager's level-2 handler timing. Next time it happens:
+  the ADB command stream (Listen 3 / bus reset?) with the SR filter, and PRAM persistence
+  first, which removes the fresh-PRAM boot from daily use. Drive Setup 1.0.x refuses
   the Quadra 800 outright ("cannot be launched on this computer"): it supports only the
   630/660AV/840AV, PowerBooks and Power Macs; Drive Setup 1.3+ (7.6/8) would run.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the

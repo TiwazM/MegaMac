@@ -672,7 +672,8 @@ from the disk - the M5 path begins.
   interleave, and a failing page 3 ends the search (the target did not serve page 3); then
   READ CAPACITY. The one-byte resource `wfwr` 67 (0 on the CD) skips the Apple check when
   set - the "patched HD SC Setup" switch. The target now serves page 3 (in `$3F` too) and
-  never a descriptor before page `$30`. Drive Setup 1.0.x refuses
+  never a descriptor before page `$30`. **Build M4-page3 (2026-10-24, WNS +0.007): HD SC
+  Setup accepts the drive and Initialize gives a 497.8 MB volume** - the whole image. Drive Setup 1.0.x refuses
   the Quadra 800 outright ("cannot be launched on this computer"): it supports only the
   630/660AV/840AV, PowerBooks and Power Macs; Drive Setup 1.3+ (7.6/8) would run.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the

@@ -19,7 +19,7 @@
 --
 -- Commands (the ones Mac OS, its ROM, Apple HD SC Setup / Drive Setup and the Apple
 -- CD-ROM driver use; QEMU's hw/scsi/scsi-disk.c with the q800 quirks is the model):
--- TEST UNIT READY, REQUEST SENSE (18 bytes), INQUIRY (36 bytes: "MEGAMAC SD DISK" /
+-- TEST UNIT READY, REQUEST SENSE (18 bytes), INQUIRY (36 bytes: "CONNER  CFA540S" /
 -- "MATSHITA CD-ROM CR-8005", the CD-ROM QEMU's q800 announces because Apple's tools
 -- know them), MODE SENSE 6/10 (pages 1, 4, 8, $30 "APPLE COMPUTER, INC", 0 for the
 -- disk; 1, $E, $2A, $30 for the CD; $3F = all; a block descriptor unless DBD), MODE
@@ -205,11 +205,13 @@ architecture synthesis of mac_scsi is
       r(1 to s'length) := s;
       return r;
    end function;
-   -- the disk is no longer QEMU's " SEAGATE ST225N": that is Apple's 20 MB HD20SC drive,
-   -- which HD SC Setup knows from its table of Apple drives and partitions at 20 MB
-   -- whatever READ CAPACITY says (an 18.6 MB volume on a 500 MB image, 2026-10-24); a
-   -- name not in the table makes it ask the drive. The Apple vendor page stays.
-   constant C_INQ_DISK : string := "MEGAMAC " & f_pad("SD DISK", 16) & "1.0 ";
+   -- the disk is no longer QEMU's " SEAGATE ST225N": Apple HD SC Setup 7.3.5 accepts
+   -- only the 44 drives of its 'drvs' table (INQUIRY vendor + product, each entry with its
+   -- compare length), and that entry carries a fixed 38,965 blocks - an 18.6 MB volume on
+   -- a 500 MB image (2026-10-24). A name outside the table: "Unable to locate a suitable
+   -- drive". CONNER CFA540S is in the table (15 characters compared) with block count 0 =
+   -- the size from READ CAPACITY. The Apple vendor page ($30) stays.
+   constant C_INQ_DISK : string := "CONNER  " & f_pad("CFA540S", 16) & "1.0 ";
    constant C_INQ_CD   : string := "MATSHITA" & f_pad("CD-ROM CR-8005", 16) & "1.0k";
    constant C_APPLE    : string := f_pad("APPLE COMPUTER, INC", 22);
 

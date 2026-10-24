@@ -356,7 +356,7 @@ begin
       select_cmd(0, cdb6, "001");
       data_in(36);
       check(buf(0) = x"00" and buf(1) = x"00" and buf(4) = x"1F", "INQUIRY disk: type 0, fixed, 31 more bytes");
-      check(buf(8) = x"4D" and buf(9) = x"45" and buf(16) = x"53" and buf(17) = x"44" and buf(23) = x"20", "INQUIRY disk: MEGAMAC SD DISK");
+      check(buf(8) = x"43" and buf(9) = x"4F" and buf(16) = x"43" and buf(17) = x"46" and buf(22) = x"53" and buf(23) = x"20", "INQUIRY disk: CONNER CFA540S");
       check(buf(32) = x"31" and buf(35) = x"20", "INQUIRY disk: revision 1.0 ");
       finish(x"00", "INQUIRY");
 

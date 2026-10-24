@@ -95,6 +95,18 @@ begin
       for i in 0 to 15 loop ww(16#400#, x"FFFF"); end loop; wait for 3 * DIV * T;
       check(ar /= 0 and al = 0, "FIFO B plays on the right only");
 
+      ---------------------------------------------------------------- the Sound Manager's feeder loop as traced (2026-10-24):
+      -- status read, a byte into B, a byte into A, again - until a status bit shows
+      wb(16#803#, x"80"); rb(16#804#, v);
+      wb(16#F09#, x"01"); wb(16#F29#, x"01");
+      for i in 0 to 1199 loop
+         rb(16#804#, v);
+         exit when v /= x"00";
+         wb(16#400#, x"9B"); wb(16#000#, x"9B");
+      end loop;
+      report "feeder loop: status " & integer'image(to_integer(unsigned(v))) & " after " & integer'image(0) & " (see count below)";
+      check(v /= x"00", "the feeder loop sees a status bit (" & integer'image(to_integer(unsigned(v))) & ")");
+
       ---------------------------------------------------------------- mode 0: silence, the FIFOs reset
       wb(16#801#, x"00"); wait for 3 * DIV * T;
       check(al = 0 and ar = 0 and irq = '0', "mode 0: silence, no interrupt");

@@ -222,7 +222,8 @@ begin
       variable v_send        : boolean;                      -- a byte may go out now
       variable v_take        : boolean;                      -- a byte may come in now
       variable v_cnt         : unsigned(4 downto 0);
-      variable v_tcz         : boolean;                      -- the counter reached 0 this clock
+      variable v_tcz         : boolean;
+      variable v_sent        : boolean;                     -- a byte went out this clock                      -- the counter reached 0 this clock
       variable v_tc          : unsigned(23 downto 0);
       variable v_b           : std_logic_vector(7 downto 0);
 
@@ -237,6 +238,7 @@ begin
          v_push := 0;
          v_tc   := tc;
          v_tcz  := false;
+         v_sent := false;
          sel_stb <= '0';
          tx_stb  <= '0';
          rx_ack  <= '0';
@@ -397,6 +399,7 @@ begin
                   tx_data <= fifo(to_integer(f_rd + v_pop));
                   v_pop   := v_pop + 1;
                   v_cnt   := v_cnt - 1;
+                  v_sent  := true;
                   if act = A_SEL and satns = '1' and phase_i = PH_MO then
                      -- SELECT with ATN and stop: the message byte, then the interrupt
                      seq <= x"01";
@@ -469,11 +472,20 @@ begin
                      act <= A_NONE;
                   when others => null;
                end case;
-            elsif act = A_TI and dma = '0' and phase_i = PH_DO and v_cnt = 0 and tx_stb = '0' and v_push = 0 then
+            elsif act = A_TI and dma = '0' and phase_i = PH_DO and v_cnt = 0 and tx_stb = '0' and not v_sent and
+                  v_push = 0 and tx_rdy_i = '1' then
                -- TRANSFER INFORMATION without DMA, data out: the FIFO's bytes went to the
-               -- target, the host pushes the next ones after this interrupt (QEMU's
-               -- esp_nodma_ti_dataout; HD SC Setup writes a block as 32 x 16 bytes this
-               -- way - 2026-10-23, the first write of the partition map hung without it)
+               -- target and it asks for another one in the same phase - bus service, the
+               -- host pushes the next bytes (HD SC Setup writes a block as 32 x 16 bytes
+               -- this way - 2026-10-23, the first write of the partition map hung without
+               -- it). Only on that request (REQ), as the chip does: when the target took
+               -- exactly the bytes it wanted it changes the phase instead, and the branch
+               -- above raises the interrupt with the new phase in the status register.
+               -- An interrupt on the empty FIFO alone (raised in the clock the last byte
+               -- went out: tx_stb is a signal, so "no strobe" saw the old value) came before
+               -- that phase change; the disk driver read DATA OUT, took it for a phase
+               -- mismatch and set ATN for ever: the Mac hung at "starting up" from the
+               -- disk (2026-10-24, Apple's Driver 4.3 after its MODE SELECT).
                raise_intr(x"10");
                act <= A_NONE;
             elsif (act = A_TI or act = A_PAD) and dma = '1' and v_tc = 0 and v_cnt < 2 and

@@ -516,6 +516,21 @@ begin
       check(buf(8) = x"2A" and buf(9) = x"14" and buf(10) = x"3B" and buf(12) = x"7F", "page $2A");
       finish(x"00", "MODE SENSE(10)");
 
+      ---------------------------------------------------------------- MODE SELECT(6) the disk driver's way: 8 bytes in the FIFO, non-DMA TI
+      -- (Apple's Driver 4.3 at boot: an empty header + vendor page $31; it reads the status
+      -- register the moment the interrupt comes and sets ATN on a phase it did not expect -
+      -- the Mac hung at "starting up" with the phase still DATA OUT at that moment, 2026-10-24)
+      cdb6 := (x"15", x"00", x"00", x"00", x"08", x"00");
+      select_cmd(0, cdb6, "000");
+      buf(0 to 7) := (x"00", x"00", x"00", x"00", x"31", x"02", x"FF", x"00");
+      for i in 0 to 7 loop wr(x"2", buf(i)); end loop;
+      wr(x"3", x"10");
+      wait_irq("non-DMA MODE SELECT data");
+      rdr(x"4", v); check(v(2 downto 0) = "011", "non-DMA data out of exactly the bytes wanted: STATUS phase with the interrupt (status " & integer'image(to_integer(unsigned(v))) & ")");
+      rdr(x"5", v); check(v(4) = '1', "non-DMA data out: BS (intr " & integer'image(to_integer(unsigned(v))) & ")");
+      rdr(x"7", v); check(v = x"00", "non-DMA data out: FIFO empty (" & integer'image(to_integer(unsigned(v))) & ")");
+      finish(x"00", "MODE SELECT(6) non-DMA");
+
       ---------------------------------------------------------------- MODE SELECT(6): the CD to 512-byte blocks
       cdb6 := (x"15", x"10", x"00", x"00", x"0C", x"00");
       buf(0 to 11) := (x"00", x"00", x"00", x"08", x"00", x"00", x"00", x"00", x"00", x"00", x"02", x"00");

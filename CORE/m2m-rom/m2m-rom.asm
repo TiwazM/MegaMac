@@ -716,8 +716,10 @@ _HCIO_DD1       MOVE    @R0++, R8
                 RBRA    _HCIO_RET, 1
 
                 ; 'D': unit 0 announced present with 4096 sectors but no image behind it: the
-                ; ROM's selection, INQUIRY, READ CAPACITY ... can be traced; a READ times out
-                ; in the target (HARDWARE ERROR) because the engine is off
+                ; ROM's selection, INQUIRY, READ CAPACITY ... can be traced; ATA_STEP serves
+                ; zero sectors. The engine is switched OFF for the unit: after a mounted image
+                ; it is in file mode and a READ then waits in the command phase for ever
+                ; (2026-10-24: the way to boot the CD while the disk holds a system)
 _HCIO_D         MOVE    R8, @--SP
                 MOVE    0, R8
                 RSUB    SCSI_UNIT, 1
@@ -727,6 +729,7 @@ _HCIO_D         MOVE    R8, @--SP
                 MOVE    0, @R0                  ; sectors hi
                 MOVE    0, R8
                 RSUB    ENG_UNIT, 1
+                MOVE    ENG_MODE_OFF, @R8       ; the engine off: the firmware answers
                 MOVE    IDE_CTRL, R0
                 MOVE    0x0003, @R0             ; master present, board enabled
                 MOVE    @SP++, R8

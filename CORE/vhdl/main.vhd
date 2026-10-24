@@ -387,6 +387,8 @@ begin
          auxmode_o  => open,
          via1_irq_o => open,
          via2_irq_o => open,
+         audio_l_o  => audio_left_o,
+         audio_r_o  => audio_right_o,
          scsi_cfg_i   => scsi_cfg_i,
          ata_sel_o    => ide_sel_o,
          ata_rw_o     => ide_rw_o,
@@ -497,7 +499,5 @@ begin
       ); -- i_video
 
    video_fl_o    <= '0';
-   audio_left_o  <= (others => '0');
-   audio_right_o <= (others => '0');
 
 end architecture synthesis;

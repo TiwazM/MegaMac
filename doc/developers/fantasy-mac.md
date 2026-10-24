@@ -717,10 +717,26 @@ from the disk - the M5 path begins.
   "Starting up" completes, the Finder rebuilds the desktop file of the new volume and comes
   up from System7 (473 MB free, the CD as the second volume, the clock in the menu bar).
   Format, install and boot from the installed system all happen on the core: M4's goal.
-  Still open from this round: the ASC gives no interrupts (Eric's Solitaire Sampler hangs
-  in the same synchronous wait at its first sound), the SCSI target ignores ATN after a
-  status, PRAM does not survive a power cycle, the menu overlay is drawn too large in the
-  720p mode, the Solitaire hang needs the ASC first. Drive Setup 1.0.x refuses
+  Still open from this round: the SCSI target ignores ATN after a status, PRAM does not
+  survive a power cycle, the menu overlay is drawn too large in the 720p mode.
+- **Sound (2026-10-24 evening):** with AppleTalk out of the way Eric's Solitaire opens and
+  stops at its first sound, and the Sound control panel stops at a click on an alert sound,
+  both in the Device Manager's synchronous wait - and a trace on the ASC region recorded NOT
+  ONE access to the chip. VIA2's IER reads $3F = CB1, the ASC's interrupt, enabled: the
+  Sound Manager set the chip up at boot and, asked to play, waits for the chip's next
+  interrupt before it streams (a real EASC in FIFO mode interrupts all the time while idle;
+  QEMU's asc.c grew an "idle keep-alive" for exactly this). The stub never interrupted.
+  `mac_asc.vhd`: the EASC after QEMU's asc.c - two 1 KB FIFOs (A = left, B = right) in
+  block RAM, FIFO mode with the half-empty (if the EASC's INTCTRL at $F09/$F29 allows),
+  full and empty status bits and interrupts, the keep-alive (both FIFOs empty for 1024
+  sample times: all four bits, interrupt), FIFOIRQ read clears, MODE change / FIFOMODE
+  bit 7 reset, VOLUME bits 7..5, the wavetable mode (four voices, 9.15 phases written back
+  to the registers - the ROM's chime), 22257 Hz from the 28.375 MHz clock, 8-bit unsigned
+  samples scaled into the core's 16-bit audio outputs (main.vhd -> the framework's audio
+  CDC); a word write into a FIFO pushes two bytes over two clocks (busy_o), a window read
+  takes three. The interrupt is a level on VIA2's CB1 (IFR bit 4 follows it, like the SCSI
+  lines; IER bit 4 gates it). mac_io: S_ASC_WAIT until the model answers. Bench
+  `tb_asc.vhd` (25 checks). Drive Setup 1.0.x refuses
   the Quadra 800 outright ("cannot be launched on this computer"): it supports only the
   630/660AV/840AV, PowerBooks and Power Macs; Drive Setup 1.3+ (7.6/8) would run.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the

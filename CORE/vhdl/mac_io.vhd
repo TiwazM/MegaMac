@@ -8,7 +8,7 @@
 --   $00000  VIA1  (6522, registers at reg * $200)        $0C000  SCC     (Z8530 model, below)
 --   $02000  VIA2  (6522)                                  $0E000  djMEMC  (register file)
 --   $08000  SONIC PROM (the Ethernet address)             $10000  SCSI 53C96 (stub: 0)
---   $0A000  SONIC (register model, no DMA)                $14000  ASC/EASC sound (stub)
+--   $0A000  SONIC (register model, no DMA)                $14000  ASC/EASC sound (mac_asc.vhd)
 --   $0C000  SCC (Z8530, mac_scc.vhd: idle lines, level 4)
 --   $10000  SCSI 53C96: mac_esp.vhd, with the disk and CD-ROM targets of mac_scsi.vhd (M4)
 --   $18000  IOSB (register file)                          $1E000  SWIM (stub: 0)
@@ -72,6 +72,9 @@ entity mac_io is
       auxmode_o      : out std_logic;
       via1_irq_o     : out std_logic;
       via2_irq_o     : out std_logic;
+      -- M4: the sound (mac_asc.vhd)
+      audio_l_o      : out signed(15 downto 0);
+      audio_r_o      : out signed(15 downto 0);
       -- M4: the SCSI targets (mac_scsi.vhd): their configuration and the ATA host port
       -- to the IDE board in the parent; bits 31..0 unit 0 sectors, 34..32 unit 0 flags
       -- (present, CD-ROM, write-protected), 66..35 / 69..67 the same for unit 1
@@ -144,7 +147,7 @@ architecture synthesis of mac_io is
    signal scsi_tx_data, scsi_rx_data : std_logic_vector(7 downto 0);
 
    -- access state machine
-   type t_state is (S_IDLE, S_VIA_WAIT, S_VIA_DONE, S_ESP_WAIT, S_ACK);
+   type t_state is (S_IDLE, S_VIA_WAIT, S_VIA_DONE, S_ESP_WAIT, S_ASC_WAIT, S_ACK);
    signal esp_tmo    : unsigned(20 downto 0) := (others => '0');   -- a PDMA access the FIFO cannot serve: 74 ms, then it goes through
    signal state      : t_state := S_IDLE;
    signal ack        : std_logic := '0';
@@ -157,8 +160,9 @@ architecture synthesis of mac_io is
    type t_regs32_8 is array (0 to 7) of std_logic_vector(31 downto 0);
    signal iosb       : t_regs32_8 := (0 => x"00000001", others => (others => '0'));   -- CONFIG: BCLK 33 MHz
    type t_regs8 is array (0 to 31) of std_logic_vector(7 downto 0);
-   type t_asc_regs is array (0 to 63) of std_logic_vector(7 downto 0);
-   signal asc_regs   : t_asc_regs := (others => (others => '0'));
+   signal asc_stb    : std_logic := '0';
+   signal asc_rdata  : std_logic_vector(15 downto 0);
+   signal asc_busy, asc_irq : std_logic;
 
    -- SONIC: CR (0) resets to RST|STP|RXDIS, SR (40) = 4, EOBC (19) = $02F8
    type t_regs16_64 is array (0 to 63) of std_logic_vector(15 downto 0);
@@ -294,6 +298,24 @@ begin
          mouse_btn_i     => mouse_btn_i,
          mouse_take_o    => mouse_take_o
       ); -- i_adb
+
+   -- the ASC/EASC sound chip at $14000: the FIFOs, the registers at +$800, EASC extras at +$F00
+   i_asc : entity work.mac_asc
+      port map (
+         clk_i     => clk_i,
+         rst_i     => rst_i,
+         stb_i     => asc_stb,
+         addr_i    => addr_i(11 downto 1),
+         rw_i      => rw_i,
+         uds_n_i   => uds_n_i,
+         lds_n_i   => lds_n_i,
+         wdata_i   => data_i,
+         rdata_o   => asc_rdata,
+         busy_o    => asc_busy,
+         irq_o     => asc_irq,
+         audio_l_o => audio_l_o,
+         audio_r_o => audio_r_o
+      ); -- i_asc
 
    -- the Z8530 SCC at $0C020: channel B control/data at +0/+4, channel A at +2/+6
    i_scc : entity work.mac_scc
@@ -454,7 +476,7 @@ begin
          end if;
       end if;
    end process p_via2_ier;
-   via2_scsi_irq <= (esp_drq and via2_ier(0)) or (esp_irq and via2_ier(3));
+   via2_scsi_irq <= (esp_drq and via2_ier(0)) or (esp_irq and via2_ier(3)) or (asc_irq and via2_ier(4));
    via2_irq_all  <= via2_irq or via2_scsi_irq;
    via2_irq_o    <= via2_irq_all;
 
@@ -502,6 +524,7 @@ begin
          ack <= '0';
          esp_stb <= '0';
          scc_stb <= '0';
+         asc_stb <= '0';
          v_dj  := to_integer(unsigned(addr_i(5 downto 2)));
          v_io  := to_integer(unsigned(addr_i(10 downto 8)));
          v_asc := to_integer(unsigned(addr_i(5 downto 1)));
@@ -543,29 +566,10 @@ begin
                            end if;
                         end if;
                      elsif sel_asc = '1' then
-                        -- $800-$83F: BYTE registers (QEMU hw/audio/asc.c): $800 version $B0
-                        -- (EASC), $801 mode, $802 control, $803 FIFO mode, $804 FIFO status,
-                        -- $805 wavetable control, $806 volume, $807 clock ...; a word access
-                        -- covers the even byte (D15..D8) and the odd one (D7..D0). The FIFOs
-                        -- ($000-$7FF) swallow writes and read 0; the status always says both
-                        -- FIFOs are half empty and empty ($0F, what an idle QEMU ASC reports
-                        -- every FIFO cycle), so the Sound Manager's samples go nowhere and a
-                        -- beep ends by its count. (M4, 2026-10-23: the status sat at the wrong
-                        -- offset and read 0 - the Mac froze in the beep before the "Initialize"
-                        -- confirmation of HD SC Setup.)
-                        -- (offset $800: bits 12..6 = 0100000; the stub had 1000000 = $1000,
-                        -- so the status read 0 from the swallowed FIFO area - 2026-10-23)
-                        if addr_i(12 downto 6) = "0100000" then
-                           v_ae := to_integer(unsigned(addr_i(5 downto 1) & '0'));   -- the even byte
-                           if rw_i = '1' then
-                              v_b := asc_regs(v_ae);
-                              if v_ae = 0 then v_b := x"B0"; elsif v_ae = 4 then v_b := x"0F"; end if;
-                              dout <= v_b & asc_regs(v_ae + 1);
-                           else
-                              if uds_n_i = '0' then asc_regs(v_ae)     <= data_i(15 downto 8); end if;
-                              if lds_n_i = '0' then asc_regs(v_ae + 1) <= data_i(7 downto 0);  end if;
-                           end if;
-                        end if;
+                        -- the sound chip (mac_asc.vhd): strobed now, answers after its block
+                        -- RAM (busy_o), S_ASC_WAIT takes the data
+                        asc_stb <= '1';
+                        state   <= S_ASC_WAIT;
                      elsif sel_esp = '1' then
                         -- the 53C96: byte registers on the even byte; the access strobes the
                         -- model in the clock it answers (side effects: FIFO, interrupt register)
@@ -633,6 +637,13 @@ begin
                      state <= S_VIA_DONE;
                   end if;
 
+               when S_ASC_WAIT =>
+                  if asc_busy = '0' and asc_stb = '0' then
+                     dout  <= asc_rdata;
+                     ack   <= '1';
+                     state <= S_ACK;
+                  end if;
+
                when S_ESP_WAIT =>
                   if esp_wait = '0' or esp_tmo(20) = '1' then
                      dout    <= esp_rdata;
@@ -651,6 +662,7 @@ begin
                      if via_reg = x"D" then                                   -- IFR: the SCSI lines
                         v_b(0) := esp_drq;
                         v_b(3) := esp_irq;
+                        v_b(4) := asc_irq;                                   -- CB1: the sound chip, a level too
                         v_b(7) := via2_dout(7) or via2_scsi_irq;
                      end if;
                      dout <= v_b & v_b;

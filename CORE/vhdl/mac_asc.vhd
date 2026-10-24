@@ -1,0 +1,381 @@
+----------------------------------------------------------------------------------
+-- MegaMac: the Apple Sound Chip, EASC flavour (increment M4, 2026-10-24)
+--
+-- The Quadra 800's sound chip at $50F14000, after QEMU's hw/audio/asc.c
+-- (GPL-2.0-or-later, Laurent Vivier / Mark Cave-Ayland): two 1 KB FIFOs (A at
+-- $000-$3FF = the left channel, B at $400-$7FF = the right), the registers at
+-- $800 (VERSION $B0 = EASC, MODE 0 off / 1 FIFO / 2 wavetable, CONTROL, FIFOMODE
+-- bit 7 = clear the FIFOs, FIFOIRQ = the status - A half empty $01, A full or
+-- empty $02, B half $04, B full or empty $08 - which a read clears, WAVECTRL,
+-- VOLUME bits 7..5, CLOCK, the four wavetable voices at $810: phase and increment,
+-- 32 bits big-endian, 9.15 fixed point) and the EASC's extended registers at $F00
+-- (channel A) and $F20 (B): INTCTRL (+$09) bit 0 enables the half-empty interrupt
+-- of the channel (0 after reset, as on the EASC).
+--
+-- FIFO mode: a write anywhere in a FIFO's window pushes the byte; the FIFO is
+-- played at 22257 Hz (G_SAMPLE_DIV clocks per sample), the samples unsigned 8-bit
+-- (silence $80), scaled by the volume into the 16-bit signed outputs. The
+-- interrupt (level, to VIA2's CB1 through mac_io) rises at 512 bytes left (half,
+-- if INTCTRL allows) on a put and on a get, at a full FIFO (1023) and at an empty
+-- one, and - with both FIFOs empty for 1024 sample times - as the idle keep-alive
+-- QEMU sends (both halves and empties set): the Sound Manager counts on it.
+-- Reading FIFOIRQ clears the status and the interrupt; a mode change or FIFOMODE
+-- bit 7 resets the FIFOs and lowers it. Outside FIFO mode the windows are plain
+-- RAM (the wavetable): mode 2 plays four voices, voices 0/1 from A, 2/3 from the
+-- upper half of B, phase += increment per sample, index = phase >> 15 (9 bits),
+-- the sum >> 2 to both outputs, the phases written back to the registers so the
+-- ROM's startup chime reads what it expects.
+--
+-- The host port: one byte per clock into the FIFO RAM (a word write to a FIFO
+-- pushes two bytes over two clocks, busy_o holds the bus meanwhile), the read
+-- data one clock after the strobe (block RAM).
+----------------------------------------------------------------------------------
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity mac_asc is
+   generic (
+      G_SAMPLE_DIV : natural := 1275                  -- 28.375 MHz / 22257 Hz
+   );
+   port (
+      clk_i          : in  std_logic;
+      rst_i          : in  std_logic;
+      stb_i          : in  std_logic;                 -- one access (the bus's strobe clock)
+      addr_i         : in  std_logic_vector(11 downto 1);
+      rw_i           : in  std_logic;                 -- '1' = read
+      uds_n_i        : in  std_logic;
+      lds_n_i        : in  std_logic;
+      wdata_i        : in  std_logic_vector(15 downto 0);
+      rdata_o        : out std_logic_vector(15 downto 0);   -- valid the clock after stb_i
+      busy_o         : out std_logic;                 -- a second byte still going in
+      irq_o          : out std_logic;
+      audio_l_o      : out signed(15 downto 0);
+      audio_r_o      : out signed(15 downto 0)
+   );
+end entity mac_asc;
+
+architecture synthesis of mac_asc is
+
+   type t_ram is array (0 to 1023) of std_logic_vector(7 downto 0);
+   signal ram_a, ram_b : t_ram := (others => x"80");
+   type t_regs is array (0 to 95) of std_logic_vector(7 downto 0);
+   signal regs     : t_regs := (others => (others => '0'));
+   signal ext_a, ext_b : std_logic_vector(7 downto 0) := (others => '0');   -- INTCTRL of A / B
+
+   -- one FIFO
+   type t_fifo is record
+      wptr   : unsigned(9 downto 0);
+      rptr   : unsigned(9 downto 0);
+      cnt    : unsigned(10 downto 0);
+      half   : std_logic;                             -- status bit: half empty
+      fe     : std_logic;                             -- status bit: full or empty
+   end record;
+   constant C_FIFO_RESET : t_fifo := ((others => '0'), (others => '0'), (others => '0'), '0', '0');
+   signal fa, fb : t_fifo := C_FIFO_RESET;
+
+   signal mode     : std_logic_vector(1 downto 0) := "00";
+   signal volume   : unsigned(2 downto 0) := (others => '0');
+   signal irq      : std_logic := '0';
+
+   -- host port
+   signal h_wr2    : std_logic := '0';                 -- the odd byte of a word write pending
+   signal h_addr2  : std_logic_vector(10 downto 0);
+   signal h_data2  : std_logic_vector(7 downto 0);
+   signal h_rd_a, h_rd_b : std_logic_vector(7 downto 0);
+   signal h_st     : natural range 0 to 3 := 0;        -- a window read in progress (two bytes)
+   signal h_lane   : std_logic := '0';                 -- the byte the RAM is reading
+   signal h_win    : std_logic := '0';                 -- which window
+   signal h_rd_reg : std_logic_vector(15 downto 0) := (others => '0');
+
+   -- the sampler
+   signal sdiv     : natural range 0 to G_SAMPLE_DIV - 1 := 0;
+   signal tick     : std_logic := '0';
+   signal s_step   : natural range 0 to 7 := 0;        -- the clocks after a tick
+   signal s_rd_a, s_rd_b : std_logic_vector(7 downto 0);
+   signal s_addr_a, s_addr_b : unsigned(9 downto 0) := (others => '0');
+   signal out_l, out_r : signed(15 downto 0) := (others => '0');
+   signal idle_cnt : unsigned(10 downto 0) := (others => '0');   -- sample times with both FIFOs empty
+
+   -- wavetable phases (the registers $810.. are the storage; these are the working copies)
+   type t_phase is array (0 to 3) of unsigned(31 downto 0);
+   signal ph_sum   : signed(11 downto 0);
+
+   function f_reg32(r : t_regs; base : natural) return unsigned is
+   begin
+      return unsigned(std_logic_vector'(r(base) & r(base + 1) & r(base + 2) & r(base + 3)));
+   end function;
+
+   -- an unsigned sample to the signed 16-bit output, scaled by the volume (0..7)
+   function f_scale(b : std_logic_vector(7 downto 0); vol : unsigned(2 downto 0)) return signed is
+      variable s : signed(15 downto 0);
+      variable m : signed(19 downto 0);
+   begin
+      s := signed(std_logic_vector'((b(7) xor '1') & b(6 downto 0) & x"00"));   -- $80 = silence -> 0
+      m := s * signed(std_logic_vector'('0' & std_logic_vector(vol)));   -- 0..7, 16 x 4 bits
+      return resize(shift_right(m, 3), 16);
+   end function;
+
+begin
+
+   rdata_o   <= h_rd_reg;
+   busy_o    <= h_wr2 or '1' when h_st /= 0 else h_wr2;
+   irq_o     <= irq;
+   audio_l_o <= out_l;
+   audio_r_o <= out_r;
+
+   p_asc : process (clk_i)
+      variable v_off  : natural range 0 to 4095;
+      variable v_hi   : std_logic_vector(7 downto 0);
+      variable v_push : std_logic;                     -- a byte into a FIFO this clock
+      variable v_pa, v_pb : t_fifo;
+      variable v_tick : std_logic;
+      variable v_reset_fifos : boolean;
+      variable v_ph   : unsigned(31 downto 0);
+      variable v_idx  : natural range 0 to 511;
+      variable v_sum  : signed(11 downto 0);
+
+      -- a byte into a FIFO (QEMU asc_fifo_put)
+      procedure put(variable f : inout t_fifo; signal r : out t_ram; d : std_logic_vector(7 downto 0);
+                    intctrl : std_logic) is
+      begin
+         if f.cnt = 1024 then return; end if;                   -- full: the byte is lost
+         r(to_integer(f.wptr)) <= d;
+         f.wptr := f.wptr + 1;
+         f.cnt  := f.cnt + 1;
+         if f.cnt <= 16#1FF# then f.half := '1'; else f.half := '0'; end if;
+         if f.cnt = 16#200# and intctrl = '1' then irq <= '1'; end if;
+         if f.cnt = 16#3FF# then f.fe := '1'; irq <= '1'; end if;
+      end procedure;
+
+      -- a byte out of a FIFO (the sampler took ram(rptr))
+      procedure got(variable f : inout t_fifo; intctrl : std_logic) is
+      begin
+         f.rptr := f.rptr + 1;
+         f.cnt  := f.cnt - 1;
+         if f.cnt <= 16#1FF# then f.half := '1'; else f.half := '0'; end if;
+         if f.cnt = 16#1FF# and intctrl = '1' then irq <= '1'; end if;
+         if f.cnt = 0 then f.fe := '1'; irq <= '1'; end if;
+      end procedure;
+   begin
+      if rising_edge(clk_i) then
+         v_pa := fa;
+         v_pb := fb;
+         v_reset_fifos := false;
+
+         -- synchronous reads of the two RAMs: the host's (the address of this access or the
+         -- pending odd byte) and the sampler's
+         h_rd_a <= ram_a(to_integer(unsigned(addr_i(9 downto 1) & h_lane)));
+         h_rd_b <= ram_b(to_integer(unsigned(addr_i(9 downto 1) & h_lane)));
+         s_rd_a <= ram_a(to_integer(s_addr_a));
+         s_rd_b <= ram_b(to_integer(s_addr_b));
+
+         ------------------------------------------------------------------
+         -- the host port
+         ------------------------------------------------------------------
+         if h_wr2 = '1' then
+            -- the odd byte of a word write into a FIFO window
+            h_wr2 <= '0';
+            if h_addr2(10) = '0' then
+               if mode = "01" then put(v_pa, ram_a, h_data2, ext_a(0));
+               else ram_a(to_integer(unsigned(h_addr2(9 downto 0)))) <= h_data2; end if;
+            else
+               if mode = "01" then put(v_pb, ram_b, h_data2, ext_b(0));
+               else ram_b(to_integer(unsigned(h_addr2(9 downto 0)))) <= h_data2; end if;
+            end if;
+         elsif stb_i = '1' then
+            v_off := to_integer(unsigned(addr_i & '0'));
+            if rw_i = '1' then
+               if addr_i(11) = '0' then
+                  h_st  <= 1;                                       -- a FIFO window: two RAM bytes
+                  h_win <= addr_i(10);
+               else
+                  case v_off is
+                     when 16#800# => v_hi := x"B0";                -- VERSION: EASC
+                     when 16#804# =>
+                        -- FIFOIRQ: the status, then cleared, the interrupt lowered
+                        v_hi := "0000" & fb.fe & fb.half & fa.fe & fa.half;
+                        v_pa.half := '0'; v_pa.fe := '0';
+                        v_pb.half := '0'; v_pb.fe := '0';
+                        irq <= '0';
+                     when 16#F08# => v_hi := x"00";
+                     when others =>
+                        if v_off >= 16#800# and v_off < 16#860# then
+                           v_hi := regs(v_off - 16#800#);
+                        elsif v_off = 16#F08# then v_hi := x"00";
+                        else v_hi := x"00"; end if;
+                  end case;
+                  -- the even byte of the pair is the register; the odd one its neighbour
+                  if v_off = 16#F08# then
+                     h_rd_reg <= x"00" & ext_a;
+                  elsif v_off = 16#F28# then
+                     h_rd_reg <= x"00" & ext_b;
+                  elsif v_off >= 16#800# and v_off < 16#85F# then
+                     h_rd_reg <= v_hi & regs(v_off - 16#800# + 1);
+                  else
+                     h_rd_reg <= v_hi & x"00";
+                  end if;
+               end if;
+            else
+               if addr_i(11) = '0' then
+                  -- a FIFO window: the even byte now, the odd one next clock
+                  if uds_n_i = '0' then
+                     if addr_i(10) = '0' then
+                        if mode = "01" then put(v_pa, ram_a, wdata_i(15 downto 8), ext_a(0));
+                        else ram_a(to_integer(unsigned(addr_i(9 downto 1) & '0'))) <= wdata_i(15 downto 8); end if;
+                     else
+                        if mode = "01" then put(v_pb, ram_b, wdata_i(15 downto 8), ext_b(0));
+                        else ram_b(to_integer(unsigned(addr_i(9 downto 1) & '0'))) <= wdata_i(15 downto 8); end if;
+                     end if;
+                  end if;
+                  if lds_n_i = '0' then
+                     h_wr2   <= '1';
+                     h_addr2 <= addr_i(10 downto 1) & '1';
+                     h_data2 <= wdata_i(7 downto 0);
+                  end if;
+               elsif v_off >= 16#800# and v_off < 16#860# then
+                  -- the registers (bytes on both lanes)
+                  if uds_n_i = '0' then
+                     regs(v_off - 16#800#) <= wdata_i(15 downto 8);
+                     case v_off is
+                        when 16#800# => null;
+                        when 16#806# => volume <= unsigned(wdata_i(15 downto 13));
+                        when others => null;
+                     end case;
+                  end if;
+                  if lds_n_i = '0' and v_off + 1 < 16#860# then
+                     regs(v_off - 16#800# + 1) <= wdata_i(7 downto 0);
+                     case v_off + 1 is
+                        when 16#801# =>                                    -- MODE
+                           if wdata_i(1 downto 0) /= mode then v_reset_fifos := true; end if;
+                           mode <= wdata_i(1 downto 0);
+                        when 16#803# =>                                    -- FIFOMODE
+                           if wdata_i(7) = '1' then v_reset_fifos := true; end if;
+                        when others => null;
+                     end case;
+                  end if;
+               elsif v_off = 16#F08# then
+                  if lds_n_i = '0' then ext_a <= wdata_i(7 downto 0); end if;   -- INTCTRL A
+               elsif v_off = 16#F28# then
+                  if lds_n_i = '0' then ext_b <= wdata_i(7 downto 0); end if;   -- INTCTRL B
+               end if;
+            end if;
+         end if;
+
+         -- a window read: the even byte is in the RAM output now, the odd one two clocks on
+         case h_st is
+            when 1 =>
+               if h_win = '0' then h_rd_reg(15 downto 8) <= h_rd_a; else h_rd_reg(15 downto 8) <= h_rd_b; end if;
+               h_lane <= '1';
+               h_st   <= 2;
+            when 2 =>
+               h_st <= 3;
+            when 3 =>
+               if h_win = '0' then h_rd_reg(7 downto 0) <= h_rd_a; else h_rd_reg(7 downto 0) <= h_rd_b; end if;
+               h_lane <= '0';
+               h_st   <= 0;
+            when others => null;
+         end case;
+
+         ------------------------------------------------------------------
+         -- the sampler: a tick every G_SAMPLE_DIV clocks, then a few steps
+         ------------------------------------------------------------------
+         v_tick := '0';
+         if sdiv = G_SAMPLE_DIV - 1 then sdiv <= 0; v_tick := '1'; else sdiv <= sdiv + 1; end if;
+
+         if mode = "01" then
+            -- FIFO mode: the next byte of each FIFO
+            if v_tick = '1' then
+               s_addr_a <= fa.rptr;
+               s_addr_b <= fb.rptr;
+               s_step   <= 1;
+            elsif s_step = 1 then
+               s_step <= 2;                                              -- the RAM answers
+            elsif s_step = 2 then
+               s_step <= 0;
+               if v_pa.cnt /= 0 then out_l <= f_scale(s_rd_a, volume); got(v_pa, ext_a(0));
+               else out_l <= (others => '0'); end if;
+               if v_pb.cnt /= 0 then out_r <= f_scale(s_rd_b, volume); got(v_pb, ext_b(0));
+               else out_r <= (others => '0'); end if;
+               -- the idle keep-alive: both empty for 1024 sample times
+               if v_pa.cnt = 0 and v_pb.cnt = 0 then
+                  if idle_cnt = 1023 then
+                     idle_cnt <= (others => '0');
+                     v_pa.half := '1'; v_pa.fe := '1';
+                     v_pb.half := '1'; v_pb.fe := '1';
+                     irq <= '1';
+                  else
+                     idle_cnt <= idle_cnt + 1;
+                  end if;
+               else
+                  idle_cnt <= (others => '0');
+               end if;
+            end if;
+         elsif mode = "10" then
+            -- wavetable: four voices, one per step, from the register phases
+            if v_tick = '1' then
+               s_step <= 1;
+               ph_sum <= (others => '0');
+            elsif s_step >= 1 and s_step <= 4 then
+               -- step n: advance voice n-1's phase and address its sample; the sample of
+               -- the previous voice is in s_rd_*
+               v_ph  := f_reg32(regs, 16#10# + 8 * (s_step - 1)) + f_reg32(regs, 16#14# + 8 * (s_step - 1));
+               regs(16#10# + 8 * (s_step - 1))     <= std_logic_vector(v_ph(31 downto 24));
+               regs(16#10# + 8 * (s_step - 1) + 1) <= std_logic_vector(v_ph(23 downto 16));
+               regs(16#10# + 8 * (s_step - 1) + 2) <= std_logic_vector(v_ph(15 downto 8));
+               regs(16#10# + 8 * (s_step - 1) + 3) <= std_logic_vector(v_ph(7 downto 0));
+               v_idx := to_integer(v_ph(23 downto 15));
+               if s_step <= 2 then s_addr_a <= to_unsigned(v_idx, 10);
+               else s_addr_b <= to_unsigned(16#200# + v_idx, 10); end if;
+               s_step <= s_step + 1;
+            elsif s_step = 5 then
+               s_step <= 6;
+            elsif s_step = 6 then
+               s_step <= 0;
+            end if;
+            -- the samples arrive one clock after their address: collect them
+            if s_step = 3 or s_step = 4 then                         -- voices 0 and 1 from A
+               ph_sum <= ph_sum + resize(signed(std_logic_vector'((s_rd_a(7) xor '1') & s_rd_a(6 downto 0))), 12);
+            elsif s_step = 5 or s_step = 6 then                      -- voices 2 and 3 from B
+               ph_sum <= ph_sum + resize(signed(std_logic_vector'((s_rd_b(7) xor '1') & s_rd_b(6 downto 0))), 12);
+            end if;
+            if s_step = 6 then
+               v_sum := ph_sum + resize(signed(std_logic_vector'((s_rd_b(7) xor '1') & s_rd_b(6 downto 0))), 12);
+               -- four 8-bit voices summed (12 bits) >> 2, by the volume / 8, as 16-bit
+               out_l <= resize(shift_right(resize(v_sum, 20) * signed(std_logic_vector'('0' & std_logic_vector(volume))), 5), 10) & "000000";
+               out_r <= resize(shift_right(resize(v_sum, 20) * signed(std_logic_vector'('0' & std_logic_vector(volume))), 5), 10) & "000000";
+            end if;
+         else
+            out_l  <= (others => '0');
+            out_r  <= (others => '0');
+            s_step <= 0;
+         end if;
+
+         if v_reset_fifos then
+            v_pa := C_FIFO_RESET;
+            v_pb := C_FIFO_RESET;
+            irq  <= '0';
+            idle_cnt <= (others => '0');
+         end if;
+         fa <= v_pa;
+         fb <= v_pb;
+
+         if rst_i = '1' then
+            fa     <= C_FIFO_RESET;
+            fb     <= C_FIFO_RESET;
+            mode   <= "00";
+            volume <= (others => '0');
+            irq    <= '0';
+            h_wr2  <= '0';
+            h_st   <= 0;
+            h_lane <= '0';
+            ext_a  <= (others => '0');
+            ext_b  <= (others => '0');
+            regs   <= (others => (others => '0'));
+            s_step <= 0;
+            idle_cnt <= (others => '0');
+         end if;
+      end if;
+   end process p_asc;
+
+end architecture synthesis;

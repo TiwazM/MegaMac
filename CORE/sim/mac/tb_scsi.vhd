@@ -484,16 +484,29 @@ begin
       ---------------------------------------------------------------- MODE SENSE(6) msg pages, disk
       cdb6 := (x"1A", x"00", x"3F", x"00", x"FE", x"00");
       select_cmd(0, cdb6, "001");
-      -- 4 header + 8 descriptor + (12 + 24 + 20 + 32 + 4) pages = 104
-      data_in(104);
-      check(unsigned(buf(0)) = 103 and buf(3) = x"08", "MODE SENSE(6): length 103, block descriptor");
+      -- 4 header + 8 descriptor + (12 + 24 + 24 + 20 + 32 + 4) pages = 128
+      data_in(128);
+      check(unsigned(buf(0)) = 127 and buf(3) = x"08", "MODE SENSE(6): length 127, block descriptor");
       check(buf(5) = x"02" and buf(6) = x"00" and buf(7) = x"00" and buf(10) = x"02", "block descriptor: 131072 blocks of 512");
       check(buf(12) = x"01" and buf(13) = x"0A" and buf(14) = x"80", "page 1 first");
-      check(buf(24) = x"04" and buf(25) = x"16" and buf(26) = x"00" and buf(27) = x"01" and buf(28) = x"00" and buf(29) = x"10", "page 4: 256 cylinders, 16 heads");
-      check(buf(48) = x"08" and buf(49) = x"12", "page 8");
-      check(buf(68) = x"30" and buf(69) = x"1E" and buf(78) = x"41" and buf(96) = x"43", "page $30: APPLE COMPUTER, INC at +10");
-      check(buf(100) = x"00" and buf(101) = x"02", "page 0 last");
+      check(buf(24) = x"03" and buf(25) = x"16" and buf(34) = x"00" and buf(35) = x"20" and buf(36) = x"02" and buf(37) = x"00", "page 3: 32 sectors per track of 512");
+      check(buf(48) = x"04" and buf(49) = x"16" and buf(50) = x"00" and buf(51) = x"01" and buf(52) = x"00" and buf(53) = x"10", "page 4: 256 cylinders, 16 heads");
+      check(buf(72) = x"08" and buf(73) = x"12", "page 8");
+      check(buf(92) = x"30" and buf(93) = x"1E" and buf(102) = x"41" and buf(120) = x"43", "page $30: APPLE COMPUTER, INC at +10");
+      check(buf(124) = x"00" and buf(125) = x"02", "page 0 last");
       finish(x"00", "MODE SENSE(6) $3F");
+
+      ---------------------------------------------------------------- HD SC Setup's checks: page $30 without DBD, page 3
+      cdb6 := (x"1A", x"00", x"30", x"00", x"22", x"00");
+      select_cmd(0, cdb6, "001");
+      data_in(34);
+      check(buf(3) = x"00" and buf(4) = x"30" and buf(14) = x"41" and buf(15) = x"50" and buf(32) = x"43", "page $30 alone: no block descriptor, APPLE COMPUTER, INC at byte 14");
+      finish(x"00", "MODE SENSE(6) $30");
+      cdb6 := (x"1A", x"00", x"03", x"00", x"20", x"00");
+      select_cmd(0, cdb6, "001");
+      data_in(32);
+      check(buf(3) = x"08" and buf(12) = x"03" and buf(22) = x"00" and buf(23) = x"20", "page 3 alone: descriptor, 32 sectors per track at byte 22");
+      finish(x"00", "MODE SENSE(6) $03");
 
       ---------------------------------------------------------------- MODE SENSE(10) page $2A of the CD, DBD
       cdb10 := (x"5A", x"08", x"2A", x"00", x"00", x"00", x"00", x"00", x"FE", x"00");

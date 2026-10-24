@@ -21,8 +21,9 @@
 -- CD-ROM driver use; QEMU's hw/scsi/scsi-disk.c with the q800 quirks is the model):
 -- TEST UNIT READY, REQUEST SENSE (18 bytes), INQUIRY (36 bytes: "CONNER  CFA540S" /
 -- "MATSHITA CD-ROM CR-8005", the CD-ROM QEMU's q800 announces because Apple's tools
--- know them), MODE SENSE 6/10 (pages 1, 4, 8, $30 "APPLE COMPUTER, INC", 0 for the
--- disk; 1, $E, $2A, $30 for the CD; $3F = all; a block descriptor unless DBD), MODE
+-- know them), MODE SENSE 6/10 (pages 1, 3, 4, 8, $30 "APPLE COMPUTER, INC", 0 for the
+-- disk; 1, $E, $2A, $30 for the CD; $3F = all; a block descriptor unless DBD, never
+-- for page $30), MODE
 -- SELECT 6/10 (a block descriptor sets the block size, 512 or 2048; pages ignored),
 -- READ CAPACITY, READ 6/10/12, WRITE 6/10/12 (not on the CD or a write-protected
 -- image: DATA PROTECT), VERIFY, SEEK, START STOP, PREVENT ALLOW, RESERVE, RELEASE,
@@ -231,6 +232,7 @@ architecture synthesis of mac_scsi is
       case p is
          when "000000" => return 2;        -- vendor specific (QEMU's q800 disk)
          when "000001" => return 10;       -- read/write error recovery
+         when "000011" => return 22;       -- format device (disk)
          when "000100" => return 22;       -- rigid disk geometry
          when "001000" => return 18;       -- caching
          when "001110" => return 14;       -- CD audio control
@@ -241,10 +243,10 @@ architecture synthesis of mac_scsi is
    end function;
 
    -- page lists for $3F (disk: the vendor page 0 last, as the standard wants)
-   type t_plist is array (0 to 4) of std_logic_vector(5 downto 0);
-   constant C_PL_DISK : t_plist := ("000001", "000100", "001000", "110000", "000000");
-   constant C_PL_CD   : t_plist := ("000001", "001110", "101010", "110000", "111111");
-   constant C_PL_DISK_N : natural := 5;
+   type t_plist is array (0 to 5) of std_logic_vector(5 downto 0);
+   constant C_PL_DISK : t_plist := ("000001", "000011", "000100", "001000", "110000", "000000");
+   constant C_PL_CD   : t_plist := ("000001", "001110", "101010", "110000", "111111", "111111");
+   constant C_PL_DISK_N : natural := 6;
    constant C_PL_CD_N   : natural := 4;
 
    function f_has_page(p : std_logic_vector(5 downto 0); cd : std_logic) return boolean is
@@ -252,7 +254,7 @@ architecture synthesis of mac_scsi is
       if cd = '1' then
          return p = "000001" or p = "001110" or p = "101010" or p = "110000";
       else
-         return p = "000000" or p = "000001" or p = "000100" or p = "001000" or p = "110000";
+         return p = "000000" or p = "000001" or p = "000011" or p = "000100" or p = "001000" or p = "110000";
       end if;
    end function;
 
@@ -266,6 +268,19 @@ architecture synthesis of mac_scsi is
       case p is
          when "000001" =>
             if i = 2 then return x"80"; end if;                            -- AWRE
+         when "000011" =>
+            -- format device: 16 tracks per zone, 32 sectors per track of 512 bytes,
+            -- interleave 1, hard sectored. HD SC Setup 7.3.5 reads bytes 10..11 (sectors
+            -- per track) of this page for every drive of its table with flag bit 7 (every
+            -- drive newer than the ST225N) and gives up on the drive if the page fails.
+            case i is
+               when 3  => return x"10";                                    -- tracks per zone
+               when 11 => return x"20";                                    -- sectors per track
+               when 12 => return x"02";                                    -- 512 bytes per sector
+               when 15 => return x"01";                                    -- interleave 1
+               when 20 => return x"40";                                    -- HSEC
+               when others => null;
+            end case;
          when "000100" =>
             -- 16 heads x 32 sectors = 512 blocks per cylinder
             cyl := resize(shift_right(sects, 9), 24);
@@ -329,7 +344,7 @@ begin
       variable v_lba   : unsigned(31 downto 0);
       variable v_alloc : natural range 0 to 65535;
       variable v_plist : t_plist;
-      variable v_pn    : natural range 0 to 5;
+      variable v_pn    : natural range 0 to 6;
       variable v_len   : natural range 0 to 256;
       variable v_blen  : unsigned(23 downto 0);
 
@@ -496,7 +511,11 @@ begin
                               ms_hdr  <= 8;
                               v_alloc := to_integer(unsigned(cdb(7)) & unsigned(cdb(8)));
                            end if;
-                           if cdb(1)(3) = '1' then ms_bd <= 0; else ms_bd <= 8; end if;
+                           -- the Apple vendor page never has a block descriptor (QEMU's rule for
+                           -- it, scsi-disk.c): HD SC Setup compares "APPLE COMPUTER, INC" at
+                           -- byte 14 of the reply = right behind the 4-byte header, and takes
+                           -- the drive for a foreign one when a descriptor sits there (2026-10-24)
+                           if cdb(1)(3) = '1' or cdb(2)(5 downto 0) = "110000" then ms_bd <= 0; else ms_bd <= 8; end if;
                            ms_page <= cdb(2)(5 downto 0);
                            if cdb(2)(5 downto 0) = "111111" then
                               ms_all <= '1';

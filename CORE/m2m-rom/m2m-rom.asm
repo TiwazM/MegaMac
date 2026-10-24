@@ -931,6 +931,9 @@ TRF_WRITE       MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they w
                 MOVE    @R7++, @R6++            ; mask hi  -> +1
                 MOVE    R2, @R6++
                 MOVE    @R7, @R6                ; mask lo  -> +3
+                MOVE    M2M$RAMROM_DATA, R6     ; a new filter unfreezes the ring (a watch
+                ADD     7, R6                   ; that hit left it frozen, 2026-10-24)
+                MOVE    0, @R6
                 MOVE    R3, @R0
                 MOVE    R5, @R4
                 RET

@@ -712,7 +712,15 @@ from the disk - the M5 path begins.
   channel/hardware resets; `irq_o` on level 4 in `mac_io`'s glue (both modes). Bench
   `tb_scc.vhd`: the driver's init and transmit sequences, the interrupt machinery, the
   resets (33 checks). The serial `D` stand-in now switches the engine off and keeps the CD
-  on the board: the way to boot the CD while the disk holds a system. Drive Setup 1.0.x refuses
+  on the board: the way to boot the CD while the disk holds a system.
+- **Build M4-scc (2026-10-24 ~18:00, WNS +0.370): the Mac boots from the installed disk** -
+  "Starting up" completes, the Finder rebuilds the desktop file of the new volume and comes
+  up from System7 (473 MB free, the CD as the second volume, the clock in the menu bar).
+  Format, install and boot from the installed system all happen on the core: M4's goal.
+  Still open from this round: the ASC gives no interrupts (Eric's Solitaire Sampler hangs
+  in the same synchronous wait at its first sound), the SCSI target ignores ATN after a
+  status, PRAM does not survive a power cycle, the menu overlay is drawn too large in the
+  720p mode, the Solitaire hang needs the ASC first. Drive Setup 1.0.x refuses
   the Quadra 800 outright ("cannot be launched on this computer"): it supports only the
   630/660AV/840AV, PowerBooks and Power Macs; Drive Setup 1.3+ (7.6/8) would run.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the

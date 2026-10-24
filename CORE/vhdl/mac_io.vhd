@@ -5,10 +5,11 @@
 -- Quadra's $50F00000.. addresses land here too); mac_bus.v hands every access to
 -- it over as an offset within the slice (QEMU hw/m68k/q800.c is the reference):
 --
---   $00000  VIA1  (6522, registers at reg * $200)        $0C000  SCC     (stub)
+--   $00000  VIA1  (6522, registers at reg * $200)        $0C000  SCC     (Z8530 model, below)
 --   $02000  VIA2  (6522)                                  $0E000  djMEMC  (register file)
 --   $08000  SONIC PROM (the Ethernet address)             $10000  SCSI 53C96 (stub: 0)
 --   $0A000  SONIC (register model, no DMA)                $14000  ASC/EASC sound (stub)
+--   $0C000  SCC (Z8530, mac_scc.vhd: idle lines, level 4)
 --   $10000  SCSI 53C96: mac_esp.vhd, with the disk and CD-ROM targets of mac_scsi.vhd (M4)
 --   $18000  IOSB (register file)                          $1E000  SWIM (stub: 0)
 --   $20000-$3FFFF  the IDE board (decoded in mac_bus.v, not here)
@@ -131,6 +132,9 @@ architecture synthesis of mac_io is
    signal via1_sr_acc : std_logic;                        -- the VIA takes a shift register access now
    signal esp_stb    : std_logic := '0';
    signal esp_rdata  : std_logic_vector(15 downto 0);
+   signal scc_stb    : std_logic := '0';
+   signal scc_rdata  : std_logic_vector(7 downto 0);
+   signal scc_irq    : std_logic;
    signal esp_irq, esp_drq, esp_wait : std_logic;
    -- the SCSI bus between the 53C96 and the targets
    signal scsi_sel_stb, scsi_sel_atn, scsi_sel_ok, scsi_bsy, scsi_tx_stb, scsi_tx_rdy : std_logic;
@@ -291,6 +295,19 @@ begin
          mouse_take_o    => mouse_take_o
       ); -- i_adb
 
+   -- the Z8530 SCC at $0C020: channel B control/data at +0/+4, channel A at +2/+6
+   i_scc : entity work.mac_scc
+      port map (
+         clk_i   => clk_i,
+         rst_i   => rst_i,
+         stb_i   => scc_stb,
+         addr_i  => addr_i(2 downto 1),
+         rw_i    => rw_i,
+         wdata_i => data_i(15 downto 8),
+         rdata_o => scc_rdata,
+         irq_o   => scc_irq
+      ); -- i_scc
+
    -- the SCSI controller: registers at $10000 + reg * 16, the pseudo-DMA window at $10100
    i_esp : entity work.mac_esp
       port map (
@@ -442,14 +459,16 @@ begin
    via2_irq_o    <= via2_irq_all;
 
    ---------------------------------------------------------------------------
-   -- Interrupt glue (QEMU q800-glue.c): classic mode VIA1 -> 1, VIA2 -> 2;
-   -- A/UX mode (auxmode = 0) VIA1 -> 6, VIA2 -> 2. Highest wins.
+   -- Interrupt glue (QEMU q800-glue.c): classic mode VIA1 -> 1, VIA2 -> 2, SCC -> 4;
+   -- A/UX mode (auxmode = 0) VIA1 -> 6, VIA2 -> 2, SCC -> 4. Highest wins.
    ---------------------------------------------------------------------------
    p_ipl : process (clk_i)
    begin
       if rising_edge(clk_i) then
          if via1_irq = '1' and auxmode = '0' then
             ipl <= "110";
+         elsif scc_irq = '1' then
+            ipl <= "100";
          elsif via2_irq_all = '1' then
             ipl <= "010";
          elsif via1_irq = '1' then
@@ -482,6 +501,7 @@ begin
       if rising_edge(clk_i) then
          ack <= '0';
          esp_stb <= '0';
+         scc_stb <= '0';
          v_dj  := to_integer(unsigned(addr_i(5 downto 2)));
          v_io  := to_integer(unsigned(addr_i(10 downto 8)));
          v_asc := to_integer(unsigned(addr_i(5 downto 1)));
@@ -554,7 +574,13 @@ begin
                            esp_stb <= '1';
                         end if;
                      elsif sel_scc = '1' then
-                        dout <= x"0404";                                   -- RR0: Tx buffer empty
+                        -- the SCC: byte registers on the even byte at $0C020..$0C026 (the
+                        -- ROM's sccRBase = sccWBase); the access strobes the model in the
+                        -- clock it answers (the register pointer, the commands)
+                        dout <= scc_rdata & scc_rdata;
+                        if addr_i(12 downto 3) = "0000000100" then
+                           scc_stb <= '1';
+                        end if;
                      elsif sel_sonic = '1' then
                         if addr_i(13) = '0' then
                            -- $08000: the address PROM, 8 bytes, then zeros

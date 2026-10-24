@@ -691,7 +691,28 @@ from the disk - the M5 path begins.
   interrupt on the target's NEXT REQUEST: another byte in the same phase (HD SC Setup's
   16-byte chunks) or the new phase. Bench: the driver's sequence, STATUS in the status
   register at the interrupt (red/green). ATN itself is still ignored by the target (no
-  MESSAGE OUT after a status, no ABORT message) - noted for later. Drive Setup 1.0.x refuses
+  MESSAGE OUT after a status, no ABORT message) - noted for later.
+- **Still "Starting up" (build M4-nodma2, 2026-10-24):** the CPU in the Device Manager's
+  synchronous wait loop (it calls the ROM's cursor routine between polls), nothing on the
+  bus but the ADB and VBL interrupts - the same loop, at the same offset to its variable,
+  that Eric's Solitaire sat in. A trace with the include filter on the SCC and ASC regions
+  only (`f50F04000FFFB4000`, armed right after the Mac reset - a reset clears the filters)
+  held nothing but SCC channel B accesses: the LocalTalk driver (`ltlk` 0 of the System
+  file, found by matching the trace's PC distances against the eight `ltlk` resources, read
+  with capstone) initialises the chip over and over - WR15 $88/$08, RR1, WR3 $DD (Rx 8 bits,
+  hunt, Rx enable), drain the Rx data, error reset, reset ext/status - and in its send path
+  tests RR0 bit 4 (SYNC/HUNT) before the first frame: 1 = hunting = the line is idle. The
+  stub answered $04 to every read, so the line was "busy" for ever and AppleTalk never came
+  up. (The CD's stripped System has no Chooser to turn AppleTalk off, and a fresh PRAM has it
+  on.) `mac_scc.vhd`: the Z8530 after QEMU's escc.c plus the SDLC status bits - WR0..15 per
+  channel with the pointer, WR2/WR9 shared, RR0 with TBE/DCD/SYNC/CTS = 1 and the Tx
+  underrun/EOM latch, RR1 all sent, RR2 modified vector (VIS, status high/low), RR3 pending
+  bits, RR10/12/13/15; the transmitter takes a byte at once and is busy one LocalTalk byte
+  time; Tx and ext/status (EOM) interrupts per channel, MIE, the reset commands and the
+  channel/hardware resets; `irq_o` on level 4 in `mac_io`'s glue (both modes). Bench
+  `tb_scc.vhd`: the driver's init and transmit sequences, the interrupt machinery, the
+  resets (33 checks). The serial `D` stand-in now switches the engine off and keeps the CD
+  on the board: the way to boot the CD while the disk holds a system. Drive Setup 1.0.x refuses
   the Quadra 800 outright ("cannot be launched on this computer"): it supports only the
   630/660AV/840AV, PowerBooks and Power Macs; Drive Setup 1.3+ (7.6/8) would run.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the

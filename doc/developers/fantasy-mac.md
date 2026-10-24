@@ -743,7 +743,8 @@ from the disk - the M5 path begins.
   ASC) because the access sat in mac_io's one-clock chain, whose common tail acknowledges
   in the strobe clock; dispatched next to the VIA/ESP waits now. **Build M4-asc2 (WNS
   +0.014, 2026-10-24 late): the startup chime, the alert beep and the Sound control panel's
-  alert sounds play on HDMI, and Eric's Ultimate Solitaire Sample runs with its sounds**
+  alert sounds play (heard on the analog output; HDMI carries the same stream), and Eric's
+  Ultimate Solitaire Sample runs with its sounds**
   (its first sound was the original stall). Measured on the board: the status register is
   read 22 times a second in the idle Finder = the keep-alive, as designed, no storm.
 - **Open: the pointer froze once** (build M4-asc2, the first boot after the bitstream load =

@@ -194,6 +194,7 @@ architecture synthesis of main is
          rtg_aen      : out std_logic;
          rtg_rd       : out std_logic;
          rtg_wr       : out std_logic;
+         djmemc_bases : in  std_logic_vector(31 downto 0);
          rtg_rs       : out std_logic_vector(11 downto 1);
          rtg_din      : out std_logic_vector(15 downto 0);
          rtg_dout     : in  std_logic_vector(15 downto 0);
@@ -245,6 +246,8 @@ architecture synthesis of main is
    signal rtg_aen, rtg_rd, rtg_wr, rtg_ready, rtg_rst : std_logic;
    signal bus_uds_n, bus_lds_n : std_logic;
    signal dafb_irq         : std_logic;
+   signal dafb_ena         : std_logic;
+   signal djmemc_bases     : std_logic_vector(31 downto 0);
    signal dafb_dbg         : std_logic_vector(5 downto 0);
    signal io_dbg           : std_logic_vector(3 downto 0);
    signal kbd_valid, kbd_up, kbd_pop : std_logic;
@@ -306,6 +309,7 @@ begin
          clk          => clk_main_i,
          clk_cpu      => clk_cpu_i,
          reset_n      => cpu_reset_n,
+         djmemc_bases => djmemc_bases,
          ram_sel      => fram_sel_o,
          ram_rtg      => fram_rtg_o,
          ram_addr     => fram_addr_o,
@@ -402,6 +406,7 @@ begin
          via1_irq_o => open,
          via2_irq_o => open,
          dbg_o      => io_dbg,
+         djmemc_bases_o => djmemc_bases,
          audio_l_o  => audio_left_o,
          audio_r_o  => audio_right_o,
          pram_req_i   => pram_req_i,
@@ -475,7 +480,9 @@ begin
    blt_wr_o  <= rtg_wr;
    blt_rs_o  <= rtg_rs(7 downto 1);
    blt_din_o <= rtg_din;
-   dbg_o     <= "000000" & dafb_dbg & io_dbg;   -- 9..7 INTR STATUS, 6..4 INTR MASK, 3 VIA2 irq, 2 IER CA1, 1 slot line, 0 level 2
+   dbg_o     <= "000000" & dafb_dbg & io_dbg;
+
+   rtg_ena_o <= dafb_ena;   -- (black until the CPU's first write into the board memory: mac_dafb)
 
    i_dafb : entity work.mac_dafb
       port map (
@@ -492,7 +499,8 @@ begin
          ready_o  => rtg_ready,
          irq_o    => dafb_irq,
          dbg_o    => dafb_dbg,
-         ena_o    => rtg_ena_o,
+         vram_wr_i => fram_sel_o and fram_rtg_o and fram_we_o,
+         ena_o    => dafb_ena,
          hsize_o  => rtg_hsize_o,
          vsize_o  => rtg_vsize_o,
          format_o => rtg_format_o,

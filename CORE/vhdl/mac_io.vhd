@@ -73,6 +73,8 @@ entity mac_io is
       via1_irq_o     : out std_logic;
       via2_irq_o     : out std_logic;
       dbg_o          : out std_logic_vector(3 downto 0);  -- VIA2 irq, IER CA1, the slot line, level 2 (the firmware's 'd')
+      -- M4: the djMEMC bank bases (the low bytes of the registers $50F0E004..$50F0E010) for the RAM map
+      djmemc_bases_o : out std_logic_vector(31 downto 0);
       -- M4: the sound (mac_asc.vhd)
       audio_l_o      : out signed(15 downto 0);
       audio_r_o      : out signed(15 downto 0);
@@ -166,8 +168,21 @@ architecture synthesis of mac_io is
 
    -- register files: djMEMC 14 x 32 bit (slice $E000 + reg*4), IOSB 7 x 32 bit ($18000 + reg*$100),
    -- ASC registers $14800-$1481F (bytes)
-   type t_regs32 is array (0 to 15) of std_logic_vector(31 downto 0);
-   signal djmemc     : t_regs32 := (others => (others => '0'));
+   -- the djMEMC (decoder kind 13, $50F0E000; the ROM's path for the machine ID $A55A2BAD with
+   -- VIA1 PA = Quadra 800): 64 long registers, read back as written. The ones that matter:
+   -- $004 + 4n (n = 0..9) = the base of bank n in 4 MB units in the low byte (the ROM writes
+   -- $100 + $10 * n before sizing - every bank in its own 64 MB window - and the sum of the
+   -- sizes before it afterwards, so that RAM is contiguous), $02C = the top in 4 MB units.
+   -- Banks 0..3 feed the RAM map (mac_rammap.v); the reset value puts them in their windows.
+   type t_regs32 is array (0 to 63) of std_logic_vector(31 downto 0);
+   function f_djmemc_reset return t_regs32 is
+      variable v : t_regs32 := (others => (others => '0'));
+   begin
+      for n in 0 to 9 loop v(1 + n) := std_logic_vector(to_unsigned(16#100# + 16 * n, 32)); end loop;
+      v(11) := x"FFFFFFFF";
+      return v;
+   end function;
+   signal djmemc     : t_regs32 := f_djmemc_reset;
    type t_regs32_8 is array (0 to 7) of std_logic_vector(31 downto 0);
    signal iosb       : t_regs32_8 := (0 => x"00000001", others => (others => '0'));   -- CONFIG: BCLK 33 MHz
    type t_regs8 is array (0 to 31) of std_logic_vector(7 downto 0);
@@ -506,6 +521,9 @@ begin
    via2_scsi_irq <= (esp_drq and via2_ier(0)) or (esp_irq and via2_ier(3)) or (asc_irq and via2_ier(4))
                     or (slot_irq_i and via2_ier(1));
    dbg_o <= via2_irq & via2_ier(1) & slot_irq_i & via2_irq_all;
+   g_bases : for n in 0 to 3 generate
+      djmemc_bases_o(8 * n + 7 downto 8 * n) <= djmemc(1 + n)(7 downto 0);
+   end generate g_bases;
    via2_irq_all  <= via2_irq or via2_scsi_irq;
    via2_irq_o    <= via2_irq_all;
 
@@ -538,7 +556,7 @@ begin
    data_o <= dout;
 
    p_bus : process (clk_i)
-      variable v_dj   : natural range 0 to 15;
+      variable v_dj   : natural range 0 to 63;
       variable v_io   : natural range 0 to 7;
       variable v_asc  : natural range 0 to 31;
       variable v_ae   : natural range 0 to 62;
@@ -554,7 +572,7 @@ begin
          esp_stb <= '0';
          scc_stb <= '0';
          asc_stb <= '0';
-         v_dj  := to_integer(unsigned(addr_i(5 downto 2)));
+         v_dj  := to_integer(unsigned(addr_i(7 downto 2)));
          v_io  := to_integer(unsigned(addr_i(10 downto 8)));
          v_asc := to_integer(unsigned(addr_i(5 downto 1)));
          v_hi  := not addr_i(1);                                     -- the high word of a long
@@ -583,7 +601,7 @@ begin
                      -- everything else: one clock
                      dout <= (others => '0');
                      if sel_djmemc = '1' then
-                        if v_dj <= 13 then
+                        if addr_i(12 downto 8) = "00000" then
                            if rw_i = '1' then
                               dout <= word32(djmemc(v_dj), v_hi);
                            elsif v_hi = '1' then
@@ -713,7 +731,7 @@ begin
          if rst_i = '1' then
             state  <= S_IDLE;
             ack    <= '0';
-            djmemc <= (others => (others => '0'));
+            djmemc <= f_djmemc_reset;
             iosb   <= (0 => x"00000001", others => (others => '0'));
             sonic  <= C_SONIC_INIT;
          end if;

@@ -464,6 +464,7 @@ _MR_D1          SUB     1, R1
                 SUB     1, R2
                 RBRA    _MR_D, !Z
                 AND     M2M$CSR_UN_RESET, @R0
+                RSUB    TRF_RESTORE, 1          ; the reset cleared the trace filters
                 DECRB
                 RET
 
@@ -910,6 +911,36 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_DD, Z
                 CMP     0x0070, R1              ; 'p': the PRAM window words 0..9, armed, mark, the tick
                 RBRA    _HCIO_P, Z
+                CMP     0x0050, R1              ; 'P': the 256 PRAM bytes, 16 per line
+                RBRA    _HCIO_PP, Z
+                RBRA    _HCIO_RET, 1
+
+_HCIO_PP        MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                XOR     R2, R2                  ; R2: the address
+_HCIO_PP1       MOVE    R2, R8
+                RSUB    PRAM_OP, 1              ; (PRAM_OP_RD)
+                MOVE    R8, R3
+                MOVE    R2, R8
+                AND     0x000F, R8
+                RBRA    _HCIO_PP2, !Z
+                MOVE    R2, R8                  ; a new line: the address first
+                SYSCALL(puthex, 1)
+                MOVE    0x003A, R8
+                SYSCALL(putc, 1)
+_HCIO_PP2       MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    R3, R8
+                SYSCALL(puthex, 1)
+                ADD     1, R2
+                MOVE    R2, R8
+                AND     0x000F, R8
+                RBRA    _HCIO_PP3, !Z
+                SYSCALL(crlf, 1)
+_HCIO_PP3       CMP     256, R2
+                RBRA    _HCIO_PP1, !Z
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
                 RBRA    _HCIO_RET, 1
 
 _HCIO_P         MOVE    R8, @--SP
@@ -1102,6 +1133,7 @@ _HCIO_RD1       SUB     1, R1
                 SUB     1, R2
                 RBRA    _HCIO_RD, !Z
                 AND     M2M$CSR_UN_RESET, @R0
+                RSUB    TRF_RESTORE, 1          ; the reset cleared the trace filters
                 RBRA    _HCIO_RET, 1
 
 _HCIO_A         MOVE    0x0000, R1              ; value
@@ -1259,7 +1291,41 @@ TRF_WRITE       MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they w
                 MOVE    0, @R6
                 MOVE    R3, @R0
                 MOVE    R5, @R4
+                MOVE    FILT_INC, R6            ; a copy, re-applied after a Mac reset
+                CMP     11, R1                  ; (the reset clears the trace's filters)
+                RBRA    _TW_C, Z
+                MOVE    FILT_EXC, R6
+_TW_C           MOVE    TRF_BUF, R7
+                MOVE    1, @R6++
+                MOVE    @R7++, @R6++
+                MOVE    @R7++, @R6++
+                MOVE    @R7++, @R6++
+                MOVE    @R7, @R6
                 RET
+
+; TRF_RESTORE: the include and exclude filters as last set, into the trace again
+; (MAC_RESET and 'r' cleared them). R0..R7 of the caller's frame clobbered.
+TRF_RESTORE     MOVE    FILT_INC, R7
+                CMP     0, @R7++
+                RBRA    _TR_X, Z
+                MOVE    TRF_BUF, R6
+                MOVE    @R7++, @R6++
+                MOVE    @R7++, @R6++
+                MOVE    @R7++, @R6++
+                MOVE    @R7, @R6
+                MOVE    11, R1
+                RSUB    TRF_WRITE, 1
+_TR_X           MOVE    FILT_EXC, R7
+                CMP     0, @R7++
+                RBRA    _TR_RET, Z
+                MOVE    TRF_BUF, R6
+                MOVE    @R7++, @R6++
+                MOVE    @R7++, @R6++
+                MOVE    @R7++, @R6++
+                MOVE    @R7, @R6
+                MOVE    15, R1
+                RSUB    TRF_WRITE, 1
+_TR_RET         RET
 
 ; ----------------------------------------------------------------------------
 ; CFG_SIGCHECK / CFG_SIGSET / CFG_SIGWARN (M2M-UPSTREAM cfg-signature, taken
@@ -1939,6 +2005,8 @@ TRACE_LINE      .BLOCK 96
 TRF_STATE       .BLOCK 1
 TRF_CNT         .BLOCK 1
 TRF_BUF         .BLOCK 4
+FILT_INC        .BLOCK 5                        ; set flag + the include filter words as entered
+FILT_EXC        .BLOCK 5                        ; the same for the exclude filter
 WATCH_ON        .BLOCK 1                        ; 'w': the trace freezes at the access in TRF_BUF
 WATCH_WP        .BLOCK 1                        ; the write pointer at the last look
 

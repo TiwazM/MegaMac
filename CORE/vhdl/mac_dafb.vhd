@@ -36,7 +36,8 @@ entity mac_dafb is
    generic (
       G_VRAM_BASE   : unsigned(31 downto 0) := x"00400000";   -- the VRAM in the HyperRAM (byte address)
       G_SHADOW      : unsigned(21 downto 0) := to_unsigned(16#200000#, 22);   -- the expander's 8-bit shadow screen
-      G_VBL_PERIOD  : natural := 471_738                       -- 28.375 MHz / 60.15 Hz
+      G_VBL_PERIOD  : natural := 471_738;                      -- 28.375 MHz / 60.15 Hz
+      G_WR_GATE     : boolean := true                          -- the picture waits for 4096 VRAM writes (false: a bench)
    );
    port (
       clk_i          : in  std_logic;
@@ -53,6 +54,7 @@ entity mac_dafb is
       dout_o         : out std_logic_vector(15 downto 0);
       ready_o        : out std_logic;
 
+      vram_wr_i      : in  std_logic := '1';               -- the CPU writes the board memory (M4: ena_o waits for the first)
       irq_o          : out std_logic;                      -- the slot interrupt (high = active)
       dbg_o          : out std_logic_vector(5 downto 0);   -- INTR STATUS 2..0 & INTR MASK 2..0 (the firmware's 'd')
 
@@ -97,6 +99,15 @@ architecture synthesis of mac_dafb is
 
    -- the mode
    signal m_ena      : std_logic := '0';
+   -- M4 (2026-10-25): the framebuffer reaches the HDMI output only once the CPU has written the
+   -- board memory 4096 times since the reset - before that it holds whatever the HyperRAM had,
+   -- which showed as static between the ROM's video init and its screen clear (Steve). The
+   -- ROM's first writes are its VRAM size probes (one signature per 512 KB, seconds before the
+   -- clear), so one write was too early; the clear is tens of thousands. The register lives
+   -- HERE because CORE.xdc's false path to the scaler's clocks covers i_dafb's registers only
+   -- (a vram_written in main.vhd failed the build by 7.8 ns on that crossing).
+   signal vram_cnt   : unsigned(12 downto 0) := (others => '0');
+   signal vram_seen  : std_logic := '0';
    signal m_w, m_h   : unsigned(11 downto 0) := (others => '0');
    signal m_depth    : natural range 0 to 24 := 0;
    signal m_stride   : unsigned(13 downto 0) := (others => '0');
@@ -132,7 +143,7 @@ begin
    irq_o    <= '1' when (regs(C_R_ISTAT)(2 downto 0) and regs(C_R_IMASK)(2 downto 0)) /= "000" else '0';
    dbg_o    <= regs(C_R_ISTAT)(2 downto 0) & regs(C_R_IMASK)(2 downto 0);
 
-   ena_o    <= m_ena;
+   ena_o    <= m_ena and vram_seen;
    hsize_o  <= std_logic_vector(m_w);
    vsize_o  <= std_logic_vector(m_h);
    format_o <= "00011";                                    -- ascal: 8 bpp with the palette
@@ -159,6 +170,10 @@ begin
       if rising_edge(clk_i) then
          ready_r  <= '0';
          pal_wr_r <= '0';
+
+         if vram_wr_i = '1' and vram_cnt(12) = '0' then vram_cnt <= vram_cnt + 1; end if;
+         if G_WR_GATE then vram_seen <= vram_cnt(12); else vram_seen <= '1'; end if;
+         if rst_i = '1' then vram_cnt <= (others => '0'); vram_seen <= '0'; end if;
 
          -- the VBL: 60.15 Hz into the status register
          if vbl_cnt = G_VBL_PERIOD - 1 then

@@ -108,6 +108,7 @@ module ap040_island
 	input             cache_z3_ena0,
 	input       [6:0] cache_z3_base1,   // Megamiga 0.7: the 32 MB Zorro III board, A31..A25
 	input             cache_z3_ena1,
+	input      [31:0] mac_bases,        // MegaMac M4: the djMEMC bank bases (mac_rammap.v), clk domain
 	input             cache_rom_ena,  // the core caches the Kickstart ROM
 	input             cache_slow_ena, // the core caches the Slow RAM
 	output reg        mac_overlay,    // MegaMac: the ROM answers at 0: set by reset, cleared by the
@@ -157,6 +158,7 @@ wire c_nreset = c_rst_s[1];
 //(* ASYNC_REG = "TRUE" *) reg [11:0] c_win_s0, c_win_s1;
 (* ASYNC_REG = "TRUE" *) reg [19:0] c_win_s0, c_win_s1;   // Megamiga 0.7: + [19:12] window 1
 (* ASYNC_REG = "TRUE" *) reg  [8:0] c_ide_s0, c_ide_s1;
+(* ASYNC_REG = "TRUE" *) reg [31:0] c_mb_s0, c_mb_s1;      // MegaMac: the bank bases (quasi-static)
 reg        c_ack_p, c_snp_p;
 always @(posedge clk_cpu) begin
 	c_ipl_s0 <= ipl;            c_ipl_s1 <= c_ipl_s0;
@@ -165,6 +167,7 @@ always @(posedge clk_cpu) begin
 	             cache_rom_ena, cache_slow_ena, cache_z2_ena, cache_z3_ena0, cache_z3_base0};
 	c_win_s1 <= c_win_s0;
 	c_ide_s0 <= ide_win;        c_ide_s1 <= c_ide_s0;
+	c_mb_s0  <= mac_bases;      c_mb_s1  <= c_mb_s0;
 end
 
 wire        m_req, m_write, m_instr;
@@ -505,7 +508,13 @@ wire        e_z3b  = cache_z3_ena1 && (e_addr[31:25] == cache_z3_base1);
 // MB; a write to the ROM is sent with no byte enabled (nothing is written). While mac_overlay
 // (after reset, until the wrapper sees the first access to $4xxxxxxx) the first MB reads the ROM.
 wire        e_movl = mac_overlay && (e_addr[31:20] == 12'd0);
-wire        e_mram = MACBUS != 0 && (e_addr[31:25] == 7'd0) && !e_movl;   // 32 MB (M2: the top of a 64 MB window aliased the ROM)
+// M4 (2026-10-25): 60 MB in the four banks the ROM sizes and places (mac_rammap.v): RAM is
+// wherever the map says, at the SDRAM 4 MB unit it names (M2: a flat 32 MB; a flat 64 MB
+// window aliased the ROM's megabyte, and the ROM accepts only power-of-two banks)
+wire        e_mrhit;
+wire  [3:0] e_mrunit;
+mac_rammap e_map (.addr(e_addr[31:22]), .bases(c_mb_s1), .hit(e_mrhit), .unit(e_mrunit));
+wire        e_mram = MACBUS != 0 && e_mrhit && !e_movl;
 wire        e_mrom = MACBUS != 0 && ((e_addr[31:28] == 4'h4) || e_movl);
 wire        e_fit  = (e_size == `AP040_SZ_B) ||
                      (e_size == `AP040_SZ_W && e_addr[1:0] != 2'b11) ||
@@ -589,7 +598,7 @@ always @(posedge clk) begin
 				fp_line  <= e_fill;
 				//fp_addr  <= e_z3 ? {1'b1, e_addr[23:2]} : {2'b01, e_addr[22:2]};
 				fp_addr  <= e_mrom ? {6'd0, e_addr[19:2]} :                  // MegaMac: ROM, first MB
-				            e_mram ? (e_addr[25:2] + 24'h040000) :           // MegaMac: RAM, from 1 MB on
+				            e_mram ? ({e_mrunit, e_addr[21:2]} + 24'h040000) : // MegaMac: RAM, the bank's unit, from 1 MB on
 				            e_z3b ? {1'b1, e_addr[24:2]} :
 				            e_z3  ? {2'b01, e_addr[23:2]} : {3'b001, e_addr[22:2]};
 				fp_be    <= (e_mrom && b_ent[QE-4]) ? 4'b0000 : e_be;      // MegaMac: no writes into the ROM

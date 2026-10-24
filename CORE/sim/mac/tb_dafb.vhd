@@ -26,7 +26,7 @@ architecture sim of tb_dafb is
 begin
    clk <= not clk after T/2 when not done;
    uut : entity work.mac_dafb
-      generic map (G_VBL_PERIOD => 2000)
+      generic map (G_VBL_PERIOD => 2000, G_WR_GATE => false)
       port map (clk_i => clk, rst_i => rst, aen_i => aen, rd_i => rd, wr_i => wr, uds_n_i => uds_n, lds_n_i => lds_n,
                 rs_i => rs, din_i => din, dout_o => dout, ready_o => ready, irq_o => irq,
                 ena_o => ena, hsize_o => hsize, vsize_o => vsize, format_o => format, base_o => base,

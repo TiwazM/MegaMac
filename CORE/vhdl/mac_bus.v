@@ -40,6 +40,8 @@ module mac_bus
 	input             clk_cpu,      // 42.04 MHz core clock
 	input             reset_n,      // bus clock, active low (system reset)
 
+	// M4: the djMEMC bank bases (mac_io.vhd) for the RAM map (mac_rammap.v)
+	input      [31:0] djmemc_bases,
 	// 16-bit RAM / RTG memory port (mega65.vhd routes ram_rtg to rtg_vram)
 	output            ram_sel,
 	output            ram_rtg,
@@ -165,6 +167,7 @@ ap040_island #(
 	.cache_z3_ena0(1'b0),
 	.cache_z3_base1(7'd0),
 	.cache_z3_ena1(1'b0),
+	.mac_bases(djmemc_bases),
 	.cache_rom_ena(1'b0),
 	.cache_slow_ena(1'b0),
 	.mac_overlay(overlay),
@@ -197,7 +200,10 @@ assign dbg_state   = f_state;
 
 // ---------------------------------------------------------------- decode
 wire is_rom   = (f_addr[31:28] == 4'h4) | (overlay & (f_addr[31:20] == 12'd0));
-wire is_ram   = (f_addr[31:25] == 7'd0) & ~is_rom;          // 32 MB
+wire        mr_hit;                                          // M4: 60 MB in four banks (mac_rammap.v)
+wire  [3:0] mr_unit;
+mac_rammap f_map (.addr(f_addr[31:22]), .bases(djmemc_bases), .hit(mr_hit), .unit(mr_unit));
+wire is_ram   = mr_hit & ~is_rom;
 wire is_vram  = (f_addr[31:22] == 10'h3E4);                 // $F9000000-$F93FFFFF
 wire is_rtg   = (f_addr[31:12] == 20'hF9800);               // $F9800000-$F9800FFF
 wire is_slice = (f_addr[31:26] == 6'b010100);               // $50000000-$53FFFFFF, 256 KB repeated
@@ -220,7 +226,7 @@ assign ram_sel   = ramsel_i & ~ram_rdy_r;
 assign ram_rtg   = is_vram;
 assign ram_addr  = is_vram ? {4'd0, f_addr[21:1]} :
                    is_rom  ? {6'd0, f_addr[19:1]} :
-                             (f_addr[25:1] + 25'h0080000);   // + 1 MB
+                             ({mr_unit, f_addr[21:1]} + 25'h0080000);   // the bank's unit + 1 MB
 assign ram_state = f_state;
 assign ram_wr    = (f_state == 2'b11);
 assign ram_uds_n = is_vram ? f_lds : f_uds;

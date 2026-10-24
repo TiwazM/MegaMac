@@ -178,7 +178,7 @@ Memory map of the M1 bus (the island's fp port serves RAM and ROM, the 16-bit si
 
 | CPU address | What | Where |
 |---|---|---|
-| `$00000000-$01FFFFFF` | RAM, 32 MB (M2: was 63 MB, see below) | SDRAM bytes 1 MB .. 33 MB |
+| `$00000000-$03BFFFFF` | RAM, 60 MB in four banks (M4 `ram60`, below; M2..M4-slot: 32 MB flat; M1: 63 MB, see below) | SDRAM bytes 1 MB .. 61 MB |
 | `$40000000-$4FFFFFFF` | ROM, 1 MB mirrored | SDRAM bytes 0 .. 1 MB; also at 0 while `mac_overlay` |
 | `$50F20000-$50F3FFFF` | IDE board (RIPPLE registers) | `ide_board.vhd`, sector engine on the SD card |
 | `$F9000000-$F93FFFFF` | RTG board memory, 4 MB | HyperRAM byte `$400000` (`rtg_vram.vhd`), bytes swapped like the Amiga driver |
@@ -814,6 +814,42 @@ from the disk - the M5 path begins.
   flag was honest and the file writes redundant - the firmware keeps a copy of the 256
   bytes (`PRAM_COPY`) and writes the file only when a byte differs (the changed bytes go
   to the log as `aa:vv`). Serial `p` prints the window words 0..9, armed, mark, tick.
+- **27 MB "System Software" (2026-10-25):** not memory in use - the Memory control panel had
+  32-Bit Addressing OFF (a fresh PRAM's default here), and in 24-bit mode the Mac can use only
+  the first 8 MB; About This Macintosh shows the rest as System Software. Switched on (it is
+  PRAM, so it now persists) the system takes 2,251K and 30,456K are free - and the ROM's
+  page-table MMU setup for 32-bit mode runs fine on the island.
+- **60 MB RAM (`ram60`, 2026-10-25):** the Quadra 800 ROM sizes RAM per bank, each in its own
+  fixed 64 MB probe window (bank n at n x 64 MB: the reset value of its base register),
+  accepts only 4/8/16/32/64 MB per bank (any other size spins for ever at `408A022A`,
+  before the chime), probes top-down in 4 MB steps for the first address that holds a
+  write, then up for its alias, and afterwards writes every bank's base = the sum of the
+  sizes before it, so RAM is contiguous from 0, and its bank list at total - $5C. A flat
+  63 MB window therefore hangs, 64 MB would need the ROM's megabyte elsewhere; done
+  instead: four banks on the 64 MB SDRAM behind the ROM's MB, 32 + 16 + 8 + 4 = 60 MB.
+  Two ROM paths exist (subagent analysis from the disassembly, `history` of this entry):
+  with no machine-ID register the ROM probes the hardware and lands in the MEMC family of
+  the Quadra 700/900/950 (controller at `$5000E000`, one bit per register); with the ID
+  `$A55A2BAD` (ours) it takes the ProductInfo table keyed by the ID's low word and VIA1
+  PA bits 6,4,2,1 (`$12` = Quadra 800, as mac_io forces them) = decoder kind 13, the
+  djMEMC at `$50F0E000`: `$004 + 4n` = the base of bank n in 4 MB units (low byte;
+  `$100 + $10 n` before sizing), `$02C` the top, ten windows ($00000000 .. $1C000000
+  and $20000000/$24000000), read-modify-written after sizing. The first attempt modelled
+  the MEMC path (the sizing passed, then the ROM wrote its bank list at $03BFFFA4 where
+  the core still had nothing, and died in the address-line test with the chimes of death
+  and a black screen - a RAM failure before the video init). `mac_rammap.v`
+  (combinational) turns a CPU address into hit + the SDRAM 4 MB unit from the four base
+  bytes mac_io.vhd keeps (its djMEMC stub: 64 long registers, read back as written,
+  reset = the windows); the island (fp port, bases synchronised into the CPU clock) and
+  mac_bus (16-bit port) both use it. Bench `tb_rammap.v` (iverilog): the probe sequence
+  in the windows, the unused windows, the packed layout. Also from the analysis: XPRAM
+  `$AF` = RAM disk size in 1/256 of RAM (the ROM carves it at boot), `$8A` bit 0 =
+  32-bit addressing. The HDMI output stays on the black classic path until the CPU's
+  first write into the board memory after a reset (`mac_dafb.vhd` `vram_seen`, under
+  the i_dafb false path - a register in main.vhd for it failed timing by 7.8 ns): the
+  frame buffer held random HyperRAM content between the ROM's video init and its screen
+  clear (the checkerboard placeholder was not the static Steve saw). Serial: the trace
+  filters survive a Mac reset now (`TRF_RESTORE`), `P` dumps the 256 PRAM bytes.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

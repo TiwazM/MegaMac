@@ -731,7 +731,10 @@ _HCIO_D         MOVE    R8, @--SP
                 RSUB    ENG_UNIT, 1
                 MOVE    ENG_MODE_OFF, @R8       ; the engine off: the firmware answers
                 MOVE    IDE_CTRL, R0
-                MOVE    0x0003, @R0             ; master present, board enabled
+                MOVE    @R0, R1
+                AND     0x0004, R1              ; the slave (the CD) stays as it is
+                OR      0x0003, R1              ; master present, board enabled
+                MOVE    R1, @R0
                 MOVE    @SP++, R8
                 RBRA    _HCIO_RET, 1
 

@@ -673,7 +673,25 @@ from the disk - the M5 path begins.
   READ CAPACITY. The one-byte resource `wfwr` 67 (0 on the CD) skips the Apple check when
   set - the "patched HD SC Setup" switch. The target now serves page 3 (in `$3F` too) and
   never a descriptor before page `$30`. **Build M4-page3 (2026-10-24, WNS +0.007): HD SC
-  Setup accepts the drive and Initialize gives a 497.8 MB volume** - the whole image. Drive Setup 1.0.x refuses
+  Setup accepts the drive and Initialize gives a 497.8 MB volume** - the whole image.
+- **System 7.5.3 installed onto the disk from the CD (Easy Install, 2026-10-24):** the
+  installer's "Preparing" phase reads the CD a block at a time (hundreds of READ(10) of 1-2
+  blocks), slow but steady; the copy went through, "Installation was successful", the
+  Startup Disk control panel took System7. Drive Setup 1.0 is not usable here (above).
+- **Booting from the disk hung at "starting up"** (the happy Mac, then nothing): the disk's
+  own driver (Apple's Driver 4.3 that HD SC Setup wrote, code at `$800A4xxx`) does INQUIRY,
+  MODE SENSE `$30`, then a MODE SELECT with 8 FIFO bytes (empty header + vendor page `$31`)
+  and a non-DMA TI, and then SET ATN (`$1A`) for ever, polling the status register for a
+  MESSAGE OUT phase. The trace (watch on the first `$1A` + `W`, include filter on the FIFO
+  and command registers only, so the poll loop does not flood the ring) showed the whole
+  dialogue. Cause in `mac_esp.vhd`: the empty-FIFO bus service of a non-DMA data out was
+  raised in the clock the last byte went out (`tx_stb` is a signal; the "no strobe this
+  clock" test saw its old value), before the target switched to STATUS, so the driver read
+  DATA OUT with the interrupt and took it for a phase mismatch. The chip raises that
+  interrupt on the target's NEXT REQUEST: another byte in the same phase (HD SC Setup's
+  16-byte chunks) or the new phase. Bench: the driver's sequence, STATUS in the status
+  register at the interrupt (red/green). ATN itself is still ignored by the target (no
+  MESSAGE OUT after a status, no ABORT message) - noted for later. Drive Setup 1.0.x refuses
   the Quadra 800 outright ("cannot be launched on this computer"): it supports only the
   630/660AV/840AV, PowerBooks and Power Macs; Drive Setup 1.3+ (7.6/8) would run.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the

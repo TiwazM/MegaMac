@@ -4,8 +4,8 @@ set -e
 cd "$(dirname "$0")"
 R=../../
 W=$(mktemp -d)
-nvc --std=2008 --work=work:"$W"/work -a $R/rtl_mac/via6522.vhd $R/vhdl/mac_rtc.vhd $R/vhdl/mac_adb.vhd $R/vhdl/mac_esp.vhd $R/vhdl/mac_scsi.vhd $R/vhdl/mac_dafb.vhd $R/vhdl/mac_mouse.vhd $R/vhdl/mac_keyboard.vhd $R/vhdl/mac_vexp.vhd $R/vhdl/mac_scc.vhd $R/vhdl/mac_asc.vhd tb_rtc.vhd tb_adb.vhd tb_esp.vhd tb_scsi.vhd tb_dafb.vhd tb_vexp.vhd tb_scc.vhd tb_asc.vhd
-for tb in tb_rtc tb_adb tb_esp tb_scsi tb_dafb tb_vexp tb_scc tb_asc; do
+nvc --std=2008 --work=work:"$W"/work -a $R/rtl_mac/via6522.vhd $R/vhdl/mac_rtc.vhd $R/vhdl/mac_adb.vhd $R/vhdl/mac_esp.vhd $R/vhdl/mac_scsi.vhd $R/vhdl/mac_dafb.vhd $R/vhdl/mac_mouse.vhd $R/vhdl/mac_keyboard.vhd $R/vhdl/mac_vexp.vhd $R/vhdl/mac_scc.vhd $R/vhdl/mac_asc.vhd $R/vhdl/mac_pram_bridge.vhd tb_rtc.vhd tb_pram.vhd tb_adb.vhd tb_esp.vhd tb_scsi.vhd tb_dafb.vhd tb_vexp.vhd tb_scc.vhd tb_asc.vhd
+for tb in tb_rtc tb_adb tb_esp tb_scsi tb_dafb tb_vexp tb_scc tb_asc tb_pram; do
     nvc --std=2008 --work=work:"$W"/work -e $tb
     nvc --std=2008 --work=work:"$W"/work -r --stop-time=5ms $tb 2>&1 | grep -E 'PASS|FAIL' | sed 's/^.*Report //'
 done

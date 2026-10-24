@@ -25,8 +25,15 @@
 -- not $A8) and writes its defaults. Byte $8A is the one that matters at boot: the
 -- ROM copies it to $1EFC and bits 2/4 move its boot heap to $38000000, bit 7
 -- switches the caches off - with no RTC the line read 1 and the ROM died on a
--- stack at $1CFFFC00. The seconds count from 1904 (constant start, M3 will set it
--- from the MEGA65's RTC through the firmware and keep the PRAM on the SD card).
+-- stack at $1CFFFC00. The seconds count from 1904.
+--
+-- The host port (M4, 2026-10-25): the firmware's way in through mac_pram_bridge.vhd,
+-- in the core clock: h_req_i with h_op_i 0 = read the PRAM byte h_addr_i into
+-- h_rdata_o, 1 = write h_wdata_i there, 2 = set the seconds to h_secs_i, 3 = clear
+-- dirty_o; h_ack_o one clock later. dirty_o rises on every PRAM write the Macintosh
+-- makes (not the seconds, which tick anyway), so the firmware knows when to save the
+-- 256 bytes to the SD card; it loads them back at start and seeds the seconds from
+-- the MEGA65's clock.
 ----------------------------------------------------------------------------------
 
 library ieee;
@@ -47,7 +54,17 @@ entity mac_rtc is
       sclk_i         : in  std_logic;        -- PB1 rTCClk
       data_i         : in  std_logic;        -- PB0 as the host drives it
       data_host_i    : in  std_logic;        -- DDRB bit 0: 1 = the host drives PB0
-      data_o         : out std_logic         -- PB0 as the chip drives it
+      data_o         : out std_logic;        -- PB0 as the chip drives it
+      -- the host port (the firmware through the bridge), core clock
+      h_req_i        : in  std_logic := '0';
+      h_op_i         : in  std_logic_vector(1 downto 0) := "00";
+      h_addr_i       : in  std_logic_vector(7 downto 0) := (others => '0');
+      h_wdata_i      : in  std_logic_vector(7 downto 0) := (others => '0');
+      h_secs_i       : in  std_logic_vector(31 downto 0) := (others => '0');
+      h_rdata_o      : out std_logic_vector(7 downto 0);
+      h_ack_o        : out std_logic;
+      secs_o         : out std_logic_vector(31 downto 0);
+      dirty_o        : out std_logic
    );
 end entity mac_rtc;
 
@@ -80,9 +97,17 @@ architecture synthesis of mac_rtc is
    constant C_REG_TEST  : unsigned(4 downto 0) := to_unsigned(4, 5);
    constant C_REG_WPROT : unsigned(4 downto 0) := to_unsigned(5, 5);
 
+   signal h_rdata    : std_logic_vector(7 downto 0) := (others => '0');
+   signal h_ack      : std_logic := '0';
+   signal dirty      : std_logic := '0';
+
 begin
 
-   data_o <= data_r;
+   data_o    <= data_r;
+   h_rdata_o <= h_rdata;
+   h_ack_o   <= h_ack;
+   secs_o    <= std_logic_vector(seconds);
+   dirty_o   <= dirty;
 
    p_rtc : process (clk_i)
       variable v        : std_logic_vector(7 downto 0);
@@ -194,6 +219,7 @@ begin
                   -- third byte: the data of an extended write
                   if wprotect = '0' then
                      pram(to_integer(cmd_sect & alt_addr)) <= v;
+                     dirty <= '1';
                   end if;
                   alt_valid <= '0';
                   cmd_valid <= '0';
@@ -214,11 +240,24 @@ begin
                         end case;
                      else
                         pram(to_integer(cmd_reg) - 8) <= v;
+                        dirty <= '1';
                      end if;
                   end if;
                   cmd_valid <= '0';
                end if;
             end if;
+         end if;
+
+         -- the host port
+         h_ack <= '0';
+         if h_req_i = '1' then
+            h_ack <= '1';
+            case h_op_i is
+               when "00"   => h_rdata <= pram(to_integer(unsigned(h_addr_i)));
+               when "01"   => pram(to_integer(unsigned(h_addr_i))) <= h_wdata_i;
+               when "10"   => seconds <= unsigned(h_secs_i);
+               when others => dirty <= '0';
+            end case;
          end if;
 
          if rst_i = '1' then

@@ -54,6 +54,7 @@ entity mac_dafb is
       ready_o        : out std_logic;
 
       irq_o          : out std_logic;                      -- the slot interrupt (high = active)
+      dbg_o          : out std_logic_vector(5 downto 0);   -- INTR STATUS 2..0 & INTR MASK 2..0 (the firmware's 'd')
 
       -- the framebuffer (ascal through the framework)
       ena_o          : out std_logic;
@@ -129,6 +130,7 @@ begin
    dout_o   <= dout_r;
    ready_o  <= ready_r;
    irq_o    <= '1' when (regs(C_R_ISTAT)(2 downto 0) and regs(C_R_IMASK)(2 downto 0)) /= "000" else '0';
+   dbg_o    <= regs(C_R_ISTAT)(2 downto 0) & regs(C_R_IMASK)(2 downto 0);
 
    ena_o    <= m_ena;
    hsize_o  <= std_logic_vector(m_w);

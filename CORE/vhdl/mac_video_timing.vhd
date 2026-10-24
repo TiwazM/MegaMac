@@ -91,7 +91,10 @@ begin
    vs_o     <= vs;
    hblank_o <= hbl;
    vblank_o <= vbl;
-   red_o    <= (others => pix) when hbl = '0' and vbl = '0' else (others => '0');
-   green_o  <= (others => pix) when hbl = '0' and vbl = '0' else (others => '0');
-   blue_o   <= (others => pix) when hbl = '0' and vbl = '0' else (others => '0');
+   -- M4 (2026-10-25): black, not the checkerboard - scaled to the HDMI mode the 1-pixel
+   -- pattern looked like static during the ROM load (Steve); the checkerboard stays
+   -- available as `pix` for a bench.
+   red_o    <= (others => '0');
+   green_o  <= (others => '0');
+   blue_o   <= (others => '0');
 end architecture synthesis;

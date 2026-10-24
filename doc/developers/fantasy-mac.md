@@ -717,8 +717,8 @@ from the disk - the M5 path begins.
   "Starting up" completes, the Finder rebuilds the desktop file of the new volume and comes
   up from System7 (473 MB free, the CD as the second volume, the clock in the menu bar).
   Format, install and boot from the installed system all happen on the core: M4's goal.
-  Still open from this round: the SCSI target ignores ATN after a status, PRAM does not
-  survive a power cycle, the menu overlay is drawn too large in the 720p mode.
+  Still open from this round: the SCSI target ignores ATN after a status, the menu overlay
+  is drawn too large in the 720p mode (PRAM persistence: done below).
 - **Sound (2026-10-24 evening):** with AppleTalk out of the way Eric's Solitaire opens and
   stops at its first sound, and the Sound control panel stops at a click on an alert sound,
   both in the Device Manager's synchronous wait - and a trace on the ASC region recorded NOT
@@ -757,9 +757,63 @@ from the disk - the M5 path begins.
   with fresh PRAM against the ADB model's autopoll, something pinning the cursor
   (CrsrPin/MouseMask), the Sound Manager's level-2 handler timing. Next time it happens:
   the ADB command stream (Listen 3 / bus reset?) with the SR filter, and PRAM persistence
-  first, which removes the fresh-PRAM boot from daily use. Drive Setup 1.0.x refuses
+  first, which removes the fresh-PRAM boot from daily use.
+  **Third freeze (2026-10-25, Steve: in the Chooser after clicking AppleShare), examined
+  live on the board:** the Mac is alive - the menu bar clock advances, the Finder draws,
+  the ASC keep-alive interrupts are serviced 22 times a second (VIA2 IFR read `$D0`, `$90`
+  written back), the LocalTalk lookup ran and ended normally, and the mouse's ADB replies
+  carry real deltas while the pointer stays put. But in three seconds of recording the ROM
+  made NOT ONE access to the video registers (`$F98xxxxx`), only frame-buffer writes:
+  the slot VBL interrupt, which drives the cursor task on a Quadra (the built-in video is
+  a slot device; the 60 Hz VIA1 VBL moves nothing), is no longer serviced. VIA2's IER
+  reads `$9A` - CA1 (the slot line) still enabled - and IFR never shows bit 1. So the
+  video's VBL is either masked (INTR MASK, the driver's SetInterrupt) or asserted without
+  the VIA ever seeing another edge: the VIA model's CA1 is edge-triggered (QEMU's
+  mos6522 too), the ROM's slot handler reads ORA (which clears the flag) before the card
+  is acknowledged, and an edge lost in that window is permanent. Two changes, build
+  M4-slot: the slot line is a LEVEL in VIA2's IFR read and the level-2 request (like the
+  SCSI and ASC lines, `mac_io.vhd`), and a debug word (`main.vhd` `dbg_o` -> trace status
+  word 11, the firmware's `d` prints it after the flags: 9..7 INTR STATUS, 6..4 INTR MASK,
+  3 VIA2 irq, 2 IER CA1, 1 the slot line, 0 level 2) tells masked from lost next time.
+  Build M4-slot (WNS +0.189, 2026-10-25): boots, `d` shows `0044` in the running Finder
+  (mask on, CA1 enabled, nothing pending); whether the freeze is gone only time tells.
+  The same build seeds the clock right (E702E432 against E702E425 expected) and shows
+  black instead of the checkerboard while the ROM loads.
+  Drive Setup 1.0.x refuses
   the Quadra 800 outright ("cannot be launched on this computer"): it supports only the
   630/660AV/840AV, PowerBooks and Power Macs; Drive Setup 1.3+ (7.6/8) would run.
+- **PRAM persistence (2026-10-25):** the 256 PRAM bytes and the clock survive a bitstream
+  load. `mac_rtc.vhd` grew a host port in the core clock (read/write a byte, set the
+  seconds, clear a dirty flag; the flag rises on every PRAM write the Mac makes, classic or
+  extended, not on the seconds). `mac_pram_bridge.vhd` is the firmware's window
+  (`C_DEV_MAC_PRAM` 0x010B, window 0: word 0 command = operation << 8 | address, busy
+  bit; 1 the byte; 2 dirty; 3/4 the seconds; 5..9 the MEGA65 clock vector `main_rtc_i`
+  for the log): a request crosses as a toggle and comes back as one, the registers stay
+  put meanwhile. Operation 4 seeds the Mac seconds from the MEGA65's battery clock
+  (BCD, local time) in hardware: a year loop from 1904 (leap every 4th year, right until
+  2100), the months, the day, then days x 86400 + h x 3600 + m x 60 + s; nothing when the
+  framework's clock is not valid. Firmware: `PRAM_LOAD` in `PREP_START` reads
+  `/megamac/pram.bin` from the home card into the chip (a missing or short file is
+  logged, the rest stays), clears dirty and seeds the clock (one serial line with the
+  MEGA65 clock and the Mac seconds); `PRAM_STEP` from `HANDLE_CORE_IO` arms a timer
+  on dirty (and clears it, so every further write re-arms) and one second
+  (`PRAM_QUIET` 763 ticks of `IO$CYC_MID`) after the last write `PRAM_SAVE` writes the
+  256 bytes (the file created with Johan's write layer - `f32_cd` to `/megamac`,
+  `FAT32$W_CREATE`/`W_FDH`/`W_SETSIZE` - when it is missing) and flushes: no handle
+  stays dirty across a return to the main loop. The Mac's own clock set in Date & Time is
+  not kept (the seconds are not PRAM); the MEGA65's clock is the source at every start.
+  Benches: `tb_rtc.vhd` (the host port, dirty rules), `tb_pram.vhd` (the QNICE protocol,
+  the seed against Python's `datetime` for 2026-10-25, a leap day, the day after one,
+  2000-01-01). **On the board (build M4-pram, WNS +0.069):** load and save work; the
+  framework's clock vector is NOT what its comment suggests - bits 7..0 are the seconds
+  (15..8 minutes, 23..16 hours, 31..24 day, 39..32 month, 47..40 year, 55..48 weekday,
+  63..56 $40), one byte lower than assumed, so the first seed was off (fixed, bench
+  layout corrected). And "PRAM: saved" came every second for the whole System boot: the
+  Mac writes PRAM bytes with their OLD values then (traced: `$35 $55` unprotect, `$38
+  $2C $CC` = byte $0B := $CC, `$35 $D5` protect; plus reads `$B8..$BB`), so the dirty
+  flag was honest and the file writes redundant - the firmware keeps a copy of the 256
+  bytes (`PRAM_COPY`) and writes the file only when a byte differs (the changed bytes go
+  to the log as `aa:vv`). Serial `p` prints the window words 0..9, armed, mark, tick.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

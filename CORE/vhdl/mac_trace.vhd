@@ -54,6 +54,7 @@ entity mac_trace is
       cpu_clk_i      : in  std_logic;                     -- the island's clock
       pc_i           : in  std_logic_vector(31 downto 0); -- clk_cpu domain
       halted_i       : in  std_logic;                     -- clk_cpu domain
+      dbg_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- status word 11: the interrupt state
 
       qnice_clk_i    : in  std_logic;
       qnice_rst_i    : in  std_logic;
@@ -85,6 +86,7 @@ architecture synthesis of mac_trace is
    signal inc_val, inc_mask, exc_val, exc_mask : std_logic_vector(31 downto 0);
    signal rec_ok     : std_logic;                                          -- the filters let this address through
    signal status_q   : std_logic_vector(11 * 16 - 1 downto 0);
+   signal dbg_q      : std_logic_vector(15 downto 0) := (others => '0');
    signal status_c   : std_logic_vector(11 * 16 - 1 downto 0);
    -- the PC fetch: core side
    signal req_t      : std_logic := '0';
@@ -301,8 +303,11 @@ begin
       if falling_edge(qnice_clk_i) then
          v_w := to_integer(unsigned(qnice_addr_i(4 downto 0)));
          if qnice_addr_i(27 downto 12) = x"0001" then
+            dbg_q <= dbg_i;                                   -- (a snapshot, not synchronised)
             if v_w <= 10 then
                q_win <= status_q(v_w * 16 + 15 downto v_w * 16);
+            elsif v_w = 11 then
+               q_win <= dbg_q;
             else
                q_win <= (others => '0');
             end if;

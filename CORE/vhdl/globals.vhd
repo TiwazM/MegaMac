@@ -64,6 +64,7 @@ constant C_DEV_MAC_IDE        : std_logic_vector(15 downto 0) := x"0107";     --
 constant C_DEV_MAC_TRACE      : std_logic_vector(15 downto 0) := x"0108";     -- the CPU access trace (mac_trace.vhd)
 constant C_DEV_MAC_SCSI       : std_logic_vector(15 downto 0) := x"0109";     -- the SCSI targets' configuration (mac_scsi.vhd via mega65.vhd)
 constant C_DEV_MAC_IDE1       : std_logic_vector(15 downto 0) := x"010A";     -- the IDE board again: the device of the "CD:" menu line
+constant C_DEV_MAC_PRAM       : std_logic_vector(15 downto 0) := x"010B";     -- the PRAM and clock window (mac_pram_bridge.vhd)
 
 ----------------------------------------------------------------------------------------------------------
 -- Virtual drives: none (disks are IDE images handled by the firmware's ATA server)

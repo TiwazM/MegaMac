@@ -423,10 +423,24 @@ signal main_trace_data        : std_logic_vector(15 downto 0);
 signal main_trace_rd          : std_logic;
 signal main_trace_uds_n       : std_logic;
 signal main_trace_lds_n       : std_logic;
+signal main_dbg               : std_logic_vector(15 downto 0);
 signal main_cpu_berr          : std_logic;
 signal main_cpu_resetout_n    : std_logic;
 signal qnice_trace_ce         : std_logic;
 signal qnice_trace_data       : std_logic_vector(15 downto 0);
+
+-- M4: the PRAM and clock window (C_DEV_MAC_PRAM -> mac_pram_bridge.vhd -> main -> mac_rtc.vhd)
+signal qnice_pram_ce          : std_logic;
+signal qnice_pram_data        : std_logic_vector(15 downto 0);
+signal main_pram_req          : std_logic;
+signal main_pram_op           : std_logic_vector(1 downto 0);
+signal main_pram_addr         : std_logic_vector(7 downto 0);
+signal main_pram_wdata        : std_logic_vector(7 downto 0);
+signal main_pram_secs_w       : std_logic_vector(31 downto 0);
+signal main_pram_rdata        : std_logic_vector(7 downto 0);
+signal main_pram_ack          : std_logic;
+signal main_pram_secs         : std_logic_vector(31 downto 0);
+signal main_pram_dirty        : std_logic;
 
 -- M4: the SCSI targets' configuration (C_DEV_MAC_SCSI -> mac_scsi.vhd)
 signal qnice_scsi_cfg         : std_logic_vector(69 downto 0) := (others => '0');
@@ -720,6 +734,7 @@ begin
          trace_rd_o           => main_trace_rd,
          trace_uds_n_o        => main_trace_uds_n,
          trace_lds_n_o        => main_trace_lds_n,
+         dbg_o                => main_dbg,
          cpu_berr_o           => main_cpu_berr,
          cpu_resetout_n_o     => main_cpu_resetout_n,
          cpu_cacr_o           => main_cpu_cacr,
@@ -740,6 +755,15 @@ begin
          video_fl_o           => video_fl_o,
          audio_left_o         => main_audio_left_o,
          audio_right_o        => main_audio_right_o,
+         pram_req_i           => main_pram_req,
+         pram_op_i            => main_pram_op,
+         pram_addr_i          => main_pram_addr,
+         pram_wdata_i         => main_pram_wdata,
+         pram_secs_i          => main_pram_secs_w,
+         pram_rdata_o         => main_pram_rdata,
+         pram_ack_o           => main_pram_ack,
+         pram_secs_o          => main_pram_secs,
+         pram_dirty_o         => main_pram_dirty,
          kb_key_num_i         => main_kb_key_num_i,
          kb_key_pressed_n_i   => main_kb_key_pressed_n_i,
          joy_1_up_n_i         => main_joy_1_up_n_i,
@@ -772,6 +796,7 @@ begin
          rd_i           => main_trace_rd,
          uds_n_i        => main_trace_uds_n,
          lds_n_i        => main_trace_lds_n,
+         dbg_i          => main_dbg,
          fp_stb_i       => main_fp_req,
          fp_addr_i      => main_fp_addr,
          fp_we_i        => main_fp_we,
@@ -790,6 +815,35 @@ begin
          qnice_we_i     => qnice_dev_we_i,
          qnice_data_o   => qnice_trace_data
       ); -- i_mac_trace
+
+   ---------------------------------------------------------------------------------------------
+   -- M4: the firmware's window into the Macintosh PRAM and clock (C_DEV_MAC_PRAM): the
+   -- 256 bytes go to /megamac/pram.bin on the SD card and come back at start, the
+   -- seconds are seeded from the MEGA65's clock (main_rtc_i)
+   ---------------------------------------------------------------------------------------------
+
+   i_mac_pram_bridge : entity work.mac_pram_bridge
+      port map (
+         clk_i          => main_clk,
+         rst_i          => main_reset_m2m_i,
+         rtc_i          => main_rtc_i,
+         h_req_o        => main_pram_req,
+         h_op_o         => main_pram_op,
+         h_addr_o       => main_pram_addr,
+         h_wdata_o      => main_pram_wdata,
+         h_secs_o       => main_pram_secs_w,
+         h_rdata_i      => main_pram_rdata,
+         h_ack_i        => main_pram_ack,
+         secs_i         => main_pram_secs,
+         dirty_i        => main_pram_dirty,
+         qnice_clk_i    => qnice_clk_i,
+         qnice_rst_i    => qnice_rst_i,
+         qnice_addr_i   => qnice_dev_addr_i,
+         qnice_data_i   => qnice_dev_data_i,
+         qnice_ce_i     => qnice_pram_ce,
+         qnice_we_i     => qnice_dev_we_i,
+         qnice_data_o   => qnice_pram_data
+      ); -- i_mac_pram_bridge
 
    ---------------------------------------------------------------------------------------------
    -- M4: the SCSI targets' configuration, QNICE device C_DEV_MAC_SCSI (window 0, word
@@ -1315,6 +1369,7 @@ begin
       qnice_rom_ce     <= '0';
       qnice_ide_ce     <= '0';
       qnice_trace_ce   <= '0';
+      qnice_pram_ce    <= '0';
 
       case qnice_dev_id_i is
 
@@ -1338,6 +1393,11 @@ begin
          when C_DEV_MAC_TRACE =>
             qnice_trace_ce   <= qnice_dev_ce_i;
             qnice_dev_data_o <= qnice_trace_data;
+
+         -- M4: the PRAM and clock window
+         when C_DEV_MAC_PRAM =>
+            qnice_pram_ce    <= qnice_dev_ce_i;
+            qnice_dev_data_o <= qnice_pram_data;
 
          -- M4: the SCSI targets' configuration
          when C_DEV_MAC_SCSI =>

@@ -504,6 +504,7 @@ BROWSE_EXTRA    XOR     R8, R8
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
 PREP_START      INCRB
                 RSUB    CFG_SIGWARN, 1          ; a settings file was reset
+                RSUB    PRAM_LOAD, 1            ; the PRAM from the card, the clock
                 MOVE    DISK_AUTO_DISK, R8
                 XOR     R9, R9
                 RSUB    DISK_AUTO, 1
@@ -550,6 +551,289 @@ _DA_RET         MOVE    R0, R8
 DISK_AUTO_DISK  .ASCII_W "/megamac/disk.img"
 DISK_AUTO_CD    .ASCII_W "/megamac/cd.iso"
 
+; ----------------------------------------------------------------------------
+; PRAM persistence (M4): the Macintosh's 256 PRAM bytes live in the RTC chip
+; model (mac_rtc.vhd); the firmware reaches them through the window of
+; MAC_DEV_PRAM (mac_pram_bridge.vhd): word 0 = the command (bits 7..0 the byte
+; address, bits 10..8 the operation: 0 read, 1 write, 2 set the seconds, 3 clear
+; the dirty flag, 4 seed the seconds from the MEGA65's clock), read back bit 0 =
+; busy; word 1 the byte; word 2 bit 0 = dirty (the Macintosh wrote PRAM); words
+; 6..9 the MEGA65 clock (hours/minutes, month/day, weekday/year, seconds; BCD)
+; and word 5 bit 0 whether it is valid. The log line: "PRAM: clock valid 1
+; WWYY MMDD hhmm <Macintosh seconds>".
+; PRAM_LOAD (at start): /megamac/pram.bin from the home card into the chip, then
+; the seed. PRAM_STEP (every main-loop slice): a dirty PRAM arms a timer; one
+; second after the last write the 256 bytes go to the file (created when it is
+; missing), so the Macintosh's settings survive a bitstream load.
+; ----------------------------------------------------------------------------
+
+PRAM_QUIET      .EQU    763                     ; IO$CYC_MID ticks: ~1 s
+PRAM_OP_RD      .EQU    0x0000
+PRAM_OP_WR      .EQU    0x0100
+PRAM_OP_CLR     .EQU    0x0300
+PRAM_OP_SEED    .EQU    0x0400
+
+; PRAM_OP: one operation on the window. R8 = command word (operation | address),
+; R9 = the byte to write. Returns R8 = the byte read. Selects the window.
+PRAM_OP         INCRB
+                MOVE    R8, R2
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_PRAM, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    0, @R0
+                MOVE    M2M$RAMROM_DATA, R0
+                MOVE    R0, R1
+                ADD     1, R1
+                MOVE    R9, @R1                 ; the data byte first
+                MOVE    R2, @R0                 ; the command starts it
+_PRAM_OP_W      MOVE    @R0, R2
+                AND     1, R2
+                RBRA    _PRAM_OP_W, !Z          ; until not busy
+                MOVE    @R1, R8
+                DECRB
+                RET
+
+; PRAM_LOAD: the PRAM file into the chip, the dirty flag cleared, the seconds
+; seeded from the MEGA65's clock. Registers preserved.
+PRAM_LOAD       INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    R10, R2
+                MOVE    R11, R3
+                MOVE    R12, R4
+                RSUB    SDC$HOMEDEV, 1          ; R8: device handle, R9: 0 = mounted
+                CMP     0, R9
+                RBRA    _PRL_SEED, !Z
+                MOVE    PRAM_FDH, R9
+                MOVE    PRAM_FILE, R10
+                XOR     R11, R11
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10
+                RBRA    _PRL_NOFILE, !Z
+                XOR     R5, R5                  ; R5: the address
+_PRL_LOOP       MOVE    PRAM_FDH, R8
+                SYSCALL(f32_fread, 1)           ; R9: the byte, R10: 0 = OK
+                CMP     0, R10
+                RBRA    _PRL_SHORT, !Z
+                MOVE    PRAM_COPY, R8           ; the copy the save compares with
+                ADD     R5, R8
+                MOVE    R9, @R8
+                MOVE    R5, R8
+                OR      PRAM_OP_WR, R8
+                RSUB    PRAM_OP, 1
+                ADD     1, R5
+                CMP     256, R5
+                RBRA    _PRL_LOOP, !Z
+                MOVE    PRAM_OP_CLR, R8
+                RSUB    PRAM_OP, 1
+                MOVE    PRAM_STR_LOADED, R8
+                SYSCALL(puts, 1)
+                RBRA    _PRL_SEED, 1
+_PRL_SHORT      MOVE    PRAM_STR_SHORT, R8      ; a short file: the rest stays as it is
+                SYSCALL(puts, 1)
+                RBRA    _PRL_SEED, 1
+_PRL_NOFILE     MOVE    PRAM_STR_NOFILE, R8
+                SYSCALL(puts, 1)
+_PRL_SEED       MOVE    PRAM_OP_SEED, R8        ; the clock (nothing when it is not valid)
+                RSUB    PRAM_OP, 1
+                MOVE    M2M$RAMROM_DATA, R5     ; (PRAM_OP left the window selected)
+                ADD     5, R5
+                MOVE    PRAM_STR_CLOCK, R8
+                SYSCALL(puts, 1)
+                MOVE    @R5++, R8               ; valid
+                AND     1, R8
+                ADD     0x0030, R8
+                SYSCALL(putc, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    @R5++, R6               ; word 6: hours, minutes
+                MOVE    @R5++, R7               ; word 7: month, day
+                MOVE    @R5, R8                 ; word 8: weekday, year
+                SYSCALL(puthex, 1)
+                MOVE    R7, R8
+                SYSCALL(puthex, 1)
+                MOVE    R6, R8
+                SYSCALL(puthex, 1)
+                MOVE    M2M$RAMROM_DATA, R5
+                ADD     4, R5
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    @R5, R8                 ; the Macintosh seconds, high word
+                SYSCALL(puthex, 1)
+                SUB     1, R5
+                MOVE    @R5, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+                MOVE    PRAM_ARMED, R5
+                MOVE    0, @R5
+                MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R10
+                MOVE    R3, R11
+                MOVE    R4, R12
+                DECRB
+                RET
+
+; PRAM_STEP: from HANDLE_CORE_IO. Registers preserved.
+PRAM_STEP       INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    M2M$RAMROM_DEV, R2
+                MOVE    MAC_DEV_PRAM, @R2
+                MOVE    M2M$RAMROM_4KWIN, R2
+                MOVE    0, @R2
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     2, R2
+                MOVE    @R2, R2                 ; dirty?
+                AND     1, R2
+                RBRA    _PRS_QUIET, Z
+                MOVE    PRAM_OP_CLR, R8         ; yes: clear it (the next write sets it
+                RSUB    PRAM_OP, 1              ; again), arm, remember when
+                MOVE    PRAM_ARMED, R2
+                MOVE    1, @R2
+                MOVE    IO$CYC_MID, R2
+                MOVE    PRAM_MARK, R3
+                MOVE    @R2, @R3
+                RBRA    _PRS_RET, 1
+_PRS_QUIET      MOVE    PRAM_ARMED, R2
+                CMP     0, @R2
+                RBRA    _PRS_RET, Z
+                MOVE    IO$CYC_MID, R3
+                MOVE    @R3, R3
+                MOVE    PRAM_MARK, R4
+                SUB     @R4, R3
+                CMP     PRAM_QUIET, R3
+                RBRA    _PRS_RET, N             ; (PRAM_QUIET > elapsed)
+                MOVE    0, @R2
+                RSUB    PRAM_SAVE, 1
+_PRS_RET        MOVE    R0, R8
+                MOVE    R1, R9
+                DECRB
+                RET
+
+; PRAM_SAVE: the 256 bytes into /megamac/pram.bin on the home card when any of
+; them differs from the copy of the last load/save (the Macintosh writes PRAM
+; bytes with their old values at every boot - unprotect, write, protect - and
+; those need no file write), the file created when it is missing. The changed
+; bytes go to the serial log ("aa:vv"). Registers preserved; errors logged.
+PRAM_SAVE       INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    R10, R2
+                MOVE    R11, R3
+                MOVE    R12, R4
+                XOR     R5, R5                  ; R5: the address
+                XOR     R6, R6                  ; R6: something changed
+_PRV_CMP        MOVE    R5, R8
+                RSUB    PRAM_OP, 1              ; (PRAM_OP_RD) R8: the byte
+                MOVE    PRAM_COPY, R7
+                ADD     R5, R7
+                CMP     @R7, R8
+                RBRA    _PRV_SAME, Z
+                MOVE    R8, @R7
+                MOVE    1, R6
+                MOVE    R8, R7
+                MOVE    R5, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x003A, R8
+                SYSCALL(putc, 1)
+                MOVE    R7, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+_PRV_SAME       ADD     1, R5
+                CMP     256, R5
+                RBRA    _PRV_CMP, !Z
+                CMP     0, R6
+                RBRA    _PRV_RET, Z             ; nothing changed: no file write
+                RSUB    SDC$HOMEDEV, 1          ; R8: device handle, R9: 0 = mounted
+                CMP     0, R9
+                RBRA    _PRV_ERR, !Z
+                MOVE    R8, R5                  ; R5: the device
+                MOVE    PRAM_FDH, R9
+                MOVE    PRAM_FILE, R10
+                XOR     R11, R11
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10
+                RBRA    _PRV_WRITE, Z
+                ; create it: the directory current, a parameter block, the entry,
+                ; a handle, the size
+                MOVE    R5, R8
+                MOVE    PRAM_DIR, R9
+                XOR     R10, R10
+                SYSCALL(f32_cd, 1)
+                CMP     0, R9
+                RBRA    _PRV_ERR, !Z
+                MOVE    PRAM_PB, R8
+                MOVE    FAT32$PB_SIZE, R9
+                XOR     R10, R10
+                SYSCALL(memset, 1)
+                MOVE    PRAM_PB, R6
+                MOVE    R5, @R6++               ; PB_DEV
+                MOVE    R5, R7
+                ADD     FAT32$DEV_AD_1STCLUS_LO, R7
+                MOVE    @R7++, @R6++            ; PB_DIR: the current directory
+                MOVE    @R7, @R6++
+                MOVE    PRAM_NAME, @R6++        ; PB_NAME
+                MOVE    FAT32$FA_ARCHIVE, @R6++ ; PB_ATTR
+                MOVE    0x0021, @R6             ; PB_DATE: 1980-01-01
+                MOVE    PRAM_PB, R8
+                RSUB    FAT32$W_CREATE, 1
+                CMP     0, R9
+                RBRA    _PRV_ERR, !Z
+                MOVE    PRAM_PB, R8
+                MOVE    PRAM_FDH, R9
+                RSUB    FAT32$W_FDH, 1
+                CMP     0, R9
+                RBRA    _PRV_ERR, !Z
+                MOVE    PRAM_FDH, R8
+                MOVE    PRAM_PB, R9
+                MOVE    256, R10
+                XOR     R11, R11
+                RSUB    FAT32$W_SETSIZE, 1      ; (position 0 afterwards)
+                CMP     0, R9
+                RBRA    _PRV_ERR, !Z
+_PRV_WRITE      XOR     R5, R5                  ; R5: the address
+_PRV_LOOP       MOVE    PRAM_COPY, R7
+                ADD     R5, R7
+                MOVE    @R7, R9
+                MOVE    PRAM_FDH, R8
+                SYSCALL(f32_fwrite, 1)          ; R9: 0 = OK
+                CMP     0, R9
+                RBRA    _PRV_ERR, !Z
+                ADD     1, R5
+                CMP     256, R5
+                RBRA    _PRV_LOOP, !Z
+                MOVE    PRAM_FDH, R8
+                SYSCALL(f32_fflush, 1)
+                CMP     0, R9
+                RBRA    _PRV_ERR, !Z
+                MOVE    PRAM_STR_SAVED, R8
+                SYSCALL(puts, 1)
+                RBRA    _PRV_RET, 1
+_PRV_ERR        MOVE    PRAM_STR_ERR, R8
+                SYSCALL(puts, 1)
+                MOVE    R9, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+_PRV_RET        MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R10
+                MOVE    R3, R11
+                MOVE    R4, R12
+                DECRB
+                RET
+
+PRAM_FILE       .ASCII_W "/megamac/pram.bin"
+PRAM_DIR        .ASCII_W "/megamac"
+PRAM_NAME       .ASCII_W "pram.bin"
+PRAM_STR_LOADED .ASCII_W "PRAM: loaded\n"
+PRAM_STR_SHORT  .ASCII_W "PRAM: short file\n"
+PRAM_STR_NOFILE .ASCII_W "PRAM: no file\n"
+PRAM_STR_SAVED  .ASCII_W "PRAM: saved\n"
+PRAM_STR_ERR    .ASCII_W "PRAM: save failed "
+PRAM_STR_CLOCK  .ASCII_W "PRAM: clock valid "
+
 ; OSM_SEL_POST: a menu selection (R8 = group, R9 = item); the "Debug: CPU trace"
 ; line opens the trace page. R8 = R9 = 0: OK
 OSM_SEL_POST    INCRB
@@ -580,6 +864,7 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   S  dump the expander's 8-bit shadow screen (VRAM + $200000, 480 rows x 640 bytes)
 ;   P  dump the packed screen as 8-bit pixels (VRAM + $1000, 480 rows x 640 bytes)
 HANDLE_CORE_IO  INCRB
+                RSUB    PRAM_STEP, 1            ; the PRAM to the card a second after a write
                 RSUB    ATA_STEP, 1             ; M4 bench: the zero-sector ATA server
                 RSUB    TRACE_WATCH, 1          ; 'w': freeze the trace at an access
                 MOVE    IO$UART_SRA, R0
@@ -623,6 +908,38 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_D, Z
                 CMP     0x0064, R1              ; 'd': the SCSI words and IDE_CTRL on the UART
                 RBRA    _HCIO_DD, Z
+                CMP     0x0070, R1              ; 'p': the PRAM window words 0..9, armed, mark, the tick
+                RBRA    _HCIO_P, Z
+                RBRA    _HCIO_RET, 1
+
+_HCIO_P         MOVE    R8, @--SP
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_PRAM, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    0, @R0
+                MOVE    M2M$RAMROM_DATA, R0
+                MOVE    10, R1
+_HCIO_P1        MOVE    @R0++, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                SUB     1, R1
+                RBRA    _HCIO_P1, !Z
+                MOVE    PRAM_ARMED, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    PRAM_MARK, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    IO$CYC_MID, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+                MOVE    @SP++, R8
                 RBRA    _HCIO_RET, 1
 
                 ; 'W': the armed watch, but polled in a tight loop for up to ~10 s right
@@ -694,6 +1011,12 @@ _HCIO_DD1       MOVE    @R0++, R8
                 MOVE    M2M$RAMROM_DATA, R0
                 ADD     5, R0
                 MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    M2M$RAMROM_DATA, R0     ; the interrupt state (main.vhd dbg_o): 9..7 the
+                ADD     11, R0                  ; video's INTR STATUS, 6..4 its INTR MASK, 3 VIA2
+                MOVE    @R0, R8                 ; irq, 2 IER CA1, 1 the slot line, 0 level 2
                 SYSCALL(puthex, 1)
                 MOVE    0x0020, R8
                 SYSCALL(putc, 1)
@@ -1628,6 +1951,11 @@ ATA_WRITE       .BLOCK 1
 ATA_LBA_LO      .BLOCK 1
 ATA_LBA_HI      .BLOCK 1
 DISK_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; the handle of an image mounted at start
+PRAM_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; /megamac/pram.bin
+PRAM_PB         .BLOCK FAT32$PB_SIZE            ; its creation
+PRAM_ARMED      .BLOCK 1                        ; a write happened: save after PRAM_QUIET
+PRAM_MARK       .BLOCK 1                        ; IO$CYC_MID at the last write
+PRAM_COPY       .BLOCK 256                      ; the bytes as last loaded/saved
 
 ; M2M Shell variables
 #include "../../M2M/rom/shell_vars.asm"

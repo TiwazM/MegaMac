@@ -95,6 +95,7 @@ entity main is
       trace_rd_o              : out std_logic;
       trace_uds_n_o           : out std_logic;
       trace_lds_n_o           : out std_logic;
+      dbg_o                   : out std_logic_vector(15 downto 0);  -- the interrupt state for the firmware's 'd'
       cpu_berr_o              : out std_logic;
       cpu_resetout_n_o        : out std_logic;
 
@@ -120,6 +121,17 @@ entity main is
 
       audio_left_o            : out signed(15 downto 0);
       audio_right_o           : out signed(15 downto 0);
+
+      -- M4: the PRAM/clock host port (mac_pram_bridge.vhd in the parent -> mac_rtc.vhd)
+      pram_req_i              : in  std_logic := '0';
+      pram_op_i               : in  std_logic_vector(1 downto 0) := "00";
+      pram_addr_i             : in  std_logic_vector(7 downto 0) := (others => '0');
+      pram_wdata_i            : in  std_logic_vector(7 downto 0) := (others => '0');
+      pram_secs_i             : in  std_logic_vector(31 downto 0) := (others => '0');
+      pram_rdata_o            : out std_logic_vector(7 downto 0);
+      pram_ack_o              : out std_logic;
+      pram_secs_o             : out std_logic_vector(31 downto 0);
+      pram_dirty_o            : out std_logic;
 
       -- MEGA65 keyboard and ports (unused until M2)
       kb_key_num_i            : in  integer range 0 to 79;
@@ -233,6 +245,8 @@ architecture synthesis of main is
    signal rtg_aen, rtg_rd, rtg_wr, rtg_ready, rtg_rst : std_logic;
    signal bus_uds_n, bus_lds_n : std_logic;
    signal dafb_irq         : std_logic;
+   signal dafb_dbg         : std_logic_vector(5 downto 0);
+   signal io_dbg           : std_logic_vector(3 downto 0);
    signal kbd_valid, kbd_up, kbd_pop : std_logic;
    signal kbd_code         : std_logic_vector(6 downto 0);
    signal mouse_dx, mouse_dy : signed(7 downto 0);
@@ -387,8 +401,18 @@ begin
          auxmode_o  => open,
          via1_irq_o => open,
          via2_irq_o => open,
+         dbg_o      => io_dbg,
          audio_l_o  => audio_left_o,
          audio_r_o  => audio_right_o,
+         pram_req_i   => pram_req_i,
+         pram_op_i    => pram_op_i,
+         pram_addr_i  => pram_addr_i,
+         pram_wdata_i => pram_wdata_i,
+         pram_secs_i  => pram_secs_i,
+         pram_rdata_o => pram_rdata_o,
+         pram_ack_o   => pram_ack_o,
+         pram_secs_o  => pram_secs_o,
+         pram_dirty_o => pram_dirty_o,
          scsi_cfg_i   => scsi_cfg_i,
          ata_sel_o    => ide_sel_o,
          ata_rw_o     => ide_rw_o,
@@ -451,6 +475,7 @@ begin
    blt_wr_o  <= rtg_wr;
    blt_rs_o  <= rtg_rs(7 downto 1);
    blt_din_o <= rtg_din;
+   dbg_o     <= "000000" & dafb_dbg & io_dbg;   -- 9..7 INTR STATUS, 6..4 INTR MASK, 3 VIA2 irq, 2 IER CA1, 1 slot line, 0 level 2
 
    i_dafb : entity work.mac_dafb
       port map (
@@ -466,6 +491,7 @@ begin
          dout_o   => rtg_dout,
          ready_o  => rtg_ready,
          irq_o    => dafb_irq,
+         dbg_o    => dafb_dbg,
          ena_o    => rtg_ena_o,
          hsize_o  => rtg_hsize_o,
          vsize_o  => rtg_vsize_o,

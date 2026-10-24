@@ -72,9 +72,20 @@ entity mac_io is
       auxmode_o      : out std_logic;
       via1_irq_o     : out std_logic;
       via2_irq_o     : out std_logic;
+      dbg_o          : out std_logic_vector(3 downto 0);  -- VIA2 irq, IER CA1, the slot line, level 2 (the firmware's 'd')
       -- M4: the sound (mac_asc.vhd)
       audio_l_o      : out signed(15 downto 0);
       audio_r_o      : out signed(15 downto 0);
+      -- M4: the PRAM/clock host port (mac_rtc.vhd <- mac_pram_bridge.vhd in the parent)
+      pram_req_i     : in  std_logic := '0';
+      pram_op_i      : in  std_logic_vector(1 downto 0) := "00";
+      pram_addr_i    : in  std_logic_vector(7 downto 0) := (others => '0');
+      pram_wdata_i   : in  std_logic_vector(7 downto 0) := (others => '0');
+      pram_secs_i    : in  std_logic_vector(31 downto 0) := (others => '0');
+      pram_rdata_o   : out std_logic_vector(7 downto 0);
+      pram_ack_o     : out std_logic;
+      pram_secs_o    : out std_logic_vector(31 downto 0);
+      pram_dirty_o   : out std_logic;
       -- M4: the SCSI targets (mac_scsi.vhd): their configuration and the ATA host port
       -- to the IDE board in the parent; bits 31..0 unit 0 sectors, 34..32 unit 0 flags
       -- (present, CD-ROM, write-protected), 66..35 / 69..67 the same for unit 1
@@ -411,7 +422,16 @@ begin
          sclk_i      => via1_pb_eff(1),
          data_i      => via1_pb_o(0),
          data_host_i => via1_pb_t(0),
-         data_o      => rtc_data
+         data_o      => rtc_data,
+         h_req_i     => pram_req_i,
+         h_op_i      => pram_op_i,
+         h_addr_i    => pram_addr_i,
+         h_wdata_i   => pram_wdata_i,
+         h_secs_i    => pram_secs_i,
+         h_rdata_o   => pram_rdata_o,
+         h_ack_o     => pram_ack_o,
+         secs_o      => pram_secs_o,
+         dirty_o     => pram_dirty_o
       ); -- i_rtc
 
    i_via2 : entity work.via6522
@@ -476,7 +496,16 @@ begin
          end if;
       end if;
    end process p_via2_ier;
-   via2_scsi_irq <= (esp_drq and via2_ier(0)) or (esp_irq and via2_ier(3)) or (asc_irq and via2_ier(4));
+   -- M4 (2026-10-25, on the board): the slot interrupt (the built-in video's VBL, CA1) is a
+   -- level too. Twice the pointer froze with everything else alive: VIA2's IER still had
+   -- CA1 enabled, IFR never showed it, and the ROM made no video-register access at all -
+   -- an edge the VIA's CA1 detector had seen was gone (the slot handler reads ORA, which
+   -- clears the flag, before the card is acknowledged; a second VBL in that window leaves
+   -- the line asserted with no edge to come). The ROM's handler polls the slot lines until
+   -- none is asserted, so a pending level is serviced correctly.
+   via2_scsi_irq <= (esp_drq and via2_ier(0)) or (esp_irq and via2_ier(3)) or (asc_irq and via2_ier(4))
+                    or (slot_irq_i and via2_ier(1));
+   dbg_o <= via2_irq & via2_ier(1) & slot_irq_i & via2_irq_all;
    via2_irq_all  <= via2_irq or via2_scsi_irq;
    via2_irq_o    <= via2_irq_all;
 
@@ -664,6 +693,7 @@ begin
                      v_b := via2_dout;
                      if via_reg = x"D" then                                   -- IFR: the SCSI lines
                         v_b(0) := esp_drq;
+                        v_b(1) := via2_dout(1) or slot_irq_i;                -- CA1: the slot line, a level too
                         v_b(3) := esp_irq;
                         v_b(4) := asc_irq;                                   -- CB1: the sound chip, a level too
                         v_b(7) := via2_dout(7) or via2_scsi_irq;

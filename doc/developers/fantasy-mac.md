@@ -655,9 +655,20 @@ from the disk - the M5 path begins.
   alive** - the freeze was a consequence of the failed write, not a second bug.
 - The volume was 18.6 MB on a 500 MB image: the disk's INQUIRY said ` SEAGATE ST225N` (QEMU's
   string), Apple's 20 MB HD20SC drive, which HD SC Setup knows from its table of Apple drives
-  and sizes from there, not from READ CAPACITY. The disk is `MEGAMAC SD DISK` now (the Apple
-  vendor page `$30` stays, that is what HD SC Setup checks); the CD keeps QEMU's MATSHITA
-  CR-8005 for the Apple CD-ROM driver.
+  and sizes from there, not from READ CAPACITY. A made-up name (`MEGAMAC SD DISK`) got
+  "Unable to locate a suitable drive connected to the SCSI port": HD SC Setup 7.3.5 accepts
+  only the 44 drives of its `drvs` resource (112-byte records: INQUIRY vendor + product, the
+  compare length, flags, a block count - 0 = ask the drive - and mode-select parameters; read
+  out of the install CD with `machfs` + `macresources`, the known "patched HD SC Setup" makes
+  the last entry `x` match everything). The disk is `CONNER  CFA540S` now (Apple's 540 MB
+  OEM drive, 15 characters compared, block count 0); the Apple vendor page `$30` stays, the
+  CD keeps QEMU's MATSHITA CR-8005 for the Apple CD-ROM driver. Drive Setup 1.0.x refuses
+  the Quadra 800 outright ("cannot be launched on this computer"): it supports only the
+  630/660AV/840AV, PowerBooks and Power Macs; Drive Setup 1.3+ (7.6/8) would run.
+- Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
+  CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
+  over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the
+  core's cache/alignment paths or the 1-bit screen where the game expects colour).
 
 **Open for M4** (in this order): hardware test with a CD image and a blank disk image on the
 SD card; the images remembered in the settings file and mounted at start (cfg-strings, as

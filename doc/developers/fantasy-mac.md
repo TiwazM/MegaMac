@@ -661,8 +661,18 @@ from the disk - the M5 path begins.
   compare length, flags, a block count - 0 = ask the drive - and mode-select parameters; read
   out of the install CD with `machfs` + `macresources`, the known "patched HD SC Setup" makes
   the last entry `x` match everything). The disk is `CONNER  CFA540S` now (Apple's 540 MB
-  OEM drive, 15 characters compared, block count 0); the Apple vendor page `$30` stays, the
-  CD keeps QEMU's MATSHITA CR-8005 for the Apple CD-ROM driver. Drive Setup 1.0.x refuses
+  OEM drive, 15 characters compared, block count 0); the CD keeps QEMU's MATSHITA CR-8005
+  for the Apple CD-ROM driver. Still refused: HD SC Setup's drive-selection routine (CODE 1
+  `$2086..$2376`, capstone on the CD's copy) runs, for every table entry with bit 7 of its
+  flags (all but the oldest drives - the ST225N skips everything): MODE SENSE(6) page `$30`,
+  34 bytes, and a 19-byte compare of `APPLE COMPUTER, INC` at byte 14 of the reply = right
+  behind the 4-byte header, i.e. the page must come **without a block descriptor** (QEMU
+  omits it for the Apple page too; ours had one, so the string sat at byte 22); then MODE
+  SENSE(6) page 3 (format device), 32 bytes, bytes 22..23 = sectors per track pick the
+  interleave, and a failing page 3 ends the search (the target did not serve page 3); then
+  READ CAPACITY. The one-byte resource `wfwr` 67 (0 on the CD) skips the Apple check when
+  set - the "patched HD SC Setup" switch. The target now serves page 3 (in `$3F` too) and
+  never a descriptor before page `$30`. Drive Setup 1.0.x refuses
   the Quadra 800 outright ("cannot be launched on this computer"): it supports only the
   630/660AV/840AV, PowerBooks and Power Macs; Drive Setup 1.3+ (7.6/8) would run.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the

@@ -542,6 +542,14 @@ begin
                      -- Quadra holds the bus until DRQ too)
                      esp_tmo <= (others => '0');
                      state   <= S_ESP_WAIT;
+                  elsif sel_asc = '1' then
+                     -- the sound chip (mac_asc.vhd): strobed now, answers after its block
+                     -- RAM (busy_o), S_ASC_WAIT takes the data. (Placed in the one-clock
+                     -- chain below at first, whose common tail acknowledged the access in
+                     -- the strobe clock: every register read 0 on the board, the Sound
+                     -- Manager took the chip for the old ASC - 2026-10-24.)
+                     asc_stb <= '1';
+                     state   <= S_ASC_WAIT;
                   else
                      -- everything else: one clock
                      dout <= (others => '0');
@@ -565,11 +573,6 @@ begin
                               iosb(v_io)(15 downto 0) <= data_i;
                            end if;
                         end if;
-                     elsif sel_asc = '1' then
-                        -- the sound chip (mac_asc.vhd): strobed now, answers after its block
-                        -- RAM (busy_o), S_ASC_WAIT takes the data
-                        asc_stb <= '1';
-                        state   <= S_ASC_WAIT;
                      elsif sel_esp = '1' then
                         -- the 53C96: byte registers on the even byte; the access strobes the
                         -- model in the clock it answers (side effects: FIFO, interrupt register)

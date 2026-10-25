@@ -453,9 +453,14 @@ _SU_0           MOVE    SCSI_U0, R8
                 DECRB
                 RET
 
-; MAC_RESET: the core into reset for ~10 ms and out (the ROM boots again)
+; MAC_RESET: the core into reset for ~10 ms and out (the ROM boots again). Nothing
+; while the core is in reset already (PREP_START holds it until the shell starts
+; it: the start-up mounts used to start the Mac three times, 2026-10-25).
 MAC_RESET       INCRB
                 MOVE    M2M$CSR, R0
+                MOVE    @R0, R1
+                AND     M2M$CSR_RESET, R1
+                RBRA    _MR_RET, !Z
                 OR      M2M$CSR_RESET, @R0
                 MOVE    3, R2
 _MR_D           MOVE    0xFFFF, R1
@@ -465,7 +470,7 @@ _MR_D1          SUB     1, R1
                 RBRA    _MR_D, !Z
                 AND     M2M$CSR_UN_RESET, @R0
                 RSUB    TRF_RESTORE, 1          ; the reset cleared the trace filters
-                DECRB
+_MR_RET         DECRB
                 RET
 
 ; the IDE board's firmware registers (ide_board.vhd, window 0 of MAC_DEV_IDE)
@@ -504,7 +509,9 @@ BROWSE_EXTRA    XOR     R8, R8
 ; mounted (DISK_PREP), so that a card with them boots without the menu; the
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
 PREP_START      INCRB
-                RSUB    CFG_SIGWARN, 1          ; a settings file was reset
+                MOVE    M2M$CSR, R0             ; the core stays in reset until the shell
+                OR      M2M$CSR_RESET, @R0      ; starts it (START_CONNECT): one start, after
+                RSUB    CFG_SIGWARN, 1          ; a settings file was reset      the mounts
                 RSUB    PRAM_LOAD, 1            ; the PRAM from the card, the clock
                 MOVE    DISK_AUTO_DISK, R8
                 XOR     R9, R9
@@ -911,7 +918,7 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_DD, Z
                 CMP     0x0070, R1              ; 'p': the PRAM window words 0..9, armed, mark, the tick
                 RBRA    _HCIO_P, Z
-                CMP     0x006D, R1              ; 'm': the 256 PRAM bytes, 16 per line ('P' is the screen)
+                CMP     0x004D, R1              ; 'M': the 256 PRAM bytes, 16 per line ('P' is the screen, 'm' a filter)
                 RBRA    _HCIO_PP, Z
                 RBRA    _HCIO_RET, 1
 

@@ -944,6 +944,22 @@ from the disk - the M5 path begins.
   one to watch. HDMI: 640x480/800x600/1024x768 native, the others scaled to the menu's
   mode. Benches: `tb_dafb` (the probe, the generic decode at 640x480 and 832x624, the
   sense of three monitors), `tb_vexp` (stride 832). Heap: OPTM_SIZE 30, MENU_HEAP_SIZE 672.
+  **On the board (M4-video, 2026-10-25):** the Monitor submenu + a restart gives 1024x768
+  (Monitors > Options shows "Display, 1024 x 768"; the 640x480 VGA entry offers 640x480
+  60 Hz and 800x600 56 Hz there); the depth list is Black & White, 4, 16, 256, Thousands;
+  256 Colors and Thousands right (the 16-bit byte order confirmed by the colour bar and a
+  red desktop pattern). 4 and 16 colours showed the screen TWICE side by side: the ROM
+  packs the 1/2/4-bit rows of 1024x768 at 512 bytes (1152x870 at 576, as the analysis
+  said), the expander laid its 1024-byte shadow rows at that pitch, each row overwrote the
+  right half of the one above and the scaler read two half rows per line - hidden at
+  640x480 by the ROM's 1024-byte stride there. Fix (`e6f1b1b`, build M4-video2-R6 +0.181
+  ns): the shadow rows at their own pitch, 1024 bytes or 2048 above 1024 pixels
+  (`exp_pitch_o`; row x pitch from the divider's quotient), the scaler reads the shadow at
+  that pitch below 8 bit, and a byte beyond the shadow row is not expanded; the width and
+  height are latched when the ROM writes CTRL1/CTRL2 (a menu change no longer moves the
+  picture before the restart). Steve, 2026-10-25: 4 and 16 colours at 1024x768 right (one
+  picture, the 16-colour bar, the four greys). Not yet seen: 1152x870, 832x624, 512x384,
+  and the 32-bit modes.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

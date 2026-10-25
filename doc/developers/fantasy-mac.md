@@ -973,8 +973,9 @@ from the disk - the M5 path begins.
   blitter): M2M exception 22 `fb-bigendian`, format bit 5 in ascal's `shift_opix` (16 bpp =
   the word in memory order, 32 bpp = x, R, G, B); the DAFB sends `101100` / `100110`.
   Build M4-video3-R6 (+0.158 ns), Steve, 2026-10-25: Thousands at 1024x768 right (grey
-  desktop, white windows, the Monitors bar a smooth spectrum). So 1024x768 works at every
-  depth. Not yet seen: 1152x870, 832x624, 512x384, and the 32-bit modes.
+  desktop, white windows, the Monitors bar a smooth spectrum), and Black & White too (the
+  same packed 512-byte rows as 4 and 16 colours: it had shown the doubled screen before the
+  pitch fix). So 1024x768 works at every depth, Steve went through all five. Not yet seen: 1152x870, 832x624, 512x384, and the 32-bit modes.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

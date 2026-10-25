@@ -878,7 +878,13 @@ from the disk - the M5 path begins.
   sampler's), the write port driven from the access itself so a byte is in the RAM in the
   clock the FIFO count says so (a registered write let the decoder read a flags byte one
   clock before it was there - caught by the bench). Block RAM starts at 0, not `$80`: the
-  wavetable bench clears the voices it does not use.
+  wavetable bench clears the voices it does not use. **Build M4-xa on the board (WNS
+  +0.181, 94.6k -> 83.3k LUTs): the chime plays** (Steve, 2026-10-25). Open: on the first
+  boot after the bitstream load it played a few times with a screen flicker, once on a
+  plain reset; a counter watch over a second bitstream load saw the Mac started exactly
+  once (the fp counter climbs from the end of the ROM load without a drop), and Steve was
+  not there to count. If it repeats: look at the FIFO state across the ROM's two ASC init
+  sequences at boot, and at the ROM's empty-wait (status bit 3) after the last packet.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

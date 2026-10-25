@@ -1233,7 +1233,15 @@ from the disk - the M5 path begins.
   so the sizing's alias reads see the SDRAM. Bench `CORE/sim/mac/tb_l2.v` (IDX 6: the
   sweep, miss/allocate/hit, byte/word/long/crossing stores, an absent line, a conflict,
   the reset). Expected: 1 M fills/s at ~3 clocks instead of ~30 - the CPU at or above a
-  Quadra 800's speed. Build pending (M5-l2).
+  Quadra 800's speed. Build M5-l2-R6 (+0.102 ns, 238.5 of 365 BRAM tiles): the Mac booted
+  (the fast-port rate at idle fell from 0.3 M/s to 7 K/s - the cache hits), then **bombed
+  with error 97 in MacBench** (Steve, 2026-10-25). The hole: a lookup could read a line
+  (port A) in the clocks in which a store to that line was still in the cache's pipeline
+  (port B: tag read, then the lane write) - the dual-port RAM returns the old bytes on a
+  same-clock collision, and nothing stopped the lookup from starting; the Mac's code
+  patching (store the code, CPUSH, CINV, fetch) does exactly that sequence. Fix: a lookup
+  waits until the store path is idle and no store is on its way (l2_srdy, !l2_swe), so a
+  fill sees every store before it; a fill answered with a bus error is not allocated.
 - **M7 note (Steve, 2026-10-25): the 3D unit should be a tile-based renderer, PowerVR
   style.** The HyperRAM gives ~160 MB/s and the scan-out takes 50..100 of it; a Voodoo-style
   immediate renderer reads and writes depth and colour in external memory per fragment, at

@@ -293,8 +293,12 @@ wire  [2:0]  l2_wn    = wk_req ? 3'd4 : (m_size == `AP040_SZ_B) ? 3'd1 : (m_size
 wire [31:4]  l2_wline2 = l2_waddr[31:4] + 1'b1;
 wire         l2_wcross = ({1'b0, l2_waddr[3:0]} + {2'b0, l2_wn}) > 5'd16;
 wire         l2_whits  = l2_pend && (l2_waddr[31:4] == l2_paddr || (l2_wcross && l2_wline2 == l2_paddr));
+// (a lookup waits until every store before it has reached the cache: l2_srdy, !l2_swe -
+// the first L2 build bombed the Mac with error 97, a fill read a line while a store to it
+// was still in the cache's pipeline, 2026-10-25)
 wire         l2_go    = L2 != 0 && !l2_look && !l2_miss && !l2_alloc && f_req && FASTRAM != 0 && !wk_req &&
-                        !c_busy && !f_ack && !m_ack && !wk_ack && !wk_berr && l2_ready && !l2_blk && l2_ok(f_addr);
+                        !c_busy && !f_ack && !m_ack && !wk_ack && !wk_berr && l2_ready && !l2_blk && l2_ok(f_addr) &&
+                        l2_srdy && !l2_swe;
 
 always @(posedge clk_cpu) begin
 	c_ack_s  <= {c_ack_s[0], b_ack_t};
@@ -339,7 +343,8 @@ always @(posedge clk_cpu) begin
 		if (L2 != 0) begin
 			if (l2_go) l2_look <= 1;
 			else if (!l2_look && !l2_miss && f_req && FASTRAM != 0 && !wk_req && !c_busy && !f_ack &&
-			         !m_ack && !wk_ack && !wk_berr && !l2_alloc)
+			         !m_ack && !wk_ack && !wk_berr && !l2_alloc && l2_srdy && !l2_swe &&
+			         !(l2_ready && !l2_blk && l2_ok(f_addr)))
 				l2_miss <= 1;                     // not cacheable (or not ready): the queue
 			if (l2_look && l2_done) begin
 				l2_look <= 0;
@@ -372,7 +377,7 @@ always @(posedge clk_cpu) begin
 				else if (c_fill) begin
 					f_data  <= b_rdata;
 					f_ack   <= 1;
-					if (L2 != 0 && l2_pend && !l2_poison && !l2_blk) begin   // MegaMac: the line into the L2
+					if (L2 != 0 && l2_pend && !l2_poison && !l2_blk && !b_err) begin   // MegaMac: the line into the L2
 						l2_alloc <= 1;
 						l2_aaddr <= l2_paddr;
 						l2_adata <= b_rdata;

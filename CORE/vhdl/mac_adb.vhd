@@ -72,6 +72,7 @@ entity mac_adb is
       kbd2_code_i    : in  std_logic_vector(6 downto 0) := (others => '0');
       kbd_pop_o      : out std_logic;
       kbd_pop2_o     : out std_logic;                      -- both were taken
+      kbd_mods_i     : in  std_logic_vector(5 downto 0) := (others => '0');   -- Command, Option, Shift, Control, Caps Lock, Delete held
       -- the mouse (mac_mouse.vhd)
       mouse_dx_i     : in  signed(7 downto 0) := (others => '0');
       mouse_dy_i     : in  signed(7 downto 0) := (others => '0');
@@ -301,8 +302,11 @@ begin
                         end if;
                         timeout <= '0';
                      end if;
-                  when "1110" =>                                   -- Talk 2: modifiers and LEDs
-                     in0 <= x"FF"; in1 <= x"FF"; timeout <= '0';
+                  when "1110" =>                                   -- Talk 2: the modifiers (0 = down) and the LEDs (1 = off)
+                     in0 <= '1' & not kbd_mods_i(5) & not kbd_mods_i(4) & '1' &
+                            not kbd_mods_i(3) & not kbd_mods_i(2) & not kbd_mods_i(1) & not kbd_mods_i(0);
+                     in1 <= "111111" & not kbd_mods_i(4) & '1';   -- Num Lock, Scroll Lock up; Caps Lock LED with the key
+                     timeout <= '0';
                   when "1111" =>                                   -- Talk 3: the address and the handler
                      in0 <= "0110" & kbd_addr; in1 <= kbd_hand; timeout <= '0';
                   when "1011" =>                                   -- Listen 3: a new address and/or handler

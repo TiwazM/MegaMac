@@ -1135,6 +1135,21 @@ from the disk - the M5 path begins.
   state array: MEGA, ALT, both shifts, CTRL, Caps Lock, INS/DEL), mac_adb answers Talk 2
   with them (build pending). A trace of VIA1's shift register ($50F01400, the byte on
   both lanes) is the next diagnostic if that is not it.
+  **The CD drive on the board (M5-cd, 2026-10-25):** a mount with no disc in the drive came
+  up without a restart, the new tool ran from it. But switching the image while a CD was
+  mounted "did nothing", and after a Finder eject and a second mount two volumes sat on the
+  desktop. Cause: a real drive locks its tray while a disc is mounted (the driver's PREVENT
+  MEDIUM REMOVAL), so a disc never changes behind the driver's back; our model took a new
+  disc at any time, the Mac kept a stale volume with a UNIT ATTENTION pending, which failed
+  its eject, and the next mount came up beside it. Fix, like the tray: mac_scsi.vhd keeps
+  `locked` per unit (PREVENT ALLOW MEDIUM REMOVAL, $1E; an eject or a reset unlocks),
+  exports locked/medium/ejected (`state_o`) through mac_io and main to word 6 of
+  C_DEV_MAC_SCSI (cdc_stable), and DISK_PREP refuses a CD mount while the Mac holds the
+  disc: "eject it in the Finder first" (DISK_E_LOCK). After the Finder's eject the next
+  mount writes sectors 0 then the new size, which clears the eject and arms the attention
+  (the same image again included). Also seen: "Copy to Mac..." on an .iso puts the image
+  FILE on the desktop (a document icon), which is right - images are mounted on the CD:
+  line, not copied; the tool could say so. Build pending (with the modifier register).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

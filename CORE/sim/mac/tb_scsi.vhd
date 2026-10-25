@@ -174,6 +174,7 @@ architecture sim of tb_scsi is
    constant C_U0_SECTS : natural := 131072;    -- 64 MB
    constant C_U1_SECTS : natural := 8192;      -- 4 MB CD = 2048 blocks of 2048
    signal u1_sects   : std_logic_vector(31 downto 0) := std_logic_vector(to_unsigned(C_U1_SECTS, 32));
+   signal ustate     : std_logic_vector(5 downto 0);
 begin
    clk <= not clk after T/2 when not done;
 
@@ -189,7 +190,7 @@ begin
       generic map (G_TMO_LOG2 => 14)
       port map (clk_i => clk, rst_i => rst,
                 u0_present_i => u0_present, u0_cdrom_i => '0', u0_wprot_i => '0', u0_sects_i => std_logic_vector(to_unsigned(C_U0_SECTS, 32)),
-                u1_present_i => u1_present, u1_cdrom_i => '1', u1_wprot_i => '0', u1_sects_i => u1_sects,
+                u1_present_i => u1_present, u1_cdrom_i => '1', u1_wprot_i => '0', u1_sects_i => u1_sects, state_o => ustate,
                 sel_stb_i => sel_stb, sel_id_i => sel_id, sel_atn_i => sel_atn, sel_ok_o => sel_ok, bsy_o => bsy,
                 phase_o => phase, tx_stb_i => tx_stb, tx_data_i => tx_data, tx_rdy_o => tx_rdy,
                 rx_valid_o => rx_valid, rx_data_o => rx_data, rx_ack_i => rx_ack, msgacc_i => msgacc, busrst_i => busrst,
@@ -379,9 +380,15 @@ begin
       cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
       select_cmd(3, cdb6, "011");
       finish(x"00", "then TEST UNIT READY = GOOD");
+      cdb6 := (x"1E", x"00", x"00", x"00", x"01", x"00");          -- PREVENT MEDIUM REMOVAL: the tray locked
+      select_cmd(3, cdb6, "011");
+      finish(x"00", "tray locked");
+      check(ustate(1) = '1' and ustate(3) = '1', "state: the CD unit locked, with a medium");
       cdb6 := (x"1B", x"00", x"00", x"00", x"02", x"00");          -- START STOP UNIT: eject
       select_cmd(3, cdb6, "011");
       finish(x"00", "eject accepted");
+      wait for 3*T;
+      check(ustate(1) = '0' and ustate(5) = '1', "state: the eject unlocked the tray, ejected");
       cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
       select_cmd(3, cdb6, "011");
       finish(x"02", "ejected: TEST UNIT READY = CHECK CONDITION");

@@ -69,6 +69,7 @@ entity mac_io is
       kbd2_code_i    : in  std_logic_vector(6 downto 0) := (others => '0');
       kbd_pop_o      : out std_logic;
       kbd_pop2_o     : out std_logic;
+      kbd_mods_i     : in  std_logic_vector(5 downto 0) := (others => '0');
       mouse_dx_i     : in  signed(7 downto 0) := (others => '0');
       mouse_dy_i     : in  signed(7 downto 0) := (others => '0');
       mouse_btn_i    : in  std_logic := '0';
@@ -104,7 +105,8 @@ entity mac_io is
       ata_data_o     : out std_logic_vector(15 downto 0);
       ata_data_i     : in  std_logic_vector(15 downto 0) := (others => '0');
       ata_ready_i    : in  std_logic := '0';
-      scsi_act_o     : out std_logic
+      scsi_act_o     : out std_logic;
+      scsi_state_o   : out std_logic_vector(5 downto 0)    -- the units: locked, medium, ejected (mac_scsi.vhd)
    );
 end entity mac_io;
 
@@ -327,6 +329,7 @@ begin
          kbd2_code_i     => kbd2_code_i,
          kbd_pop_o       => kbd_pop_o,
          kbd_pop2_o      => kbd_pop2_o,
+         kbd_mods_i      => kbd_mods_i,
          mouse_dx_i      => mouse_dx_i,
          mouse_dy_i      => mouse_dy_i,
          mouse_btn_i     => mouse_btn_i,
@@ -432,7 +435,8 @@ begin
          ata_data_o   => ata_data_o,
          ata_data_i   => ata_data_i,
          ata_ready_i  => ata_ready_i,
-         activity_o   => scsi_act_o
+         activity_o   => scsi_act_o,
+         state_o      => scsi_state_o
       ); -- i_scsi
 
    -- the RTC/PRAM chip on PB0 (data), PB1 (clock), PB2 (enable, low)

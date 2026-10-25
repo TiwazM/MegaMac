@@ -468,6 +468,8 @@ signal main_pram_dirty        : std_logic;
 signal qnice_scsi_cfg         : std_logic_vector(69 downto 0) := (others => '0');
 signal qnice_scsi_data        : std_logic_vector(15 downto 0);
 signal main_scsi_cfg          : std_logic_vector(69 downto 0);
+signal main_scsi_state        : std_logic_vector(5 downto 0);    -- the units: locked, medium, ejected
+signal qnice_scsi_state       : std_logic_vector(5 downto 0);    -- (word 6 of the device)
 
 -- CPU state
 signal main_cpu_cacr          : std_logic_vector(31 downto 0);
@@ -745,6 +747,7 @@ begin
          shr_data_i           => main_shr_rddata,
          shr_ready_i          => main_shr_ready,
          scsi_cfg_i           => main_scsi_cfg,
+         scsi_state_o         => main_scsi_state,
          rtg_ena_o            => fb_ena_o,
          rtg_hsize_o          => fb_hsize_o,
          rtg_vsize_o          => fb_vsize_o,
@@ -958,9 +961,22 @@ begin
          when x"3"   => qnice_scsi_data <= x"000" & '0' & qnice_scsi_cfg(69 downto 67);
          when x"4"   => qnice_scsi_data <= qnice_scsi_cfg(50 downto 35);
          when x"5"   => qnice_scsi_data <= qnice_scsi_cfg(66 downto 51);
+         when x"6"   => qnice_scsi_data <= x"00" & "00" & qnice_scsi_state;   -- read only: 1..0 locked, 3..2 medium, 5..4 ejected
          when others => qnice_scsi_data <= (others => '0');
       end case;
    end process p_scsi_rd;
+
+   i_cdc_scsi_state : entity work.cdc_stable
+      generic map (
+         G_DATA_SIZE    => 6,
+         G_REGISTER_SRC => true
+      )
+      port map (
+         src_clk_i     => main_clk,
+         src_data_i    => main_scsi_state,
+         dst_clk_i     => qnice_clk_i,
+         dst_data_o    => qnice_scsi_state
+      ); -- i_cdc_scsi_state
 
    i_cdc_scsi_cfg : entity work.cdc_stable
       generic map (

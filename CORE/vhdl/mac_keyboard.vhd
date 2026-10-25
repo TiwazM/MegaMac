@@ -30,7 +30,11 @@ entity mac_keyboard is
       ev2_up_o       : out std_logic;
       ev2_code_o     : out std_logic_vector(6 downto 0);
       ev_pop_i       : in  std_logic;                      -- take one
-      ev_pop2_i      : in  std_logic := '0'                -- take two
+      ev_pop2_i      : in  std_logic := '0';               -- take two
+      -- the modifiers as they are held now, for the keyboard's register 2 (2026-10-25:
+      -- the Mac's driver reads it, a constant "none" cancelled Shift and Command):
+      -- 0 Command, 1 Option, 2 Shift, 3 Control, 4 Caps Lock, 5 Delete ('1' = down)
+      mods_o         : out std_logic_vector(5 downto 0)
    );
 end entity mac_keyboard;
 
@@ -129,6 +133,12 @@ begin
    ev_up_o     <= fifo(to_integer(f_rd))(7);
    ev_code_o   <= fifo(to_integer(f_rd))(6 downto 0);
    ev2_valid_o <= '1' when f_cnt > 1 else '0';
+   mods_o(0)   <= state(61);                               -- MEGA = Command
+   mods_o(1)   <= state(66);                               -- ALT = Option
+   mods_o(2)   <= state(15) or state(52);                  -- both shifts
+   mods_o(3)   <= state(58);                               -- CTRL
+   mods_o(4)   <= state(72);                               -- Caps Lock (latched)
+   mods_o(5)   <= state(0);                                -- INS/DEL = Delete
    ev2_up_o    <= fifo(to_integer(f_rd + 1))(7);
    ev2_code_o  <= fifo(to_integer(f_rd + 1))(6 downto 0);
 

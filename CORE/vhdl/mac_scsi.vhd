@@ -65,6 +65,11 @@ entity mac_scsi is
       u1_wprot_i     : in  std_logic;
       u1_sects_i     : in  std_logic_vector(31 downto 0);
 
+      -- the units' state for the firmware (2026-10-25): 1..0 the tray locked (PREVENT MEDIUM
+      -- REMOVAL: the Mac holds the disc, a mount must wait for its eject), 3..2 a medium,
+      -- 5..4 ejected
+      state_o        : out std_logic_vector(5 downto 0);
+
       -- the SCSI bus (mac_esp.vhd)
       sel_stb_i      : in  std_logic;                      -- a selection attempt
       sel_id_i       : in  std_logic_vector(2 downto 0);
@@ -172,6 +177,8 @@ architecture synthesis of mac_scsi is
    signal sects_q   : std_logic_vector(63 downto 0) := (others => '0');
    signal attn_clr, eject_set : std_logic := '0';
    signal attn_unit : std_logic := '0';
+   signal locked    : std_logic_vector(1 downto 0) := "00";   -- PREVENT ALLOW MEDIUM REMOVAL
+   signal lock_set, lock_clr : std_logic := '0';
    type t_shift_arr is array (0 to 1) of natural range 0 to 2;
    signal bs_shift  : t_shift_arr := (0, 2);
 
@@ -354,12 +361,19 @@ begin
          end loop;
          medium <= v_med;
          if attn_clr = '1' then attn(to_integer(unsigned'("" & attn_unit))) <= '0'; end if;
-         if eject_set = '1' then ejected(to_integer(unsigned'("" & attn_unit))) <= '1'; end if;
+         if eject_set = '1' then
+            ejected(to_integer(unsigned'("" & attn_unit))) <= '1';
+            locked(to_integer(unsigned'("" & attn_unit)))  <= '0';   -- the tray opens
+         end if;
+         if lock_set = '1' then locked(to_integer(unsigned'("" & attn_unit))) <= '1'; end if;
+         if lock_clr = '1' then locked(to_integer(unsigned'("" & attn_unit))) <= '0'; end if;
          if rst_i = '1' then
-            ejected <= "00"; attn <= "00";
+            ejected <= "00"; attn <= "00"; locked <= "00";
          end if;
       end if;
    end process p_medium;
+
+   state_o <= ejected & medium & locked;
 
    sel_ok     <= '1' when (unsigned(sel_id_i) = G_ID_DISK and u0_present_i = '1') or
                           (unsigned(sel_id_i) = G_ID_CD   and u1_present_i = '1') else '0';
@@ -426,6 +440,8 @@ begin
          v_u := to_integer(unsigned'("" & unit));
          attn_clr  <= '0';
          eject_set <= '0';
+         lock_set  <= '0';
+         lock_clr  <= '0';
 
          ------------------------------------------------------------------
          -- the ATA access sub-machine
@@ -545,7 +561,11 @@ begin
                               attn_unit <= unit;
                            end if;
                            to_status;
-                        when x"00" | x"01" | x"04" | x"0B" | x"16" | x"17" | x"1D" | x"1E" | x"2B" | x"2F" | x"35" =>
+                        when x"1E" =>                                    -- PREVENT ALLOW MEDIUM REMOVAL: the tray lock
+                           if cdb(4)(0) = '1' then lock_set <= '1'; else lock_clr <= '1'; end if;
+                           attn_unit <= unit;
+                           to_status;
+                        when x"00" | x"01" | x"04" | x"0B" | x"16" | x"17" | x"1D" | x"2B" | x"2F" | x"35" =>
                            to_status;                                    -- GOOD, nothing to do
                         when x"03" =>                                    -- REQUEST SENSE
                            v_alloc := to_integer(unsigned(cdb(4)));

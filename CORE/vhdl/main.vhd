@@ -75,6 +75,7 @@ entity main is
       shr_ready_i             : in  std_logic;
       -- M4: the SCSI targets' configuration (mega65.vhd's C_DEV_MAC_SCSI; mac_io.vhd)
       scsi_cfg_i              : in  std_logic_vector(69 downto 0) := (others => '0');
+      scsi_state_o            : out std_logic_vector(5 downto 0);   -- the units: locked, medium, ejected
 
       -- RTG framebuffer registers (-> the framework's fb_* ports)
       rtg_ena_o               : out std_logic;
@@ -269,6 +270,7 @@ architecture synthesis of main is
    signal kbd_code         : std_logic_vector(6 downto 0);
    signal kbd2_valid, kbd2_up, kbd_pop2 : std_logic;       -- the second key transition per ADB poll
    signal kbd2_code        : std_logic_vector(6 downto 0);
+   signal kbd_mods         : std_logic_vector(5 downto 0);  -- the modifiers held (register 2)
    signal mouse_dx, mouse_dy : signed(7 downto 0);
    signal mouse_btn, mouse_take : std_logic;
    signal rtg_rs           : std_logic_vector(11 downto 1);
@@ -419,6 +421,7 @@ begin
          kbd2_code_i  => kbd2_code,
          kbd_pop_o    => kbd_pop,
          kbd_pop2_o   => kbd_pop2,
+         kbd_mods_i   => kbd_mods,
          mouse_dx_i   => mouse_dx,
          mouse_dy_i   => mouse_dy,
          mouse_btn_i  => mouse_btn,
@@ -448,7 +451,8 @@ begin
          ata_data_o   => ide_data_o,
          ata_data_i   => ide_data_i,
          ata_ready_i  => ide_ready_i,
-         scsi_act_o   => open
+         scsi_act_o   => open,
+         scsi_state_o => scsi_state_o
       ); -- i_mac_io
 
    -- the ADB devices' sources: the MEGA65 keyboard and the DB9 mouse
@@ -465,7 +469,8 @@ begin
          ev2_up_o        => kbd2_up,
          ev2_code_o      => kbd2_code,
          ev_pop_i        => kbd_pop,
-         ev_pop2_i       => kbd_pop2
+         ev_pop2_i       => kbd_pop2,
+         mods_o          => kbd_mods
       ); -- i_keyboard
 
    i_mouse : entity work.mac_mouse

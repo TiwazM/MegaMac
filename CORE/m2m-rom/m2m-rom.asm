@@ -128,10 +128,19 @@ _DP_SZOK        MOVE    R2, R4                  ; R5:R4 = size >> 9 (sectors)
                 SHR     9, R5
 
                 ; 1. the unit goes away while it changes (the CD drive stays, its disc goes:
-                ;    sectors 0 = no medium, M5)
+                ;    sectors 0 = no medium, M5) - unless the Mac holds the disc: a mounted
+                ;    CD is locked in the drive (PREVENT MEDIUM REMOVAL, word 6 bit 1), the
+                ;    way out is the Finder's eject, like a real tray
                 MOVE    R6, R8
                 RSUB    SCSI_UNIT, 1            ; R8: the unit's SCSI words
                 CMP     1, R6
+                RBRA    _DP_NOTCD, !Z
+                MOVE    SCSI_U0, R1
+                ADD     6, R1
+                MOVE    @R1, R1
+                AND     0x0002, R1
+                RBRA    _DP_LOCKED, !Z
+_DP_NOTCD       CMP     1, R6
                 RBRA    _DP_CDAWAY, Z
                 MOVE    0, @R8                  ; flags = 0 (RAMROM: the SCSI device)
                 RBRA    _DP_AWAY, 1
@@ -263,6 +272,9 @@ _DP_NORST       XOR     R8, R8
 
 _DP_BADSZ       MOVE    DISK_E_SIZE, R8
                 MOVE    DISK_ERR_SIZE, R9
+                RBRA    _DP_RET, 1
+_DP_LOCKED      MOVE    DISK_E_LOCK, R8
+                MOVE    DISK_ERR_LOCK, R9
                 RBRA    _DP_RET, 1
 _DP_FRAG        MOVE    DISK_E_FRAG, R8
                 MOVE    DISK_ERR_FRAG, R9
@@ -534,8 +546,10 @@ SCSI_FL_CDROM   .EQU    2
 SCSI_FL_WPROT   .EQU    4
 DISK_E_SIZE     .EQU    0x0E01
 DISK_E_FRAG     .EQU    0x0E02
+DISK_E_LOCK     .EQU    0x0E03                  ; M5: the Mac holds the CD (PREVENT MEDIUM REMOVAL)
 DISK_ERR_SIZE   .ASCII_W "The image is not a whole number of 512-byte sectors.\n"
 DISK_ERR_FRAG   .ASCII_W "The image is too fragmented (more than 511 extents):\ncopy it to a freshly formatted card.\n"
+DISK_ERR_LOCK   .ASCII_W "The Macintosh holds the CD that is in the drive:\neject it in the Finder first (drag it to the Trash).\n"
 DISK_ERR_FAT    .ASCII_W "Reading the image's cluster chain failed.\n"
 
 ; BROWSE_EXTRA (M2M-UPSTREAM cfg-strings): entries of the browser that are no

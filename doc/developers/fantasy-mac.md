@@ -1248,7 +1248,9 @@ from the disk - the M5 path begins.
   the VBL handler counting Ticks ($16A) and the Finder alive; the fp rate at the Finder is
   ~0.5 M/s because the counter includes the write-through STORES, which the cache cannot
   absorb (fills alone fell to a few thousand a second at idle). MacBench on it: tomorrow
-  (Steve's nap), next to the 256 KB build M5-l2c-R6 made from the same placement.
+  (Steve's nap), next to the 256 KB build M5-l2c-R6 made from the same placement
+  (+0.068 ns, 168 BRAM tiles against 238.5: the 256 KB cache costs 71.5 tiles, the 512 KB
+  one 142; `~/megamac-builds/M5-l2c-R6/fw/mega65_r6.bit`, the source stays at L2_IDX 15).
 - **M7 note (Steve, 2026-10-25): the 3D unit should be a tile-based renderer, PowerVR
   style.** The HyperRAM gives ~160 MB/s and the scan-out takes 50..100 of it; a Voodoo-style
   immediate renderer reads and writes depth and colour in external memory per fragment, at

@@ -1,5 +1,7 @@
 ---------------------------------------------------------------------------------------------------------
--- Megamiga
+-- Megamiga (MegaMac M5, 2026-10-25: a verbatim copy of Megamiga's share_buf.vhd; on the
+-- Macintosh the memory sits at $50F3C000-$50F3DFFF in the I/O slice (mac_bus.v) and the
+-- QNICE device is C_DEV_MAC_SHARE; the Mac application CORE/sdtool speaks the protocol)
 --
 -- share_buf: the shared memory of the shared folder (the /amiga folder of the SD card as an
 -- AmigaOS volume). It is the memory MiSTer's Minimig maps at $DD4000-$DD5FFF for

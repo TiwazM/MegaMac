@@ -1037,6 +1037,49 @@ from the disk - the M5 path begins.
   winning the arbitration; kept, since it only costs while selected and removing it means
   patching the ROM driver's table (or reporting 1 MB VRAM, which also drops Thousands
   above 832x624) - to revisit with the blitter's numbers. Not yet seen: 1152x870, 832x624, 512x384, and the 32-bit modes.
+- **SD card tool (M5, started 2026-10-25; Steve's first M5 item):** the bootstrap question
+  ("we need to get the tool on there too") is answered by the core's own CD line: the tool
+  ships on `megamac-tools.iso`, a bare HFS volume (hfsutils `hformat`/`hcopy -m`) that the
+  Mac's CD driver mounts like any HFS CD; later tools and a file-system extension arrive
+  the same way. Core side: Megamiga's shared folder, nearly verbatim - `share_buf.vhd`
+  (8 KB dual-port memory, MiSTer's request-flag protocol: word 0 the request number
+  `(n+77)<<8|n`, word 1 `$A55A` pending / the number when answered, the request/response
+  at +4 as 32-bit big-endian fields, the 4 KB data buffer at +$800, status 'MS' at +$FF8)
+  at `$50F3C000-$50F3DFFF`: mac_bus.v's IDE port, which main.vhd had left open (the SCSI
+  model drives the IDE board through another path), now decodes slice offset
+  `$3C000-$3DFFF` - inside the I/O slice, so the ROM's page tables keep it uncached. QNICE
+  device `C_DEV_MAC_SHARE` ($010C). Firmware: Megamiga's bank-0 code (2,730 lines, every
+  AmigaOS packet handler incl. the write ones through the FAT32 write layer stubs) becomes
+  code bank 2 `BANK_SHARE` (3,839 of 4,096 words): the volume is `/megamac` of the HOME card
+  (`SHR_SLOT`: SDC_HOME, or sdcards.asm's fallback), always inserted (no menu toggle;
+  PREP_START clears `SHR_INSW` after the start-up mounts, the first SHARE_STEP mounts a
+  second later), lock/file tables 16/4, `SHR_COREUSE` protects the two mounted SCSI images
+  (their first clusters recorded by DISK_PREP in `DISK_CLUS`) and the settings file instead
+  of Megamiga's floppies and hard disks. Variables ~960 words: HEAP 0xA736 -> 0xAAF8,
+  HEAP_SIZE 18624 (release) / 5312, 2136 words left for the 1536-word stack. Native
+  assembly check: `cc -xc -E -DRELEASE m2m-rom.asm | sed '/^#.*/d'` + the native qasm
+  (the AGENTS recipe), bank sizes from the .out (a section restarts at 0x9000).
+  Mac side: `CORE/sdtool/sdtool.c` (Retro68, `ghcr.io/autc04/retro68` in Docker, the
+  multiversal interfaces: one umbrella header `Multiverse.h`, `LSetDrawingMode` for
+  LDoDraw): a window with a List Manager list of the folder, Open/Up/Copy to Mac...,
+  double-click; LOCATE/EXAMINE/EXNEXT for the listing (folders first, case-insensitive),
+  FINDINPUT/READ (4 KB chunks straight from the data buffer into FSWrite)/END for a copy,
+  StandardPutFile for the destination, MacBinary decoded on the way (header check bytes
+  0/74/82, data fork, padding, resource fork, type/creator/Finder flags), a type by
+  extension otherwise, the Amiga DateStamp as the Mac date (27029 days from 1904 to
+  1978). 32-bit addressing required (the shared memory is above 16 MB). `build.sh` builds
+  the app and `make_cd.sh` the 2 MB image; `.gitignore` keeps both out of git.
+  Build pending; nothing on the board yet. Steve, 2026-10-25, while it built: "what if I
+  want two fixed hard drives plus a CD" - a THIRD SCSI UNIT is the next M5 item after the
+  tool: the SCSI target model (mac_scsi.vhd, units 0/1) and the sector engine (two extent
+  map slots at fixed offsets, two mode register sets) both grow a unit, a third SCSI ID, a
+  third auto-mount file (`/megamac/disk2.img`), a "Disk 2:" menu line (settings reset),
+  DISK_PREP/DISK_CLUS for three units. Until then the CD: line is the read-only second
+  image: any HFS volume made with hfsutils (`hformat`, `hcopy -m/-r/-t`) mounts there.
+  Steve's next test: a 4 GB image (4000 MB: FAT32's 4 GB - 1 ceiling; HFS allocates a
+  4 GB volume in 64 KB blocks, so HD SC Setup partitions are the efficient "two disks"),
+  then the 7.5.5 update through the tool (Apple ships it as MacBinary, which the tool
+  decodes; BinHex is not decoded - StuffIt Expander on the Mac).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

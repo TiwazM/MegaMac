@@ -1,0 +1,16 @@
+#!/bin/sh
+# MegaMac: megamac-tools.iso - an HFS volume "MegaMac Tools" with the SD card tool,
+# for the core's CD: line (a bare HFS volume is a valid CD-ROM for the Mac's driver).
+set -e
+cd "$(dirname "$0")"
+IMG=megamac-tools.iso
+rm -f "$IMG"
+dd if=/dev/zero of="$IMG" bs=1024 count=2048 2> /dev/null      # 2 MB, a multiple of 2048 bytes
+hformat -l "MegaMac Tools" "$IMG" > /dev/null
+hmount "$IMG" > /dev/null
+hcopy -m build/SDTool.bin ":SD Card Tool"                       # MacBinary: both forks, type and creator
+hcopy -t ReadMe.txt ":Read Me"
+hattrib -t TEXT -c ttxt ":Read Me"                             # a SimpleText document
+hls -l
+humount
+echo "$IMG written"

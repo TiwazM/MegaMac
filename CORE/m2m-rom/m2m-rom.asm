@@ -31,7 +31,8 @@
 ; Firmware: Main Code
 ; ----------------------------------------------------------------------------
 
-START_FIRMWARE  RBRA    START_SHELL, 1
+START_FIRMWARE  RSUB    SHARE_INIT, 1           ; M5: the shared folder (SD card)
+                RBRA    START_SHELL, 1
 
 ; ----------------------------------------------------------------------------
 ; Core specific callback functions: Submenus
@@ -93,6 +94,13 @@ DISK_PREP       INCRB
                 MOVE    R12, @--SP
                 MOVE    R8, R0                  ; R0: the handle
                 MOVE    R9, R6                  ; R6: the unit
+                MOVE    DISK_CLUS, R1           ; M5: the image's first cluster, so
+                ADD     R6, R1                  ; that the shared folder refuses to
+                ADD     R6, R1                  ; write or delete it (SHR_COREUSE)
+                MOVE    R0, R2
+                ADD     FAT32$FDH_START_CLUS_LO, R2
+                MOVE    @R2++, @R1++
+                MOVE    @R2, @R1
 
                 ; the size: a whole number of 512-byte sectors, at least one
                 MOVE    R0, R1
@@ -546,6 +554,8 @@ PREP_START      INCRB
                 MOVE    1, R9
                 RSUB    DISK_AUTO, 1
                 RSUB    MAC_RELEASE, 1          ; and now the Macintosh starts
+                MOVE    SHR_INSW, R0            ; M5: the shared folder mounts from
+                MOVE    0, @R0                  ; now on (SHARE_STEP, ~1 s)
                 XOR     R8, R8
                 XOR     R9, R9
                 DECRB
@@ -900,6 +910,7 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   P  dump the packed screen as 8-bit pixels (VRAM + $1000, 480 rows x 640 bytes)
 HANDLE_CORE_IO  INCRB
                 RSUB    PRAM_STEP, 1            ; the PRAM to the card a second after a write
+                RSUB    SHARE_STEP, 1           ; M5: the shared folder (the SD card application)
                 RSUB    ATA_STEP, 1             ; M4 bench: the zero-sector ATA server
                 RSUB    TRACE_WATCH, 1          ; 'w': freeze the trace at an access
                 MOVE    IO$UART_SRA, R0
@@ -1561,6 +1572,19 @@ CUSTOM_MSG      XOR     R8, R8
 
 BANK_F32W       .EQU    0                       ; FAT32 write layer: core
 BANK_F32F       .EQU    1                       ; FAT32 write layer: files
+BANK_SHARE      .EQU    2                       ; M5: the shared folder (the SD card application)
+
+; M5: the shared folder's entry points (Megamiga 0.6.1): code bank BANK_SHARE;
+; a develop build has no banks, so the folder does nothing there
+#ifdef RELEASE
+SHARE_INIT      RSUB    FAR_CALL, 1
+                .DW     BANK_SHARE, B0_SHARE_INIT
+SHARE_STEP      RSUB    FAR_CALL, 1
+                .DW     BANK_SHARE, B0_SHARE_STEP
+#else
+SHARE_INIT      RET
+SHARE_STEP      RET
+#endif
 
 ; ----------------------------------------------------------------------------
 ; The FAT32 write layer (M2M/QNICE/monitor/fat32_write.asm, fat32_wfile.asm):
@@ -2053,6 +2077,2742 @@ END_OF_ROM      .DW 0
                 .ORG    0x9000                  ; M2M$CODE_WIN
                 .DW     0x4B01                  ; bank 1: BANK_F32F
 #include "../../M2M/QNICE/monitor/fat32_wfile.asm"
+
+                .ORG    0x9000                  ; M2M$CODE_WIN
+                .DW     0x4B02                  ; bank 2: BANK_SHARE (M5: the SD card folder)
+; ----------------------------------------------------------------------------
+; Shared folder (Megamiga 0.6.1; MegaMac M5, 2026-10-25: taken over as code
+; bank BANK_SHARE for the SD card application CORE/sdtool - the Mac program
+; speaks the same protocol through the shared memory at $50F3C000; the volume
+; is /megamac of the HOME card (SHR_SLOT), always mounted, no menu toggle;
+; the lock and file tables are smaller; everything else is Megamiga's text)
+;
+; The folder /amiga of the external SD card (the back slot, M2M-UPSTREAM
+; sd-host: the card one can pull to share files with a computer) as an AmigaOS
+; volume. On the
+; Amiga, the handler MegamigaFS (CORE/share) turns every DOS packet into a
+; request in the shared memory at $DD4000 (share_buf.vhd, QNICE device
+; MAC_DEV_SHARE) and waits; SHARE_STEP answers it from the SD card. The
+; protocol is the one of MiSTer's MiSTerFileSystem (request layouts of MiSTer's
+; miminig_fs_messages.h), so MiSTer's own handler works too:
+;
+;   word 0x000  request number, written last by the Amiga: (n + 77) << 8 | n
+;   word 0x001  0xA55A while the request is pending; the firmware writes the
+;               request number there once the response is complete
+;   word 0x002  the request, then the response: 32-bit fields, big-endian,
+;               field n at words 2 + 2n (n = 0 is a size), names as BSTRs
+;   word 0x7FC  Megamiga status for MegamigaFS: 0x4D53 ('MS'), then bit 15 =
+;               volume present and bits 14..0 = the generation, then the
+;               protocol version. The generation changes whenever the volume
+;               goes away or comes back: MegamigaFS shows that as a disk change.
+;   word 0x7F6  event counters (diagnostics, the ShareInfo tool shows them):
+;               0 (was: raw card-detect changes), card removals and
+;               insertions, new card generations, 0 (was: slot switches),
+;               mounts
+;   word 0x800  the data buffer (4 KB) of READ
+;
+; Volume: /amiga is mounted on the device handle SHARE_DEV of its own (a copy
+; of SDC_DEV1, the handle of the external card that the Shell and the core
+; use: the volume needs its own current directory) about a second after the
+; core starts and after a card is inserted. Every new generation of the
+; external card (sdcards.asm: a card-detect level that held for ~100 ms, so a
+; glitch of the signal does not look like a disk change to the Amiga) takes
+; the volume down first.
+; The main menu item " Mount SDCard" (AEXP_OSM_SHARE) ejects the volume
+; while it is off, without touching the card; switching it on inserts it
+; (after the same ~1 s as a card change). It is off at every start: the
+; settings file may hold it on, so PREP_START clears it, and until then
+; (SHR_INSW = SHR_INSW_BOOT) SHARE_STEP does not look at it.
+;
+; Locks and files: a lock is an object - the root (/amiga), a directory (its
+; first cluster) or a file (the first cluster of its directory and its index
+; in that directory) - in one of SHR_LOCKS_N slots. Its key is the generation
+; (high word) and the slot + 1 (low word), so a lock from before a card change
+; is refused (ERROR_DEVICE_NOT_MOUNTED) instead of meaning something else.
+; Key 0 is the root. Open files are FAT32 handles in SHR_FILES_N slots, keyed
+; the same way. An Amiga reset (the reset counter of share_buf.vhd) frees all.
+;
+; The SD sector buffer of the external card: SHARE_DEV is a second device
+; handle on its controller (next to SDC_DEV1), and every device handle tracks
+; the owner of the buffer itself. So a request first flushes and releases the
+; buffer of SDC_DEV1 (SHR_TAKE_BUF) and finally releases its own
+; (SHR_GIVE_BUF): between two time slices nobody claims the buffer, and every
+; handle re-reads its sector on its next access.
+; ----------------------------------------------------------------------------
+
+SHR_W_FLAG      .EQU    0x8000                  ; the shared memory (window 0):
+SHR_W_ACK       .EQU    0x8001                  ; request flag, answer flag,
+SHR_W_REQ       .EQU    0x8002                  ; request/response,
+SHR_W_STAT      .EQU    0x87FC                  ; status words,
+SHR_W_EVC       .EQU    0x87F6                  ; event counters,
+SHR_W_DATA      .EQU    0x8800                  ; data buffer
+SHR_W_RSTC      .EQU    0x8000                  ; window 1: the reset counter
+SHR_W_BYTES     .EQU    0x8000                  ; byte 0 of the shared memory
+SHR_ST_UP       .EQU    0x8000                  ; status: volume present
+SHR_LOCKS_N     .EQU    16                      ; lock slots (MegaMac: 64 on the Amiga)
+SHR_LOCK_SZ     .EQU    8                       ; an object (see SHR_OT)
+SHR_FILES_N     .EQU    4                       ; open files (MegaMac: 8): the FDH (15
+SHR_FILE_SZ     .EQU    24                      ; words, FAT32$FDH_STRUCT_SIZE),
+SHR_F_OBJ       .EQU    15                      ; its object (8 words) and
+SHR_F_USED      .EQU    23                      ; "used" (1: read, 2: write)
+SHR_DEBOUNCE    .EQU    768                     ; IO$CYC_MID ticks: ~1 s
+SHR_EVC_N       .EQU    6                       ; event counters:
+SHR_EV_RAW      .EQU    0                       ; (unused: 0)
+SHR_EV_OUT      .EQU    1                       ; card removed
+SHR_EV_IN       .EQU    2                       ; card inserted
+SHR_EV_SDCH     .EQU    3                       ; new card generations
+SHR_EV_SLOT     .EQU    4                       ; (unused: 0)
+SHR_EV_MOUNT    .EQU    5                       ; mount attempts
+SHR_INSW_BOOT   .EQU    0xFFFF                  ; SHR_INSW before PREP_START
+SHR_PROTO       .EQU    2                       ; protocol version (2: writes)
+SHR_W_TIME      .EQU    0x87F0                  ; the Amiga time of a request
+SHR_MAXNAME     .EQU    106                     ; fib_FileName: 108 bytes
+
+SHR_T_ROOT      .EQU    1                       ; object types
+SHR_T_DIR       .EQU    2
+SHR_T_FILE      .EQU    3
+
+; AmigaOS DOS packet types
+SHR_A_LOCATE    .EQU    8
+SHR_A_FREELOCK  .EQU    15
+SHR_A_DELETE    .EQU    16
+SHR_A_RENAME    .EQU    17
+SHR_A_COPYDIR   .EQU    19
+SHR_A_SETPROT   .EQU    21
+SHR_A_CREATEDIR .EQU    22
+SHR_A_EXAMINE   .EQU    23
+SHR_A_EXNEXT    .EQU    24
+SHR_A_DISKINFO  .EQU    25
+SHR_A_INFO      .EQU    26
+SHR_A_SETCOMM   .EQU    28
+SHR_A_PARENT    .EQU    29
+SHR_A_SETDATE   .EQU    34
+SHR_A_SAMELOCK  .EQU    40
+SHR_A_READ      .EQU    82                      ; 'R'
+SHR_A_WRITE     .EQU    87                      ; 'W'
+SHR_A_FINDUPD   .EQU    1004
+SHR_A_FINDIN    .EQU    1005
+SHR_A_FINDOUT   .EQU    1006
+SHR_A_END       .EQU    1007
+SHR_A_SEEK      .EQU    1008
+SHR_A_TRUNCATE  .EQU    1022
+SHR_A_EXFH      .EQU    1034
+
+; AmigaOS DOS error codes
+SHR_E_NOMEM     .EQU    103                     ; ERROR_NO_FREE_STORE
+SHR_E_INUSE     .EQU    202                     ; ERROR_OBJECT_IN_USE
+SHR_E_EXISTS    .EQU    203                     ; ERROR_OBJECT_EXISTS
+SHR_E_NAME      .EQU    210                     ; ERROR_INVALID_COMPONENT_NAME
+SHR_E_DIRNE     .EQU    216                     ; ERROR_DIRECTORY_NOT_EMPTY
+SHR_E_FULL      .EQU    221                     ; ERROR_DISK_FULL
+SHR_E_NOTFOUND  .EQU    205                     ; ERROR_OBJECT_NOT_FOUND
+SHR_E_UNKNOWN   .EQU    209                     ; ERROR_ACTION_NOT_KNOWN
+SHR_E_LOCK      .EQU    211                     ; ERROR_INVALID_LOCK
+SHR_E_TYPE      .EQU    212                     ; ERROR_OBJECT_WRONG_TYPE
+SHR_E_WPROT     .EQU    214                     ; ERROR_DISK_WRITE_PROTECTED
+SHR_E_NOTMNT    .EQU    218                     ; ERROR_DEVICE_NOT_MOUNTED
+SHR_E_SEEK      .EQU    219                     ; ERROR_SEEK_ERROR
+SHR_E_NODISK    .EQU    226                     ; ERROR_NO_DISK
+SHR_E_NOMORE    .EQU    232                     ; ERROR_NO_MORE_ENTRIES
+
+SHR_DIRNAME     .ASCII_W "/megamac"
+SHR_VOLNAME     .ASCII_W "SDCard"
+
+; the packet types and their handlers; each handler returns the DOS error
+; code in R8 (0 = success) and may clobber R8..R12
+SHR_ACTIONS     .DW     SHR_A_LOCATE,    SHR_DO_LOCATE
+                .DW     SHR_A_FREELOCK,  SHR_DO_FREELOCK
+                .DW     SHR_A_COPYDIR,   SHR_DO_COPYDIR
+                .DW     SHR_A_PARENT,    SHR_DO_PARENT
+                .DW     SHR_A_EXAMINE,   SHR_DO_EXAMINE
+                .DW     SHR_A_EXNEXT,    SHR_DO_EXNEXT
+                .DW     SHR_A_EXFH,      SHR_DO_EXFH
+                .DW     SHR_A_FINDIN,    SHR_DO_FINDIN
+                .DW     SHR_A_READ,      SHR_DO_READ
+                .DW     SHR_A_SEEK,      SHR_DO_SEEK
+                .DW     SHR_A_END,       SHR_DO_END
+                .DW     SHR_A_SAMELOCK,  SHR_DO_SAMELOCK
+                .DW     SHR_A_INFO,      SHR_DO_INFO
+                .DW     SHR_A_DISKINFO,  SHR_DO_INFO
+                .DW     SHR_A_FINDOUT,   SHR_DO_FINDOUT
+                .DW     SHR_A_FINDUPD,   SHR_DO_FINDUPD
+                .DW     SHR_A_WRITE,     SHR_DO_WRITE
+                .DW     SHR_A_DELETE,    SHR_DO_DELETE
+                .DW     SHR_A_RENAME,    SHR_DO_RENAME
+                .DW     SHR_A_CREATEDIR, SHR_DO_MKDIR
+                .DW     SHR_A_SETPROT,   SHR_DO_SETPROT
+                .DW     SHR_A_SETCOMM,   SHR_DO_SETCOMM
+                .DW     SHR_A_SETDATE,   SHR_DO_SETDATE
+                .DW     SHR_A_TRUNCATE,  SHR_DO_SETSIZE
+                .DW     0xFFFF
+
+; days before the month (no leap day)
+SHR_MDAYS       .DW     0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
+
+; SHARE_INIT: called once from START_FIRMWARE. No volume yet; the first mount
+; follows after the debounce time. Requests already in the memory are ignored.
+B0_SHARE_INIT   INCRB
+                MOVE    SHARE_DEV, R0           ; nothing mounted
+                MOVE    0, @R0
+                MOVE    SHR_UP, R0
+                MOVE    0, @R0
+                MOVE    SHR_GEN, R0
+                MOVE    1, @R0
+                RSUB    SHR_CLOSE_ALL, 1
+                RSUB    SHR_SEL, 1
+                MOVE    SHR_W_FLAG, R0
+                MOVE    SHR_LASTREQ, R1
+                MOVE    @R0, @R1
+                MOVE    M2M$RAMROM_4KWIN, R0    ; window 1: the reset counter
+                MOVE    1, @R0
+                MOVE    SHR_W_RSTC, R1
+                MOVE    SHR_RSTSEEN, R2
+                MOVE    @R1, @R2
+                MOVE    0, @R0
+                MOVE    SHR_SDGEN, R0           ; the first SHARE_STEP sees a
+                MOVE    0, @R0                  ; new card (generations start
+                                                ; at 1, sdcards.asm)
+                MOVE    SHR_EVC, R0             ; no events yet
+                MOVE    SHR_EVC_N, R1
+_SHI_EV         MOVE    0, @R0++
+                SUB     1, R1
+                RBRA    _SHI_EV, !Z
+                MOVE    SHR_MNT_PEND, R0
+                MOVE    0, @R0
+                MOVE    SHR_INSW, R0            ; the menu toggle: not read
+                MOVE    SHR_INSW_BOOT, @R0      ; before PREP_START cleared it
+                RSUB    SHR_STATUS, 1
+                DECRB
+                RET
+
+; SHARE_STEP: called from HANDLE_CORE_IO. Follows the card, then answers a
+; pending request. Leaves the device MAC_DEV_SHARE selected; all registers
+; preserved.
+B0_SHARE_STEP   SYSCALL(enter, 1)
+                RSUB    SHR_SEL, 1
+                MOVE    M2M$RAMROM_4KWIN, R0    ; window 1: the reset counter
+                MOVE    1, @R0
+                MOVE    SHR_W_RSTC, R1
+                MOVE    @R1, R1
+                MOVE    0, @R0
+                MOVE    SHR_RSTSEEN, R2
+                CMP     @R2, R1
+                RBRA    _SHS_MEDIA, Z
+                MOVE    R1, @R2                 ; the Amiga was reset: its
+                RSUB    SHR_CLOSE_ALL, 1        ; locks and files are gone
+
+_SHS_MEDIA      RSUB    SHR_MEDIA, 1
+
+                RSUB    SHR_SEL, 1              ; a new request?
+                MOVE    SHR_W_FLAG, R0
+                MOVE    @R0, R1                 ; R1: request number
+                MOVE    SHR_LASTREQ, R2
+                CMP     @R2, R1
+                RBRA    _SHS_RET, Z
+                MOVE    R1, @R2
+                MOVE    SHR_W_ACK, R0
+                CMP     0xA55A, @R0
+                RBRA    _SHS_RET, !Z
+                MOVE    R1, R2                  ; high byte - 77 = low byte
+                SWAP    R2, R2
+                SUB     77, R2
+                AND     0x00FF, R2
+                MOVE    R1, R3
+                AND     0x00FF, R3
+                CMP     R2, R3
+                RBRA    _SHS_RET, !Z
+                RSUB    SHR_REQUEST, 1
+                RSUB    SHR_SEL, 1
+                MOVE    SHR_W_ACK, R0           ; answered
+                MOVE    R1, @R0
+_SHS_RET        SYSCALL(leave, 1)
+                RET
+
+; SHR_SEL: select window 0 of the shared memory. All registers preserved.
+SHR_SEL         INCRB
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_SHARE, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    0, @R0
+                DECRB
+                RET
+
+; SHR_SLOT: R8 = the slot of the home card (the card the settings file and the
+; disk images come from; the choice of sdcards.asm's SDC$HOMEDEV: without a
+; settings file the back card if there is one, else the tray). MegaMac. Other
+; registers preserved.
+SHR_SLOT        MOVE    SDC_HOME, R8
+                MOVE    @R8, R8
+                CMP     0xFFFF, R8
+                RBRA    _SHSL_RET, !Z
+                MOVE    1, R8
+                RSUB    SDC$PRESENT, 1
+                RBRA    _SHSL_RET, C
+                XOR     R8, R8
+_SHSL_RET       RET
+
+; SHR_PEND: (re)mount after the debounce time. All registers preserved.
+SHR_PEND        INCRB
+                MOVE    SHR_MNT_PEND, R0
+                MOVE    1, @R0
+                MOVE    IO$CYC_MID, R0
+                MOVE    SHR_MNT_T, R1
+                MOVE    @R0, @R1
+                DECRB
+                RET
+
+; SHR_MEDIA: follow the external SD card (see the header): a new generation of
+; it (sdcards.asm: pulled, inserted, swapped) takes the volume down, and if a
+; card is there, it comes back after SHR_DEBOUNCE. All registers preserved.
+SHR_MEDIA       SYSCALL(enter, 1)
+                RSUB    SHR_SLOT, 1             ; MegaMac: the home card
+                RSUB    SDC$GEN, 1
+                MOVE    SHR_SDGEN, R0
+                CMP     @R0, R8
+                RBRA    _SHM_PND, Z             ; no change
+                MOVE    R8, @R0
+                MOVE    SHR_EVC, R3
+                ADD     SHR_EV_SDCH, R3
+                ADD     1, @R3
+                RSUB    SHR_DOWN, 1
+                MOVE    SHR_MNT_PEND, R0
+                MOVE    0, @R0
+                RSUB    SHR_SLOT, 1
+                RSUB    SDC$PRESENT, 1
+                RBRA    _SHM_INS, C
+                MOVE    SHR_EVC, R3             ; removed: down until a card
+                ADD     SHR_EV_OUT, R3          ; is inserted
+                ADD     1, @R3
+                RBRA    _SHM_PND, 1
+_SHM_INS        MOVE    SHR_EVC, R3             ; inserted
+                ADD     SHR_EV_IN, R3
+                ADD     1, @R3
+                RSUB    SHR_PEND, 1
+_SHM_PND        MOVE    SHR_INSW, R0            ; still booting: off
+                XOR     R9, R9
+                CMP     SHR_INSW_BOOT, @R0
+                RBRA    _SHM_EJ, Z
+                MOVE    1, R9                   ; MegaMac: no menu toggle, the
+                CMP     @R0, R9                 ; volume is always inserted;
+                RBRA    _SHM_EJ, Z              ; the first time after the
+                MOVE    R9, @R0                 ; boot: insert
+                RSUB    SHR_PEND, 1
+_SHM_EJ         CMP     0, R9                   ; ejected: down, no mount
+                RBRA    _SHM_MNT, !Z
+                RSUB    SHR_DOWN, 1
+                MOVE    SHR_MNT_PEND, R0
+                MOVE    0, @R0
+                RBRA    _SHM_RET, 1
+_SHM_MNT        MOVE    SHR_MNT_PEND, R0        ; mount when the time is up
+                CMP     0, @R0
+                RBRA    _SHM_RET, Z
+                MOVE    IO$CYC_MID, R1
+                MOVE    @R1, R1
+                MOVE    SHR_MNT_T, R3
+                SUB     @R3, R1
+                CMP     SHR_DEBOUNCE, R1
+                RBRA    _SHM_RET, N             ; (SHR_DEBOUNCE > R1)
+                MOVE    0, @R0
+                MOVE    SHR_EVC, R3
+                ADD     SHR_EV_MOUNT, R3
+                ADD     1, @R3
+                RSUB    SHR_MOUNT, 1
+_SHM_RET        RSUB    SHR_STATUS, 1
+                SYSCALL(leave, 1)
+                RET
+
+; SHR_DOWN: the volume goes away (if it was there). All registers preserved.
+SHR_DOWN        INCRB
+                MOVE    SHR_UP, R0
+                CMP     0, @R0
+                RBRA    _SHD_RET, Z
+                MOVE    0, @R0
+                MOVE    SHARE_DEV, R0
+                MOVE    0, @R0
+                RSUB    SHR_CLOSE_ALL, 1
+                RSUB    SHR_NEWGEN, 1
+                RSUB    SHR_STATUS, 1
+_SHD_RET        DECRB
+                RET
+
+; SHR_NEWGEN: next generation, 1..0x7FFF. All registers preserved.
+SHR_NEWGEN      INCRB
+                MOVE    SHR_GEN, R0
+                MOVE    @R0, R1
+                ADD     1, R1
+                AND     0x7FFF, R1
+                RBRA    _SHN_W, !Z
+                MOVE    1, R1
+_SHN_W          MOVE    R1, @R0
+                DECRB
+                RET
+
+; SHR_STATUS: publish the status words. All registers preserved.
+SHR_STATUS      INCRB
+                RSUB    SHR_SEL, 1
+                MOVE    SHR_EVC, R0
+                MOVE    SHR_W_EVC, R1
+                MOVE    SHR_EVC_N, R2
+_SST_E          MOVE    @R0++, @R1++
+                SUB     1, R2
+                RBRA    _SST_E, !Z
+                MOVE    SHR_W_STAT, R0
+                MOVE    0x4D53, @R0++
+                MOVE    SHR_GEN, R1
+                MOVE    @R1, R1
+                MOVE    SHR_UP, R2
+                CMP     0, @R2
+                RBRA    _SST_W, Z
+                OR      SHR_ST_UP, R1
+_SST_W          MOVE    R1, @R0++
+                MOVE    SHR_PROTO, @R0
+                DECRB
+                RET
+
+; SHR_CLOSE_ALL: free every lock and file, forget the directory cursor.
+; All registers preserved.
+SHR_CLOSE_ALL   INCRB
+                MOVE    SHR_LOCKS, R0
+                MOVE    SHR_LOCKS_N, R1
+_SCA_L          MOVE    0, @R0
+                ADD     SHR_LOCK_SZ, R0
+                SUB     1, R1
+                RBRA    _SCA_L, !Z
+                MOVE    SHR_FILES, R0
+                ADD     SHR_F_USED, R0
+                MOVE    SHR_FILES_N, R1
+_SCA_F          MOVE    0, @R0
+                ADD     SHR_FILE_SZ, R0
+                SUB     1, R1
+                RBRA    _SCA_F, !Z
+                MOVE    SHR_CVAL, R0
+                MOVE    0, @R0
+                DECRB
+                RET
+
+; SHR_TAKE_BUF: flush and release the SD sector buffer of the device handle of
+; the external card that everybody else uses (see the header). All registers
+; preserved.
+SHR_TAKE_BUF    SYSCALL(enter, 1)
+                RSUB    SHR_SLOT, 1             ; MegaMac: the home card's handle
+                RSUB    SDC$DEV, 1
+                RSUB    _SHR_RELDEV, 1
+                SYSCALL(leave, 1)
+                RET
+
+; SHR_GIVE_BUF: release the buffer of SHARE_DEV. All registers preserved.
+SHR_GIVE_BUF    SYSCALL(enter, 1)
+                MOVE    SHARE_DEV, R8
+                RSUB    _SHR_RELDEV, 1
+                SYSCALL(leave, 1)
+                RET
+
+; _SHR_RELDEV: device handle R8, if mounted: flush the owner of the buffer,
+; then nobody owns it. R8..R12 clobbered.
+_SHR_RELDEV     CMP     0, @R8
+                RBRA    _SRD_RET, Z
+                RSUB    FAT32$FLUSH_OWNER, 1
+                ADD     FAT32$DEV_BUFFERED_FDH, R8
+                MOVE    0, @R8
+_SRD_RET        RET
+
+; SHR_MOUNT: mount the volume: the SD card on SHARE_DEV, /amiga as the root.
+; All registers preserved.
+SHR_MOUNT       SYSCALL(enter, 1)
+                RSUB    SHR_TAKE_BUF, 1
+                MOVE    SHARE_DEV, R8
+                MOVE    0, @R8
+                RSUB    SHR_SLOT, 1             ; MegaMac: the home card, mounted
+                RSUB    SDC$MOUNT, 1            ; (R8: SDC_DEV1; M2M-UPSTREAM
+                CMP     0, R9                   ; sd-host)
+                RBRA    _SMT_ERR, !Z
+                MOVE    SHARE_DEV, R9           ; a copy of its device handle:
+                MOVE    FAT32$DEV_STRUCT_SIZE, R10  ; the volume needs its own
+                SYSCALL(memcpy, 1)              ; current directory
+                MOVE    SHARE_DEV, R8           ; (nobody owns the buffer)
+                ADD     FAT32$DEV_BUFFERED_FDH, R8
+                MOVE    0, @R8
+                MOVE    SHARE_DEV, R8           ; the root: /amiga
+                MOVE    SHR_DIRNAME, R9
+                XOR     R10, R10
+                RSUB    FAT32$CD, 1
+                CMP     0, R9
+                RBRA    _SMT_ERR, !Z
+                MOVE    SHARE_DEV, R0
+                ADD     FAT32$DEV_AD_1STCLUS_LO, R0
+                MOVE    SHR_ROOTLOCK, R1        ; the lock of key 0
+                MOVE    SHR_T_ROOT, @R1++
+                MOVE    @R0++, @R1++            ; (AD_1STCLUS_HI follows LO)
+                MOVE    @R0, @R1++
+                MOVE    5, R2                   ; no entry address, no parent
+_SMT_RL         MOVE    0, @R1++
+                SUB     1, R2
+                RBRA    _SMT_RL, !Z
+                RSUB    SHR_CLOSE_ALL, 1
+                RSUB    SHR_SPACE, 1
+                MOVE    SHR_UP, R0
+                MOVE    1, @R0
+                RSUB    SHR_NEWGEN, 1
+                RSUB    SHR_STATUS, 1
+                RBRA    _SMT_RET, 1
+_SMT_ERR        MOVE    SHARE_DEV, R8           ; no volume until the next
+                MOVE    0, @R8                  ; card event
+_SMT_RET        RSUB    SHR_GIVE_BUF, 1
+                SYSCALL(leave, 1)
+                RET
+
+; SHR_SPACE: SHR_TOTAL and SHR_USED in 512-byte blocks, from the boot sector
+; (total sectors) and the FSInfo sector (free clusters) of the volume. Without
+; a valid free count, the volume counts as full. R8..R12 clobbered.
+SHR_SPACE       INCRB
+                MOVE    SHR_TOTAL, R0           ; defaults: 0 blocks
+                MOVE    0, @R0++
+                MOVE    0, @R0
+                MOVE    SHR_USED, R0
+                MOVE    0, @R0++
+                MOVE    0, @R0
+                MOVE    SHARE_DEV, R0
+                ADD     FAT32$DEV_FS_LO, R0
+                MOVE    @R0++, R4               ; R5:R4: the boot sector
+                MOVE    @R0, R5
+                MOVE    R4, R8
+                MOVE    R5, R9
+                RSUB    SHR_BLOCK, 1
+                RBRA    _SSP_RET, C
+                MOVE    0x0020, R8              ; total sectors (32 bit)
+                RSUB    SHR_SDDW, 1
+                MOVE    SHR_TOTAL, R0
+                MOVE    R8, @R0++
+                MOVE    R9, @R0
+                MOVE    R8, R6                  ; R7:R6: total
+                MOVE    R9, R7
+                MOVE    SHR_USED, R0            ; full until proven otherwise
+                MOVE    R8, @R0++
+                MOVE    R9, @R0
+                MOVE    0x0030, R8              ; the FSInfo sector
+                RSUB    _SHR_SDW, 1
+                ADD     R8, R4
+                ADDC    0, R5
+                MOVE    R4, R8
+                MOVE    R5, R9
+                RSUB    SHR_BLOCK, 1
+                RBRA    _SSP_RET, C
+                MOVE    0x01E8, R8              ; free clusters
+                RSUB    SHR_SDDW, 1
+                CMP     0xFFFF, R9              ; unknown (0xFFFFFFFF)
+                RBRA    _SSP_RET, Z
+                MOVE    SHARE_DEV, R0           ; blocks = clusters x
+                ADD     FAT32$DEV_SECT_PER_CLUS, R0
+                MOVE    @R0, R0                 ; sectors per cluster
+_SSP_MUL        CMP     R0, 1
+                RBRA    _SSP_SUB, !N            ; (R0 <= 1)
+                ADD     R8, R8
+                ADDC    R9, R9
+                AND     0xFFFB, SR              ; (shift right: clear C)
+                SHR     1, R0
+                AND     0x7FFF, R0
+                RBRA    _SSP_MUL, 1
+_SSP_SUB        CMP     R9, R7                  ; free > total: full
+                RBRA    _SSP_RET, N             ; (R9 > R7, unsigned)
+                RBRA    _SSP_S1, !Z
+                CMP     R8, R6
+                RBRA    _SSP_RET, N             ; (R8 > R6, unsigned)
+_SSP_S1         SUB     R8, R6                  ; used = total - free
+                SUBC    R9, R7
+                MOVE    SHR_USED, R0
+                MOVE    R6, @R0++
+                MOVE    R7, @R0
+_SSP_RET        DECRB
+                RET
+
+; SHR_BLOCK: read the SD block R9:R8 into the sector buffer of the controller.
+; C=1 on an error. R8..R12 clobbered.
+SHR_BLOCK       MOVE    FAT32$DEV_BLOCK_READ, R10
+                MOVE    SHARE_DEV, R11
+                RSUB    FAT32$CALL_DEV, 1
+                CMP     0, R8
+                RBRA    _SBL_ERR, !Z
+                AND     0xFFFB, SR              ; C=0
+                RET
+_SBL_ERR        OR      0x0004, SR              ; C=1
+                RET
+
+; _SHR_SDB: byte R8 of the sector buffer -> R8. _SHR_SDW: little-endian word
+; at R8 -> R8. SHR_SDDW: little-endian double word at R8 -> R9:R8.
+; R9 clobbered (SDB, SDW), R10 clobbered (SDDW).
+_SHR_SDB        MOVE    IO$SD_DATA_POS, R9
+                MOVE    R8, @R9
+                MOVE    IO$SD_DATA, R9
+                MOVE    @R9, R8
+                AND     0x00FF, R8
+                RET
+_SHR_SDW        MOVE    R8, @--SP
+                ADD     1, R8                   ; high byte
+                RSUB    _SHR_SDB, 1
+                SWAP    R8, R9
+                MOVE    @SP++, R8               ; low byte
+                MOVE    R9, @--SP
+                RSUB    _SHR_SDB, 1
+                OR      @SP++, R8
+                RET
+SHR_SDDW        MOVE    R8, R10
+                ADD     2, R8
+                RSUB    _SHR_SDW, 1
+                MOVE    R8, @--SP               ; the high word
+                MOVE    R10, R8
+                RSUB    _SHR_SDW, 1
+                MOVE    @SP++, R9
+                RET
+
+; ----------------------------------------------------------------------------
+; Shared folder: requests
+; ----------------------------------------------------------------------------
+
+; SHR_REQUEST: answer the request in the shared memory. All registers
+; preserved; the shared memory is selected on return.
+SHR_REQUEST     SYSCALL(enter, 1)
+                MOVE    SHR_UP, R0              ; no volume: no disk
+                CMP     0, @R0
+                RBRA    _SRQ_UP, !Z
+                MOVE    SHR_E_NODISK, R8
+                RBRA    _SRQ_ANS, 1
+_SRQ_UP         RSUB    SHR_TAKE_BUF, 1
+                RSUB    SHR_SEL, 1
+                MOVE    1, R8                   ; the packet type
+                RSUB    SHR_RL, 1
+                MOVE    SHR_ACTIONS, R0
+_SRQ_L          MOVE    @R0++, R1
+                CMP     0xFFFF, R1
+                RBRA    _SRQ_UNK, Z
+                MOVE    @R0++, R2
+                CMP     R1, R10
+                RBRA    _SRQ_L, !Z
+                CMP     0, R9
+                RBRA    _SRQ_L, !Z
+                ASUB    R2, 1                   ; R8: error code
+                RBRA    _SRQ_GIVE, 1
+_SRQ_UNK        MOVE    SHR_E_UNKNOWN, R8
+_SRQ_GIVE       RSUB    SHR_GIVE_BUF, 1
+
+_SRQ_ANS        RSUB    SHR_SEL, 1              ; success and error code
+                MOVE    R8, R10
+                XOR     R9, R9
+                CMP     0, R10
+                RBRA    _SRQ_A1, !V             ; (negative: -1 etc.)
+                MOVE    0xFFFF, R9
+_SRQ_A1         MOVE    2, R8
+                RSUB    SHR_WL, 1
+                XOR     R9, R9
+                XOR     R11, R11
+                CMP     0, R10
+                RBRA    _SRQ_A2, !Z
+                MOVE    1, R11
+_SRQ_A2         MOVE    R11, R10
+                MOVE    1, R8
+                RSUB    SHR_WL, 1
+                SYSCALL(leave, 1)
+                RET
+
+; SHR_RL: field R8 of the request -> R9 (high), R10 (low). SHR_WL: R9:R10 ->
+; field R8 of the response. Expect the shared memory selected. R8 preserved.
+SHR_RL          MOVE    R8, R10
+                ADD     R10, R10
+                ADD     SHR_W_REQ, R10
+                MOVE    @R10++, R9
+                MOVE    @R10, R10
+                RET
+SHR_WL          MOVE    R8, @--SP
+                ADD     R8, R8
+                ADD     SHR_W_REQ, R8
+                MOVE    R9, @R8++
+                MOVE    R10, @R8
+                MOVE    @SP++, R8
+                RET
+
+; SHR_GETB: byte R8 of the shared memory -> R9. SHR_PUTB: R9 -> byte R8.
+; Expect the shared memory selected. R8 preserved; R10 clobbered (PUTB: R9).
+SHR_GETB        MOVE    R8, R10
+                AND     0xFFFB, SR              ; (shift right: clear C)
+                SHR     1, R10
+                ADD     SHR_W_BYTES, R10
+                MOVE    @R10, R9
+                MOVE    R8, R10
+                AND     1, R10
+                RBRA    _SGB_LO, !Z
+                SWAP    R9, R9
+_SGB_LO         AND     0x00FF, R9
+                RET
+SHR_PUTB        MOVE    R11, @--SP
+                MOVE    R8, R10
+                AND     0xFFFB, SR
+                SHR     1, R10
+                ADD     SHR_W_BYTES, R10
+                MOVE    @R10, R11
+                AND     0x00FF, R9
+                MOVE    R8, @--SP
+                AND     1, R8
+                RBRA    _SPB_LO, !Z
+                AND     0x00FF, R11             ; even byte: bits 15:8
+                SWAP    R9, R9
+                RBRA    _SPB_W, 1
+_SPB_LO         AND     0xFF00, R11             ; odd byte: bits 7:0
+_SPB_W          OR      R9, R11
+                MOVE    R11, @R10
+                MOVE    @SP++, R8
+                MOVE    @SP++, R11
+                RET
+
+; SHR_GETNAME: the BSTR at byte R8 of the shared memory -> SHR_PATH (one
+; character per word), SHR_PATH_LEN. R8..R12 clobbered.
+SHR_GETNAME     INCRB
+                MOVE    R8, R0
+                RSUB    SHR_GETB, 1
+                MOVE    R9, R1                  ; R1: length
+                MOVE    SHR_PATH_LEN, R2
+                MOVE    R1, @R2
+                MOVE    SHR_PATH, R2
+_SGN_L          CMP     0, R1
+                RBRA    _SGN_RET, Z
+                ADD     1, R0
+                MOVE    R0, R8
+                RSUB    SHR_GETB, 1
+                MOVE    R9, @R2++
+                SUB     1, R1
+                RBRA    _SGN_L, 1
+_SGN_RET        DECRB
+                RET
+
+; SHR_PUTNAME: the zero-terminated name R8 (one character per word) as the
+; BSTR at byte 44 of the shared memory (the file_name of the Examine
+; responses), at most SHR_MAXNAME characters. R8..R12 clobbered.
+SHR_PUTNAME     INCRB
+                MOVE    R8, R0
+                XOR     R1, R1                  ; R1: length
+_SPN_L          CMP     0, @R0
+                RBRA    _SPN_E, Z
+                CMP     SHR_MAXNAME, R1
+                RBRA    _SPN_E, Z
+                MOVE    @R0++, R9
+                MOVE    45, R8
+                ADD     R1, R8
+                RSUB    SHR_PUTB, 1
+                ADD     1, R1
+                RBRA    _SPN_L, 1
+_SPN_E          MOVE    44, R8
+                MOVE    R1, R9
+                RSUB    SHR_PUTB, 1
+                DECRB
+                RET
+
+; SHR_KEY: field R8 of the request (a key) -> R8 (high), R9 (low).
+; R10 clobbered.
+SHR_KEY         RSUB    SHR_RL, 1
+                MOVE    R9, R8
+                MOVE    R10, R9
+                RET
+
+; SHR_LOCK_GET: the lock of key R8 (high):R9 (low) -> R8 = pointer to its slot
+; (key 0: SHR_ROOTLOCK), C=0; or C=1 and R8 = error code. R9, R10 clobbered.
+SHR_LOCK_GET    MOVE    R8, R10
+                OR      R9, R10
+                RBRA    _SLG_KEY, !Z
+                MOVE    SHR_ROOTLOCK, R8
+                RBRA    _SLG_OK, 1
+_SLG_KEY        MOVE    SHR_GEN, R10
+                CMP     @R10, R8
+                RBRA    _SLG_SLOT, Z
+                MOVE    SHR_E_NOTMNT, R8        ; a lock of another volume
+                RBRA    _SLG_ERR, 1
+_SLG_SLOT       SUB     1, R9
+                CMP     SHR_LOCKS_N, R9
+                RBRA    _SLG_INV, !N            ; (SHR_LOCKS_N <= R9 unsigned)
+                MOVE    R9, R8
+                AND     0xFFFD, SR              ; (x 8: clear X)
+                SHL     3, R8
+                ADD     SHR_LOCKS, R8
+                CMP     0, @R8
+                RBRA    _SLG_OK, !Z
+_SLG_INV        MOVE    SHR_E_LOCK, R8
+_SLG_ERR        OR      0x0004, SR              ; C=1
+                RET
+_SLG_OK         AND     0xFFFB, SR              ; C=0
+                RET
+
+; SHR_LOCK_NEW: a new lock of the object SHR_OT -> R9 (high), R10 (low) = its
+; key, C=0; or C=1 and R8 = error code (no free slot). R11 clobbered.
+SHR_LOCK_NEW    MOVE    SHR_LOCKS, R11
+                XOR     R10, R10
+_SLN_L          CMP     0, @R11
+                RBRA    _SLN_F, Z
+                ADD     SHR_LOCK_SZ, R11
+                ADD     1, R10
+                CMP     SHR_LOCKS_N, R10
+                RBRA    _SLN_L, !Z
+                MOVE    SHR_E_NOMEM, R8
+                OR      0x0004, SR              ; C=1
+                RET
+_SLN_F          MOVE    R8, @--SP
+                MOVE    SHR_OT, R8
+                MOVE    R11, R9
+                RSUB    SHR_OBJ_CPY, 1
+                MOVE    @SP++, R8
+                ADD     1, R10
+                MOVE    SHR_GEN, R9
+                MOVE    @R9, R9
+                AND     0xFFFB, SR              ; C=0
+                RET
+
+; SHR_OBJ_CPY: copy the object (lock slot layout, 8 words) R8 to R9.
+; All registers preserved.
+SHR_OBJ_CPY     INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    SHR_LOCK_SZ, R2
+_SOC_L          MOVE    @R0++, @R1++
+                SUB     1, R2
+                RBRA    _SOC_L, !Z
+                DECRB
+                RET
+
+; SHR_OBJ_LOAD: the object of the lock slot R8 -> SHR_OT. R8 preserved.
+SHR_OBJ_LOAD    MOVE    R9, @--SP
+                MOVE    SHR_OT, R9
+                RSUB    SHR_OBJ_CPY, 1
+                MOVE    @SP++, R9
+                RET
+
+; SHR_OBJ_DIR: SHR_OT := the directory with the first cluster R9:R8 (the
+; root if that is /amiga), its entry address unknown. All registers kept.
+SHR_OBJ_DIR     INCRB
+                MOVE    SHR_OT, R0
+                MOVE    SHR_T_DIR, @R0++
+                MOVE    R8, @R0++
+                MOVE    R9, @R0++
+                MOVE    5, R1
+_SOD_Z          MOVE    0, @R0++
+                SUB     1, R1
+                RBRA    _SOD_Z, !Z
+                MOVE    SHR_ROOTLOCK, R0
+                ADD     1, R0
+                CMP     @R0++, R8
+                RBRA    _SOD_RET, !Z
+                CMP     @R0, R9
+                RBRA    _SOD_RET, !Z
+                MOVE    SHR_OT, R0
+                MOVE    SHR_T_ROOT, @R0
+_SOD_RET        DECRB
+                RET
+
+; SHR_KEY_OBJ: SHR_OT := the object of the key in field R8 of the request.
+; C=1 and R8 = error code if the key is not valid. R8..R10 clobbered.
+SHR_KEY_OBJ     RSUB    SHR_KEY, 1
+                RSUB    SHR_LOCK_GET, 1
+                RBRA    _SKO_RET, C
+                RSUB    SHR_OBJ_LOAD, 1
+                AND     0xFFFB, SR              ; C=0
+_SKO_RET        RET
+
+; ----------------------------------------------------------------------------
+; Shared folder: directories and names
+; ----------------------------------------------------------------------------
+
+; SHR_DIR_GET: the first entry of the directory with the first cluster R9:R8
+; whose slot number is R10 or higher (hidden entries, "." and ".." skipped)
+; -> SHR_DE, SHR_CEA, SHR_CORD, R8 = 1; R8 = 0 if there is none. The
+; directory cursor continues where it can. C=1 on a FAT32 error. R9..R12
+; clobbered.
+SHR_DIR_GET     INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    R10, R2                 ; R2: the slot number
+                MOVE    SHR_CVAL, R3
+                CMP     0, @R3
+                RBRA    _SDG_OPEN, Z
+                MOVE    SHR_CCLO, R3            ; (SHR_CCHI follows)
+                CMP     @R3++, R0
+                RBRA    _SDG_OPEN, !Z
+                CMP     @R3, R1
+                RBRA    _SDG_OPEN, !Z
+                MOVE    SHR_CIDX, R3            ; not past it yet?
+                CMP     @R3, R2
+                RBRA    _SDG_L, !N              ; (SHR_CIDX <= R2)
+_SDG_OPEN       MOVE    SHARE_DEV, R8           ; the directory becomes the
+                MOVE    R8, R3                  ; current one of SHARE_DEV
+                ADD     FAT32$DEV_AD_1STCLUS_LO, R3
+                MOVE    R0, @R3++               ; (AD_1STCLUS_HI follows)
+                MOVE    R1, @R3
+                MOVE    SHR_CFDH, R9
+                RSUB    FAT32$DIR_OPEN, 1
+                CMP     0, R9
+                RBRA    _SDG_ERR, !Z
+                MOVE    SHR_CCLO, R3
+                MOVE    R0, @R3++
+                MOVE    R1, @R3
+                MOVE    SHR_CIDX, R3
+                MOVE    0, @R3
+                MOVE    SHR_CCIX, R3            ; cluster 0 of the directory
+                MOVE    0, @R3++
+                MOVE    R0, @R3++               ; (SHR_CLCL)
+                MOVE    R1, @R3
+                MOVE    SHR_CVAL, R3
+                MOVE    1, @R3
+_SDG_L          RSUB    SHR_DIR_NEXT, 1
+                RBRA    _SDG_ERR, C
+                CMP     0, R8
+                RBRA    _SDG_OK, Z              ; (the end)
+                MOVE    SHR_CORD, R3
+                CMP     R2, @R3                 ; slot number < R2: on
+                RBRA    _SDG_L, N               ; (R2 > SHR_CORD)
+_SDG_OK         AND     0xFFFB, SR              ; C=0
+                DECRB
+                RET
+_SDG_ERR        MOVE    SHR_CVAL, R3
+                MOVE    0, @R3
+                OR      0x0004, SR              ; C=1
+                DECRB
+                RET
+
+; SHR_DIR_NEXT: the next entry of the directory cursor (hidden entries and
+; "." and ".." skipped) -> SHR_DE, its entry address SHR_CEA and slot number
+; SHR_CORD, R8 = 1; R8 = 0 at the end. C=1 on a FAT32 error. R9..R12
+; clobbered.
+SHR_DIR_NEXT    INCRB
+_SDN_L          MOVE    SHR_CFDH, R8
+                MOVE    SHR_DE, R9
+                MOVE    FAT32$FA_DEFAULT, R10
+                RSUB    FAT32$DIR_LIST, 1
+                CMP     0, R11
+                RBRA    _SDN_ERR, !Z
+                CMP     0, R10
+                RBRA    _SDN_END, Z
+
+                ; where it is: the cursor's handle points behind its short
+                ; name slot (DIR_LIST moves the index on by 32)
+                MOVE    SHR_CFDH, R0
+                ADD     FAT32$FDH_CLUSTER_LO, R0
+                MOVE    @R0++, R1               ; R2:R1: cluster
+                MOVE    @R0++, R2
+                MOVE    @R0++, R3               ; R3: sector (FDH_SECTOR)
+                MOVE    @R0, R4                 ; R4: slot = (index - 32) / 32
+                SUB     32, R4
+                SHR     5, R4
+                AND     0x000F, R4
+                MOVE    SHR_CLCL, R0            ; a new cluster: count it
+                CMP     @R0++, R1
+                RBRA    _SDN_NC, !Z
+                CMP     @R0, R2
+                RBRA    _SDN_C, Z
+_SDN_NC         RSUB    _SHR_CLSTEP, 1          ; count the clusters on the
+                MOVE    SHR_CLCL, R0            ; way (DIR_LIST skips whole
+                MOVE    R1, @R0++               ; clusters of deleted
+                MOVE    R2, @R0                 ; entries)
+_SDN_C          MOVE    SHR_CEA, R0             ; the entry address
+                MOVE    R1, @R0++
+                MOVE    R2, @R0++
+                MOVE    R3, R5
+                AND     0xFFFD, SR
+                SHL     4, R5
+                OR      R4, R5
+                MOVE    R5, @R0
+                MOVE    SHR_CCIX, R8            ; the slot number:
+                MOVE    @R8, R8                 ; ((clusters x spc) +
+                MOVE    SHARE_DEV, R9           ; sector) x 16 + slot
+                ADD     FAT32$DEV_SECT_PER_CLUS, R9
+                MOVE    @R9, R9
+                SYSCALL(mulu, 1)                ; R10 (16 bits suffice:
+                ADD     R3, R10                 ; FAT allows 65536 slots)
+                AND     0xFFFD, SR
+                SHL     4, R10
+                OR      R4, R10
+                MOVE    SHR_CORD, R0
+                MOVE    R10, @R0
+                RSUB    SHR_ISDOT, 1
+                RBRA    _SDN_L, C
+                MOVE    SHR_CORD, R0            ; the next slot number to
+                MOVE    @R0, R1                 ; look at
+                ADD     1, R1
+                MOVE    SHR_CIDX, R0
+                MOVE    R1, @R0
+                MOVE    1, R8
+                AND     0xFFFB, SR              ; C=0
+                DECRB
+                RET
+_SDN_END        XOR     R8, R8
+                AND     0xFFFB, SR              ; C=0
+                DECRB
+                RET
+_SDN_ERR        MOVE    SHR_CVAL, R0
+                MOVE    0, @R0
+                OR      0x0004, SR              ; C=1
+                DECRB
+                RET
+
+; _SHR_CLSTEP: SHR_CCIX += the number of steps in the cluster chain from
+; SHR_CLCL to the cluster R2:R1 of the caller (SHR_DIR_NEXT). The FAT
+; sectors pass through the sector buffer: the directory handle re-reads its
+; sector on its next access. R8..R12 clobbered.
+_SHR_CLSTEP     MOVE    SHR_CLCL, R8
+                MOVE    @R8++, R5               ; R6:R5: the chain so far
+                MOVE    @R8, R6
+                MOVE    SHR_CFDH, R8            ; the buffer: nobody's
+                RSUB    _F32_RELEASE_BUF, 1
+                MOVE    0xFFFF, @--SP           ; the FAT sector cache of
+                MOVE    0xFFFF, @--SP           ; _F32_FATNEXT
+_SCS_L          MOVE    SHARE_DEV, R8
+                MOVE    R5, R9
+                MOVE    R6, R10
+                MOVE    SP, R11
+                RSUB    _F32_FATNEXT, 1         ; R11:R10: the next one
+                MOVE    SHR_CCIX, R8
+                ADD     1, @R8
+                CMP     0, R9                   ; the end, or broken: stop
+                RBRA    _SCS_E, !Z
+                MOVE    R10, R5
+                MOVE    R11, R6
+                CMP     R5, R1
+                RBRA    _SCS_L, !Z
+                CMP     R6, R2
+                RBRA    _SCS_L, !Z
+_SCS_E          ADD     2, SP
+                MOVE    SHR_CFDH, R8            ; (DIR_LIST owned it)
+                MOVE    SHARE_DEV, R9
+                ADD     FAT32$DEV_BUFFERED_FDH, R9
+                MOVE    0, @R9
+                RET
+
+; SHR_ISDOT: C=1 if SHR_DE is "." or "..". R9 clobbered.
+; (Results come back in C: RET is a MOVE, which changes Z and N.)
+SHR_ISDOT       MOVE    SHR_DE, R9
+                CMP     0x002E, @R9++
+                RBRA    _SID_NO, !Z
+                CMP     0, @R9                  ; "."
+                RBRA    _SID_YES, Z
+                CMP     0x002E, @R9++
+                RBRA    _SID_NO, !Z
+                CMP     0, @R9                  ; ".."
+                RBRA    _SID_YES, Z
+_SID_NO         AND     0xFFFB, SR              ; C=0
+                RET
+_SID_YES        OR      0x0004, SR              ; C=1
+                RET
+
+; SHR_DOTDOT: the first cluster of the parent of the directory R9:R8 (its
+; ".." entry) -> R9:R8. C=1 on an error. The cursor is lost. R10..R12
+; clobbered.
+SHR_DOTDOT      INCRB
+                MOVE    SHR_CVAL, R0
+                MOVE    0, @R0
+                MOVE    SHARE_DEV, R0
+                ADD     FAT32$DEV_AD_1STCLUS_LO, R0
+                MOVE    R8, @R0++
+                MOVE    R9, @R0
+                MOVE    SHARE_DEV, R8
+                MOVE    SHR_CFDH, R9
+                RSUB    FAT32$DIR_OPEN, 1
+                CMP     0, R9
+                RBRA    _SDD_ERR, !Z
+_SDD_L          MOVE    SHR_CFDH, R8
+                MOVE    SHR_DE, R9
+                MOVE    FAT32$FA_DEFAULT, R10
+                RSUB    FAT32$DIR_LIST, 1
+                CMP     0, R11
+                RBRA    _SDD_ERR, !Z
+                CMP     0, R10
+                RBRA    _SDD_ERR, Z             ; no ".."
+                MOVE    SHR_DE, R9
+                CMP     0x002E, @R9++
+                RBRA    _SDD_L, !Z
+                CMP     0x002E, @R9++
+                RBRA    _SDD_L, !Z
+                CMP     0, @R9
+                RBRA    _SDD_L, !Z
+                MOVE    SHR_DE, R0
+                ADD     FAT32$DE_CLUS_LO, R0
+                MOVE    @R0++, R8               ; (DE_CLUS_HI follows)
+                MOVE    @R0, R9
+                AND     0xFFFB, SR              ; C=0
+                DECRB
+                RET
+_SDD_ERR        OR      0x0004, SR              ; C=1
+                DECRB
+                RET
+
+; SHR_UPC: R8 in upper case (ASCII and ISO 8859-1). Other registers kept.
+SHR_UPC         CMP     0x0061, R8
+                RBRA    _SUC_RET, N             ; (R8 < 'a')
+                CMP     R8, 0x007A
+                RBRA    _SUC_UP, !N             ; (R8 <= 'z')
+                CMP     0x00E0, R8
+                RBRA    _SUC_RET, N             ; (R8 < 0xE0)
+                CMP     R8, 0x00FE
+                RBRA    _SUC_RET, N             ; (R8 > 0xFE)
+                CMP     0x00F7, R8              ; (division sign)
+                RBRA    _SUC_RET, Z
+_SUC_UP         SUB     0x0020, R8
+_SUC_RET        RET
+
+; SHR_NAMEEQ: C=1 if the name in SHR_DE equals the path component SHR_CPOS,
+; SHR_CLEN of SHR_PATH, ignoring case. R8..R12 clobbered.
+SHR_NAMEEQ      INCRB
+                MOVE    SHR_DE, R0
+                MOVE    SHR_CPOS, R1
+                MOVE    @R1, R1
+                ADD     SHR_PATH, R1
+                MOVE    SHR_CLEN, R2
+                MOVE    @R2, R2
+_SNE_L          CMP     0, R2
+                RBRA    _SNE_END, Z
+                MOVE    @R0++, R8
+                CMP     0, R8
+                RBRA    _SNE_NO, Z
+                RSUB    SHR_UPC, 1
+                MOVE    R8, R3
+                MOVE    @R1++, R8
+                RSUB    SHR_UPC, 1
+                CMP     R3, R8
+                RBRA    _SNE_NO, !Z
+                SUB     1, R2
+                RBRA    _SNE_L, 1
+_SNE_END        CMP     0, @R0                  ; the names end together?
+                RBRA    _SNE_NO, !Z
+                OR      0x0004, SR              ; C=1
+                DECRB
+                RET
+_SNE_NO         AND     0xFFFB, SR              ; C=0
+                DECRB
+                RET
+
+; SHR_FIND: look up the component SHR_CPOS, SHR_CLEN in the directory R9:R8.
+; Found: C=0, SHR_DE = its entry, SHR_CEA its entry address. Else C=1, R8 =
+; error code. R9..R12 clobbered.
+SHR_FIND        INCRB
+                XOR     R10, R10
+                RSUB    SHR_DIR_GET, 1
+_SFI_L          RBRA    _SFI_NF, C
+                CMP     0, R8
+                RBRA    _SFI_NF, Z
+                RSUB    SHR_NAMEEQ, 1
+                RBRA    _SFI_OK, C
+                RSUB    SHR_DIR_NEXT, 1
+                RBRA    _SFI_L, 1
+_SFI_OK         AND     0xFFFB, SR              ; C=0
+                DECRB
+                RET
+_SFI_NF         MOVE    SHR_E_NOTFOUND, R8
+                OR      0x0004, SR              ; C=1
+                DECRB
+                RET
+
+; SHR_PARENT: SHR_OT := its parent directory. C=1 and R8 = error code for the
+; root. R8..R12 clobbered.
+SHR_PARENT      MOVE    SHR_OT, R8
+                CMP     SHR_T_ROOT, @R8
+                RBRA    _SPA_ROOT, Z
+                CMP     SHR_T_FILE, @R8
+                RBRA    _SPA_DIR, !Z
+                MOVE    SHR_OC, R9              ; a file: its directory
+                MOVE    @R9++, R8
+                MOVE    @R9, R9
+                RBRA    _SPA_SET, 1
+_SPA_DIR        MOVE    SHR_OC, R9              ; a directory: ".."
+                MOVE    @R9++, R8
+                MOVE    @R9, R9
+                RSUB    SHR_DOTDOT, 1
+                RBRA    _SPA_NF, C
+_SPA_SET        RSUB    SHR_OBJ_DIR, 1
+                AND     0xFFFB, SR              ; C=0
+                RET
+_SPA_ROOT
+_SPA_NF         MOVE    SHR_E_NOTFOUND, R8
+                OR      0x0004, SR              ; C=1
+                RET
+
+; SHR_RESOLVE: SHR_OT := the object of the key in field R8 of the request and
+; the path in SHR_PATH. AmigaDOS paths: "x:" anywhere means the root when
+; nothing stands before the colon (":c/d"), otherwise the key's directory (a
+; device, volume or assign name); "/" alone is the parent; a component is
+; looked up ignoring case. C=1 and R8 = error code on a failure; if only the
+; last component is missing, SHR_MISS = 1, SHR_OT is its directory and
+; SHR_CPOS, SHR_CLEN is the component. R8..R12 clobbered.
+SHR_RESOLVE     INCRB
+                MOVE    SHR_MISS, R1
+                MOVE    0, @R1
+                RSUB    SHR_KEY_OBJ, 1
+                RBRA    _SRS_ERR, C
+                MOVE    SHR_PATH_LEN, R1
+                MOVE    @R1, R1                 ; R1: length
+                XOR     R2, R2                  ; R2: position
+                MOVE    SHR_PATH, R3            ; a colon?
+_SRS_C          CMP     R2, R1
+                RBRA    _SRS_NOC, Z
+                CMP     0x003A, @R3++
+                RBRA    _SRS_COL, Z
+                ADD     1, R2
+                RBRA    _SRS_C, 1
+_SRS_COL        CMP     0, R2                   ; ":..." is the root
+                RBRA    _SRS_C1, !Z
+                MOVE    SHR_ROOTLOCK, R8
+                RSUB    SHR_OBJ_LOAD, 1
+_SRS_C1         ADD     1, R2                   ; the path follows the colon
+                RBRA    _SRS_LOOP, 1
+_SRS_NOC        XOR     R2, R2
+
+_SRS_LOOP       CMP     R2, R1                  ; the end of the path
+                RBRA    _SRS_OK, Z
+                MOVE    SHR_PATH, R3
+                ADD     R2, R3
+                CMP     0x002F, @R3             ; "/": the parent
+                RBRA    _SRS_NAME, !Z
+                ADD     1, R2
+                RSUB    SHR_PARENT, 1
+                RBRA    _SRS_ERR, C
+                RBRA    _SRS_LOOP, 1
+
+_SRS_NAME       MOVE    R2, R4                  ; R4: start of the component
+_SRS_N1         ADD     1, R2
+                CMP     R2, R1
+                RBRA    _SRS_N2, Z
+                ADD     1, R3
+                CMP     0x002F, @R3
+                RBRA    _SRS_N1, !Z
+                MOVE    R2, R5                  ; its end; one "/" separates
+                ADD     1, R2                   ; it from the next component
+                RBRA    _SRS_N3, 1
+_SRS_N2         MOVE    R2, R5
+_SRS_N3         MOVE    SHR_CPOS, R6
+                MOVE    R4, @R6
+                SUB     R4, R5
+                MOVE    SHR_CLEN, R6
+                MOVE    R5, @R6
+                MOVE    SHR_OT, R6              ; only directories have
+                CMP     SHR_T_FILE, @R6         ; components
+                RBRA    _SRS_INDIR, !Z
+                MOVE    SHR_E_TYPE, R8
+                RBRA    _SRS_ERR, 1
+_SRS_INDIR      MOVE    SHR_OC, R6
+                MOVE    @R6++, R8
+                MOVE    @R6, R9
+                RSUB    SHR_FIND, 1
+                RBRA    _SRS_MISS, C
+                MOVE    SHR_OC, R0              ; the directory searched:
+                MOVE    @R0++, R7               ; R7 low, R6 high word
+                MOVE    @R0, R6
+                MOVE    SHR_DE, R0              ; a directory or a file?
+                ADD     FAT32$DE_ATTRIB, R0
+                MOVE    @R0, R0
+                AND     FAT32$FA_DIR, R0
+                RBRA    _SRS_FILE, Z
+                MOVE    SHR_DE, R0
+                ADD     FAT32$DE_CLUS_LO, R0
+                MOVE    @R0++, R8
+                MOVE    @R0, R9
+                RSUB    SHR_OBJ_DIR, 1
+                RBRA    _SRS_EA, 1
+_SRS_FILE       MOVE    SHR_OT, R0              ; a file in the directory
+                MOVE    SHR_T_FILE, @R0         ; (SHR_OC stays)
+_SRS_EA         MOVE    SHR_OEA, R0             ; its entry address and
+                MOVE    SHR_CEA, R8             ; directory
+                MOVE    @R8++, @R0++
+                MOVE    @R8++, @R0++
+                MOVE    @R8, @R0++
+                MOVE    R7, @R0++               ; (SHR_OPC follows SHR_OEA)
+                MOVE    R6, @R0
+                RBRA    _SRS_LOOP, 1
+
+_SRS_MISS       CMP     SHR_E_NOTFOUND, R8      ; the last component is
+                RBRA    _SRS_ERR, !Z            ; missing?
+                CMP     R2, R1
+                RBRA    _SRS_ERR, !Z
+                MOVE    SHR_MISS, R0
+                MOVE    1, @R0
+                RBRA    _SRS_ERR, 1
+
+_SRS_OK         AND     0xFFFB, SR              ; C=0
+                DECRB
+                RET
+_SRS_ERR        OR      0x0004, SR              ; C=1
+                DECRB
+                RET
+
+; SHR_OBJ_DE: the directory entry of the object SHR_OT (not the root) ->
+; SHR_DE; SHR_OEA and SHR_OPC are known afterwards. C=1 and R8 = error code
+; if it is not there (any more). R8..R12 clobbered.
+SHR_OBJ_DE      INCRB
+                MOVE    SHR_OEA, R0             ; the entry address known:
+                MOVE    @R0++, R1               ; find it in its directory
+                OR      @R0, R1
+                RBRA    _SOE_DIR, Z
+                MOVE    SHR_OPC, R0
+                MOVE    @R0++, R8
+                MOVE    @R0, R9
+                XOR     R10, R10
+                RSUB    SHR_DIR_GET, 1
+_SOE_FL         RBRA    _SOE_NF, C
+                CMP     0, R8
+                RBRA    _SOE_NF, Z
+                MOVE    SHR_CEA, R0
+                MOVE    SHR_OEA, R1
+                CMP     @R0++, @R1++
+                RBRA    _SOE_FN, !Z
+                CMP     @R0++, @R1++
+                RBRA    _SOE_FN, !Z
+                CMP     @R0, @R1
+                RBRA    _SOE_OK, Z
+_SOE_FN         RSUB    SHR_DIR_NEXT, 1
+                RBRA    _SOE_FL, 1
+
+_SOE_DIR        MOVE    SHR_OT, R0              ; a directory (address not
+                CMP     SHR_T_FILE, @R0         ; known): the entry of its
+                RBRA    _SOE_NF, Z              ; parent that has its cluster
+                MOVE    SHR_OC, R0
+                MOVE    @R0++, R8
+                MOVE    @R0, R9
+                MOVE    R8, R4
+                MOVE    R9, R5
+                RSUB    SHR_DOTDOT, 1
+                RBRA    _SOE_NF, C
+                MOVE    R8, R6                  ; R7:R6: the parent
+                MOVE    R9, R7
+                XOR     R10, R10
+                RSUB    SHR_DIR_GET, 1
+_SOE_L          RBRA    _SOE_NF, C
+                CMP     0, R8
+                RBRA    _SOE_NF, Z
+                MOVE    SHR_DE, R0
+                ADD     FAT32$DE_ATTRIB, R0
+                MOVE    @R0, R1
+                AND     FAT32$FA_DIR, R1
+                RBRA    _SOE_N, Z
+                ADD     FAT32$DE_CLUS_LO, R0    ; (DE_CLUS_LO = DE_ATTRIB + 9)
+                SUB     FAT32$DE_ATTRIB, R0
+                CMP     @R0++, R4
+                RBRA    _SOE_N, !Z
+                CMP     @R0, R5
+                RBRA    _SOE_FD, Z
+_SOE_N          RSUB    SHR_DIR_NEXT, 1
+                RBRA    _SOE_L, 1
+_SOE_FD         MOVE    SHR_OEA, R0             ; found: remember where
+                MOVE    SHR_CEA, R1
+                MOVE    @R1++, @R0++
+                MOVE    @R1++, @R0++
+                MOVE    @R1, @R0++
+                MOVE    R6, @R0++               ; (SHR_OPC)
+                MOVE    R7, @R0
+_SOE_OK         AND     0xFFFB, SR              ; C=0
+                DECRB
+                RET
+_SOE_NF         MOVE    SHR_E_NOTFOUND, R8
+                OR      0x0004, SR              ; C=1
+                DECRB
+                RET
+
+; SHR_EXFILL: the Examine response (fields 3..9 and the name) for the object
+; SHR_OT; R8 = the disk key to return. R8 = error code (0 = OK). R9..R12
+; clobbered.
+SHR_EXFILL      INCRB
+                MOVE    R8, R7                  ; R7: disk key
+                MOVE    SHR_OT, R0
+                CMP     SHR_T_ROOT, @R0
+                RBRA    _SEF_ENT, !Z
+                RSUB    SHR_SEL, 1              ; the root: the volume name,
+                MOVE    SHR_VOLNAME, R8         ; no size, no date
+                RSUB    SHR_PUTNAME, 1
+                MOVE    SHR_T_ROOT, R1          ; R1: type (low word)
+                XOR     R2, R2                  ; R2: high word of the type
+                XOR     R3, R3                  ; R3: size lo, R4: size hi
+                XOR     R4, R4
+                XOR     R5, R5                  ; R5: protection
+                MOVE    7, R8                   ; date 0
+                XOR     R9, R9
+                XOR     R10, R10
+                RSUB    SHR_WL, 1
+                MOVE    8, R8
+                RSUB    SHR_WL, 1
+                MOVE    9, R8
+                RSUB    SHR_WL, 1
+                RBRA    _SEF_W, 1
+
+_SEF_ENT        RSUB    SHR_OBJ_DE, 1
+                RBRA    _SEF_RET, C
+                RBRA    _SEF_DE, 1
+
+; SHR_EXFILL_DE: SHR_EXFILL for the entry in SHR_DE (R8 = disk key)
+SHR_EXFILL_DE   INCRB
+                MOVE    R8, R7
+_SEF_DE         RSUB    SHR_SEL, 1
+                MOVE    SHR_DE, R8
+                RSUB    SHR_PUTNAME, 1
+                RSUB    SHR_DATE, 1
+                MOVE    SHR_DE, R0
+                ADD     FAT32$DE_ATTRIB, R0
+                MOVE    @R0++, R6               ; R6: attributes
+                MOVE    @R0++, R3               ; (DE_SIZE_LO, DE_SIZE_HI)
+                MOVE    @R0, R4
+                XOR     R5, R5
+                MOVE    R6, R0
+                AND     FAT32$FA_READ_ONLY, R0
+                RBRA    _SEF_T, Z
+                MOVE    0x0005, R5              ; read-only: no write/delete
+_SEF_T          MOVE    SHR_T_DIR, R1
+                XOR     R2, R2
+                MOVE    R6, R0
+                AND     FAT32$FA_DIR, R0
+                RBRA    _SEF_DIR, !Z
+                MOVE    0xFFFD, R1              ; ST_FILE = -3
+                MOVE    0xFFFF, R2
+                RBRA    _SEF_W, 1
+_SEF_DIR        XOR     R3, R3
+                XOR     R4, R4
+
+_SEF_W          MOVE    3, R8                   ; disk_key
+                XOR     R9, R9
+                MOVE    R7, R10
+                RSUB    SHR_WL, 1
+                MOVE    4, R8                   ; entry_type
+                MOVE    R2, R9
+                MOVE    R1, R10
+                RSUB    SHR_WL, 1
+                MOVE    5, R8                   ; size
+                MOVE    R4, R9
+                MOVE    R3, R10
+                RSUB    SHR_WL, 1
+                MOVE    6, R8                   ; protection
+                XOR     R9, R9
+                MOVE    R5, R10
+                RSUB    SHR_WL, 1
+                XOR     R8, R8
+_SEF_RET        DECRB
+                RET
+
+; SHR_DATE: the date of SHR_DE as an AmigaOS DateStamp (days since 1978,
+; minutes, ticks) in fields 7..9 of the response. R8..R12 clobbered.
+SHR_DATE        INCRB
+                MOVE    SHR_DE, R0
+                ADD     FAT32$DE_YEAR, R0
+                MOVE    @R0++, R1               ; R1: year
+                MOVE    @R0++, R2               ; R2: month
+                MOVE    @R0++, R3               ; R3: day
+                MOVE    R1, R4                  ; R4: years since 1980
+                SUB     1980, R4
+                RBRA    _SDT_Y, !N
+                XOR     R4, R4
+_SDT_Y          MOVE    R4, R8                  ; days = 730 + 365 x years
+                MOVE    365, R9                 ; + leap days before
+                SYSCALL(mulu, 1)
+                MOVE    R10, R5
+                ADD     730, R5
+                MOVE    R4, R6
+                ADD     3, R6
+                AND     0xFFFB, SR
+                SHR     2, R6
+                AND     0x3FFF, R6
+                ADD     R6, R5
+                CMP     R1, 2100                ; 2100 is no leap year
+                RBRA    _SDT_M, !N              ; (R1 <= 2100)
+                SUB     1, R5
+_SDT_M          SUB     1, R2                   ; + days before the month
+                AND     0x000F, R2
+                CMP     R2, 11
+                RBRA    _SDT_M1, !N             ; (R2 <= 11)
+                XOR     R2, R2
+_SDT_M1         MOVE    SHR_MDAYS, R6
+                ADD     R2, R6
+                ADD     @R6, R5
+                CMP     2, R2                   ; March or later in a leap
+                RBRA    _SDT_D, N               ; year: + 1 (2 > R2)
+                MOVE    R1, R6
+                AND     3, R6
+                RBRA    _SDT_D, !Z
+                CMP     2100, R1
+                RBRA    _SDT_D, Z
+                ADD     1, R5
+_SDT_D          CMP     0, R3                   ; + day - 1
+                RBRA    _SDT_D1, Z
+                SUB     1, R3
+_SDT_D1         ADD     R3, R5
+                MOVE    7, R8                   ; days
+                XOR     R9, R9
+                MOVE    R5, R10
+                RSUB    SHR_WL, 1
+                MOVE    @R0++, R8               ; minutes = hour x 60 + minute
+                MOVE    60, R9
+                SYSCALL(mulu, 1)
+                ADD     @R0++, R10
+                MOVE    8, R8
+                XOR     R9, R9
+                RSUB    SHR_WL, 1
+                MOVE    @R0, R8                 ; ticks = second x 50
+                MOVE    50, R9
+                SYSCALL(mulu, 1)
+                MOVE    9, R8
+                XOR     R9, R9
+                RSUB    SHR_WL, 1
+                DECRB
+                RET
+
+; SHR_FILE_GET: the open file of the handle in field 2 of the request -> R8 =
+; its slot, C=0; or C=1 and R8 = error code. R9, R10 clobbered.
+SHR_FILE_GET    MOVE    2, R8
+                RSUB    SHR_KEY, 1
+                MOVE    SHR_GEN, R10
+                CMP     @R10, R8
+                RBRA    _SFG_SLOT, Z
+                MOVE    SHR_E_NOTMNT, R8
+                RBRA    _SFG_ERR, 1
+_SFG_SLOT       SUB     1, R9
+                CMP     SHR_FILES_N, R9
+                RBRA    _SFG_INV, !N            ; (SHR_FILES_N <= R9)
+                MOVE    R9, R8                  ; x 24 = x 16 + x 8
+                AND     0xFFFD, SR
+                SHL     3, R8
+                MOVE    R8, R10
+                AND     0xFFFD, SR
+                SHL     1, R8
+                ADD     R10, R8
+                ADD     SHR_FILES, R8
+                MOVE    R8, R10
+                ADD     SHR_F_USED, R10
+                CMP     0, @R10
+                RBRA    _SFG_INV, Z
+                AND     0xFFFB, SR              ; C=0
+                RET
+_SFG_INV        MOVE    SHR_E_NOTFOUND, R8
+_SFG_ERR        OR      0x0004, SR              ; C=1
+                RET
+
+; ----------------------------------------------------------------------------
+; Shared folder: writing (the FAT32 write layer, fat32_write.asm)
+; ----------------------------------------------------------------------------
+
+; SHR_TIMEFAT: the Amiga time of the request (a DateStamp the handler puts at
+; SHR_W_TIME: days since 1978, minutes, ticks) -> SHR_FDATE as FAT date and
+; time. Dates before 1980 become 1980-01-01. R8..R12 clobbered.
+SHR_TIMEFAT     INCRB
+                RSUB    SHR_SEL, 1
+                MOVE    SHR_W_TIME, R0
+                ADD     1, R0
+                MOVE    @R0, R1                 ; R1: days (low word)
+                ADD     2, R0
+                MOVE    @R0, R2                 ; R2: minutes
+                ADD     2, R0
+                MOVE    @R0, R3                 ; R3: ticks
+                SUB     2, R0                   ; (days >= 65536: far future,
+                SUB     3, R0                   ;  treated like 2157)
+                MOVE    1978, R4                ; R4: year
+_STF_Y          MOVE    365, R5                 ; R5: days of the year
+                MOVE    R4, R6
+                AND     3, R6
+                RBRA    _STF_Y1, !Z
+                CMP     2100, R4
+                RBRA    _STF_Y1, Z
+                ADD     1, R5
+_STF_Y1         CMP     R5, R1                  ; days < year: this year
+                RBRA    _STF_M, N               ; (R5 > R1)
+                SUB     R5, R1
+                ADD     1, R4
+                CMP     2107, R4                ; FAT ends with 2107
+                RBRA    _STF_Y, !Z
+                MOVE    364, R1
+_STF_M          XOR     R6, R6                  ; R6: month 0..11
+_STF_ML         MOVE    SHR_MDAYS, R7           ; days in month R6: the
+                ADD     R6, R7                  ; next start - this start,
+                CMP     11, R6                  ; December: 31
+                RBRA    _STF_DEC, Z
+                MOVE    R7, R9
+                ADD     1, R9
+                MOVE    @R9, R8
+                SUB     @R7, R8
+                RBRA    _STF_M3, 1
+_STF_DEC        MOVE    31, R8
+_STF_M3         CMP     1, R6                   ; February in a leap year
+                RBRA    _STF_M4, !Z
+                CMP     365, R5
+                RBRA    _STF_M4, Z
+                ADD     1, R8
+_STF_M4         CMP     R8, R1                  ; day in this month?
+                RBRA    _STF_DT, N              ; (R8 > R1)
+                SUB     R8, R1
+                ADD     1, R6
+                RBRA    _STF_ML, 1
+_STF_DT         CMP     1980, R4                ; before 1980: 1980-01-01
+                RBRA    _STF_D2, !N             ; (1980 <= R4)
+                MOVE    1980, R4
+                XOR     R6, R6
+                XOR     R1, R1
+_STF_D2         SUB     1980, R4                ; date = year << 9 | month
+                AND     0xFFFD, SR              ; << 5 | day
+                SHL     9, R4
+                ADD     1, R6
+                AND     0xFFFD, SR
+                SHL     5, R6
+                ADD     1, R1
+                OR      R6, R4
+                OR      R1, R4
+                MOVE    SHR_FDATE, R0
+                MOVE    R4, @R0++
+                XOR     R4, R4                  ; hours = minutes / 60
+_STF_H          CMP     60, R2
+                RBRA    _STF_H1, N              ; (60 > R2)
+                SUB     60, R2
+                ADD     1, R4
+                RBRA    _STF_H, 1
+_STF_H1         XOR     R5, R5                  ; seconds / 2 = ticks / 100
+_STF_S          CMP     100, R3
+                RBRA    _STF_S1, N
+                SUB     100, R3
+                ADD     1, R5
+                RBRA    _STF_S, 1
+_STF_S1         AND     0x001F, R4              ; time = h << 11 | m << 5 |
+                AND     0xFFFD, SR              ; s / 2
+                SHL     11, R4
+                AND     0xFFFD, SR
+                SHL     5, R2
+                OR      R2, R4
+                AND     0x001F, R5
+                OR      R5, R4
+                MOVE    R4, @R0
+                DECRB
+                RET
+
+; CFGS_PBSET_TMP: CFGS_PB for the directory R9:R8: the device, the directory, the
+; time of the request; everything else 0. R8..R12 clobbered.
+CFGS_PBSET_TMP      INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    CFGS_PB, R8              ; all 0 first
+                MOVE    FAT32$PB_WS, R9
+                XOR     R10, R10
+                SYSCALL(memset, 1)
+                MOVE    CFGS_PB, R2
+                MOVE    SHARE_DEV, @R2++        ; PB_DEV
+                MOVE    R0, @R2++               ; PB_DIR
+                MOVE    R1, @R2
+                RSUB    SHR_TIMEFAT, 1
+                MOVE    SHR_FDATE, R0
+                MOVE    CFGS_PB, R2
+                ADD     FAT32$PB_DATE, R2
+                MOVE    @R0++, @R2++
+                MOVE    @R0, @R2
+                MOVE    SHR_SPDIRTY, R0         ; something will change
+                MOVE    1, @R0
+                DECRB
+                RET
+
+; SHR_WERR: the FAT32 error code R9 as an AmigaDOS error code -> R8.
+SHR_WERR        MOVE    SHR_E_FULL, R8
+                CMP     FAT32$ERR_DISKFULL, R9
+                RBRA    _SWE_RET, Z
+                CMP     FAT32$ERR_DIRFULL, R9
+                RBRA    _SWE_RET, Z
+                MOVE    SHR_E_EXISTS, R8
+                CMP     FAT32$ERR_EXISTS, R9
+                RBRA    _SWE_RET, Z
+                MOVE    SHR_E_NAME, R8
+                CMP     FAT32$ERR_NAME, R9
+                RBRA    _SWE_RET, Z
+                MOVE    SHR_E_DIRNE, R8
+                CMP     FAT32$ERR_NOTEMPTY, R9
+                RBRA    _SWE_RET, Z
+                MOVE    SHR_E_INUSE, R8
+                CMP     FAT32$ERR_LOOP, R9
+                RBRA    _SWE_RET, Z
+                MOVE    SHR_E_NOTFOUND, R8
+_SWE_RET        RET
+
+; SHR_NAMECP: the path component SHR_CPOS, SHR_CLEN -> SHR_NAME (zero-
+; terminated). R8..R10 clobbered.
+SHR_NAMECP      MOVE    SHR_CPOS, R8
+                MOVE    @R8, R8
+                ADD     SHR_PATH, R8
+                MOVE    SHR_CLEN, R9
+                MOVE    @R9, R9
+                MOVE    SHR_NAME, R10
+_SNC_L          CMP     0, R9
+                RBRA    _SNC_E, Z
+                MOVE    @R8++, @R10++
+                SUB     1, R9
+                RBRA    _SNC_L, 1
+_SNC_E          MOVE    0, @R10
+                RET
+
+; SHR_INUSE: C=1 if the object SHR_OT is in use: the Amiga has a lock on it
+; or it is open (files: the same entry address, directories: the same
+; cluster), or the core uses the file (SHR_COREUSE, SHR_DE must hold its
+; entry). R8..R12 clobbered.
+SHR_INUSE       INCRB
+                MOVE    SHR_LOCKS, R0           ; the locks
+                MOVE    SHR_LOCKS_N, R1
+_SIU_L          CMP     0, @R0
+                RBRA    _SIU_N, Z
+                MOVE    R0, R8
+                RSUB    _SHR_SAMEOBJ, 1
+                RBRA    _SIU_YES, C
+_SIU_N          ADD     SHR_LOCK_SZ, R0
+                SUB     1, R1
+                RBRA    _SIU_L, !Z
+                MOVE    SHR_FILES, R0           ; the open files
+                MOVE    SHR_FILES_N, R1
+_SIU_F          MOVE    R0, R8
+                ADD     SHR_F_USED, R8
+                CMP     0, @R8
+                RBRA    _SIU_FN, Z
+                MOVE    R0, R8
+                ADD     SHR_F_OBJ, R8
+                RSUB    _SHR_SAMEOBJ, 1
+                RBRA    _SIU_YES, C
+_SIU_FN         ADD     SHR_FILE_SZ, R0
+                SUB     1, R1
+                RBRA    _SIU_F, !Z
+                MOVE    SHR_DE, R8              ; the core
+                ADD     FAT32$DE_CLUS_LO, R8
+                MOVE    @R8++, R9
+                MOVE    @R8, R10
+                RSUB    SHR_COREUSE, 1
+                DECRB
+                RET
+_SIU_YES        DECRB
+                OR      0x0004, SR              ; C=1
+                RET
+
+; _SHR_SAMEOBJ: C=1 if the object R8 (lock slot layout) is SHR_OT: a file
+; with the same entry address, a directory with the same cluster.
+; R8..R10 clobbered.
+_SHR_SAMEOBJ    MOVE    SHR_OT, R9
+                CMP     @R8, @R9                ; the same type?
+                RBRA    _SSO_NO, !Z
+                CMP     SHR_T_FILE, @R9
+                RBRA    _SSO_DIR, !Z
+                ADD     3, R8                   ; files: the entry address
+                ADD     3, R9
+                MOVE    3, R10
+                RBRA    _SSO_L, 1
+_SSO_DIR        ADD     1, R8                   ; directories: the cluster
+                ADD     1, R9
+                MOVE    2, R10
+_SSO_L          CMP     @R8++, @R9++
+                RBRA    _SSO_NO, !Z
+                SUB     1, R10
+                RBRA    _SSO_L, !Z
+                OR      0x0004, SR              ; C=1
+                RET
+_SSO_NO         AND     0xFFFB, SR              ; C=0
+                RET
+
+; SHR_COREUSE: C=1 if the core uses the file with the first cluster R10:R9
+; (0: never): one of the two mounted SCSI images (DISK_CLUS, recorded by
+; DISK_PREP) or the settings file on the home card (MegaMac: Megamiga checked
+; its floppy and hard-disk images here). R8..R12 clobbered.
+SHR_COREUSE     INCRB
+                MOVE    R9, R0
+                MOVE    R10, R1
+                MOVE    R0, R2
+                OR      R1, R2
+                RBRA    _SCU_NO, Z
+                MOVE    DISK_CLUS, R3           ; the mounted images: unit 0, 1
+                MOVE    2, R2
+_SCU_IMG        CMP     @R3++, R0
+                RBRA    _SCU_IN, !Z
+                CMP     @R3, R1
+                RBRA    _SCU_YES, Z
+_SCU_IN         ADD     1, R3
+                SUB     1, R2
+                RBRA    _SCU_IMG, !Z
+                MOVE    CONFIG_FILE, R8         ; the settings file
+                RSUB    _SCU_FDH, 1
+                RBRA    _SCU_YES, C
+_SCU_NO         DECRB
+                AND     0xFFFB, SR              ; C=0
+                RET
+_SCU_YES        DECRB
+                OR      0x0004, SR              ; C=1
+                RET
+; _SCU_FDH: C=1 if the file handle R8 is on the home card and starts at
+; cluster R1:R0 (caller's bank). R11 clobbered.
+_SCU_FDH        MOVE    R8, R11
+                MOVE    @R11, R8                ; its device (0: none)
+                RBRA    _SCF_NO, Z
+                RSUB    SDC$SLOT, 1
+                MOVE    R8, @--SP
+                RSUB    SHR_SLOT, 1
+                CMP     @SP++, R8
+                RBRA    _SCF_NO, !Z
+                MOVE    R11, R8
+                ADD     FAT32$FDH_START_CLUS_LO, R8
+                CMP     @R8++, R0
+                RBRA    _SCF_NO, !Z
+                CMP     @R8, R1
+                RBRA    _SCF_NO, !Z
+                OR      0x0004, SR
+                RET
+_SCF_NO         AND     0xFFFB, SR
+                RET
+
+; ----------------------------------------------------------------------------
+; Shared folder: the packet handlers (R8 = DOS error code on return)
+; ----------------------------------------------------------------------------
+
+; LOCATE_OBJECT: key, mode, name -> key
+SHR_DO_LOCATE   MOVE    20, R8
+                RSUB    SHR_GETNAME, 1
+                MOVE    2, R8
+                RSUB    SHR_RESOLVE, 1
+                RBRA    _SDL_RET, C
+_SDL_NEW        RSUB    SHR_LOCK_NEW, 1
+                RBRA    _SDL_RET, C
+                RSUB    SHR_SEL, 1
+                MOVE    3, R8
+                RSUB    SHR_WL, 1
+                XOR     R8, R8
+_SDL_RET        RET
+
+; FREE_LOCK: key
+SHR_DO_FREELOCK MOVE    2, R8
+                RSUB    SHR_KEY, 1
+                MOVE    R8, R10
+                OR      R9, R10
+                RBRA    _SDF_RET, Z             ; (the root lock is static)
+                RSUB    SHR_LOCK_GET, 1
+                RBRA    _SDF_RET, C
+                MOVE    0, @R8
+_SDF_RET        XOR     R8, R8
+                RET
+
+; COPY_DIR (DupLock): key -> key
+SHR_DO_COPYDIR  MOVE    2, R8
+                RSUB    SHR_KEY_OBJ, 1
+                RBRA    _SDL_RET, C
+                RBRA    _SDL_NEW, 1
+
+; PARENT: key -> key of the parent, 0 for the root
+SHR_DO_PARENT   MOVE    2, R8
+                RSUB    SHR_KEY_OBJ, 1
+                RBRA    _SDL_RET, C
+                MOVE    SHR_OT, R8
+                CMP     SHR_T_ROOT, @R8
+                RBRA    _SDP_UP, !Z
+                RSUB    SHR_SEL, 1
+                MOVE    3, R8
+                XOR     R9, R9
+                XOR     R10, R10
+                RSUB    SHR_WL, 1
+                XOR     R8, R8
+                RET
+_SDP_UP         RSUB    SHR_PARENT, 1
+                RBRA    _SDL_RET, C
+                RBRA    _SDL_NEW, 1
+
+; EXAMINE_OBJECT: key -> FileInfoBlock fields
+SHR_DO_EXAMINE  MOVE    2, R8
+                RSUB    SHR_KEY_OBJ, 1
+                RBRA    _SDL_RET, C
+                XOR     R8, R8                  ; the first ExNext: slot 0
+                RBRA    SHR_EXFILL, 1           ; (returns from there)
+
+; EXAMINE_NEXT: key, disk key (the slot number to go on from) -> the entry.
+; Slot numbers do not change when entries are deleted or created, so a
+; directory can be changed while it is examined (Delete #?).
+SHR_DO_EXNEXT   MOVE    2, R8
+                RSUB    SHR_KEY_OBJ, 1
+                RBRA    _SDL_RET, C
+                MOVE    SHR_OT, R8
+                CMP     SHR_T_FILE, @R8
+                RBRA    _SDX_DIR, !Z
+_SDX_END        MOVE    SHR_E_NOMORE, R8
+                RET
+_SDX_DIR        MOVE    3, R8                   ; the slot number
+                RSUB    SHR_RL, 1
+                CMP     0, R9
+                RBRA    _SDX_END, !Z
+                MOVE    SHR_OC, R8
+                MOVE    @R8++, R11
+                MOVE    @R8, R9
+                MOVE    R11, R8
+                RSUB    SHR_DIR_GET, 1
+                RBRA    _SDX_END, C
+                CMP     0, R8
+                RBRA    _SDX_END, Z
+                MOVE    SHR_CORD, R8            ; the next ExNext: behind it
+                MOVE    @R8, R8
+                ADD     1, R8
+                RBRA    SHR_EXFILL_DE, 1        ; (returns from there)
+
+; EXAMINE_FH: file handle -> FileInfoBlock fields
+SHR_DO_EXFH     RSUB    SHR_FILE_GET, 1
+                RBRA    _SDL_RET, C
+                MOVE    R8, R9                  ; write back what is buffered
+                RSUB    _SHR_FSYNC, 1
+                ADD     SHR_F_OBJ, R8
+                RSUB    SHR_OBJ_LOAD, 1
+                XOR     R8, R8
+                RBRA    SHR_EXFILL, 1           ; (returns from there)
+
+; _SHR_FSYNC: write back the file slot R9 (its buffer and, if it changed,
+; its size). R8 preserved; R9..R12 clobbered.
+_SHR_FSYNC      MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    SHR_FDATE, R8           ; dated with this request
+                RSUB    SHR_TIMEFAT, 1
+                MOVE    CFGS_PB, R8
+                ADD     FAT32$PB_DATE, R8
+                MOVE    SHR_FDATE, R9
+                MOVE    @R9++, @R8++
+                MOVE    @R9, @R8
+                MOVE    @SP++, R8
+                MOVE    CFGS_PB, R9
+                RSUB    FAT32$W_SYNC, 1
+                MOVE    @SP++, R8
+                RET
+
+; FINDINPUT (Open MODE_OLDFILE): key, name -> file handle
+SHR_DO_FINDIN   XOR     R12, R12                ; R12: 0 = existing only
+                RBRA    _SDI_GO, 1
+; FINDUPDATE (Open MODE_READWRITE): key, name -> file handle; a new file if
+; there is none
+SHR_DO_FINDUPD  MOVE    1, R12
+                RBRA    _SDI_GO, 1
+; FINDOUTPUT (Open MODE_NEWFILE): key, name -> file handle; an existing file
+; becomes empty
+SHR_DO_FINDOUT  MOVE    2, R12                  ; R12: 2 = make it empty
+_SDI_GO         INCRB
+                MOVE    R12, R7                 ; R7: the mode
+                MOVE    16, R8
+                RSUB    SHR_GETNAME, 1
+                MOVE    2, R8
+                RSUB    SHR_RESOLVE, 1
+                RBRA    _SDI_MISS, !C
+                CMP     0, R7                   ; not there: create it?
+                RBRA    _SDI_RET, Z
+                MOVE    SHR_MISS, R0
+                CMP     0, @R0
+                RBRA    _SDI_RET, Z
+                RSUB    SHR_NAMECP, 1
+                MOVE    SHR_OC, R0              ; in the directory SHR_OT
+                MOVE    @R0++, R8
+                MOVE    @R0, R9
+                RSUB    CFGS_PBSET_TMP, 1
+                MOVE    CFGS_PB, R8
+                ADD     FAT32$PB_NAME, R8
+                MOVE    SHR_NAME, @R8++
+                MOVE    FAT32$FA_ARCHIVE, @R8   ; (PB_ATTR)
+                MOVE    CFGS_PB, R8
+                RSUB    FAT32$W_CREATE, 1
+                CMP     0, R9
+                RBRA    _SDI_NEW, Z
+                RSUB    SHR_WERR, 1
+                RBRA    _SDI_RET, 1
+_SDI_NEW        MOVE    SHR_OT, R0              ; the new file: its object
+                MOVE    SHR_OC, R1
+                MOVE    SHR_T_FILE, @R0
+                MOVE    SHR_OEA, R0
+                MOVE    CFGS_PB, R2
+                ADD     FAT32$PB_EA, R2
+                MOVE    @R2++, @R0++
+                MOVE    @R2++, @R0++
+                MOVE    @R2, @R0++
+                MOVE    @R1++, @R0++            ; SHR_OPC := SHR_OC
+                MOVE    @R1, @R0
+                XOR     R7, R7                  ; (it is empty already)
+                RBRA    _SDI_FILE, 1
+_SDI_MISS       MOVE    SHR_OT, R8              ; it is there: a file?
+                CMP     SHR_T_FILE, @R8
+                RBRA    _SDI_FILE, Z
+                MOVE    SHR_E_TYPE, R8
+                RBRA    _SDI_RET, 1
+
+_SDI_FILE       MOVE    SHR_FILES, R0           ; a free file slot
+                XOR     R1, R1
+_SDI_L          MOVE    R0, R2
+                ADD     SHR_F_USED, R2
+                CMP     0, @R2
+                RBRA    _SDI_F, Z
+                ADD     SHR_FILE_SZ, R0
+                ADD     1, R1
+                CMP     SHR_FILES_N, R1
+                RBRA    _SDI_L, !Z
+                MOVE    SHR_E_NOMEM, R8
+                RBRA    _SDI_RET, 1
+_SDI_F          MOVE    SHR_OPC, R2             ; open it from its address
+                MOVE    @R2++, R8
+                MOVE    @R2, R9
+                CMP     2, R7
+                RBRA    _SDI_F1, Z
+                MOVE    CFGS_PB, R2              ; (no PB_SET: no time needed)
+                MOVE    SHARE_DEV, @R2++
+                MOVE    R8, @R2++
+                MOVE    R9, @R2
+                RBRA    _SDI_F2, 1
+_SDI_F1         RSUB    CFGS_PBSET_TMP, 1
+_SDI_F2         MOVE    SHR_OEA, R2
+                MOVE    CFGS_PB, R3
+                ADD     FAT32$PB_EA, R3
+                MOVE    @R2++, @R3++
+                MOVE    @R2++, @R3++
+                MOVE    @R2, @R3
+                MOVE    CFGS_PB, R8
+                MOVE    R0, R9
+                RSUB    FAT32$W_FDH, 1
+                CMP     0, R9
+                RBRA    _SDI_OPEN, Z
+                RSUB    SHR_WERR, 1
+                RBRA    _SDI_RET, 1
+_SDI_OPEN       MOVE    1, R6                   ; R6: "used": 1, 3 = the core
+                MOVE    R0, R8                  ; uses the file (read only)
+                ADD     FAT32$FDH_START_CLUS_LO, R8
+                MOVE    @R8++, R9
+                MOVE    @R8, R10
+                RSUB    SHR_COREUSE, 1
+                RBRA    _SDI_O1, !C
+                MOVE    3, R6
+_SDI_O1         CMP     2, R7                   ; make it empty?
+                RBRA    _SDI_O2, !Z
+                MOVE    SHR_E_INUSE, R8
+                CMP     3, R6
+                RBRA    _SDI_RET, Z
+                MOVE    R0, R8
+                MOVE    CFGS_PB, R9
+                XOR     R10, R10
+                XOR     R11, R11
+                RSUB    FAT32$W_SETSIZE, 1
+                CMP     0, R9
+                RBRA    _SDI_O2, Z
+                RSUB    SHR_WERR, 1
+                RBRA    _SDI_RET, 1
+_SDI_O2         MOVE    SHR_OT, R8              ; the object, for EXAMINE_FH
+                MOVE    R0, R9
+                ADD     SHR_F_OBJ, R9
+                RSUB    SHR_OBJ_CPY, 1
+                MOVE    R0, R8
+                ADD     SHR_F_USED, R8
+                MOVE    R6, @R8
+                RSUB    SHR_SEL, 1
+                MOVE    3, R8
+                MOVE    SHR_GEN, R9
+                MOVE    @R9, R9
+                MOVE    R1, R10
+                ADD     1, R10
+                RSUB    SHR_WL, 1
+                XOR     R8, R8
+_SDI_RET        DECRB
+                RET
+
+; READ: file handle, buffer address (ignored), length -> bytes read, in the
+; data buffer at word 0x800. Sector by sector: FAT32$FILE_SEEK to the current
+; position puts its sector into the sector buffer of the SD controller, and
+; the bytes are copied straight from there (a library call per byte would cost
+; ten times as much); then the position moves on in the file handle.
+SHR_DO_READ     RSUB    SHR_FILE_GET, 1
+                RBRA    _SDL_RET, C
+                INCRB
+                MOVE    R8, R0                  ; R0: the file handle
+                MOVE    4, R8                   ; R1: length, at most 4 KB
+                RSUB    SHR_RL, 1
+                MOVE    R10, R1
+                CMP     0, R9
+                RBRA    _SDR_MAX, !Z
+                CMP     R1, 0x1000
+                RBRA    _SDR_GO, !N             ; (R1 <= 0x1000)
+_SDR_MAX        MOVE    0x1000, R1
+_SDR_GO         XOR     R2, R2                  ; R2: bytes read
+                MOVE    SHR_W_DATA, R3          ; R3: next word
+                XOR     R4, R4                  ; R4: high byte waiting
+
+_SDR_SECT       CMP     R2, R1                  ; done?
+                RBRA    _SDR_DONE, Z
+                MOVE    R0, R8                  ; R7:R6 = size - position
+                ADD     FAT32$FDH_SIZE_LO, R8
+                MOVE    @R8++, R6               ; (SIZE_HI, ACCESS_LO,
+                MOVE    @R8++, R7               ;  ACCESS_HI follow)
+                MOVE    @R8++, R9
+                MOVE    @R8, R10
+                SUB     R9, R6
+                SUBC    R10, R7
+                MOVE    R6, R8
+                OR      R7, R8
+                RBRA    _SDR_DONE, Z            ; the end of the file
+                MOVE    R0, R8                  ; the sector of the position
+                RSUB    FAT32$FILE_SEEK, 1      ; (R9, R10: the position)
+                CMP     0, R9
+                RBRA    _SDR_ERR, !Z
+                MOVE    R0, R8                  ; R5: bytes from this sector:
+                ADD     FAT32$FDH_INDEX, R8     ; 512 - index, at most the
+                MOVE    @R8, R12                ; rest of the request and of
+                MOVE    512, R5                 ; the file
+                SUB     R12, R5
+                MOVE    R1, R8
+                SUB     R2, R8
+                CMP     R5, R8
+                RBRA    _SDR_N1, !N             ; (R5 <= R8)
+                MOVE    R8, R5
+_SDR_N1         CMP     0, R7
+                RBRA    _SDR_N2, !Z
+                CMP     R5, R6
+                RBRA    _SDR_N2, !N             ; (R5 <= R6)
+                MOVE    R6, R5
+_SDR_N2         MOVE    R5, R6                  ; R6: bytes of this sector
+                MOVE    R12, R7                 ; R7: index in the sector
+                MOVE    IO$SD_DATA_POS, R10
+                MOVE    IO$SD_DATA, R11
+_SDR_B          MOVE    R7, @R10
+                MOVE    @R11, R9
+                ADD     1, R7
+                AND     0x00FF, R9
+                MOVE    R2, R12
+                AND     1, R12
+                RBRA    _SDR_ODD, !Z
+                SWAP    R9, R4                  ; an even byte: bits 15:8
+                RBRA    _SDR_NX, 1
+_SDR_ODD        OR      R4, R9                  ; an odd byte completes the
+                MOVE    R9, @R3++               ; word
+_SDR_NX         ADD     1, R2
+                SUB     1, R5
+                RBRA    _SDR_B, !Z
+                MOVE    R0, R8                  ; the file handle moves on
+                ADD     FAT32$FDH_INDEX, R8     ; (an index of 512 is what
+                MOVE    R7, @R8                 ; FAT32$FILE_RB leaves, too)
+                MOVE    R0, R8
+                ADD     FAT32$FDH_ACCESS_LO, R8
+                ADD     R6, @R8++
+                ADDC    0, @R8
+                RBRA    _SDR_SECT, 1
+
+_SDR_DONE       MOVE    R2, R5                  ; a last even byte
+                AND     1, R5
+                RBRA    _SDR_RES, Z
+                MOVE    R4, @R3
+_SDR_RES        MOVE    3, R8
+                XOR     R9, R9
+                MOVE    R2, R10
+                RSUB    SHR_WL, 1
+                XOR     R8, R8
+                DECRB
+                RET
+_SDR_ERR        MOVE    SHR_E_NOTFOUND, R8
+                DECRB
+                RET
+
+; WRITE: file handle, buffer address (ignored), length -> bytes written, from
+; the data buffer at word 0x800. Like READ the other way round: FAT32$W_PUT
+; puts the sector of the position into the sector buffer of the SD
+; controller (and adds a cluster at the end of the file), the bytes go
+; straight in, FAT32$W_ADV moves the position on. At the end, the new size
+; goes into the directory entry (FAT32$W_SYNC).
+SHR_DO_WRITE    RSUB    SHR_FILE_GET, 1
+                RBRA    _SDL_RET, C
+                INCRB
+                MOVE    R8, R0                  ; R0: the file handle
+                MOVE    R8, R1
+                ADD     SHR_F_USED, R1
+                MOVE    SHR_E_INUSE, R8         ; the core uses it
+                CMP     3, @R1
+                RBRA    _SDW_RET, Z
+                MOVE    SHR_SPDIRTY, R1
+                MOVE    1, @R1
+                MOVE    4, R8                   ; R1: length, at most 4 KB
+                RSUB    SHR_RL, 1
+                MOVE    R10, R1
+                CMP     0, R9
+                RBRA    _SDW_MAX, !Z
+                CMP     R1, 0x1000
+                RBRA    _SDW_GO, !N             ; (R1 <= 0x1000)
+_SDW_MAX        MOVE    0x1000, R1
+_SDW_GO         XOR     R2, R2                  ; R2: bytes written
+                MOVE    SHR_W_DATA, R3          ; R3: next word
+_SDW_SECT       CMP     R2, R1                  ; done?
+                RBRA    _SDW_DONE, Z
+                MOVE    R0, R8
+                MOVE    CFGS_PB, R9
+                RSUB    FAT32$W_PUT, 1          ; R10: index, R11: room
+                CMP     0, R9
+                RBRA    _SDW_ERR, !Z
+                MOVE    R1, R5                  ; R5: bytes now: the room,
+                SUB     R2, R5                  ; at most what is left
+                CMP     R5, R11
+                RBRA    _SDW_N1, !N             ; (R5 <= R11)
+                MOVE    R11, R5
+_SDW_N1         MOVE    R5, R6                  ; R6: bytes of this sector
+                MOVE    R10, R7                 ; R7: index in the sector
+                MOVE    IO$SD_DATA_POS, R10
+                MOVE    IO$SD_DATA, R11
+_SDW_B          MOVE    R2, R12                 ; the byte: even = bits
+                AND     1, R12                  ; 15:8 of the word
+                RBRA    _SDW_ODD, !Z
+                MOVE    @R3, R9
+                SWAP    R9, R9
+                RBRA    _SDW_W, 1
+_SDW_ODD        MOVE    @R3++, R9
+_SDW_W          AND     0x00FF, R9
+                MOVE    R7, @R10
+                MOVE    R9, @R11
+                ADD     1, R7
+                ADD     1, R2
+                SUB     1, R5
+                RBRA    _SDW_B, !Z
+                MOVE    R0, R8
+                MOVE    R6, R9
+                RSUB    FAT32$W_ADV, 1
+                RBRA    _SDW_SECT, 1
+_SDW_DONE       MOVE    R0, R9                  ; the size, durable
+                RSUB    _SHR_FSYNC, 1
+                CMP     0, R9
+                RBRA    _SDW_ERR, !Z
+                MOVE    3, R8
+                XOR     R9, R9
+                MOVE    R2, R10
+                RSUB    SHR_SEL, 1
+                RSUB    SHR_WL, 1
+                XOR     R8, R8
+                RBRA    _SDW_RET, 1
+_SDW_ERR        RSUB    SHR_WERR, 1
+_SDW_RET        DECRB
+                RET
+
+; SEEK: file handle, position, mode (-1 start, 0 current, 1 end) -> the old
+; position
+SHR_DO_SEEK     RSUB    SHR_FILE_GET, 1
+                RBRA    _SDL_RET, C
+                INCRB
+                MOVE    R8, R0                  ; R0: the file handle
+                RSUB    _SHR_NEWPOS, 1          ; R2:R1: the new position
+                RBRA    _SDS_ERR, C
+                CMP     R2, R5                  ; past the end?
+                RBRA    _SDS_ERR, N             ; (R2 > R5)
+                RBRA    _SDS_GO, !Z
+                CMP     R1, R4
+                RBRA    _SDS_ERR, N             ; (R1 > R4)
+_SDS_GO         MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R10
+                RSUB    FAT32$FILE_SEEK, 1
+                CMP     0, R9
+                RBRA    _SDS_ERR, !Z
+                MOVE    3, R8                   ; the old position
+                MOVE    R7, R9
+                MOVE    R6, R10
+                RSUB    SHR_WL, 1
+                XOR     R8, R8
+                DECRB
+                RET
+_SDS_ERR        MOVE    SHR_E_SEEK, R8
+                DECRB
+                RET
+
+; _SHR_NEWPOS: for the file handle R0 (caller's bank): R5:R4 := size, R7:R6
+; := position, R2:R1 := the position that fields 3 (offset) and 4 (mode)
+; of the request ask for; C=1 if the mode is unknown or the position is
+; before the start. R3, R8..R10 clobbered.
+_SHR_NEWPOS     MOVE    R0, R1
+                ADD     FAT32$FDH_SIZE_LO, R1
+                MOVE    @R1++, R4               ; R5:R4: size (SIZE_HI
+                MOVE    @R1++, R5               ; follows, then ACCESS_LO/HI)
+                MOVE    @R1++, R6               ; R7:R6: position
+                MOVE    @R1, R7
+                MOVE    4, R8                   ; mode
+                RSUB    SHR_RL, 1
+                MOVE    R10, R3
+                MOVE    3, R8                   ; R2:R1 = offset
+                RSUB    SHR_RL, 1
+                MOVE    R10, R1
+                MOVE    R9, R2
+                CMP     0xFFFF, R3              ; OFFSET_BEGINNING
+                RBRA    _SNP_ADD, Z
+                CMP     0, R3                   ; OFFSET_CURRENT
+                RBRA    _SNP_CUR, Z
+                CMP     1, R3                   ; OFFSET_END
+                RBRA    _SNP_ERR, !Z
+                ADD     R4, R1
+                ADDC    R5, R2
+                RBRA    _SNP_ADD, 1
+_SNP_CUR        ADD     R6, R1
+                ADDC    R7, R2
+_SNP_ADD        CMP     0, R2                   ; before the start?
+                RBRA    _SNP_ERR, V             ; (signed 0 > R2)
+                AND     0xFFFB, SR              ; C=0
+                RET
+_SNP_ERR        OR      0x0004, SR              ; C=1
+                RET
+
+; SET_FILE_SIZE: file handle, offset, mode -> the new size. The position
+; stays, unless it is behind the new end (then it is the end).
+SHR_DO_SETSIZE  RSUB    SHR_FILE_GET, 1
+                RBRA    _SDL_RET, C
+                INCRB
+                MOVE    R8, R0                  ; R0: the file handle
+                MOVE    R8, R1
+                ADD     SHR_F_USED, R1
+                MOVE    SHR_E_INUSE, R8         ; the core uses it
+                CMP     3, @R1
+                RBRA    _SDZ_RET, Z
+                RSUB    _SHR_NEWPOS, 1          ; R2:R1: the new size
+                MOVE    SHR_E_SEEK, R8
+                RBRA    _SDZ_RET, C
+                CMP     R2, R7                  ; the position stays, or is
+                RBRA    _SDZ_P, N               ; the new end (R2 > R7)
+                RBRA    _SDZ_PE, !Z
+                CMP     R6, R1
+                RBRA    _SDZ_P, !N              ; (position <= new size)
+_SDZ_PE         MOVE    R1, R6
+                MOVE    R2, R7
+_SDZ_P          XOR     R8, R8                  ; (PB_SET for the time; the
+                XOR     R9, R9                  ;  directory does not matter)
+                RSUB    CFGS_PBSET_TMP, 1
+                MOVE    R0, R8
+                MOVE    CFGS_PB, R9
+                MOVE    R1, R10
+                MOVE    R2, R11
+                RSUB    FAT32$W_SETSIZE, 1
+                CMP     0, R9
+                RBRA    _SDZ_SK, Z
+                RSUB    SHR_WERR, 1
+                RBRA    _SDZ_RET, 1
+_SDZ_SK         MOVE    R0, R8                  ; back to the position
+                MOVE    R6, R9
+                MOVE    R7, R10
+                RSUB    FAT32$FILE_SEEK, 1
+                RSUB    SHR_SEL, 1
+                MOVE    3, R8
+                MOVE    R2, R9
+                MOVE    R1, R10
+                RSUB    SHR_WL, 1
+                XOR     R8, R8
+_SDZ_RET        DECRB
+                RET
+
+; END (Close): file handle
+SHR_DO_END      RSUB    SHR_FILE_GET, 1
+                RBRA    _SDE_RET, C
+                MOVE    R8, R9
+                RSUB    _SHR_FSYNC, 1
+                ADD     SHR_F_USED, R8
+                MOVE    0, @R8
+_SDE_RET        XOR     R8, R8
+                RET
+
+; SAME_LOCK: key, key -> LOCK_SAME (0, success), LOCK_SAME_VOLUME (1) or
+; LOCK_DIFFERENT (-1)
+SHR_DO_SAMELOCK INCRB
+                MOVE    2, R8
+                RSUB    SHR_KEY, 1
+                RSUB    SHR_LOCK_GET, 1
+                RBRA    _SDM_DIFF, C
+                RSUB    SHR_OBJ_LOAD, 1
+                MOVE    3, R8
+                RSUB    SHR_KEY, 1
+                RSUB    SHR_LOCK_GET, 1
+                RBRA    _SDM_DIFF, C
+                RSUB    _SHR_SAMEOBJ, 1
+                RBRA    _SDM_VOL, !C
+                XOR     R8, R8
+                DECRB
+                RET
+_SDM_VOL        MOVE    1, R8
+                DECRB
+                RET
+_SDM_DIFF       MOVE    0xFFFF, R8
+                DECRB
+                RET
+
+; INFO, DISK_INFO: -> total and used blocks
+SHR_DO_INFO     MOVE    SHR_SPDIRTY, R8         ; changed: count again
+                CMP     0, @R8
+                RBRA    _SDN_S, Z
+                MOVE    0, @R8
+                RSUB    SHR_SPACE, 1
+_SDN_S          RSUB    SHR_SEL, 1
+                MOVE    SHR_TOTAL, R11
+                MOVE    3, R8
+                MOVE    @R11++, R10
+                MOVE    @R11, R9
+                RSUB    SHR_WL, 1
+                MOVE    SHR_USED, R11
+                MOVE    4, R8
+                MOVE    @R11++, R10
+                MOVE    @R11, R9
+                RSUB    SHR_WL, 1
+                MOVE    5, R8
+                XOR     R9, R9
+                XOR     R10, R10
+                RSUB    SHR_WL, 1
+                XOR     R8, R8
+                RET
+
+; DELETE_OBJECT: key, name. Not the root, nothing in use, no directory with
+; entries; the clusters are freed.
+SHR_DO_DELETE   MOVE    16, R8
+                RSUB    SHR_GETNAME, 1
+                MOVE    2, R8
+                RSUB    SHR_RESOLVE, 1
+                RBRA    _SDD_RET, C
+                RSUB    _SHR_WOBJ, 1            ; its entry, not in use
+                RBRA    _SDD_RET, C
+                MOVE    SHR_OT, R8              ; a directory: empty?
+                CMP     SHR_T_DIR, @R8
+                RBRA    _SDD_GO, !Z
+                MOVE    SHR_OC, R8
+                MOVE    @R8++, R11
+                MOVE    @R8, R9
+                MOVE    R11, R8
+                XOR     R10, R10
+                RSUB    SHR_DIR_GET, 1
+                RBRA    _SDD_GO, C
+                CMP     0, R8
+                RBRA    _SDD_GO, Z
+                MOVE    SHR_E_DIRNE, R8
+                RET
+_SDD_GO         RSUB    _CFGS_PBOBJ, 1           ; PB: its directory, entry
+                MOVE    CFGS_PB, R8
+                ADD     FAT32$PB_FLAGS, R8
+                MOVE    FAT32$WDF_FREE, @R8
+                MOVE    CFGS_PB, R8
+                RSUB    FAT32$W_DELETE, 1
+                MOVE    SHR_CVAL, R8            ; (the cursor saw it)
+                MOVE    0, @R8
+                XOR     R8, R8
+                CMP     0, R9
+                RBRA    _SDD_RET, Z
+                RSUB    SHR_WERR, 1
+_SDD_RET        RET
+
+; _SHR_WOBJ: the object SHR_OT is about to change: not the root, its entry
+; (SHR_DE, SHR_OEA, SHR_OPC), not in use. C=1 and R8 = error code if not.
+; R8..R12 clobbered.
+_SHR_WOBJ       MOVE    SHR_OT, R8
+                CMP     SHR_T_ROOT, @R8
+                RBRA    _SWO_ROOT, Z
+                RSUB    SHR_OBJ_DE, 1
+                RBRA    _SWO_RET, C
+                RSUB    SHR_INUSE, 1
+                RBRA    _SWO_USE, C
+                AND     0xFFFB, SR              ; C=0
+_SWO_RET        RET
+_SWO_USE        MOVE    SHR_E_INUSE, R8
+                OR      0x0004, SR
+                RET
+_SWO_ROOT       MOVE    SHR_E_WPROT, R8         ; (the volume itself)
+                OR      0x0004, SR
+                RET
+
+; _CFGS_PBOBJ: CFGS_PB for the entry of the object SHR_OT: its directory
+; SHR_OPC, its entry address SHR_OEA. R8..R12 clobbered.
+_CFGS_PBOBJ      MOVE    SHR_OPC, R8
+                MOVE    @R8++, R11
+                MOVE    @R8, R9
+                MOVE    R11, R8
+                RSUB    CFGS_PBSET_TMP, 1
+                MOVE    SHR_OEA, R8
+                MOVE    CFGS_PB, R9
+                ADD     FAT32$PB_EA, R9
+                MOVE    @R8++, @R9++
+                MOVE    @R8++, @R9++
+                MOVE    @R8, @R9
+                RET
+
+; CREATE_DIR: key, name -> the key of a lock on the new directory
+SHR_DO_MKDIR    MOVE    16, R8
+                RSUB    SHR_GETNAME, 1
+                MOVE    2, R8
+                RSUB    SHR_RESOLVE, 1
+                RBRA    _SDK_MISS, C
+                MOVE    SHR_E_EXISTS, R8
+                RET
+_SDK_MISS       MOVE    SHR_MISS, R9
+                CMP     0, @R9
+                RBRA    _SDK_RET, Z
+                RSUB    SHR_NAMECP, 1
+                MOVE    SHR_OC, R8
+                MOVE    @R8++, R11
+                MOVE    @R8, R9
+                MOVE    R11, R8
+                RSUB    CFGS_PBSET_TMP, 1
+                MOVE    CFGS_PB, R8
+                ADD     FAT32$PB_NAME, R8
+                MOVE    SHR_NAME, @R8
+                MOVE    CFGS_PB, R8
+                RSUB    FAT32$W_MKDIR, 1
+                CMP     0, R9
+                RBRA    _SDK_NEW, Z
+                RSUB    SHR_WERR, 1
+_SDK_RET        RET
+_SDK_NEW        MOVE    SHR_OC, R8              ; the object: the new
+                MOVE    SHR_OPC, R9             ; directory, in SHR_OC
+                MOVE    @R8++, @R9++
+                MOVE    @R8, @R9
+                MOVE    SHR_OT, R8
+                MOVE    SHR_T_DIR, @R8++
+                MOVE    CFGS_PB, R9
+                ADD     FAT32$PB_CL_LO, R9
+                MOVE    @R9++, @R8++            ; SHR_OC
+                MOVE    @R9, @R8++
+                MOVE    CFGS_PB, R9              ; SHR_OEA
+                ADD     FAT32$PB_EA, R9
+                MOVE    @R9++, @R8++
+                MOVE    @R9++, @R8++
+                MOVE    @R9, @R8
+                MOVE    SHR_CVAL, R8
+                MOVE    0, @R8
+                RBRA    _SDL_NEW, 1
+
+; SET_PROTECT: key, mask, name. FAT knows "read-only" only: it is set when
+; the file must not be written or deleted (FIBF_WRITE or FIBF_DELETE).
+SHR_DO_SETPROT  MOVE    20, R8
+                RSUB    SHR_GETNAME, 1
+                MOVE    2, R8
+                RSUB    SHR_RESOLVE, 1
+                RBRA    _SDT_RET, C
+                MOVE    SHR_OT, R8              ; (the volume: nothing)
+                CMP     SHR_T_ROOT, @R8
+                RBRA    _SDT_OK, Z
+                RSUB    SHR_OBJ_DE, 1
+                RBRA    _SDT_RET, C
+                RSUB    _CFGS_PBOBJ, 1
+                MOVE    SHR_DE, R8              ; the attributes: read-only?
+                ADD     FAT32$DE_ATTRIB, R8
+                MOVE    @R8, R10
+                AND     0x00FE, R10
+                MOVE    3, R8                   ; the mask
+                RSUB    SHR_RL, 1
+                AND     0x0005, R10             ; (R10: mask low word)
+                RBRA    _SDT_RW, Z
+                MOVE    SHR_DE, R8
+                ADD     FAT32$DE_ATTRIB, R8
+                MOVE    @R8, R10
+                OR      FAT32$FA_READ_ONLY, R10
+                RBRA    _SDT_SET, 1
+_SDT_RW         MOVE    SHR_DE, R8
+                ADD     FAT32$DE_ATTRIB, R8
+                MOVE    @R8, R10
+                AND     0x00FE, R10
+_SDT_SET        AND     0x00FF, R10             ; PB_FLAGS: the attributes in
+                SWAP    R10, R10                ; the high byte
+                OR      FAT32$WSF_ATTR, R10
+                MOVE    CFGS_PB, R8
+                ADD     FAT32$PB_FLAGS, R8
+                MOVE    R10, @R8
+                MOVE    CFGS_PB, R8
+                RSUB    FAT32$W_SETDE, 1
+                CMP     0, R9
+                RBRA    _SDT_OK, Z
+                RSUB    SHR_WERR, 1
+                RET
+_SDT_OK         XOR     R8, R8
+_SDT_RET        RET
+
+; SET_COMMENT: key, name, comment. FAT has no comments: the object has to
+; exist, the comment is not kept (until the .uaem files).
+SHR_DO_SETCOMM  MOVE    16, R8                  ; the name: length at byte
+                RSUB    SHR_GETB, 1             ; 16, characters from 18
+                MOVE    SHR_PATH_LEN, R8
+                MOVE    R9, @R8
+                MOVE    18, R8
+                RSUB    _SHR_GETCH, 1
+                MOVE    2, R8
+                RSUB    SHR_RESOLVE, 1
+                RBRA    _SDT_RET, C
+                XOR     R8, R8
+                RET
+
+; _SHR_GETCH: SHR_PATH_LEN characters from byte R8 of the shared memory ->
+; SHR_PATH. R8..R12 clobbered.
+_SHR_GETCH      INCRB
+                MOVE    R8, R0
+                MOVE    SHR_PATH_LEN, R1
+                MOVE    @R1, R1
+                MOVE    SHR_PATH, R2
+_SGC_L          CMP     0, R1
+                RBRA    _SGC_RET, Z
+                MOVE    R0, R8
+                RSUB    SHR_GETB, 1
+                MOVE    R9, @R2++
+                ADD     1, R0
+                SUB     1, R1
+                RBRA    _SGC_L, 1
+_SGC_RET        DECRB
+                RET
+
+; SET_DATE: key, DateStamp (fields 3..5), name (BSTR at byte 28)
+SHR_DO_SETDATE  MOVE    28, R8
+                RSUB    SHR_GETNAME, 1
+                MOVE    2, R8
+                RSUB    SHR_RESOLVE, 1
+                RBRA    _SDT_RET, C
+                MOVE    SHR_OT, R8
+                CMP     SHR_T_ROOT, @R8
+                RBRA    _SDT_OK, Z
+                RSUB    SHR_OBJ_DE, 1
+                RBRA    _SDT_RET, C
+                RSUB    _CFGS_PBOBJ, 1
+                RSUB    SHR_SEL, 1              ; the date of the request
+                MOVE    SHR_W_REQ, R8           ; (fields 3..5) where
+                ADD     6, R8                   ; SHR_TIMEFAT expects one
+                MOVE    SHR_W_TIME, R9
+                MOVE    @R8++, @R9++
+                MOVE    @R8++, @R9++
+                MOVE    @R8++, @R9++
+                MOVE    @R8++, @R9++
+                MOVE    @R8++, @R9++
+                MOVE    @R8, @R9
+                RSUB    SHR_TIMEFAT, 1
+                MOVE    SHR_FDATE, R8
+                MOVE    CFGS_PB, R9
+                ADD     FAT32$PB_DATE, R9
+                MOVE    @R8++, @R9++
+                MOVE    @R8, @R9
+                MOVE    CFGS_PB, R8
+                ADD     FAT32$PB_FLAGS, R8
+                MOVE    FAT32$WSF_TIME, @R8
+                MOVE    CFGS_PB, R8
+                RSUB    FAT32$W_SETDE, 1
+                CMP     0, R9
+                RBRA    _SDT_OK, Z
+                RSUB    SHR_WERR, 1
+                RET
+
+; RENAME_OBJECT: key, target directory key, name length (byte 20), new name
+; length (21), the names (from byte 22). The object keeps its locks and open files.
+SHR_DO_RENAME   INCRB
+                MOVE    20, R8                  ; the old name
+                RSUB    SHR_GETB, 1
+                MOVE    R9, R0                  ; R0: its length
+                MOVE    SHR_PATH_LEN, R8
+                MOVE    R9, @R8
+                MOVE    22, R8
+                RSUB    _SHR_GETCH, 1
+                MOVE    2, R8
+                RSUB    SHR_RESOLVE, 1
+                RBRA    _SDO_RET, C
+                MOVE    SHR_OT, R8
+                CMP     SHR_T_ROOT, @R8
+                RBRA    _SDO_WP, Z
+                RSUB    SHR_OBJ_DE, 1
+                RBRA    _SDO_RET, C
+                MOVE    SHR_DE, R8              ; R7:R6: its first cluster
+                ADD     FAT32$DE_CLUS_LO, R8
+                MOVE    @R8++, R6
+                MOVE    @R8, R7
+                MOVE    SHR_OT, R8              ; keep the object
+                MOVE    SHR_RNOBJ, R9
+                RSUB    SHR_OBJ_CPY, 1
+
+                MOVE    21, R8                  ; the new name
+                RSUB    SHR_GETB, 1
+                MOVE    SHR_PATH_LEN, R8
+                MOVE    R9, @R8
+                MOVE    22, R8
+                ADD     R0, R8
+                RSUB    _SHR_GETCH, 1
+                MOVE    3, R8
+                RSUB    SHR_RESOLVE, 1
+                RBRA    _SDO_MISS, C
+                MOVE    SHR_RNOBJ, R8          ; it exists: only allowed if
+                RSUB    _SHR_SAMEOBJ, 1         ; it is the object itself
+                RBRA    _SDO_EX, !C             ; (another case of letters)
+                MOVE    SHR_OT, R8              ; then: its directory, its
+                CMP     SHR_T_FILE, @R8         ; name from the path
+                RBRA    _SDO_SD, Z
+                MOVE    SHR_OPC, R8
+                MOVE    SHR_OC, R9
+                MOVE    @R8++, @R9++
+                MOVE    @R8, @R9
+_SDO_SD         RSUB    SHR_NAMECP, 1
+                RBRA    _SDO_GO, 1
+_SDO_EX         MOVE    SHR_E_EXISTS, R8
+                RBRA    _SDO_RET, 1
+_SDO_MISS       MOVE    SHR_MISS, R9
+                CMP     0, @R9
+                RBRA    _SDO_RET, Z
+                RSUB    SHR_NAMECP, 1
+
+                ; SHR_OC: the target directory, SHR_NAME: the new name
+_SDO_GO         MOVE    SHR_OC, R1
+                MOVE    @R1++, R2               ; R3:R2: the target directory
+                MOVE    @R1, R3
+                MOVE    SHR_RNOBJ, R8           ; back to the object; only
+                RSUB    SHR_OBJ_LOAD, 1         ; the core matters (locks
+                MOVE    R6, R9                  ; and open files move along)
+                MOVE    R7, R10
+                RSUB    SHR_COREUSE, 1
+                RBRA    _SDO_CHK, !C
+                MOVE    SHR_E_INUSE, R8
+                RBRA    _SDO_RET, 1
+_SDO_CHK        RSUB    _CFGS_PBOBJ, 1
+                MOVE    CFGS_PB, R8
+                ADD     FAT32$PB_NAME, R8
+                MOVE    SHR_NAME, @R8
+                MOVE    CFGS_PB, R8
+                ADD     FAT32$PB_DIR2_LO, R8
+                MOVE    R2, @R8++
+                MOVE    R3, @R8
+                MOVE    CFGS_PB, R8
+                RSUB    FAT32$W_RENAME, 1
+                CMP     0, R9
+                RBRA    _SDO_UPD, Z
+                RSUB    SHR_WERR, 1
+                RBRA    _SDO_RET, 1
+
+                ; locks and open files of the object follow it: new entry
+                ; address and directory (files: also SHR_OC; open files:
+                ; also the entry address in their FDH)
+_SDO_UPD        MOVE    SHR_LOCKS, R4
+                MOVE    SHR_LOCKS_N, R5
+_SDO_UL         CMP     0, @R4
+                RBRA    _SDO_UN, Z
+                MOVE    R4, R8
+                RSUB    _SHR_SAMEOBJ, 1
+                RBRA    _SDO_UN, !C
+                MOVE    R4, R8
+                RSUB    _SHR_RNSET, 1
+_SDO_UN         ADD     SHR_LOCK_SZ, R4
+                SUB     1, R5
+                RBRA    _SDO_UL, !Z
+                MOVE    SHR_FILES, R4
+                MOVE    SHR_FILES_N, R5
+_SDO_FL         MOVE    R4, R8
+                ADD     SHR_F_USED, R8
+                CMP     0, @R8
+                RBRA    _SDO_FN, Z
+                MOVE    R4, R8
+                ADD     SHR_F_OBJ, R8
+                RSUB    _SHR_SAMEOBJ, 1
+                RBRA    _SDO_FN, !C
+                MOVE    R4, R8
+                ADD     SHR_F_OBJ, R8
+                RSUB    _SHR_RNSET, 1
+                MOVE    CFGS_PB, R8              ; the FDH: FDH_EA
+                ADD     FAT32$PB_EA, R8
+                MOVE    R4, R9
+                ADD     FAT32$FDH_EA_CL_LO, R9
+                MOVE    @R8++, @R9++
+                MOVE    @R8++, @R9++
+                MOVE    @R8, @R9
+_SDO_FN         ADD     SHR_FILE_SZ, R4
+                SUB     1, R5
+                RBRA    _SDO_FL, !Z
+                MOVE    SHR_CVAL, R8
+                MOVE    0, @R8
+                XOR     R8, R8
+                RBRA    _SDO_RET, 1
+_SDO_WP         MOVE    SHR_E_WPROT, R8
+_SDO_RET        DECRB
+                RET
+
+; _SHR_RNSET: the object R8 (a lock slot or the object of a file) is now at
+; PB_EA in the directory R3:R2 of the caller (SHR_DO_RENAME). R8, R9 used.
+_SHR_RNSET      CMP     SHR_T_FILE, @R8
+                RBRA    _SRN_D, !Z
+                ADD     1, R8                   ; a file: SHR_OC too
+                MOVE    R2, @R8++
+                MOVE    R3, @R8++
+                RBRA    _SRN_E, 1
+_SRN_D          ADD     3, R8
+_SRN_E          MOVE    CFGS_PB, R9              ; the entry address
+                ADD     FAT32$PB_EA, R9
+                MOVE    @R9++, @R8++
+                MOVE    @R9++, @R8++
+                MOVE    @R9, @R8++
+                MOVE    R2, @R8++               ; SHR_OPC
+                MOVE    R3, @R8
+                RET
+
+; End of the shared folder bank
 #endif
 
 ; ----------------------------------------------------------------------------
@@ -2087,12 +4847,58 @@ ATA_WRITE       .BLOCK 1
 ATA_LBA_LO      .BLOCK 1
 ATA_LBA_HI      .BLOCK 1
 DISK_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; the handle of an image mounted at start
+DISK_CLUS       .BLOCK 4                        ; M5: the first cluster (lo, hi) of the image of unit 0, 1
 PRAM_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; /megamac/pram.bin
 PRAM_PB         .BLOCK FAT32$PB_SIZE            ; its creation
 MAC_HELD        .BLOCK 1                        ; the Mac is held by MAC_HOLD: MAC_RESET does nothing
 PRAM_ARMED      .BLOCK 1                        ; a write happened: save after PRAM_QUIET
 PRAM_MARK       .BLOCK 1                        ; IO$CYC_MID at the last write
 PRAM_COPY       .BLOCK 256                      ; the bytes as last loaded/saved
+
+; Megamiga 0.6.1 / MegaMac M5: the shared folder (see SHARE_STEP in code bank BANK_SHARE)
+SHARE_DEV       .BLOCK  FAT32$DEV_STRUCT_SIZE   ; device handle of the volume
+SHR_UP          .BLOCK 1                        ; 1: the volume is mounted
+SHR_GEN         .BLOCK 1                        ; generation 1..0x7FFF
+SHR_LASTREQ     .BLOCK 1                        ; last request number seen
+SHR_RSTSEEN     .BLOCK 1                        ; last Amiga reset count seen
+SHR_SDGEN       .BLOCK 1                        ; generation of the external
+                                                ; card seen last (sdcards.asm)
+SHR_INSW        .BLOCK 1                        ; the menu toggle seen last
+SHR_EVC         .BLOCK 6                        ; event counters (SHR_EV_*)
+SHR_MNT_PEND    .BLOCK 1                        ; 1: mount after SHR_MNT_T
+SHR_MNT_T       .BLOCK 1                        ; IO$CYC_MID at the event
+SHR_TOTAL       .BLOCK 2                        ; blocks of the volume (lo, hi)
+SHR_USED        .BLOCK 2                        ; used blocks (lo, hi)
+SHR_ROOTLOCK    .BLOCK 8                        ; the lock of key 0 (/amiga)
+SHR_OT          .BLOCK 1                        ; the current object: type,
+SHR_OC          .BLOCK 2                        ; cluster (a directory: its own,
+                                                ; a file: its directory),
+SHR_OEA         .BLOCK 3                        ; entry address (0: unknown),
+SHR_OPC         .BLOCK 2                        ; the directory of the entry
+                                                ; (the layout of a lock slot)
+SHR_CVAL        .BLOCK 1                        ; directory cursor: valid,
+SHR_CCLO        .BLOCK 1                        ; cluster, number of entries
+SHR_CCHI        .BLOCK 1                        ; returned, slot number of the
+SHR_CIDX        .BLOCK 1                        ; last one, its entry address,
+SHR_CORD        .BLOCK 1                        ; the directory's cluster count
+SHR_CEA         .BLOCK 3                        ; and the cluster seen last
+SHR_CCIX        .BLOCK 1
+SHR_CLCL        .BLOCK 2
+SHR_CFDH        .BLOCK  FAT32$FDH_STRUCT_SIZE
+SHR_PATH_LEN    .BLOCK 1                        ; the path of the request
+SHR_CPOS        .BLOCK 1                        ; the component being looked up
+SHR_CLEN        .BLOCK 1
+SHR_PATH        .BLOCK 256                      ; one character per word
+SHR_DE          .BLOCK  FAT32$DE_STRUCT_SIZE    ; directory entry
+SHR_LOCKS       .BLOCK 128                      ; SHR_LOCKS_N x SHR_LOCK_SZ
+SHR_FILES       .BLOCK 96                       ; SHR_FILES_N x SHR_FILE_SZ
+SHR_NAME        .BLOCK 108                      ; a name for the write layer
+SHR_FDATE       .BLOCK 2                        ; the request time as FAT date,
+                                                ; time
+SHR_MISS        .BLOCK 1                        ; SHR_RESOLVE: 1 = only the last
+                                                ; component is missing
+SHR_SPDIRTY     .BLOCK 1                        ; 1: SHR_TOTAL/USED are stale
+SHR_RNOBJ       .BLOCK 8                        ; RENAME: the object
 
 ; M2M Shell variables
 #include "../../M2M/rom/shell_vars.asm"
@@ -2110,7 +4916,7 @@ PRAM_COPY       .BLOCK 256                      ; the bytes as last loaded/saved
 MENU_HEAP_SIZE  .EQU 704
 
 #ifndef RELEASE
-HEAP_SIZE       .EQU 6464                       ; 7168 - 704
+HEAP_SIZE       .EQU 5312                       ; 7168 - 704 - 1152 (M5: the shared folder's variables, ~960 words)
 HEAP            .BLOCK 1
 #else
 ; The combined total (MENU_HEAP_SIZE + HEAP_SIZE) must leave STACK_SIZE words
@@ -2118,7 +4924,7 @@ HEAP            .BLOCK 1
 ; variables end around 0xA5xx, so 0xFED0 - 0x600 (stack) - 0xA600 = 0x58D0 =
 ; 22736 words would fit; 20480 keeps 2000 words of margin. Recheck HEAP in
 ; m2m-rom.lis whenever variables are added.
-HEAP_SIZE       .EQU 19776                      ; 20480 - 704
+HEAP_SIZE       .EQU 18624                      ; 20480 - 704 - 1152 (M5: the shared folder's variables, ~960 words: HEAP 0xAAF8 + 19328 = 0xF678, 2136 words to VAR$STACK_START)
 HEAP            .BLOCK 1
 
 ; Megamiga: 0xFED0 since the FAT32 write layer grew the device handle

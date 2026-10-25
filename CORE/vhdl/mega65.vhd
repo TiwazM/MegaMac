@@ -409,6 +409,17 @@ signal main_ide_ready         : std_logic;
 signal main_ide_rst           : std_logic;
 signal main_ide_irq           : std_logic;
 signal main_ide_activity      : std_logic;
+-- M5: the shared memory of the SD card folder (share_buf.vhd) on the Macintosh bus
+signal main_shr_sel           : std_logic;
+signal main_shr_rw            : std_logic;
+signal main_shr_addr          : std_logic_vector(12 downto 1);
+signal main_shr_uds_n         : std_logic;
+signal main_shr_lds_n         : std_logic;
+signal main_shr_wrdata        : std_logic_vector(15 downto 0);
+signal main_shr_rddata        : std_logic_vector(15 downto 0);
+signal main_shr_ready         : std_logic;
+signal qnice_shr_ce           : std_logic;
+signal qnice_shr_data         : std_logic_vector(15 downto 0);
 signal main_iderom_read       : std_logic;
 signal main_iderom_valid      : std_logic := '0';
 constant C_HD_LED_HOLD        : natural := CORE_CLK_SPEED / 20;  -- 50 ms
@@ -724,6 +735,14 @@ begin
          ide_ready_i          => main_ide_ready,
          ide_rst_o            => main_ide_rst,
          ide_irq_i            => main_ide_irq,
+         shr_sel_o            => main_shr_sel,
+         shr_rw_o             => main_shr_rw,
+         shr_addr_o           => main_shr_addr,
+         shr_uds_n_o          => main_shr_uds_n,
+         shr_lds_n_o          => main_shr_lds_n,
+         shr_data_o           => main_shr_wrdata,
+         shr_data_i           => main_shr_rddata,
+         shr_ready_i          => main_shr_ready,
          scsi_cfg_i           => main_scsi_cfg,
          rtg_ena_o            => fb_ena_o,
          rtg_hsize_o          => fb_hsize_o,
@@ -872,6 +891,33 @@ begin
          qnice_we_i     => qnice_dev_we_i,
          qnice_data_o   => qnice_pram_data
       ); -- i_mac_pram_bridge
+
+   ---------------------------------------------------------------------------------------------
+   -- M5: the shared memory of the SD card folder (share_buf.vhd, Megamiga's shared folder):
+   -- the Mac application writes a request (MiSTer's file-system protocol), the firmware
+   -- (SHARE_STEP, code bank BANK_SHARE) answers it from /megamac on the home card through
+   -- device C_DEV_MAC_SHARE
+   ---------------------------------------------------------------------------------------------
+
+   i_share_buf : entity work.share_buf
+      port map (
+         clk_i          => main_clk,
+         rst_i          => main_ide_rst,               -- the Macintosh's reset
+         sel_i          => main_shr_sel,
+         rw_i           => main_shr_rw,
+         uds_n_i        => main_shr_uds_n,
+         lds_n_i        => main_shr_lds_n,
+         addr_i         => main_shr_addr,
+         data_i         => main_shr_wrdata,
+         data_o         => main_shr_rddata,
+         ready_o        => main_shr_ready,
+         qnice_clk_i    => qnice_clk_i,
+         qnice_addr_i   => qnice_dev_addr_i,
+         qnice_data_i   => qnice_dev_data_i,
+         qnice_ce_i     => qnice_shr_ce,
+         qnice_we_i     => qnice_dev_we_i,
+         qnice_data_o   => qnice_shr_data
+      ); -- i_share_buf
 
    ---------------------------------------------------------------------------------------------
    -- M4: the SCSI targets' configuration, QNICE device C_DEV_MAC_SCSI (window 0, word
@@ -1405,6 +1451,7 @@ begin
       qnice_ide_ce     <= '0';
       qnice_trace_ce   <= '0';
       qnice_pram_ce    <= '0';
+      qnice_shr_ce     <= '0';
 
       case qnice_dev_id_i is
 
@@ -1437,6 +1484,11 @@ begin
          -- M4: the SCSI targets' configuration
          when C_DEV_MAC_SCSI =>
             qnice_dev_data_o <= qnice_scsi_data;
+
+         -- M5: the shared memory of the SD card folder: registered readout (falling edge)
+         when C_DEV_MAC_SHARE =>
+            qnice_shr_ce     <= qnice_dev_ce_i;
+            qnice_dev_data_o <= qnice_shr_data;
 
          when others => null;
       end case;

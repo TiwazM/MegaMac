@@ -1,0 +1,693 @@
+/*
+ * MegaMac: the SD card tool (M5, 2026-10-25). A System 7 application that lists the
+ * /megamac folder of the MEGA65's SD card and copies files from it to the Macintosh.
+ *
+ * It talks to the core's firmware through the shared memory at $50F3C000 (share_buf.vhd,
+ * Megamiga's shared folder) with the request protocol of MiSTer's MiSTerFileSystem
+ * (CORE/share/share_msg.h in Megamiga): a request is written behind the flag words, the
+ * firmware (SHARE_STEP, code bank BANK_SHARE) answers it from the FAT32 file system:
+ *
+ *   +$000  word: the request number, written last: ((n + 77) << 8) | n
+ *   +$002  word: $A55A while the request is pending, the number once it is answered
+ *   +$004  the request / the response: 32-bit big-endian fields, field 0 the size
+ *   +$FF8  status: $4D53 ('MS'), bit 15 of the next word = the volume is present
+ *   +$800  the 4 KB data buffer of READ
+ *
+ * Built with Retro68 (build.sh); no resources: the window, its list and buttons are
+ * made in code, messages go to the status line of the window.
+ */
+#include <Multiverse.h>         /* Retro68's multiversal interfaces: the whole Toolbox */
+#include <string.h>
+
+/* ------------------------------------------------------------------ the shared memory */
+
+#define SHARE_BASE      0x50F3C000UL
+#define SHR_FLAG        ((volatile unsigned short *)(SHARE_BASE + 0x000))
+#define SHR_REQ         ((volatile long *)(SHARE_BASE + 0x004))
+#define SHR_REQB        ((volatile unsigned char *)(SHARE_BASE + 0x004))
+#define SHR_STATUS      ((volatile unsigned short *)(SHARE_BASE + 0xFF8))
+#define SHR_DATA        ((volatile unsigned char *)(SHARE_BASE + 0x800))
+#define SHR_DATA_SIZE   4096
+
+#define STATUS_MAGIC    0x4D53
+#define STATUS_UP       0x8000
+
+/* AmigaOS packet types the firmware answers */
+#define A_LOCATE        8
+#define A_FREELOCK      15
+#define A_EXAMINE       23
+#define A_EXNEXT        24
+#define A_READ          82
+#define A_FINDIN        1005
+#define A_END           1007
+#define SHARED_LOCK     (-2)
+#define E_NOMORE        232             /* ERROR_NO_MORE_ENTRIES */
+
+#define MAX_ENTRIES     256
+#define NAME_MAX        63
+
+typedef struct {
+    Str63   name;
+    long    size;
+    long    days, minute, tick;         /* the Amiga DateStamp */
+    Boolean isDir;
+} Entry;
+
+static Entry        entries[MAX_ENTRIES];
+static short        nEntries;
+static long         dirKey[16];         /* the lock keys of the path, [0] = the root (0) */
+static short        depth;
+static Str255       pathName;
+
+static WindowPtr    win;
+static ListHandle   list;
+static ControlHandle btnOpen, btnUp, btnCopy;
+static Str255       statusText;
+static Boolean      quitting;
+
+/* ------------------------------------------------------------------ the status line */
+
+static void SetStatus(const unsigned char *s)
+{
+    Rect r;
+    GrafPtr save;
+    GetPort(&save);
+    SetPort(win);
+    BlockMoveData(s, statusText, s[0] + 1);
+    r = win->portRect;
+    r.top = r.bottom - 18;
+    r.right -= 15;
+    EraseRect(&r);
+    MoveTo(r.left + 6, r.bottom - 5);
+    DrawString(statusText);
+    SetPort(save);
+}
+
+static void StatusWithNumber(const unsigned char *s, long n, const unsigned char *tail)
+{
+    Str255 t, num;
+    short len = s[0];
+    BlockMoveData(s, t, s[0] + 1);
+    NumToString(n, num);
+    if (len + num[0] + tail[0] > 250)
+        return;
+    BlockMoveData(num + 1, t + 1 + len, num[0]);
+    len += num[0];
+    BlockMoveData(tail + 1, t + 1 + len, tail[0]);
+    len += tail[0];
+    t[0] = len;
+    SetStatus(t);
+}
+
+/* ------------------------------------------------------------------ the transport */
+
+/* write the request (its size in field 0) and wait for the answer: 0 = answered, else
+   a timeout (the firmware does not run, or the folder is not there) */
+static int SendRequest(long size)
+{
+    unsigned short n;
+    unsigned long until;
+    SHR_REQ[0] = size;
+    SHR_FLAG[1] = 0xA55A;
+    n = (SHR_FLAG[0] + 1) & 0xFF;
+    n = ((n + 77) << 8) | n;
+    SHR_FLAG[0] = n;
+    until = TickCount() + 60 * 10;          /* 10 s: a large READ on a slow card */
+    while (SHR_FLAG[1] != n) {
+        if ((long)(TickCount() - until) > 0)
+            return -1;
+    }
+    return 0;
+}
+
+static Boolean ShareUp(void)
+{
+    return SHR_STATUS[0] == STATUS_MAGIC && (SHR_STATUS[1] & STATUS_UP) != 0;
+}
+
+/* a BSTR (length byte + text) into the request at byte offset off */
+static void PutName(long off, const unsigned char *name)
+{
+    short i;
+    SHR_REQB[off] = name[0];
+    for (i = 1; i <= name[0]; i++)
+        SHR_REQB[off + i] = name[i];
+}
+
+/* LOCATE_OBJECT: key, mode, name -> the key of the object (or -1, error in *err) */
+static long Locate(long key, const unsigned char *name, long *err)
+{
+    SHR_REQ[1] = A_LOCATE;
+    SHR_REQ[2] = key;
+    SHR_REQ[3] = SHARED_LOCK;
+    PutName(16, name);
+    if (SendRequest(16 + 1 + name[0]) != 0) { *err = -1; return -1; }
+    if (!SHR_REQ[1]) { *err = SHR_REQ[2]; return -1; }
+    return SHR_REQ[3];
+}
+
+static void FreeLock(long key)
+{
+    if (key == 0)
+        return;
+    SHR_REQ[1] = A_FREELOCK;
+    SHR_REQ[2] = key;
+    SendRequest(12);
+}
+
+/* EXAMINE / EXNEXT: fills e, returns 0, or the error code (E_NOMORE at the end) */
+static long Examine(long key, long type, long *diskKey, Entry *e)
+{
+    unsigned char len, i;
+    SHR_REQ[1] = type;
+    SHR_REQ[2] = key;
+    SHR_REQ[3] = *diskKey;
+    if (SendRequest(16) != 0)
+        return -1;
+    if (!SHR_REQ[1])
+        return SHR_REQ[2];
+    *diskKey = SHR_REQ[3];
+    e->isDir = SHR_REQ[4] > 0;          /* entry_type: > 0 directory, < 0 file */
+    e->size = SHR_REQ[5];
+    e->days = SHR_REQ[7];
+    e->minute = SHR_REQ[8];
+    e->tick = SHR_REQ[9];
+    len = SHR_REQB[40];
+    if (len > NAME_MAX)
+        len = NAME_MAX;
+    e->name[0] = len;
+    for (i = 1; i <= len; i++)
+        e->name[i] = SHR_REQB[40 + i];
+    return 0;
+}
+
+/* FINDINPUT: a file handle (or -1) */
+static long OpenFile(long key, const unsigned char *name, long *err)
+{
+    SHR_REQ[1] = A_FINDIN;
+    SHR_REQ[2] = key;
+    PutName(12, name);
+    if (SendRequest(12 + 1 + name[0]) != 0) { *err = -1; return -1; }
+    if (!SHR_REQ[1]) { *err = SHR_REQ[2]; return -1; }
+    return SHR_REQ[3];
+}
+
+/* READ: up to SHR_DATA_SIZE bytes into the data buffer -> the count (or -1) */
+static long ReadFile(long fh, long length)
+{
+    if (length > SHR_DATA_SIZE)
+        length = SHR_DATA_SIZE;
+    SHR_REQ[1] = A_READ;
+    SHR_REQ[2] = fh;
+    SHR_REQ[3] = (long)SHR_DATA;
+    SHR_REQ[4] = length;
+    if (SendRequest(20) != 0)
+        return -1;
+    if (!SHR_REQ[1])
+        return -1;
+    return SHR_REQ[3];
+}
+
+static void CloseFile(long fh)
+{
+    SHR_REQ[1] = A_END;
+    SHR_REQ[2] = fh;
+    SendRequest(12);
+}
+
+/* ------------------------------------------------------------------ the listing */
+
+static int CompareEntries(const Entry *a, const Entry *b)
+{
+    short i, n = a->name[0] < b->name[0] ? a->name[0] : b->name[0];
+    if (a->isDir != b->isDir)
+        return a->isDir ? -1 : 1;       /* folders first */
+    for (i = 1; i <= n; i++) {
+        unsigned char ca = a->name[i], cb = b->name[i];
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb)
+            return ca < cb ? -1 : 1;
+    }
+    return a->name[0] - b->name[0];
+}
+
+static void SortEntries(void)
+{
+    short i, j;
+    Entry t;
+    for (i = 1; i < nEntries; i++) {
+        t = entries[i];
+        for (j = i - 1; j >= 0 && CompareEntries(&entries[j], &t) > 0; j--)
+            entries[j + 1] = entries[j];
+        entries[j + 1] = t;
+    }
+}
+
+static void FillList(void)
+{
+    short i;
+    Cell c;
+    Str255 s, num;
+    LSetDrawingMode(false, list);
+    LDelRow(0, 0, list);
+    for (i = 0; i < nEntries; i++) {
+        LAddRow(1, i, list);
+        BlockMoveData(entries[i].name, s, entries[i].name[0] + 1);
+        if (entries[i].isDir) {
+            BlockMoveData("\p  (folder)", num, 11);
+        } else {
+            long kb = (entries[i].size + 1023) / 1024;
+            NumToString(kb, num);
+            BlockMoveData("\p  (", s + 1 + s[0], 3); s[0] += 3;
+            BlockMoveData(num + 1, s + 1 + s[0], num[0]); s[0] += num[0];
+            BlockMoveData("\p KB)", num, 5);
+        }
+        BlockMoveData(num + 1, s + 1 + s[0], num[0]); s[0] += num[0];
+        c.h = 0; c.v = i;
+        LSetCell(s + 1, s[0], c, list);
+    }
+    LSetDrawingMode(true, list);
+    c.h = 0; c.v = 0;
+    if (nEntries)
+        LSetSelect(true, c, list);
+    InvalRect(&(*list)->rView);
+}
+
+/* read the directory of the current key into entries[] */
+static void ReadDirectory(void)
+{
+    long key = dirKey[depth], diskKey = 0, err;
+    nEntries = 0;
+    if (!ShareUp()) {
+        SetStatus("\pThe SD card folder is not mounted (is the card in?)");
+        FillList();
+        return;
+    }
+    err = Examine(key, A_EXAMINE, &diskKey, &entries[0]);
+    if (err) {
+        StatusWithNumber("\pCannot read the folder (error ", err, "\p)");
+        FillList();
+        return;
+    }
+    while (nEntries < MAX_ENTRIES) {
+        err = Examine(key, A_EXNEXT, &diskKey, &entries[nEntries]);
+        if (err)
+            break;
+        nEntries++;
+    }
+    SortEntries();
+    FillList();
+    if (err != E_NOMORE && err != 0)
+        StatusWithNumber("\pThe listing stopped (error ", err, "\p)");
+    else
+        StatusWithNumber("\p", nEntries, "\p items");
+    SetStatus(pathName);
+}
+
+static short SelectedRow(void)
+{
+    Cell c;
+    c.h = 0; c.v = 0;
+    if (LGetSelect(true, &c, list))
+        return c.v;
+    return -1;
+}
+
+static void EnterFolder(short row)
+{
+    long err, key;
+    if (depth >= 15)
+        return;
+    key = Locate(dirKey[depth], entries[row].name, &err);
+    if (key < 0) {
+        StatusWithNumber("\pCannot open the folder (error ", err, "\p)");
+        return;
+    }
+    depth++;
+    dirKey[depth] = key;
+    if (pathName[0] + entries[row].name[0] + 1 < 250) {
+        BlockMoveData(entries[row].name + 1, pathName + 1 + pathName[0], entries[row].name[0]);
+        pathName[0] += entries[row].name[0];
+        pathName[++pathName[0]] = '/';
+    }
+    ReadDirectory();
+}
+
+static void LeaveFolder(void)
+{
+    short i;
+    if (depth == 0)
+        return;
+    FreeLock(dirKey[depth]);
+    depth--;
+    /* the path: drop the last component and its slash */
+    i = pathName[0] - 1;
+    while (i > 0 && pathName[i] != '/')
+        i--;
+    pathName[0] = i;
+    ReadDirectory();
+}
+
+/* ------------------------------------------------------------------ copying */
+
+/* a type and creator from the name's extension */
+static void TypeFromName(const unsigned char *name, OSType *type, OSType *creator)
+{
+    short n = name[0];
+    const unsigned char *e = name + 1 + n;
+    *type = '????'; *creator = '????';
+    if (n >= 4 && e[-4] == '.') {
+        unsigned char a = e[-3] | 0x20, b = e[-2] | 0x20, c = e[-1] | 0x20;
+        if (a == 't' && b == 'x' && c == 't') { *type = 'TEXT'; *creator = 'ttxt'; }
+        if (a == 'h' && b == 'q' && c == 'x') { *type = 'TEXT'; *creator = 'SITx'; }
+        if (a == 's' && b == 'i' && c == 't') { *type = 'SIT!'; *creator = 'SIT!'; }
+        if (a == 'i' && b == 'm' && c == 'g') { *type = 'dImg'; *creator = 'dCpy'; }
+        if (a == 'd' && b == 's' && c == 'k') { *type = 'dImg'; *creator = 'dCpy'; }
+        if (a == 'i' && b == 's' && c == 'o') { *type = 'rohd'; *creator = 'ddsk'; }
+    }
+}
+
+/* the first 128 bytes of a MacBinary file: its header? (the MacBinary II checks) */
+static Boolean IsMacBinary(const unsigned char *h)
+{
+    return h[0] == 0 && h[74] == 0 && h[82] == 0 && h[1] >= 1 && h[1] <= 63;
+}
+
+static unsigned long GetLong(const unsigned char *p)
+{
+    return ((unsigned long)p[0] << 24) | ((unsigned long)p[1] << 16) | ((unsigned long)p[2] << 8) | p[3];
+}
+
+/* the Amiga DateStamp as Macintosh seconds since 1904 (27029 days before 1978) */
+static unsigned long MacSeconds(const Entry *e)
+{
+    return ((unsigned long)e->days + 27029UL) * 86400UL + (unsigned long)e->minute * 60UL + (unsigned long)e->tick / 50UL;
+}
+
+static OSErr WriteFork(short refNum, long fh, long total, long *progress, const unsigned char *name)
+{
+    long left = total, got, count;
+    OSErr err = noErr;
+    while (left > 0) {
+        got = ReadFile(fh, left);
+        if (got < 0)
+            return ioErr;
+        if (got == 0)
+            break;
+        count = got;
+        err = FSWrite(refNum, &count, (void *)SHR_DATA);
+        if (err)
+            return err;
+        left -= got;
+        *progress += got;
+        if ((*progress & 0xFFFF) < 4096 || left == 0)
+            StatusWithNumber("\pCopying... ", *progress / 1024, "\p KB");
+    }
+    return noErr;
+}
+
+static void CopyEntry(short row)
+{
+    StandardFileReply reply;
+    Str63 defName;
+    Entry *e = &entries[row];
+    long fh, err, got, progress = 0;
+    OSType type, creator;
+    OSErr oerr;
+    short refNum;
+    unsigned char header[128];
+    Boolean macBinary = false;
+    long dataLen = e->size, rsrcLen = 0;
+    unsigned short finderFlags = 0;
+
+    if (e->isDir) {
+        EnterFolder(row);
+        return;
+    }
+    BlockMoveData(e->name, defName, e->name[0] + 1);
+    if (defName[0] > 31)
+        defName[0] = 31;
+    TypeFromName(e->name, &type, &creator);
+
+    /* a MacBinary file: look at its header before asking for a name */
+    fh = OpenFile(dirKey[depth], e->name, &err);
+    if (fh < 0) {
+        StatusWithNumber("\pCannot open the file (error ", err, "\p)");
+        return;
+    }
+    if (e->size >= 128) {
+        got = ReadFile(fh, 128);
+        if (got == 128) {
+            short i;
+            for (i = 0; i < 128; i++)
+                header[i] = SHR_DATA[i];
+            if (IsMacBinary(header)) {
+                macBinary = true;
+                BlockMoveData(header + 1, defName, header[1] + 1);
+                if (defName[0] > 31)
+                    defName[0] = 31;
+                type = GetLong(header + 65);
+                creator = GetLong(header + 69);
+                finderFlags = (unsigned short)header[73] << 8 | header[101];
+                dataLen = GetLong(header + 83);
+                rsrcLen = GetLong(header + 87);
+            }
+        }
+    }
+    CloseFile(fh);
+
+    StandardPutFile("\pCopy to the Macintosh as:", defName, &reply);
+    if (!reply.sfGood) {
+        SetStatus(pathName);
+        return;
+    }
+    if (reply.sfReplacing)
+        FSpDelete(&reply.sfFile);
+    oerr = FSpCreate(&reply.sfFile, creator, type, smSystemScript);
+    if (oerr) {
+        StatusWithNumber("\pCannot create the file (error ", oerr, "\p)");
+        return;
+    }
+    fh = OpenFile(dirKey[depth], e->name, &err);
+    if (fh < 0) {
+        StatusWithNumber("\pCannot open the file (error ", err, "\p)");
+        return;
+    }
+    if (macBinary) {
+        /* skip the header, then the data fork, its padding, the resource fork */
+        long pad;
+        ReadFile(fh, 128);
+        oerr = FSpOpenDF(&reply.sfFile, fsWrPerm, &refNum);
+        if (!oerr) {
+            oerr = WriteFork(refNum, fh, dataLen, &progress, e->name);
+            FSClose(refNum);
+        }
+        pad = (128 - (dataLen & 127)) & 127;
+        if (!oerr && pad)
+            ReadFile(fh, pad);
+        if (!oerr && rsrcLen) {
+            oerr = FSpOpenRF(&reply.sfFile, fsWrPerm, &refNum);
+            if (!oerr) {
+                oerr = WriteFork(refNum, fh, rsrcLen, &progress, e->name);
+                FSClose(refNum);
+            }
+        }
+    } else {
+        oerr = FSpOpenDF(&reply.sfFile, fsWrPerm, &refNum);
+        if (!oerr) {
+            oerr = WriteFork(refNum, fh, dataLen, &progress, e->name);
+            FSClose(refNum);
+        }
+    }
+    CloseFile(fh);
+    if (oerr) {
+        StatusWithNumber("\pThe copy failed (error ", oerr, "\p)");
+        FSpDelete(&reply.sfFile);
+        return;
+    }
+    /* the Finder flags of a MacBinary file and the date of the original */
+    {
+        CInfoPBRec pb;
+        Str63 n;
+        BlockMoveData(reply.sfFile.name, n, reply.sfFile.name[0] + 1);
+        memset(&pb, 0, sizeof(pb));
+        pb.hFileInfo.ioNamePtr = n;
+        pb.hFileInfo.ioVRefNum = reply.sfFile.vRefNum;
+        pb.hFileInfo.ioDirID = reply.sfFile.parID;
+        pb.hFileInfo.ioFDirIndex = 0;
+        if (PBGetCatInfoSync(&pb) == noErr) {
+            pb.hFileInfo.ioNamePtr = n;
+            pb.hFileInfo.ioDirID = reply.sfFile.parID;
+            if (macBinary)
+                pb.hFileInfo.ioFlFndrInfo.fdFlags = finderFlags & ~0x0100;   /* not "inited" */
+            pb.hFileInfo.ioFlMdDat = MacSeconds(e);
+            pb.hFileInfo.ioFlCrDat = pb.hFileInfo.ioFlMdDat;
+            PBSetCatInfoSync(&pb);
+        }
+    }
+    StatusWithNumber("\pCopied ", progress / 1024, "\p KB");
+}
+
+/* ------------------------------------------------------------------ the window */
+
+static void DoAction(short which)
+{
+    short row = SelectedRow();
+    if (which == 1) {                   /* Open */
+        if (row >= 0) {
+            if (entries[row].isDir) EnterFolder(row); else CopyEntry(row);
+        }
+    } else if (which == 2) {            /* Up */
+        LeaveFolder();
+    } else if (which == 3) {            /* Copy to Mac... */
+        if (row >= 0)
+            CopyEntry(row);
+    }
+}
+
+static void DrawWindow(void)
+{
+    Rect r;
+    SetPort(win);
+    BeginUpdate(win);
+    EraseRect(&win->portRect);
+    DrawControls(win);
+    r = (*list)->rView;
+    InsetRect(&r, -1, -1);
+    FrameRect(&r);
+    LUpdate(win->visRgn, list);
+    MoveTo(win->portRect.left + 6, win->portRect.bottom - 5);
+    DrawString(statusText);
+    EndUpdate(win);
+}
+
+static void DoMouse(EventRecord *ev)
+{
+    WindowPtr w;
+    short part = FindWindow(ev->where, &w);
+    Point p;
+    ControlHandle c;
+    switch (part) {
+        case inGoAway:
+            if (TrackGoAway(w, ev->where))
+                quitting = true;
+            break;
+        case inDrag:
+            DragWindow(w, ev->where, &qd.screenBits.bounds);
+            break;
+        case inContent:
+            if (w != FrontWindow()) {
+                SelectWindow(w);
+                break;
+            }
+            SetPort(w);
+            p = ev->where;
+            GlobalToLocal(&p);
+            if (FindControl(p, w, &c) && c) {
+                if (TrackControl(c, p, NULL)) {
+                    if (c == btnOpen) DoAction(1);
+                    else if (c == btnUp) DoAction(2);
+                    else if (c == btnCopy) DoAction(3);
+                }
+            } else if (PtInRect(p, &(*list)->rView)) {
+                if (LClick(p, ev->modifiers, list))
+                    DoAction(1);        /* a double click: open or copy */
+            }
+            break;
+        case inMenuBar:
+        case inSysWindow:
+        default:
+            break;
+    }
+}
+
+static void MakeWindow(void)
+{
+    Rect r, bounds, cells;
+    Point cell;
+    SetRect(&r, 40, 60, 40 + 420, 60 + 300);
+    win = NewWindow(NULL, &r, "\pMegaMac SD Card", true, documentProc, (WindowPtr)-1L, true, 0);
+    SetPort(win);
+    TextFont(0);
+    TextSize(12);
+    SetRect(&r, 10, 10, 410 - 15, 300 - 56);
+    SetRect(&bounds, 0, 0, 1, 0);
+    cell.h = 0; cell.v = 0;
+    list = LNew(&r, &bounds, cell, 0, win, true, false, false, true);
+    (*list)->selFlags = lOnlyOne;
+    SetRect(&r, 10, 300 - 44, 90, 300 - 24);
+    btnOpen = NewControl(win, &r, "\pOpen", true, 0, 0, 1, pushButProc, 0);
+    SetRect(&r, 100, 300 - 44, 180, 300 - 24);
+    btnUp = NewControl(win, &r, "\pUp", true, 0, 0, 1, pushButProc, 0);
+    SetRect(&r, 250, 300 - 44, 410, 300 - 24);
+    btnCopy = NewControl(win, &r, "\pCopy to Mac...", true, 0, 0, 1, pushButProc, 0);
+    statusText[0] = 0;
+}
+
+int main(void)
+{
+    EventRecord ev;
+    long resp;
+
+    InitGraf(&qd.thePort);
+    InitFonts();
+    InitWindows();
+    InitMenus();
+    TEInit();
+    InitDialogs(NULL);
+    InitCursor();
+    MaxApplZone();
+
+    MakeWindow();
+    depth = 0;
+    dirKey[0] = 0;
+    BlockMoveData("\p/megamac/", pathName, 10);
+
+    if (Gestalt(gestaltAddressingModeAttr, &resp) != noErr || !(resp & (1L << gestalt32BitAddressing))) {
+        SetStatus("\pTurn 32-Bit Addressing on (Memory control panel) and restart.");
+    } else if (SHR_STATUS[0] != STATUS_MAGIC) {
+        SetStatus("\pNo MegaMac shared folder: this needs a MegaMac core with M5.");
+    } else {
+        ReadDirectory();
+    }
+
+    while (!quitting) {
+        if (WaitNextEvent(everyEvent, &ev, 10, NULL)) {
+            switch (ev.what) {
+                case mouseDown:
+                    DoMouse(&ev);
+                    break;
+                case keyDown:
+                case autoKey: {
+                    char ch = ev.message & charCodeMask;
+                    if ((ev.modifiers & cmdKey) && (ch == 'q' || ch == 'Q'))
+                        quitting = true;
+                    else if (ch == 13 || ch == 3)
+                        DoAction(1);
+                    else if (ch == 8 && (ev.modifiers & cmdKey))
+                        DoAction(2);
+                    break;
+                }
+                case updateEvt:
+                    if ((WindowPtr)ev.message == win)
+                        DrawWindow();
+                    break;
+                case activateEvt:
+                    if ((WindowPtr)ev.message == win) {
+                        SetPort(win);
+                        LActivate((ev.modifiers & activeFlag) != 0, list);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+    /* the locks of the path */
+    while (depth > 0) {
+        FreeLock(dirKey[depth]);
+        depth--;
+    }
+    return 0;
+}

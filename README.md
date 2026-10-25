@@ -71,6 +71,20 @@ Help while switching the MEGA65 on**, or while holding its reset button long
 (the long press restarts the core's firmware, a short one only the Macintosh),
 and the settings go back to their defaults, VGA and 720p.
 
+Files from the SD card
+----------------------
+
+The SD Card Tool (`CORE/sdtool`, an application for the Macintosh) lists
+the `/megamac` folder of the home SD card and copies files from it to the
+Mac: a MacBinary file (`.bin`) is decoded into its forks, type and creator,
+other files get a type by their name. It comes on `megamac-tools.iso`, an
+HFS CD image made by `CORE/sdtool/build.sh` (Retro68 in Docker, hfsutils):
+put it on the card, mount it on the `CD:` line, drag the tool to the hard
+disk. The core side is Megamiga's shared folder: the firmware answers
+MiSTer's file-system protocol through 8 KB of shared memory at `$50F3C000`.
+The `CD:` line takes any HFS volume image, so a folder of files made with
+hfsutils (`hformat`, `hcopy`) on your computer mounts as a read-only CD too.
+
 What it is made of
 ------------------
 

@@ -63,6 +63,16 @@ entity main is
       ide_ready_i             : in  std_logic;
       ide_rst_o               : out std_logic;
       ide_irq_i               : in  std_logic;
+      -- M5: the shared memory of the SD card folder (share_buf.vhd in the parent) at
+      -- $50F3C000-$50F3DFFF: mac_bus.v's ext port (ready until the select drops)
+      shr_sel_o               : out std_logic;
+      shr_rw_o                : out std_logic;
+      shr_addr_o              : out std_logic_vector(12 downto 1);
+      shr_uds_n_o             : out std_logic;
+      shr_lds_n_o             : out std_logic;
+      shr_data_o              : out std_logic_vector(15 downto 0);
+      shr_data_i              : in  std_logic_vector(15 downto 0);
+      shr_ready_i             : in  std_logic;
       -- M4: the SCSI targets' configuration (mega65.vhd's C_DEV_MAC_SCSI; mac_io.vhd)
       scsi_cfg_i              : in  std_logic_vector(69 downto 0) := (others => '0');
 
@@ -253,6 +263,7 @@ architecture synthesis of main is
    signal dafb_ena         : std_logic;
    signal djmemc_bases     : std_logic_vector(31 downto 0);
    signal dafb_dbg         : std_logic_vector(5 downto 0);
+   signal shr_addr18       : std_logic_vector(18 downto 1);   -- M5: mac_bus's ext address, bits 12..1 go out
    signal io_dbg           : std_logic_vector(3 downto 0);
    signal kbd_valid, kbd_up, kbd_pop : std_logic;
    signal kbd_code         : std_logic_vector(6 downto 0);
@@ -351,14 +362,14 @@ begin
          io_ack       => io_ack,
          -- (M4: the IDE board belongs to the SCSI targets now; the CPU's window
          -- $50020000-$5003FFFF reads 0)
-         ide_sel      => open,
-         ide_rw       => open,
-         ide_addr     => open,
-         ide_uds_n    => open,
-         ide_lds_n    => open,
-         ide_din      => open,
-         ide_dout     => x"0000",
-         ide_ready    => '1',
+         ide_sel      => shr_sel_o,              -- M5: the shared memory (share_buf.vhd)
+         ide_rw       => shr_rw_o,
+         ide_addr     => shr_addr18,
+         ide_uds_n    => shr_uds_n_o,
+         ide_lds_n    => shr_lds_n_o,
+         ide_din      => shr_data_o,
+         ide_dout     => shr_data_i,
+         ide_ready    => shr_ready_i,
          ipl_n        => ipl_n,
          trace_stb    => trace_stb_o,
          trace_addr   => trace_addr_o,
@@ -485,6 +496,7 @@ begin
    blt_rs_o  <= rtg_rs(7 downto 1);
    blt_din_o <= rtg_din;
    dbg_o     <= "000000" & dafb_dbg & io_dbg;
+   shr_addr_o <= shr_addr18(12 downto 1);
 
    rtg_ena_o <= dafb_ena;   -- (black until the CPU's first write into the board memory: mac_dafb)
 

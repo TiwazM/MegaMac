@@ -55,6 +55,14 @@ verbatim so upstream merges stay easy:
   instead of scaling it: the Mac's 832x624 inside 1024x768, 1152x870 inside
   1080p30 (`C_RTGV_832`/`C_RTGV_1152` in mega65.vhd). Other cores never
   produce that case (their native table maps exact and half sizes only).
+- **M5 SD card tool** (2026-10-25): Megamiga's shared folder lives on in
+  MegaMac - `CORE/vhdl/share_buf.vhd` at `$50F3C000` (mac_bus.v's old IDE
+  port, which the Mac never saw), QNICE device `C_DEV_MAC_SHARE` 0x010C, the
+  firmware's bank 2 `BANK_SHARE` (Megamiga's bank-0 code with the home card
+  and no menu toggle, ~3,840 words), its variables (~960 words: HEAP_SIZE
+  -1152). The Mac half is `CORE/sdtool` (Retro68 in Docker, `build.sh`),
+  shipped as the HFS CD image `megamac-tools.iso`. Firmware-only changes
+  there still need `patch_firmware.sh`; the app needs no core build.
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

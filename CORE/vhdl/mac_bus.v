@@ -85,7 +85,7 @@ module mac_bus
 	input      [15:0] io_dout,
 	input             io_ack,
 
-	// IDE board
+	// the shared memory (share_buf.vhd; the port was the IDE board's, which the Mac never saw)
 	output            ide_sel,
 	output            ide_rw,       // 1 = read
 	output     [18:1] ide_addr,
@@ -208,7 +208,8 @@ wire is_vram  = (f_addr[31:22] == 10'h3E4) & ~f_addr[21];   // $F9000000-$F91FFF
                                                              // VRAM probe finds 2 MB; the expander's shadow is above)
 wire is_rtg   = (f_addr[31:12] == 20'hF9800);               // $F9800000-$F9800FFF
 wire is_slice = (f_addr[31:26] == 6'b010100);               // $50000000-$53FFFFFF, 256 KB repeated
-wire is_ide   = is_slice &  f_addr[17];                      // slice offset $20000-$3FFFF (e.g. $50F20000)
+wire is_ide   = is_slice & (f_addr[17:13] == 5'b11110);      // slice offset $3C000-$3DFFF ($50F3C000): the shared
+                                                             // memory of the SD card folder (share_buf.vhd, M5)
 wire is_io    = is_slice & ~f_addr[17];                      // slice offset $00000-$1FFFF
 wire is_id    = (f_addr[31:2] == 30'h17FFFFFF);              // $5FFFFFFC: the machine ID
 wire is_romwr = is_rom & ~f_wr;                              // dropped

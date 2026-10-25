@@ -78,8 +78,9 @@ entity mac_dafb is
       exp_depth_o    : out std_logic_vector(1 downto 0);
       exp_base_o     : out std_logic_vector(21 downto 0);
       exp_lines_o    : out std_logic_vector(11 downto 0);
-      exp_stride_o   : out std_logic_vector(13 downto 0);  -- the row stride (the same at every depth)
-      exp_size_o     : out std_logic_vector(21 downto 0)   -- lines x stride
+      exp_stride_o   : out std_logic_vector(13 downto 0);  -- the row stride (the ROM's, packed below 8 bit on the big monitors)
+      exp_size_o     : out std_logic_vector(21 downto 0);  -- lines x stride
+      exp_pitch_o    : out std_logic_vector(13 downto 0)   -- the pitch of the shadow's rows: 1024, 2048 for 1152x870
    );
 end entity mac_dafb;
 
@@ -124,6 +125,7 @@ architecture synthesis of mac_dafb is
    signal dac_cmd1   : std_logic_vector(7 downto 0) := (others => '0');
    signal m_stride   : unsigned(13 downto 0) := (others => '0');
    signal m_size     : unsigned(21 downto 0) := (others => '0');   -- lines x stride, one clock after a mode
+   signal m_pitch    : unsigned(13 downto 0);
    signal m_off      : unsigned(20 downto 0) := (others => '0');   -- the frame buffer's byte offset in the VRAM
 
    -- the VBL
@@ -198,7 +200,12 @@ begin
    -- 8/16/32 bit: the packed screen itself; 1/2/4 bit: the expander's shadow (row 0 at its start)
    base_o   <= std_logic_vector(G_VRAM_BASE + resize(m_off, 32)) when m_depth >= 8 else
                std_logic_vector(G_VRAM_BASE + resize(G_SHADOW, 32));
-   stride_o <= std_logic_vector(m_stride);
+   -- the scaler's stride: the packed screen's, or the shadow's pitch (1024 bytes, 2048 at
+   -- 1152x870: the ROM packs the 1/2/4-bit rows of the big monitors, 512 bytes at 1024x768,
+   -- so the shadow has its own pitch, a power of two - 2026-10-25)
+   m_pitch  <= to_unsigned(2048, 14) when m_w > 1024 else to_unsigned(1024, 14);
+   stride_o <= std_logic_vector(m_stride) when m_depth >= 8 else std_logic_vector(m_pitch);
+   exp_pitch_o <= std_logic_vector(m_pitch);
    exp_depth_o <= "01" when m_depth = 1 else "10" when m_depth = 2 else "11" when m_depth = 4 else "00";
    exp_base_o  <= std_logic_vector(resize(m_off, 22));
    exp_lines_o <= std_logic_vector(m_h);
@@ -228,13 +235,8 @@ begin
          -- 2026-10-25): width and height from the monitor; the row stride = CTRL1's low word
          -- in longwords; the frame-buffer base from VADDR1 (bits 20..9) and VADDR2 (8..5);
          -- the depth from the RAMDAC command byte
-         case mon_i is
-            when "001"  => m_w <= to_unsigned(832, 12);  m_h <= to_unsigned(624, 12);
-            when "010"  => m_w <= to_unsigned(1024, 12); m_h <= to_unsigned(768, 12);
-            when "011"  => m_w <= to_unsigned(1152, 12); m_h <= to_unsigned(870, 12);
-            when "100"  => m_w <= to_unsigned(512, 12);  m_h <= to_unsigned(384, 12);
-            when others => m_w <= to_unsigned(640, 12);  m_h <= to_unsigned(480, 12);
-         end case;
+         -- (the width and height are taken when the ROM sets a mode, below: a menu change
+         -- must not move the picture before the Mac restarts, 2026-10-25)
          m_stride <= unsigned(regs(C_R_CTRL1)(11 downto 0)) & "00";
          m_off    <= unsigned(regs(0)(11 downto 0)) & unsigned(regs(1)(3 downto 0)) & "00000";
          m_depth  <= f_depth(dac_cmd0);
@@ -288,9 +290,17 @@ begin
                      regs(v_reg) <= v_val;
                   end if;
 
-                  -- a CTRL register written: the ROM has set a mode, the picture may come
+                  -- a CTRL register written: the ROM has set a mode for the monitor it sensed,
+                  -- the picture may come
                   if (v_reg = C_R_CTRL1 or v_reg = C_R_CTRL2) and v_val /= x"00000000" then
                      m_ena <= '1';
+                     case mon_i is
+                        when "001"  => m_w <= to_unsigned(832, 12);  m_h <= to_unsigned(624, 12);
+                        when "010"  => m_w <= to_unsigned(1024, 12); m_h <= to_unsigned(768, 12);
+                        when "011"  => m_w <= to_unsigned(1152, 12); m_h <= to_unsigned(870, 12);
+                        when "100"  => m_w <= to_unsigned(512, 12);  m_h <= to_unsigned(384, 12);
+                        when others => m_w <= to_unsigned(640, 12);  m_h <= to_unsigned(480, 12);
+                     end case;
                   end if;
                end if;
 

@@ -83,6 +83,7 @@ entity main is
       vexp_lines_o            : out std_logic_vector(11 downto 0);
       vexp_stride_o           : out std_logic_vector(13 downto 0);
       vexp_size_o             : out std_logic_vector(21 downto 0);
+      vexp_pitch_o            : out std_logic_vector(13 downto 0);
       -- the blitter registers (rtg_blitter.vhd in the parent)
       blt_sel_o               : out std_logic;
       blt_wr_o                : out std_logic;
@@ -517,7 +518,8 @@ begin
          exp_base_o  => vexp_base_o,
          exp_lines_o => vexp_lines_o,
          exp_stride_o => vexp_stride_o,
-         exp_size_o   => vexp_size_o
+         exp_size_o   => vexp_size_o,
+         exp_pitch_o  => vexp_pitch_o
       ); -- i_dafb
 
    ---------------------------------------------------------------------------

@@ -366,6 +366,7 @@ signal main_vexp_base         : std_logic_vector(21 downto 0);
 signal main_vexp_lines        : std_logic_vector(11 downto 0);
 signal main_vexp_stride       : std_logic_vector(13 downto 0);
 signal main_vexp_size         : std_logic_vector(21 downto 0);
+signal main_vexp_pitch        : std_logic_vector(13 downto 0);
 signal vx_sel, vx_we, vx_lds_n, vx_uds_n, vx_ready : std_logic;
 signal vx_addr                : std_logic_vector(21 downto 1);
 signal vx_wrdata, vx_rddata   : std_logic_vector(15 downto 0);
@@ -734,6 +735,7 @@ begin
          vexp_lines_o         => main_vexp_lines,
          vexp_stride_o        => main_vexp_stride,
          vexp_size_o          => main_vexp_size,
+         vexp_pitch_o         => main_vexp_pitch,
          blt_sel_o            => main_blt_sel,
          blt_wr_o             => main_blt_wr,
          blt_rs_o             => main_blt_rs,
@@ -1091,6 +1093,7 @@ begin
          base_i    => main_vexp_base,
          stride_i  => main_vexp_stride,
          size_i    => main_vexp_size,
+         pitch_i   => main_vexp_pitch,
          c_sel_i   => main_fram_sel and main_fram_rtg,
          c_we_i    => main_fram_we,
          c_addr_i  => main_fram_addr(21 downto 1),

@@ -19,6 +19,7 @@ architecture sim of tb_dafb is
    signal mon : std_logic_vector(2 downto 0) := "000";
    signal exp_depth : std_logic_vector(1 downto 0);
    signal exp_size : std_logic_vector(21 downto 0);
+   signal exp_pitch : std_logic_vector(13 downto 0);
    signal base : std_logic_vector(31 downto 0);
    signal stride : std_logic_vector(13 downto 0);
    signal pal_a : std_logic_vector(7 downto 0);
@@ -32,7 +33,7 @@ begin
       generic map (G_VBL_PERIOD => 2000, G_WR_GATE => false)
       port map (clk_i => clk, rst_i => rst, aen_i => aen, rd_i => rd, wr_i => wr, uds_n_i => uds_n, lds_n_i => lds_n,
                 rs_i => rs, din_i => din, dout_o => dout, ready_o => ready, irq_o => irq,
-                mon_i => mon, exp_size_o => exp_size, exp_depth_o => exp_depth, ena_o => ena, hsize_o => hsize, vsize_o => vsize, format_o => format, base_o => base,
+                mon_i => mon, exp_size_o => exp_size, exp_pitch_o => exp_pitch, exp_depth_o => exp_depth, ena_o => ena, hsize_o => hsize, vsize_o => vsize, format_o => format, base_o => base,
                 stride_o => stride, pal_a_o => pal_a, pal_dw_o => pal_dw, pal_wr_o => pal_wr);
    process (clk)
    begin
@@ -103,6 +104,7 @@ begin
       check(exp_depth = "00", "8 bit: no expander");
       wl(16#220#, x"00000080"); wait for 2*T;                   -- 1 bit
       check(base = x"00600000" and exp_depth = "01" and unsigned(exp_size) = 480 * 1024, "640x480 1 bit: the shadow screen as the picture, the expander on");
+      check(unsigned(stride) = 1024 and unsigned(exp_pitch) = 1024, "1 bit: the scaler reads the shadow at its pitch, 1024");
       wl(16#220#, x"00000090"); wait for 2*T;
       check(exp_depth = "11", "4 bit: the expander at 4");
       wl(16#08#, x"00000200"); wl(16#220#, x"0000009E"); wait for 2*T;   -- 16 bit: 2048 bytes per row
@@ -118,7 +120,13 @@ begin
       wl(16#1C#, x"00000006"); rw(16#1E#, v); check(v(2 downto 0) = "101", "16-inch sense: 6 driven -> 5");
       mon <= "011"; wait for 2*T;
       wl(16#1C#, x"00000007"); rw(16#1E#, v); check(v(2 downto 0) = "111", "21-inch sense: released -> code 0 (all low)");
-      check(unsigned(hsize) = 1152 and unsigned(vsize) = 870, "21-inch 1152x870");
+      check(unsigned(hsize) = 832, "the size stays until the ROM sets a mode");
+      wl(16#08#, x"00000120"); wait for 2*T;
+      check(unsigned(hsize) = 1152 and unsigned(vsize) = 870, "21-inch 1152x870 once the ROM set a mode");
+      wl(16#08#, x"00000090"); wl(16#220#, x"000000C0"); wait for 2*T;                -- 1 bit: the rows packed at 576 bytes
+      check(unsigned(exp_size) = 870 * 576 and unsigned(exp_pitch) = 2048 and unsigned(stride) = 2048, "1152x870 1 bit: stride 576 packed, the shadow at 2048");
+      wl(16#08#, x"00000120"); wl(16#220#, x"000000D8"); wait for 2*T;                -- 8 bit again
+      check(unsigned(stride) = 1152, "1152x870 8 bit: the scaler at the packed stride");
       mon <= "000"; wait for 2*T;
       wl(16#08#, x"00000100"); wl(16#220#, x"00000098"); wl(16#00#, x"00000008"); wait for 2*T;
       -- the palette: entry 1 = 12 34 56 through $200 / $213

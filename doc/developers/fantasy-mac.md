@@ -1188,7 +1188,13 @@ from the disk - the M5 path begins.
   the 7.5.5 update, its three Disk Copy images copied with the tool, is still to do.) On the
   fresh card the PRAM started blank (32-bit addressing and the disk cache had to be set
   again); the fresh System chose 256 colours on its own (the depth lives in the System
-  file's 'scrn' resource, not in PRAM).
+  file's 'scrn' resource, not in PRAM). To do (Steve, 2026-10-25): the clock is one way -
+  the Mac's seconds are seeded from the MEGA65's battery clock at every start, a time set
+  in Date & Time lasts until the next start; the framework's rtc_wrapper has the I2C write
+  path, so the firmware can write the Mac's time back (mac_rtc exports a set-seconds event
+  already for the dirty flag). Also from MacBench's System Information: the Gestalt machine
+  is "Macintosh Quadra 800" (only the About box says "Macintosh"), and the Mac believes in
+  a built-in FPU (the island has the 68040 subset, AP040_HAS_FPU).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

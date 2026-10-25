@@ -890,9 +890,14 @@ from the disk - the M5 path begins.
   +0.181, 94.6k -> 83.3k LUTs): the chime plays** (Steve, 2026-10-25). Open: on the first
   boot after the bitstream load it played a few times with a screen flicker, once on a
   plain reset; a counter watch over a second bitstream load saw the Mac started exactly
-  once (the fp counter climbs from the end of the ROM load without a drop), and Steve was
-  not there to count. If it repeats: look at the FIFO state across the ROM's two ASC init
-  sequences at boot, and at the ROM's empty-wait (status bit 3) after the last packet.
+  once, but it sampled too late. **Solved (firmware, 2026-10-25):** the Mac started three
+  times at power-up - after the ROM load, and PREP_START's two start-up mounts (disk, CD)
+  each end in a Mac reset so the ROM re-scans SCSI. Holding the whole core in reset across
+  the mounts (M2M$CSR_RESET) stalled the firmware: the mounts' accesses to the IDE board
+  wait for the core's acknowledge. PREP_START now holds the Macintosh alone through the
+  ROM loader's request register (`CRTROM_CSR_ST_LDNG` = mega65.vhd's `main_rom_hold`;
+  `MAC_HOLD`/`MAC_RELEASE`, `MAC_RESET` is a no-op meanwhile) and releases it once the
+  mounts are done: one chime, one video init (Steve confirmed).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

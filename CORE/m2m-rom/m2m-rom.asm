@@ -453,14 +453,41 @@ _SU_0           MOVE    SCSI_U0, R8
                 DECRB
                 RET
 
-; MAC_RESET: the core into reset for ~10 ms and out (the ROM boots again). Nothing
-; while the core is in reset already (PREP_START holds it until the shell starts
-; it: the start-up mounts used to start the Mac three times, 2026-10-25).
+; MAC_HOLD / MAC_RELEASE: the Macintosh held in reset / released, through the ROM
+; loader's request register (the Mac is held while it says "loading": mega65.vhd
+; main_rom_hold). PREP_START holds it across the start-up mounts, whose resets are
+; skipped meanwhile (MAC_HELD), so the Mac starts ONCE at power-up (it used to
+; start three times: after the ROM load and after each mount, 2026-10-25). Holding
+; the whole core (M2M$CSR_RESET) instead stalls the firmware: the mounts' accesses
+; to the IDE board wait for the core's acknowledge.
+MAC_HOLD        INCRB
+                MOVE    CRTROM_CSR_ST_LDNG, R1
+                RBRA    _MH_SET, 1
+MAC_RELEASE     INCRB
+                MOVE    CRTROM_CSR_ST_OK, R1
+_MH_SET         MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_ROM, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    CRTROM_CSR_4KWIN, @R0
+                MOVE    CRTROM_CSR_STATUS, R0
+                MOVE    R1, @R0
+                MOVE    MAC_HELD, R0
+                CMP     CRTROM_CSR_ST_LDNG, R1
+                RBRA    _MH_1, Z
+                MOVE    0, @R0
+                DECRB
+                RET
+_MH_1           MOVE    1, @R0
+                DECRB
+                RET
+
+; MAC_RESET: the core into reset for ~10 ms and out (the ROM boots again); nothing
+; while the Mac is held (MAC_HOLD)
 MAC_RESET       INCRB
-                MOVE    M2M$CSR, R0
-                MOVE    @R0, R1
-                AND     M2M$CSR_RESET, R1
+                MOVE    MAC_HELD, R0
+                CMP     0, @R0
                 RBRA    _MR_RET, !Z
+                MOVE    M2M$CSR, R0
                 OR      M2M$CSR_RESET, @R0
                 MOVE    3, R2
 _MR_D           MOVE    0xFFFF, R1
@@ -509,9 +536,8 @@ BROWSE_EXTRA    XOR     R8, R8
 ; mounted (DISK_PREP), so that a card with them boots without the menu; the
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
 PREP_START      INCRB
-                MOVE    M2M$CSR, R0             ; the core stays in reset until the shell
-                OR      M2M$CSR_RESET, @R0      ; starts it (START_CONNECT): one start, after
-                RSUB    CFG_SIGWARN, 1          ; a settings file was reset      the mounts
+                RSUB    MAC_HOLD, 1             ; the Mac waits for the mounts: one start
+                RSUB    CFG_SIGWARN, 1          ; a settings file was reset
                 RSUB    PRAM_LOAD, 1            ; the PRAM from the card, the clock
                 MOVE    DISK_AUTO_DISK, R8
                 XOR     R9, R9
@@ -519,6 +545,7 @@ PREP_START      INCRB
                 MOVE    DISK_AUTO_CD, R8
                 MOVE    1, R9
                 RSUB    DISK_AUTO, 1
+                RSUB    MAC_RELEASE, 1          ; and now the Macintosh starts
                 XOR     R8, R8
                 XOR     R9, R9
                 DECRB
@@ -2028,6 +2055,7 @@ ATA_LBA_HI      .BLOCK 1
 DISK_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; the handle of an image mounted at start
 PRAM_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; /megamac/pram.bin
 PRAM_PB         .BLOCK FAT32$PB_SIZE            ; its creation
+MAC_HELD        .BLOCK 1                        ; the Mac is held by MAC_HOLD: MAC_RESET does nothing
 PRAM_ARMED      .BLOCK 1                        ; a write happened: save after PRAM_QUIET
 PRAM_MARK       .BLOCK 1                        ; IO$CYC_MID at the last write
 PRAM_COPY       .BLOCK 256                      ; the bytes as last loaded/saved

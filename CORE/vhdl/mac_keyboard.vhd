@@ -4,7 +4,9 @@
 -- The framework scans the 80 MEGA65 keys (kb_key_num_i runs 0..79 at 1 kHz with
 -- kb_key_pressed_n_i, M2M's convention, the numbering of keyboard.vhd / m2m_keyb.vhd).
 -- Every change of a key becomes one ADB key transition (bit 7 = released, bits 6..0
--- = the Apple Extended Keyboard's key code, the Macintosh's virtual key codes) in a
+-- = the Apple Extended Keyboard's RAW key code: the same as the Mac's virtual key code
+-- for every key but the arrows ($3B..$3E on the wire, $7B..$7E in the Mac) and Control
+-- ($36 on the wire, $3B in the Mac); the Mac's KMAP translates - 2026-10-25) in a
 -- 64-entry FIFO that the ADB keyboard device (mac_adb.vhd) drains with Talk register
 -- 0, two transitions per Talk. A full FIFO drops a press, never a release: a lost
 -- release is a key the Macintosh holds down for good (Steve, 2026-10-25: a size typed
@@ -45,12 +47,12 @@ architecture synthesis of mac_keyboard is
    constant C_MAP : t_map := (
        0 => "0110011",   -- INS/DEL    -> Backspace $33
        1 => "0100100",   -- RETURN     -> Return $24
-       2 => "1111100",   -- cursor right $7C
+       2 => "0111100",   -- cursor right: raw ADB $3C (the Mac maps it to $7C)
        3 => "1100010",   -- F7  $62
        4 => "1111010",   -- F1  $7A
        5 => "1100011",   -- F3  $63
        6 => "1100000",   -- F5  $60
-       7 => "1111101",   -- cursor down $7D
+       7 => "0111101",   -- cursor down: raw $3D (-> $7D)
        8 => "0010100",   -- 3 $14
        9 => "0001101",   -- W $0D
       10 => "0000000",   -- A $00
@@ -101,7 +103,7 @@ architecture synthesis of mac_keyboard is
       55 => "0101100",   -- /  $2C
       56 => "0010010",   -- 1 $12
       57 => "0110010",   -- arrow left symbol -> ` $32
-      58 => "0111011",   -- CTRL -> Control $3B
+      58 => "0110110",   -- CTRL -> Control: raw $36 (-> $3B; raw $3B is the left arrow)
       59 => "0010011",   -- 2 $13
       60 => "0110001",   -- SPACE $31
       61 => "0110111",   -- MEGA -> Command $37
@@ -116,8 +118,8 @@ architecture synthesis of mac_keyboard is
       70 => "1101001",   -- F13 $69
       71 => "0110101",   -- ESC $35
       72 => "0111001",   -- CAPS LOCK (latched) $39
-      73 => "1111110",   -- cursor up $7E
-      74 => "1111011",   -- cursor left $7B
+      73 => "0111110",   -- cursor up: raw $3E (-> $7E; raw $7E sat next to the Power key: Up opened the Shut Down dialog, 2026-10-25)
+      74 => "0111011",   -- cursor left: raw $3B (-> $7B)
       75 => "1110101",   -- RESTORE -> Forward Delete $75
       others => C_NONE);
 

@@ -1173,6 +1173,15 @@ from the disk - the M5 path begins.
   4 KB chunk was 2 KB of the empty request area followed by half the data; the 128-byte
   MacBinary probe read zeros and never matched. Fixed (third image). The CD path was never
   involved: a 13.5 MB copy from the CD took 3 s, a duplicate 2 s.
+  **Arrow keys (M5-adb on the board, 2026-10-25):** Up opened the Shut Down dialog (the
+  Power key's), Right did nothing - the trace of a Right press showed nothing because the
+  2-second ring had rolled on, but the symptom gave it away: the ADB keyboard's RAW codes
+  differ from the Mac's virtual codes for a few keys, and the map sent the virtual ones.
+  The Apple Extended Keyboard sends the arrows as $3B/$3C/$3D/$3E (left/right/down/up) and
+  Control as $36; the Mac's KMAP turns them into $7B..$7E and $3B. So raw $7E (our Up) sat
+  next to the Power key $7F, raw $7C (our Right) was the right Option key, raw $3B (our
+  Control) a left arrow. mac_keyboard's map now holds the raw codes; every other key's raw
+  code equals its virtual one. Build pending (M5-keys).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

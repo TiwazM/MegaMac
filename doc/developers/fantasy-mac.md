@@ -1183,7 +1183,12 @@ from the disk - the M5 path begins.
   Control) a left arrow. mac_keyboard's map now holds the raw codes; every other key's raw
   code equals its virtual one. Build M5-keys-R6 (+0.242 ns), Steve, 2026-10-25: the
   arrows work; the third tool image copies whole: MB40.SEA arrived as the self-extracting
-  application and runs on a double-click. The SD card tool is DONE for M5.
+  application and runs on a double-click. The SD card tool is DONE for M5. Steve then
+  installed the **System 7.5.5 update** from the three Disk Copy images copied with the tool
+  (Disk Copy 6 mounts them): the Memory control panel says v7.5.5 (2026-10-25). On the
+  fresh card the PRAM started blank (32-bit addressing and the disk cache had to be set
+  again); the fresh System chose 256 colours on its own (the depth lives in the System
+  file's 'scrn' resource, not in PRAM).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

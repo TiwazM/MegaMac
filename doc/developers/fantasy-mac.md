@@ -108,7 +108,7 @@ The ROM is never modified on the SD card.
 | M2 | ROM + RAM + VIA1/VIA2 + interrupt glue + stubs: the ROM runs to the point of probing video/SCSI (visible in a QNICE debug trace or simulation). **Done 2026-10-22**: RTC/PRAM, SONIC and 53C96 register models, the ADB transceiver; the ROM sits in its boot-device scan. |
 | M3 | Framebuffer: happy Mac / "?" floppy icon on HDMI (ROM video driver via DAFB emulation or our patched driver on RTG VRAM), 8-bit CLUT at 640x480 to start. ADB keyboard and mouse move the cursor. |
 | M4 | Boots Mac OS from an SD-backed disk image. PRAM persists. The disk is a raw image with an Apple partition map and driver, SCSI ID 0 behind the 53C96 model: selection, command, data through the pseudo-DMA window, status, message; sectors from Megamiga's SD sector engine. The image is made *on the core*: Apple's install CD boots as the CD-ROM target, HD SC Setup formats a blank image file, the installer fills it (no QEMU needed; a ready-made image works too). **CD-ROM** (Steve, 2026-10-22): a second target (type 5, 2048-byte blocks) serving an `.iso`/`.toast` from the SD card, answering INQUIRY as an Apple CD 300/600 so Apple's CD-ROM extension accepts it; HFS CDs mount directly, ISO 9660 through Foreign File Access. |
-| M5 | **Release 1: System 7.5.5** boots and runs from a stock install on the SD card: sound, PRAM, keyboard, mouse, colour video; MMU on. **Color QuickDraw** sees a real colour display: the video driver offers the Macintosh pixel formats - 1/2/4/8-bit CLUT, 16-bit (5:5:5) and 32-bit direct colour, 640x480 and 800x600 at least - and the Monitors control panel switches depth and resolution live (the RTG framebuffer and the ascal native modes already do 8/16/32 bit). SCC serial over PMOD, Virtual Memory, 7.6 and 8.1 come after the release. |
+| M5 | **Release 1: System 7.5.5** boots and runs from a stock install on the SD card: sound, PRAM, keyboard, mouse, colour video; MMU on. **Color QuickDraw** sees a real colour display: the video driver offers the Macintosh pixel formats - 1/2/4/8-bit CLUT, 16-bit (5:5:5) and 32-bit direct colour, 640x480 and 800x600 at least - and the Monitors control panel switches depth and resolution live (the RTG framebuffer and the ascal native modes already do 8/16/32 bit). **Ethernet** (Steve, 2026-10-25): the built-in SONIC (DP83932, stubbed at `$50F0A000`) modelled on the MEGA65's PHY through Megamiga's RMII MAC (`CORE/eth/`), for AppleTalk over Ethernet and MacTCP/Open Transport. **Files from the SD card** (Steve): browsing the card from the Mac, not only images on the Disk:/CD: lines - Megamiga's shared-folder half exists (`share_buf.vhd`, the MiSTer protocol, firmware `SHARE_STEP`); the Mac half is new: first a small application that lists the card and copies files, then an external file system through System 7.5's File System Manager so an "SDCard" volume sits on the desktop read-only. The order Steve wants: the SD card application first, then the **System 7.5.5 update** and a round of real use (install applications, find the bugs that are left) before anything else. Also: the machine identity (About says "Macintosh", not "Quadra 800": the Gestalt machine type), sound input (a stub so recording fails cleanly). SCC serial over PMOD, Virtual Memory, 7.6 and 8.1 come after the release. |
 | M6 | **QuickDraw acceleration by the blitter**: a Mac-side driver/INIT replaces the QuickDraw bottleneck procs (StdRect, StdBits, CopyBits, ScrollRect) and hands rectangle fills, bitmap copies and scrolling to `rtg_blitter`, with the CPU path as the fallback for what the blitter does not do (depth conversion, masks). Measured with a QuickDraw benchmark before and after. |
 | M7 | **The fantasy GPU**: grow the blitter into a 2D engine in the leftover fabric (lines, pattern fills, transparency / alpha, colour-key copies, hardware cursor) and, if the XC7A200T still has room, a small 3D unit reached through a QuickDraw 3D / RAVE driver. Steve's model (2026-10-22): **3dfx Voodoo 1 inspired, Glide compatible** - no geometry stage (the 68040 does the transforms, as the Pentium did), a triangle setup unit, one texture mapping unit (perspective-correct, bilinear, Gouraud, 16-bit Z, alpha blending, fog), a 16-bit 5:6:5 render buffer in the HyperRAM, register interface in the RTG slice; the driver is a Macintosh Glide library (3dfx shipped Voodoo cards and Glide for the Mac in 1998/99, so Glide games and the Mesa-on-Glide OpenGL exist) with RAVE on top of it. The command queue and VRAM path are the blitter's. |
 | M8 | **A better, faster 68040** (Steve, 2026-10-23): the Mac ROM and System 7 must keep seeing a 68040 (no Mac ever had a 68060 and Mac OS has no 060 support software), so the fantasy "060" is AP68040 with its bottlenecks opened - a higher clock with the island's timing paths fixed, a bigger data cache, a branch target cache. After M7, unless M7 needs the fabric or the speed earlier. |
@@ -848,8 +848,37 @@ from the disk - the M5 path begins.
   first write into the board memory after a reset (`mac_dafb.vhd` `vram_seen`, under
   the i_dafb false path - a register in main.vhd for it failed timing by 7.8 ns): the
   frame buffer held random HyperRAM content between the ROM's video init and its screen
-  clear (the checkerboard placeholder was not the static Steve saw). Serial: the trace
-  filters survive a Mac reset now (`TRF_RESTORE`), `P` dumps the 256 PRAM bytes.
+  clear - **a misunderstanding**: the "white noise at start" Steve reported was the SOUND,
+  not the picture (the gate is harmless and stays). Serial: the trace filters survive a
+  Mac reset now (`TRF_RESTORE`), `m` dumps the 256 PRAM bytes.
+- **The boot chime (`M4-xa`, 2026-10-25): white noise instead of the chime.** The ROM's
+  sound player (`408BD2CE`) reads the 'snd ' resource header: the chime is a COMPRESSED
+  sound (cmpSH, compression 6 = CD-XA ADPCM); for an EASC (VERSION `$Bx`) it writes the
+  rate to `$F04/$F24` (`$812F` = 22254 Hz), FIFOCTRL `$F08/$F28` = `$82` and reads it back:
+  equal = the chip decompresses, each byte once; not equal = the fallback, each byte two or
+  three times by the sample rate. Our chip never stored `$F08` (only `$F09` INTCTRL via the
+  odd lane), the readback gave 0, the ROM took the fallback and fed the compressed bytes
+  three times each (`D0 D0 D0 FE FE FE EF EF EF 2B 2B 2B A1 ...` in the trace) as raw
+  samples: noise. The Sound Manager's sounds are raw PCM, which is why alerts worked.
+  mac_asc.vhd now keeps all 32 extended registers per FIFO (read back as written) and
+  decodes CD-XA BRR like QEMU's `generate_fifo`: a flags byte (shift in bits 3..0, filter
+  pair in 7..4, the four pairs from `$F10..$F17`: the ROM writes `00 00 00 3C CC 73 C9
+  62`), then 14 bytes = 28 nibbles, low first; sample = (nibble << 12 >> shift) +
+  ((last0 * f0 + last1 * f1 + 32) >> 6), clamped, played as its high byte (/256 towards
+  zero, as the C does). The sampler takes two FIFO bytes in one sample time at a packet
+  start (steps 3/4). Bench `tb_asc.vhd`: the ROM's feeder pattern (poll until B half
+  empty, a byte into A and B, three times) and two CD-XA packets against values computed
+  with QEMU's arithmetic in Python. Whether the chime also needs the rate register (we
+  sample at a fixed 22257 Hz; the chime is 22254 Hz) is moot. The first build with the
+  decoder crashed Vivado (a segfault in "Cross Boundary and Area Optimization"); a
+  standalone synthesis of the model (`CORE/synth_asc.tcl`, minutes) showed why the ASC
+  was expensive all along: its two 1 KB RAMs as an array in the process synthesised to
+  14,700 LUTs of registers and multiplexers (10 % of the chip, since M4-asc), never block
+  RAM. They are M2M's `tdp_ram` now (port A the host's writes and readback, port B the
+  sampler's), the write port driven from the access itself so a byte is in the RAM in the
+  clock the FIFO count says so (a registered write let the decoder read a flags byte one
+  clock before it was there - caught by the bench). Block RAM starts at 0, not `$80`: the
+  wavetable bench clears the voices it does not use.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

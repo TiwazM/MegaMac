@@ -911,7 +911,7 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_DD, Z
                 CMP     0x0070, R1              ; 'p': the PRAM window words 0..9, armed, mark, the tick
                 RBRA    _HCIO_P, Z
-                CMP     0x0050, R1              ; 'P': the 256 PRAM bytes, 16 per line
+                CMP     0x006D, R1              ; 'm': the 256 PRAM bytes, 16 per line ('P' is the screen)
                 RBRA    _HCIO_PP, Z
                 RBRA    _HCIO_RET, 1
 

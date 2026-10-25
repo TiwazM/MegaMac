@@ -144,7 +144,8 @@ ap040_island #(
 	.COPYBACK(CPU040_OPTS[8]),
 	.WRITE_BUF(1),
 	.FASTRAM(1),
-	.MACBUS(1)
+	.MACBUS(1),
+	.L2(1), .L2_IDX(15)             // MegaMac 2026-10-25: the 512 KB second-level cache
 ) cpu_inst_p (
 	.clk_cpu(clk_cpu),
 	.clk(clk),

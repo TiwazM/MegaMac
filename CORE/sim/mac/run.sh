@@ -10,4 +10,5 @@ for tb in tb_rtc tb_adb tb_esp tb_scsi tb_dafb tb_vexp tb_scc tb_asc tb_pram; do
     nvc --std=2008 --work=work:"$W"/work -r --stop-time=5ms $tb 2>&1 | grep -E 'PASS|FAIL' | sed 's/^.*Report //'
 done
 iverilog -g2012 -o "$W"/tb_rammap.vvp $R/vhdl/mac_rammap.v tb_rammap.v && vvp "$W"/tb_rammap.vvp | grep -E "PASS|FAIL"
+iverilog -g2012 -o "$W"/tb_l2.vvp -I $R/rtl_mac/ap040 $R/rtl_mac/ap040/ap040_l2.v $R/rtl_mac/ap040/ap040_dpram.v tb_l2.v && vvp "$W"/tb_l2.vvp | grep -E "PASS|FAIL"
 rm -rf "$W"

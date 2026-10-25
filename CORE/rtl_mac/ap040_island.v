@@ -81,7 +81,11 @@ module ap040_island
 	// AP040_MACBUS): RAM $00000000-$03FFFFFF flat onto the SDRAM from byte 1 MB on, the
 	// 1 MB ROM ($4xxxxxxx, and at 0 while mac_overlay) in the first MB of the SDRAM. The
 	// cache_* window inputs are ignored then (the wrapper ties them 0).
-	parameter MACBUS      = 0
+	parameter MACBUS      = 0,
+	// MegaMac 2026-10-25: 1 = a second-level cache in block RAM in front of the fill
+	// channel (ap040_l2.v), 2^L2_IDX lines of 16 bytes; needs FASTRAM and MACBUS
+	parameter L2          = 0,
+	parameter L2_IDX      = 15
 )
 (
 	input             clk_cpu,
@@ -189,6 +193,30 @@ wire [31:4] f_addr;
 reg         f_ack;                        // held until the core drops f_req
 reg [127:0] f_data;
 
+// MegaMac 2026-10-25: the second-level cache (ap040_l2.v) in front of the fill channel:
+// a fill looks the line up first (3 clocks on a hit); a miss goes to the queue as before
+// and its answer is allocated - unless a store to that line was queued meanwhile
+// (l2_poison: the SDRAM's answer may predate the store), or the ROM overlay is on
+// (lines read at $0000xxxx then are ROM, not RAM). Stores update a present line
+// (write-through); the cache holds the island back while a store is in work (l2_srdy).
+reg          l2_look;                     // a lookup runs
+reg          l2_miss;                     // it missed: the fill takes the queue
+wire         l2_done, l2_hit, l2_ready, l2_srdy;
+wire [127:0] l2_rdata;
+reg          l2_pend;                     // a queued fill waits for its line
+reg  [31:4]  l2_paddr;
+reg          l2_poison;
+reg          l2_alloc;
+reg  [31:4]  l2_aaddr;
+reg [127:0]  l2_adata;
+reg          l2_swe;
+reg  [31:0]  l2_saddr, l2_sdata;
+reg   [1:0]  l2_ssize;
+(* ASYNC_REG = "TRUE" *) reg [1:0] c_ovl_s;  // mac_overlay into the CPU clock
+wire         l2_blk = c_ovl_s[1];
+function l2_ram(input [31:0] a); l2_ram = (a[31:26] == 6'd0); endfunction                        // RAM: stores update
+function l2_ok(input [31:4] a);  l2_ok  = (a[31:26] == 6'd0) || (a[31:20] == 12'h400); endfunction  // RAM, ROM: fills
+
 // the request queue: 8 entries of {board, consume, answer, walk, fill, write, instr, size,
 // fc, addr, wdata}; QE = the entry without the two stream flags
 localparam QE = 1 + 1 + 1 + 1 + 1 + 2 + 3 + 32 + 32;
@@ -213,7 +241,7 @@ wire [31:0] b_snp_addr;
 // a request to queue: the walker first, then a fill. An entry wants an answer
 // unless it is a write and WRITE_BUF is set; then it is acknowledged when queued.
 wire        n_walk  = wk_req;
-wire        n_fill  = !wk_req && f_req && FASTRAM != 0;
+wire        n_fill  = !wk_req && f_req && FASTRAM != 0 && (L2 == 0 || l2_miss);   // MegaMac: after the L2 missed
 wire        n_write = n_walk ? wk_we : !n_fill && m_write;
 wire        n_ans   = !(n_write && WRITE_BUF != 0);
 wire [QE-1:0] n_ent = n_walk ? {n_ans, 1'b1, 1'b0, wk_we, 1'b0, `AP040_SZ_L, 3'd5, wk_addr, wk_wdat}
@@ -259,9 +287,19 @@ wire        n_hit  = !wk_req && !(f_req && FASTRAM != 0) && m_req && !m_write &&
                      ((n_dl && m_addr[1:0] == 2'b00 && s_ok1) || (m_size == `AP040_SZ_W && !m_addr[0]));
 wire        n_board = n_walk ? is_board(wk_addr, c_ide_s1) : !n_fill && is_board(m_addr, c_ide_s1);
 
+// MegaMac: the L2's view of the request at hand (after every declaration it uses)
+wire [31:0]  l2_waddr = wk_req ? wk_addr : m_addr;                                                // the store on its way to the queue
+wire  [2:0]  l2_wn    = wk_req ? 3'd4 : (m_size == `AP040_SZ_B) ? 3'd1 : (m_size == `AP040_SZ_W) ? 3'd2 : 3'd4;
+wire [31:4]  l2_wline2 = l2_waddr[31:4] + 1'b1;
+wire         l2_wcross = ({1'b0, l2_waddr[3:0]} + {2'b0, l2_wn}) > 5'd16;
+wire         l2_whits  = l2_pend && (l2_waddr[31:4] == l2_paddr || (l2_wcross && l2_wline2 == l2_paddr));
+wire         l2_go    = L2 != 0 && !l2_look && !l2_miss && !l2_alloc && f_req && FASTRAM != 0 && !wk_req &&
+                        !c_busy && !f_ack && !m_ack && !wk_ack && !wk_berr && l2_ready && !l2_blk && l2_ok(f_addr);
+
 always @(posedge clk_cpu) begin
 	c_ack_s  <= {c_ack_s[0], b_ack_t};
 	c_snp_s  <= {c_snp_s[0], b_snp_t};
+	c_ovl_s  <= {c_ovl_s[0], mac_overlay};
 	c_rpg_s0 <= b_rpg;
 	c_rpg_s1 <= c_rpg_s0;
 	s_wpg_s0 <= s_wpg;
@@ -283,12 +321,35 @@ always @(posedge clk_cpu) begin
 		wk_ack  <= 0;
 		wk_berr <= 0;
 		c_snp_stb <= 0;
+		l2_look   <= 0;
+		l2_miss   <= 0;
+		l2_pend   <= 0;
+		l2_poison <= 0;
+		l2_alloc  <= 0;
+		l2_swe    <= 0;
 	end
 	else begin
 		m_ack     <= 0;
 		wk_ack    <= 0;
 		wk_berr   <= 0;
 		c_snp_stb <= 0;
+		l2_alloc  <= 0;
+		l2_swe    <= 0;
+		// MegaMac: the L2 lookup of a fill
+		if (L2 != 0) begin
+			if (l2_go) l2_look <= 1;
+			else if (!l2_look && !l2_miss && f_req && FASTRAM != 0 && !wk_req && !c_busy && !f_ack &&
+			         !m_ack && !wk_ack && !wk_berr && !l2_alloc)
+				l2_miss <= 1;                     // not cacheable (or not ready): the queue
+			if (l2_look && l2_done) begin
+				l2_look <= 0;
+				if (l2_hit) begin
+					f_data <= l2_rdata;
+					f_ack  <= 1;
+				end
+				else l2_miss <= 1;
+			end
+		end
 		c_ack_p   <= c_ack_s[1];
 		c_snp_p   <= c_snp_s[1];
 		if (s_stale) begin                     // a stale word at the head: drop it
@@ -311,6 +372,12 @@ always @(posedge clk_cpu) begin
 				else if (c_fill) begin
 					f_data  <= b_rdata;
 					f_ack   <= 1;
+					if (L2 != 0 && l2_pend && !l2_poison && !l2_blk) begin   // MegaMac: the line into the L2
+						l2_alloc <= 1;
+						l2_aaddr <= l2_paddr;
+						l2_adata <= b_rdata;
+					end
+					l2_pend <= 0;
 				end
 				else begin
 					m_rdata <= b_rdata[31:0];
@@ -321,7 +388,9 @@ always @(posedge clk_cpu) begin
 		// a new request; not in the clock of an answer, whose requester only
 		// drops its request at the edge that consumes the answer
 		else if (!m_ack && !wk_ack && !wk_berr && !f_ack &&
-		         (wk_req || n_fill || m_req) && !c_full) begin
+		         (wk_req || n_fill || m_req) && !c_full &&
+		         (L2 == 0 || l2_look == 0) &&                       // MegaMac: not while the L2 looks a fill up
+		         (L2 == 0 || !n_write || n_board || l2_srdy)) begin   // MegaMac: the L2 takes a store first
 			c_wp  <= c_wp1;
 			c_wpg <= bin2gray(c_wp1);
 			if (n_hit) begin
@@ -336,6 +405,19 @@ always @(posedge clk_cpu) begin
 			else begin
 			q_mem[c_wp[2:0]] <= {n_board, 1'b0, n_ent};
 			if (n_board) c_kn <= c_kn + 1'd1;
+			if (L2 != 0 && n_fill) begin                   // MegaMac: the fill the L2 missed
+				l2_miss   <= 0;
+				l2_pend   <= l2_ready && !l2_blk && l2_ok(f_addr);
+				l2_paddr  <= f_addr;
+				l2_poison <= 0;
+			end
+			if (L2 != 0 && n_write && !n_board) begin      // MegaMac: a store, for the L2 too
+				l2_swe   <= l2_ram(l2_waddr);
+				l2_saddr <= l2_waddr;
+				l2_ssize <= n_walk ? `AP040_SZ_L : m_size;
+				l2_sdata <= n_walk ? wk_wdat : m_wdata;
+				if (l2_whits) l2_poison <= 1;
+			end
 			if (n_ans) begin
 				c_busy <= 1;
 				c_walk <= n_walk;
@@ -347,6 +429,23 @@ always @(posedge clk_cpu) begin
 		end
 	end
 end
+
+// MegaMac 2026-10-25: the second-level cache
+generate if (L2 != 0) begin : g_l2
+	ap040_l2 #(.IDX(L2_IDX)) l2 (
+		.clk(clk_cpu), .nreset(c_nreset),
+		.l_req(l2_go), .l_addr(f_addr), .l_done(l2_done), .l_hit(l2_hit), .l_data(l2_rdata),
+		.a_we(l2_alloc), .a_addr(l2_aaddr), .a_data(l2_adata),
+		.s_we(l2_swe), .s_addr(l2_saddr), .s_size(l2_ssize), .s_wdata(l2_sdata), .s_rdy(l2_srdy),
+		.ready(l2_ready)
+	);
+end else begin : g_nol2
+	assign l2_done  = 1'b0;
+	assign l2_hit   = 1'b0;
+	assign l2_rdata = 128'd0;
+	assign l2_srdy  = 1'b1;
+	assign l2_ready = 1'b0;
+end endgenerate
 
 ap040_pipe_tg68k_compat #(
 	.AP040_HAS_MMU(1),

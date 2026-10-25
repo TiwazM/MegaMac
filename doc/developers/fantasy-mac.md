@@ -1211,6 +1211,29 @@ from the disk - the M5 path begins.
   video/DMA paths), which should put the CPU at or above Quadra 800 speed. A design item
   of its own (M5/M6, "L2"). Also: MacBench shows the CPU clock as "unknown" on every 68K Mac
   (the Gestalt selector is a Power Mac one).
+- **The L2 cache (started 2026-10-25, Steve: "lets do L2 cache next", 512 KB):**
+  `CORE/rtl_mac/ap040/ap040_l2.v`, in the island's CPU clock domain in front of the fill
+  channel. Direct-mapped, 2^15 lines of 16 bytes, physically tagged (the L1 is), in block
+  RAM: 16 byte-lane data RAMs (ap040_dpram 32K x 8, ~128 tiles) + a tag RAM (32K x 14, ~16
+  tiles) = ~144 of the 268 free tiles. Write-through, no write-allocate: every store still
+  goes to the SDRAM through the queue, a store that hits a line updates its bytes (byte,
+  word, long, a crossing store both lines, 2..4 clocks with s_rdy holding the island
+  back), so the SDRAM stays the truth; nothing but the CPU writes the Mac's RAM (SCSI is
+  PIO, the VRAM is in the HyperRAM), so no snooping. A reset sweeps the tags (2^15 clocks,
+  ready = 0 meanwhile: no hits, no allocations - the ROM loader writes the SDRAM while the
+  core is held). The island (`L2`/`L2_IDX` parameters, mac_bus.v sets 1/15): a fill looks
+  the line up first (l2_go -> l2_look, 3 clocks to f_ack on a hit); a miss sets l2_miss and
+  the fill takes the queue as before; the answer is allocated (l2_alloc, one clock later)
+  unless a store to that line was queued while the fill was pending (l2_poison: the
+  SDRAM's answer may predate the store - the two are exclusive branches of the sequencer,
+  so no clock is uncovered) or the ROM overlay is on (c_ovl_s: lines at $0000xxxx would
+  be ROM). Stores to RAM ($00000000-$03FFFFFF; ROM stores are dropped by the bus and must
+  not touch the cache) go to the L2 at their enqueue (walker writes too). Only the fill
+  channel consults the cache: with CACR off (the ROM's memory sizing) there are no fills,
+  so the sizing's alias reads see the SDRAM. Bench `CORE/sim/mac/tb_l2.v` (IDX 6: the
+  sweep, miss/allocate/hit, byte/word/long/crossing stores, an absent line, a conflict,
+  the reset). Expected: 1 M fills/s at ~3 clocks instead of ~30 - the CPU at or above a
+  Quadra 800's speed. Build pending (M5-l2).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

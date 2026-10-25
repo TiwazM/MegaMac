@@ -1234,6 +1234,16 @@ from the disk - the M5 path begins.
   sweep, miss/allocate/hit, byte/word/long/crossing stores, an absent line, a conflict,
   the reset). Expected: 1 M fills/s at ~3 clocks instead of ~30 - the CPU at or above a
   Quadra 800's speed. Build pending (M5-l2).
+- **M7 note (Steve, 2026-10-25): the 3D unit should be a tile-based renderer, PowerVR
+  style.** The HyperRAM gives ~160 MB/s and the scan-out takes 50..100 of it; a Voodoo-style
+  immediate renderer reads and writes depth and colour in external memory per fragment, at
+  640x480 with the usual overdraw more than exists. A 32x32 tile at 16-bit colour + 16-bit
+  depth is 4 KB = two block RAM tiles: depth never leaves the chip, each tile's colour is
+  written once, textures are the only external traffic (through a texture cache in block
+  RAM). The price: binning - all triangles of a frame sorted into per-tile lists in the
+  SDRAM before any tile is drawn, so the frame renders at the buffer swap (Glide games
+  draw a frame, then swap; a mid-frame read-back of the colour buffer would force an early
+  flush). Budget after the L2: 124 block RAM tiles.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

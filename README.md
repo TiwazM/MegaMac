@@ -3,24 +3,27 @@ MegaMac - a 68040 colour Macintosh for the MEGA65
 
 MegaMac is an FPGA core for the [MEGA65](https://mega65.org) that builds the
 old-school Macintosh Apple never shipped: one 68040 at 42 MHz with MMU, FPU and
-caches, 32 MB of RAM, a colour framebuffer with a blitter, and a hard disk
-served from the SD card, all behind the MEGA65's HDMI port, keyboard and menu.
-The first release target is **System 7.5.5**.
+caches, 60 MB of RAM, a colour framebuffer with a blitter, sound, and a hard disk
+and CD-ROM served from the SD card, all behind the MEGA65's HDMI port, keyboard
+and menu. It boots the Quadra 800 ROM. The first release target is
+**System 7.5.5**.
 
-**Status: pre-alpha, under construction.** Nothing to download yet. The core
-builds, boots the Quadra 800 ROM from the SD card and runs it through its
-self-test, VIA and PRAM initialisation; the Macintosh video, keyboard, mouse
-and disk are the next milestones. Progress, design and the open decisions are
-in [doc/developers/fantasy-mac.md](doc/developers/fantasy-mac.md).
+**Status: alpha, under construction, nothing to download yet.** On the
+developer's MEGA65 R6 the core formats a blank disk image with Apple HD SC
+Setup, installs System 7.5.3 from the CD image and boots from the installed
+disk to the Finder, with 60 MB of RAM, the start-up chime and the Sound
+Manager's sounds, a mouse and keyboard, and settings that survive a power
+cycle. Progress, design notes and the open items are in
+[doc/developers/fantasy-mac.md](doc/developers/fantasy-mac.md).
 
 | Milestone | What | State |
 |---|---|---|
-| M0 | Stock Megamiga builds with Vivado 2026.1 in Docker and runs on the R6 | done (2026-10-21) |
+| M0 | Stock Megamiga builds in Docker and runs on the R6 | done (2026-10-21) |
 | M1 | Amiga chipset out; the CPU island on a Macintosh bus, ROM and RAM in the SDRAM, the RTG framebuffer, the IDE engine, the menu and the firmware | done (2026-10-21) |
-| M2 | VIA1/VIA2, interrupt glue, the I/O slice, RTC/PRAM, SONIC, SCSI chip and ADB transceiver models, a CPU trace (screen and serial) with the PC | done (2026-10-22): the ROM reaches its boot-device scan |
-| M3 | Framebuffer: the happy Mac on HDMI; ADB keyboard and mouse | the ROM's "no boot disk" screen (640x480, 8 bit, the DAFB model) is in the framebuffer (2026-10-22); keyboard and mouse devices built, untested |
-| M4 | Boots Mac OS from a disk image on the SD card; PRAM persists | **done (2026-10-23): Mac OS 7.5.3 boots from the install CD image (`/megamac/cd.iso`) to the Finder**, the SCSI disk and CD-ROM targets behind the 53C96 served by the SD sector engine; installing onto the blank `disk.img` from inside the Mac is next; PRAM persistence still open |
-| M5 | **Release 1: System 7.5.5** from a stock install: sound, PRAM, keyboard, mouse, MMU on; Color QuickDraw with the Macintosh pixel formats from 1-bit to 32-bit colour | |
+| M2 | VIA1/VIA2, interrupt glue, the I/O slice, RTC/PRAM, SONIC, SCSI chip and ADB transceiver models, a CPU trace (screen and serial) with the PC | done (2026-10-22) |
+| M3 | Framebuffer: the Macintosh picture on HDMI; ADB keyboard and mouse | done (2026-10-22) |
+| M4 | Boots Mac OS from a disk image on the SD card; PRAM persists | **done (2026-10-25)**: the 53C96 SCSI chip with a hard disk and a CD-ROM target served by the SD sector engine; HD SC Setup formats the image, the installer fills it, the Mac boots from it; the Z8530 and EASC models (sound, including the ROM's CD-XA compressed chime); the 256 PRAM bytes in `/megamac/pram.bin`, the clock from the MEGA65's battery RTC; 60 MB of RAM in the four banks the ROM sizes and packs |
+| M5 | **Release 1: System 7.5.5**: an application that lists the SD card and copies files to the Mac; the 7.5.5 update and a round of real use; Ethernet (the built-in SONIC on the MEGA65's PHY); Color QuickDraw with the Macintosh pixel formats from 1-bit to 32-bit colour | next |
 | M6 | QuickDraw acceleration: rectangle fills, bitmap copies and scrolling go to the blitter | |
 | M7 | The fantasy GPU: 2D acceleration beyond the blitter, then a Voodoo 1 inspired, Glide compatible 3D unit if the FPGA has room | |
 
@@ -28,17 +31,26 @@ What you need
 -------------
 
 * A MEGA65 **R6** (the R4 and R5 projects are kept in sync but untested; the
-  R3 has no SDRAM and cannot run MegaMac).
-* For the disk (M4, untested): a blank image file for the hard disk (`mkfile 500m
-  disk.img` on a Mac, or `dd if=/dev/zero of=disk.img bs=1m count=500`) and the
-  `.iso`/`.toast` of a bootable System 7.5 install CD; as `/megamac/disk.img` and
-  `/megamac/cd.iso` they are mounted at start, other files through the `Disk:` and
-  `CD:` menu lines. The Mac formats the blank image itself (Apple HD SC Setup or
-  Drive Setup from the CD) and installs onto it.
+  R3 has no SDRAM and cannot run MegaMac). HDMI for the picture; sound comes
+  out of the HDMI port and the analog jacks.
 * A Quadra 800 ROM image (the 1 MB ROM with checksum `F1ACAD13`, shared by
   the Centris 610/650 and Quadra 800) as `/megamac/quadra800.rom` on the SD
   card. The ROM is Apple's and is **not** part of MegaMac.
-* Later: a Macintosh system install on a disk image.
+* A blank image file for the hard disk (`mkfile 500m disk.img` on a Mac, or
+  `dd if=/dev/zero of=disk.img bs=1m count=500`) and the `.iso`/`.toast` of a
+  bootable System 7.5 install CD. As `/megamac/disk.img` and `/megamac/cd.iso`
+  they are mounted at start, other files through the `Disk:` and `CD:` menu
+  lines. The Mac formats the blank image itself: boot the CD, run Apple HD SC
+  Setup (it accepts the disk as a Conner CFA540S), initialise, then install
+  System 7.5.3 onto it. Drive Setup refuses the Quadra 800; HD SC Setup is the
+  tool.
+* After the first boot from the disk, turn **32-Bit Addressing on** in the
+  Memory control panel and restart: in 24-bit mode the Mac uses only 8 MB of
+  the 60 and shows the rest as "System Software". The setting is in PRAM and
+  stays.
+
+The settings file (`/megamac/megamac-M1.cfg`) and the PRAM file are created
+by the core.
 
 What it is made of
 ------------------
@@ -55,27 +67,43 @@ is the machinery around it:
   by Adam Polkosnik, Renee Cousins and Paul Honig, in Megamiga's bus island
   with its 32-bit path into the SDRAM
 * Minimig's SDRAM controller, Megamiga's RTG graphics card with its blitter
-  (the Macintosh framebuffer), and the IDE/SD sector engine (the hard disk)
+  (the Macintosh framebuffer), and the IDE/SD sector engine (the hard disk and
+  the CD-ROM)
 
 New for the Macintosh, in `CORE/vhdl/` and `CORE/rtl_mac/`: the bus wrapper
-(`mac_bus.v`), the SDRAM map with the ROM loader (`mac_sdram.vhd`), the I/O
-slice with two 6522 VIAs, the RTC/PRAM chip and the interrupt glue
+(`mac_bus.v`) and the RAM map of the four banks (`mac_rammap.v`), the SDRAM
+map with the ROM loader (`mac_sdram.vhd`), the I/O slice with two 6522 VIAs,
+the RTC/PRAM chip, the memory-controller registers and the interrupt glue
 (`mac_io.vhd`, `mac_rtc.vhd`; the VIA is Gideon Zweijtzer's from
-[MacPlus_MiSTer](https://github.com/MiSTer-devel/MacPlus_MiSTer)), and the
-CPU trace (`mac_trace.vhd`). QEMU's q800 machine was the reference for the
-Quadra's I/O.
+[MacPlus_MiSTer](https://github.com/MiSTer-devel/MacPlus_MiSTer)), the ADB
+devices (`mac_adb.vhd`, `mac_keyboard.vhd`, `mac_mouse.vhd`), the 53C96 SCSI
+chip and its targets (`mac_esp.vhd`, `mac_scsi.vhd`), the Z8530 serial chip
+(`mac_scc.vhd`), the EASC sound chip with the CD-XA decompressor
+(`mac_asc.vhd`), the DAFB video model (`mac_dafb.vhd`, `mac_vexp.vhd`), the
+PRAM window for the firmware (`mac_pram_bridge.vhd`) and the CPU trace
+(`mac_trace.vhd`). QEMU's q800 machine was the reference for the Quadra's I/O.
+Every model has a bench under `CORE/sim/mac/` (`run.sh`, nvc and iverilog).
 
 Building
 --------
 
-Vivado 2026.1 runs in a Docker container on the developer's Mac; `CORE/docker-build.sh R6`
-builds the R6 bitstream (about 20 minutes), `CORE/elab_check.tcl` is a quick
-RTL elaboration. The engineering notes for the port are in
+Vivado 2022.2 runs in a Docker container on the developer's Mac:
+`VIVADO_VER=2022.2 CORE/docker-build.sh R6` builds the R6 bitstream (about 40
+minutes; with `REF=<a saved build>` incrementally in 15 to 25),
+`CORE/elab_check.tcl` is a quick RTL elaboration, `CORE/synth_asc.tcl` and
+`synth_io.tcl` synthesise one block out of context in minutes.
+`CORE/patch_firmware.sh` puts a firmware-only change into a saved build without
+synthesis. The engineering notes are in
 [doc/developers/fantasy-mac.md](doc/developers/fantasy-mac.md), the rules of
 the house in [AGENTS.md](AGENTS.md). Megamiga's own documentation (its README,
 version history and the Amiga user guides in `doc/`) is kept in
 [doc/megamiga/](doc/megamiga/) and `doc/` for reference while the fork is
 young; it describes the Amiga core, not MegaMac.
+
+For bring-up the firmware answers single letters on the MEGA65's USB serial
+port (115200 baud): `t` dumps the CPU trace, `r` resets the Mac, `d` prints
+the disk, trace and interrupt state, `p` and `m` the PRAM, `s`/`S`/`P` the
+screen; `CORE/tools/tracedump.py` and `screenshot.py` wrap them.
 
 Licence
 -------

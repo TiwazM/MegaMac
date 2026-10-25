@@ -665,6 +665,25 @@ ARCHITECTURE rtl OF ascal IS
   FUNCTION shift_opix (shift  : unsigned(0 TO N_DW+15);
                        format : unsigned(5 DOWNTO 0)) RETURN type_pix IS
   BEGIN
+    -- M2M-UPSTREAM fb-bigendian (MegaMac 2026-10-25): format(5) = big-endian pixels, as a
+    -- 68k writes them: 16 bpp = the word RRRRRGGG GGGBBBBB / 0RRRRRGG GGGBBBBB in memory
+    -- order, 32 bpp = the bytes x, R, G, B. The bit was unused (Megamiga's RTG driver
+    -- calls it "swap bytes" and the framework dropped it): 0 keeps every mode as it was.
+    IF format(5)='1' THEN
+      CASE format(3 DOWNTO 0) IS
+        WHEN "0100" => -- 16bpp 565 big-endian
+          RETURN (r=>shift(0 TO 4) & shift(0 TO 2),
+                  g=>shift(5 TO 10) & shift(5 TO 6),
+                  b=>shift(11 TO 15) & shift(11 TO 13));
+        WHEN "1100" => -- 16bpp 1555 big-endian
+          RETURN (r=>shift(1 TO 5) & shift(1 TO 3),
+                  g=>shift(6 TO 10) & shift(6 TO 8),
+                  b=>shift(11 TO 15) & shift(11 TO 13));
+        WHEN "0110" => -- 32bpp xRGB big-endian
+          RETURN (r=>shift(8 TO 15),g=>shift(16 TO 23),b=>shift(24 TO 31));
+        WHEN OTHERS => NULL;    -- 8 and 24 bpp have no byte order
+      END CASE;
+    END IF;
     CASE format(3 DOWNTO 0) IS
       WHEN "0100" => -- 16bpp 565
         RETURN (b=>shift(8 TO 12) & shift(8 TO 10),

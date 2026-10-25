@@ -108,9 +108,9 @@ begin
       wl(16#220#, x"00000090"); wait for 2*T;
       check(exp_depth = "11", "4 bit: the expander at 4");
       wl(16#08#, x"00000200"); wl(16#220#, x"0000009E"); wait for 2*T;   -- 16 bit: 2048 bytes per row
-      check(unsigned(stride) = 16#800# and base = x"00401000" and format = "101100" and exp_depth = "00", "640x480 16 bit: 1:5:5:5 swapped, stride $800");
+      check(unsigned(stride) = 16#800# and base = x"00401000" and format = "101100" and exp_depth = "00", "640x480 16 bit: 1:5:5:5 big-endian, stride $800");
       wl(16#08#, x"00000400"); wl(16#220#, x"0000009C"); wait for 2*T;   -- 32 bit
-      check(unsigned(stride) = 16#1000# and format = "000110", "640x480 32 bit: xRGB, stride $1000");
+      check(unsigned(stride) = 16#1000# and format = "100110", "640x480 32 bit: xRGB big-endian, stride $1000");
       -- the 16-inch monitor: 832x624, its base $E00 (2 MB), the sense ext 3
       mon <= "001"; wait for 2*T;
       wl(16#00#, x"00000007"); wl(16#04#, x"00000000"); wl(16#08#, x"000000D0"); wl(16#220#, x"000000B8"); wait for 2*T;

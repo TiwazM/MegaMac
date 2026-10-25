@@ -43,6 +43,12 @@ verbatim so upstream merges stay easy:
   elab_check.tcl -tclargs R6' CORE/docker-build.sh` (an RTL elaboration, minutes).
   Hard rules 1, 2, 4, 5, 6, 10, 11 still apply; 3 (BRAM full) does not (the
   Amiga memory left the BRAM long ago); 8: commit as `Tiwaz`, no trailer.
+- **M2M exception 22 `fb-bigendian`** (MegaMac, 2026-10-25): `ascal.vhd`
+  `shift_opix` reads framebuffer format bit 5 as "big-endian pixels" (16 bpp =
+  the pixel word in memory order, 32 bpp = the bytes x, R, G, B), so the VRAM
+  holds the Mac's words as the 68040 writes them (dumps, a future blitter).
+  The bit was unused (Megamiga's RTG driver called it "swap bytes", the
+  framework dropped it); 0 keeps every other core bit-identical.
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

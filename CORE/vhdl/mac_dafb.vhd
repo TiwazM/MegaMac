@@ -193,10 +193,12 @@ begin
    ena_o    <= m_ena and vram_seen;
    hsize_o  <= std_logic_vector(m_w);
    vsize_o  <= std_logic_vector(m_h);
-   -- ascal: 8 bpp with the palette, 16 bpp 1:5:5:5 with the bytes swapped (the Mac's
-   -- big-endian words; 4 + 8 + 32 in the Amiga driver's terms, Megamiga.card.asm), or
-   -- 32 bpp xRGB (the Amiga's A8R8G8B8 through the same byte order: code 6)
-   format_o <= "101100" when m_depth = 16 else "000110" when m_depth = 32 else "000011";
+   -- ascal: 8 bpp with the palette, 16 bpp 1:5:5:5 and 32 bpp xRGB, both BIG-ENDIAN as
+   -- the Mac writes them (format bit 5, M2M exception fb-bigendian, 2026-10-25: ascal's own
+   -- 16-bit pixel is the word little-endian, its 32-bit one the bytes R, G, B, x - the
+   -- Amiga driver's "swap bytes" bit 5 was never implemented, and with it ignored a grey Mac
+   -- desktop showed dark red, white pink)
+   format_o <= "101100" when m_depth = 16 else "100110" when m_depth = 32 else "000011";
    -- 8/16/32 bit: the packed screen itself; 1/2/4 bit: the expander's shadow (row 0 at its start)
    base_o   <= std_logic_vector(G_VRAM_BASE + resize(m_off, 32)) when m_depth >= 8 else
                std_logic_vector(G_VRAM_BASE + resize(G_SHADOW, 32));

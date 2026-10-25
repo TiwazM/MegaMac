@@ -958,8 +958,23 @@ from the disk - the M5 path begins.
   that pitch below 8 bit, and a byte beyond the shadow row is not expanded; the width and
   height are latched when the ROM writes CTRL1/CTRL2 (a menu change no longer moves the
   picture before the restart). Steve, 2026-10-25: 4 and 16 colours at 1024x768 right (one
-  picture, the 16-colour bar, the four greys). Not yet seen: 1152x870, 832x624, 512x384,
-  and the 32-bit modes.
+  picture, the 16-colour bar, the four greys). **Thousands was wrong all along** (the first
+  photo had fooled me): the 16-bit words read out of the VRAM over the serial port (`P`,
+  the words as the HyperRAM holds them) were right - white `$7FFF`, the standard grey
+  desktop dither `$318C`/`$5294` - and the scaler decoded them in ITS order: ascal's
+  "1555" is the pixel word little-endian (`GGGBBBBB 0RRRRRGG` in memory, the Amiga's
+  R5G5B5PC) and its 32 bpp the bytes R, G, B, x; the "swap bytes" bit 5 of the Amiga
+  driver's table was never implemented (`shift_opix` ignores format(5), Megamiga's
+  framework path was five bits). A Mac grey 12 thus came out as (17, 1, 3) dark red, white
+  as (31, 27, 31) pink - exactly the photos (the red "desktop pattern" was the grey one).
+  Two fixes considered: the VRAM adapter storing 16-bit words and 32-bit longwords
+  reversed (byte address xor 1 / xor 3, benched), or the scaler reading big-endian. Steve
+  chose the latter (the VRAM then holds the Mac's words as written: dumps, a future
+  blitter): M2M exception 22 `fb-bigendian`, format bit 5 in ascal's `shift_opix` (16 bpp =
+  the word in memory order, 32 bpp = x, R, G, B); the DAFB sends `101100` / `100110`.
+  Build M4-video3-R6 (+0.158 ns), Steve, 2026-10-25: Thousands at 1024x768 right (grey
+  desktop, white windows, the Monitors bar a smooth spectrum). So 1024x768 works at every
+  depth. Not yet seen: 1152x870, 832x624, 512x384, and the 32-bit modes.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

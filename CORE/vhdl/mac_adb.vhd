@@ -96,6 +96,11 @@ architecture synthesis of mac_adb is
    signal data_r     : std_logic_vector(7 downto 0) := (others => '0');
    signal kbd_pop_r  : std_logic := '0';
    signal kbd_pop2_r : std_logic := '0';
+   -- the reply bytes that carry a key event still in the queue (2026-10-25): the event is
+   -- taken out of the queue only when the Mac READS its byte - a request that starts
+   -- before the previous reply was read (the Mac's own Talk crossing an autopoll)
+   -- used to wipe the taken event: the Command key of a shortcut, mostly
+   signal take0, take1 : std_logic := '0';
    signal take_r     : std_logic := '0';
 
    -- the transaction (QEMU's adb_data_out / adb_data_in)
@@ -245,10 +250,12 @@ begin
                         data_r <= in0;
                         int_r  <= not timeout;             -- low = bus timeout
                         in_idx <= 1;
+                        if take0 = '1' then kbd_pop_r <= '1'; take0 <= '0'; end if;   -- read: out of the queue
                      elsif in_idx = 1 then
                         data_r <= in1;
                         int_r  <= not v_srq;               -- low = service request
                         in_idx <= 2;
+                        if take1 = '1' then kbd_pop_r <= '1'; take1 <= '0'; end if;
                      elsif in_idx = in_size then
                         if timeout = '1' then data_r <= x"FF"; else data_r <= x"00"; end if;
                         int_r  <= '0';                     -- end of the reply
@@ -282,6 +289,8 @@ begin
             timeout <= '1';
             in0     <= x"FF";
             in1     <= x"FF";
+            take0   <= '0';
+            take1   <= '0';
             in_size <= 2;
             in_idx  <= 0;
             if v_cmd = x"00" then
@@ -291,14 +300,14 @@ begin
             elsif v_cmd(7 downto 4) = kbd_addr then
                case v_cmd(3 downto 0) is
                   when "1100" =>                                   -- Talk 0: up to two key transitions
-                     if kbd_valid_i = '1' then
-                        in0 <= kbd_up_i & kbd_code_i;
+                     if kbd_valid_i = '1' then                        -- offered, not yet taken
+                        in0   <= kbd_up_i & kbd_code_i;
+                        take0 <= '1';
                         if kbd2_valid_i = '1' then
-                           in1 <= kbd2_up_i & kbd2_code_i;
-                           kbd_pop2_r <= '1';
+                           in1   <= kbd2_up_i & kbd2_code_i;
+                           take1 <= '1';
                         else
                            in1 <= x"FF";
-                           kbd_pop_r <= '1';
                         end if;
                         timeout <= '0';
                      end if;

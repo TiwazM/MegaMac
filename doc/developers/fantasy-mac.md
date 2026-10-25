@@ -1150,6 +1150,19 @@ from the disk - the M5 path begins.
   (the same image again included). Also seen: "Copy to Mac..." on an .iso puts the image
   FILE on the desktop (a document icon), which is right - images are mounted on the CD:
   line, not copied; the tool could say so. Build pending (with the modifier register).
+  **The keyboard, found (M5-lock on the board, 2026-10-25):** the modifier register did
+  not help (Command+I worked once in six). The serial trace of VIA1's shift register
+  (`f50F01400FFFFFFFE`, a `w` watch on the Command release $B7B7) showed the Mac reading
+  five presses and releases of the I key, ONE Command release and NO Command press: the
+  letter arrives, the modifier does not. Cause in mac_adb.vhd: every request - the Mac's
+  own Talk or the model's 11 ms autopoll - first wipes in0/in1 to $FF and then pops the
+  next event into them; an event popped for a reply the Mac had not read yet (the Mac's
+  Talk crossing an autopoll, or SRQ handling) was gone. The event sitting there is the
+  modifier of a shortcut, the letter following a moment later, hence "sometimes". Fix:
+  Talk 0 OFFERS the queue's head (take0/take1) and the event is popped only when the Mac
+  reads its byte (adb_via_receive in_idx 0/1); a restarted request offers the same event
+  again. Lesson: with a queue behind a transceiver, pop on the consumer's read, never on
+  the request. Build pending (M5-adb).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

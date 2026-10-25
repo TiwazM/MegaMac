@@ -1020,7 +1020,10 @@ from the disk - the M5 path begins.
   resets the unsigned file once more): Monitor back at VGA. On such a monitor: Native
   resolution off + HDMI 1024x768 before choosing 1152x870. Open: a safer behaviour, e.g. the
   core falling back to the menu's mode when a 1152x870 framebuffer meets a Native setting
-  on a monitor that never showed 1080p (no EDID is read today). Bandwidth note (Steve asked
+  on a monitor that never showed 1080p (no EDID is read today). The fallback (Native off,
+  HDMI 1024x768, 1152x870 scaled 0.89x) works but "looks ugly" (Steve): on a 1280x1024
+  monitor 1024x768 is the mode to live with, 1152x870 is for a Full HD screen (1:1 in
+  1080p30). Bandwidth note (Steve asked
   whether to offer 32-bit at all, for a future blitter): scan-out 640x480x32 = 74 MB/s,
   800x600x32 = 115, 832x624x32 = 125 against ~160-200 MB/s HyperRAM with the scaler
   winning the arbitration; kept, since it only costs while selected and removing it means

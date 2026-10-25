@@ -335,14 +335,15 @@ constant C_MENU_HDMI_720_60   : natural := 7;
 constant C_MENU_HDMI_720_50   : natural := 8;
 constant C_MENU_HDMI_640_60   : natural := 9;
 constant C_MENU_HDMI_800_60   : natural := 10;
-constant C_MENU_HDMI_DVI      : natural := 12;
-constant C_MENU_RTG_NATIVE    : natural := 13;
-constant C_MENU_MON_VGA       : natural := 18;
-constant C_MENU_MON_16IN      : natural := 19;
-constant C_MENU_MON_19IN      : natural := 20;
-constant C_MENU_MON_21IN      : natural := 21;
-constant C_MENU_MON_12IN      : natural := 22;
-constant C_MENU_MON_HIRES     : natural := 23;
+constant C_MENU_HDMI_1024_60  : natural := 11;
+constant C_MENU_HDMI_DVI      : natural := 13;
+constant C_MENU_RTG_NATIVE    : natural := 14;
+constant C_MENU_MON_VGA       : natural := 19;   -- (20 is the "800x600: Mac Options" text line)
+constant C_MENU_MON_16IN      : natural := 21;
+constant C_MENU_MON_19IN      : natural := 22;
+constant C_MENU_MON_21IN      : natural := 23;
+constant C_MENU_MON_12IN      : natural := 24;
+constant C_MENU_MON_HIRES     : natural := 25;
 
 ---------------------------------------------------------------------------------------------
 -- Core clock domain
@@ -1335,6 +1336,7 @@ begin
                          C_VIDEO_HDMI_16_9_50  when qnice_osm_control_i(C_MENU_HDMI_720_50)   = '1' else
                          C_VIDEO_HDMI_640_60   when qnice_osm_control_i(C_MENU_HDMI_640_60)   = '1' else
                          C_VIDEO_SVGA_800_60   when qnice_osm_control_i(C_MENU_HDMI_800_60)   = '1' else
+                         C_VIDEO_SVGA_1024_60  when qnice_osm_control_i(C_MENU_HDMI_1024_60)  = '1' else
                          C_VIDEO_HDMI_16_9_60;
 
    qnice_dvi_o                <= qnice_osm_control_i(C_MENU_HDMI_DVI);        -- 0=HDMI (with sound), 1=DVI (no sound)

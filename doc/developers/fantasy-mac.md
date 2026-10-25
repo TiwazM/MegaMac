@@ -996,7 +996,23 @@ from the disk - the M5 path begins.
   Build M4-video4-R6 (+0.199 ns, the 1:1 window): 832x624 shown pixel for pixel in the
   middle of 1024x768 with a border, crisp (Steve, 2026-10-25). Next: the HDMI menu gets a
   manual 1024x768 entry (the Dell's fallback for 1152x870) and the Monitor submenu a text
-  line pointing to Monitors > Options for 800x600. Bandwidth note (Steve asked
+  line pointing to Monitors > Options for 800x600.
+  **Millions at 832x624 breaks up** (Steve, 2026-10-25): garbled text, half-drawn windows -
+  the predicted bandwidth wall: 125 MB/s of scan-out with the scaler winning the arbitration
+  leaves the CPU almost no HyperRAM slot during an active line, its VRAM reads hit
+  rtg_vram's watchdog ($FFFF instead of the pixel) and QuickDraw's read-modify-write draws
+  garbage. Millions at 640x480 (74 MB/s) is fine; 800x600 (115 MB/s) untested, probably the
+  same. Left as is and documented in the help page ("Millions is for 640x480"); the clean
+  fix is a load-time ROM patch that drops the two table entries (the ROM checksums itself,
+  to be checked first) - M5 or later. Thousands at 832x624 (62 MB/s) is fine.
+  **Menu (build M4-video5-R6, +0.022 ns - a thin one, M4-video4 stays the HDL reference):**
+  the HDMI submenu gets " 1024x768 60 Hz" (item 11, `C_MENU_HDMI_1024_60`, the fallback for
+  1152x870 on a monitor without 1080p), the Monitor submenu the text line " 800x600: Mac
+  Options" under the VGA entry (item 20, `OPTM_G_TEXT` = group 0, which the cursor skips -
+  Steve: "how will other users know"), the help page is rewritten for M4/M5 (it still said
+  M1), the README gets a Display section. OPTM_SIZE 32, demand 701, MENU_HEAP_SIZE 704,
+  HEAP_SIZE 6464/19776; the settings file is reset once (menu signature). Steve, 2026-10-25:
+  the entry works, the cursor skips the hint line. Bandwidth note (Steve asked
   whether to offer 32-bit at all, for a future blitter): scan-out 640x480x32 = 74 MB/s,
   800x600x32 = 115, 832x624x32 = 125 against ~160-200 MB/s HyperRAM with the scaler
   winning the arbitration; kept, since it only costs while selected and removing it means

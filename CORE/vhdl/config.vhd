@@ -69,13 +69,19 @@ constant SCR_WELCOME : string :=
 
 constant HELP_1 : string :=
    "\n MegaMac " & CORE_VERSION & "\n\n" &
-   " A 68040 colour Macintosh for the MEGA65 R6:\n" &
-   " the AP68040 CPU, 32 MB RAM, a Quadra 800 ROM,\n" &
-   " a framebuffer in HyperRAM and an IDE disk on\n" &
-   " the SD card. Built on Megamiga and MiSTer2MEGA65.\n\n" &
-   " Increment M1: the machine skeleton. The ROM is\n" &
-   " loaded from /megamac/quadra800.rom (also through\n" &
-   " the ROM: line of this menu); nothing boots yet.\n\n" &
+   " A 68040 colour Macintosh for the MEGA65 R6: the\n" &
+   " AP68040 CPU, 60 MB RAM, a Quadra 800 ROM, SCSI\n" &
+   " disk and CD-ROM images on the SD card, sound,\n" &
+   " PRAM and the clock. Built on Megamiga and M2M.\n\n" &
+   " Monitor: the display the ROM senses at the next\n" &
+   " restart. The depth is set in the Mac's Monitors\n" &
+   " control panel; 800x600 is under its Options\n" &
+   " button (the VGA monitor's second timing).\n" &
+   " HDMI: 640x480, 800x600, 1024x768 and 512x384\n" &
+   " are shown 1:1; 832x624 inside 1024x768 and\n" &
+   " 1152x870 inside 1080p at 30 Hz, with a border.\n" &
+   " Millions is for 640x480: above that it starves\n" &
+   " the memory and the picture breaks up.\n\n" &
    " Help opens this menu.\n\n" &
    " Press Space to close the help screen.";
 
@@ -185,7 +191,7 @@ constant OPTM_S_SAVING     : string := "<Saving>";          -- the internal writ
 -- Size of menu and menu items: one line per item, the index = M2M$CFM_DATA bit = settings-file
 -- byte = C_MENU_* constant in mega65.vhd (keep both in step). Headlines get their separator
 -- line drawn automatically (OPTM_HEADLINE_LINE).
-constant OPTM_SIZE         : natural := 30;
+constant OPTM_SIZE         : natural := 32;
 constant OPTM_DX           : natural := 23;
 constant OPTM_DY           : natural := 14;
 
@@ -201,25 +207,27 @@ constant OPTM_ITEMS        : string :=
    " 720p 50 Hz 16:9\n"     &  --  8: C_MENU_HDMI_720_50
    " 640x480 60 Hz\n"       &  --  9: C_MENU_HDMI_640_60
    " 800x600 60 Hz\n"       &  -- 10: C_MENU_HDMI_800_60
-   "\n"                     &  -- 11: Line
-   " DVI (no sound)\n"      &  -- 12: C_MENU_HDMI_DVI
-   " Native resolution\n"   &  -- 13: C_MENU_RTG_NATIVE: HDMI shows the framebuffer 1:1
-   "\n"                     &  -- 14: Line
-   " Back to main menu\n"   &  -- 15: close the submenu
-   " Monitor: %s\n"         &  -- 16: Monitor submenu (M5: the monitor the ROM senses, one resolution each)
-   " Monitor\n"             &  -- 17: Headline
-   " 640x480 VGA\n"         &  -- 18: C_MENU_MON_VGA (default)
-   " 832x624\n"             &  -- 19: C_MENU_MON_16IN (the 16-inch colour display)
-   " 1024x768\n"            &  -- 20: C_MENU_MON_19IN (the 19-inch display)
-   " 1152x870\n"            &  -- 21: C_MENU_MON_21IN (the 21-inch colour display)
-   " 512x384\n"             &  -- 22: C_MENU_MON_12IN (the 12-inch RGB display)
-   " 640x480 66Hz\n"        &  -- 23: C_MENU_MON_HIRES (the Hi-Res display)
-   "\n"                     &  -- 24: Line
-   " Back to main menu\n"   &  -- 25: close the submenu
+   " 1024x768 60 Hz\n"      &  -- 11: C_MENU_HDMI_1024_60 (the fallback for 1152x870 on a monitor without 1080p, 2026-10-25)
+   "\n"                     &  -- 12: Line
+   " DVI (no sound)\n"      &  -- 13: C_MENU_HDMI_DVI
+   " Native resolution\n"   &  -- 14: C_MENU_RTG_NATIVE: HDMI shows the framebuffer 1:1
+   "\n"                     &  -- 15: Line
+   " Back to main menu\n"   &  -- 16: close the submenu
+   " Monitor: %s\n"         &  -- 17: Monitor submenu (M5: the monitor the ROM senses, one resolution each)
+   " Monitor\n"             &  -- 18: Headline
+   " 640x480 VGA\n"         &  -- 19: C_MENU_MON_VGA (default)
+   " 800x600: Mac Options\n" & -- 20: text: the VGA monitor's second timing is chosen in the Mac's Monitors > Options
+   " 832x624\n"             &  -- 21: C_MENU_MON_16IN (the 16-inch colour display)
+   " 1024x768\n"            &  -- 22: C_MENU_MON_19IN (the 19-inch display)
+   " 1152x870\n"            &  -- 23: C_MENU_MON_21IN (the 21-inch colour display)
+   " 512x384\n"             &  -- 24: C_MENU_MON_12IN (the 12-inch RGB display)
+   " 640x480 66Hz\n"        &  -- 25: C_MENU_MON_HIRES (the Hi-Res display)
    "\n"                     &  -- 26: Line
-   " Debug: CPU trace\n"    &  -- 27: the access trace page (m2m-rom.asm TRACE_PAGE)
-   " About & Help\n"        &  -- 28: help screen
-   " Close Menu\n";            -- 29
+   " Back to main menu\n"   &  -- 27: close the submenu
+   "\n"                     &  -- 28: Line
+   " Debug: CPU trace\n"    &  -- 29: the access trace page (m2m-rom.asm TRACE_PAGE)
+   " About & Help\n"        &  -- 30: help screen
+   " Close Menu\n";            -- 31            -- 29
 
 -- menu groups (monotonic increasing; single-select items need unique identifiers)
 constant OPTM_G_ROM        : integer := 1;   -- the Macintosh ROM (manual CRT/ROM load 0)
@@ -305,25 +313,27 @@ constant OPTM_GROUPS       : OPTM_GTYPE := ( OPTM_G_TEXT + OPTM_G_HEADLINE,     
                                              OPTM_G_HDMI,                                          --  8: 720p 50 Hz
                                              OPTM_G_HDMI,                                          --  9: 640x480 60 Hz
                                              OPTM_G_HDMI,                                          -- 10: 800x600 60 Hz
-                                             OPTM_G_LINE,                                          -- 11
-                                             OPTM_G_HDMIDVI + OPTM_G_SINGLESEL,                    -- 12: DVI (no sound)
-                                             OPTM_G_RTGNATIVE + OPTM_G_SINGLESEL + OPTM_G_STDSEL,  -- 13: Native resolution
-                                             OPTM_G_LINE,                                          -- 14
-                                             OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 15: Back to main menu
-                                             OPTM_G_SUBMENU,                                       -- 16: Monitor: %s
-                                             OPTM_G_TEXT + OPTM_G_HEADLINE,                        -- 17: Headline "Monitor"
-                                             OPTM_G_MON + OPTM_G_STDSEL,                           -- 18: 640x480 VGA
-                                             OPTM_G_MON,                                           -- 19: 832x624
-                                             OPTM_G_MON,                                           -- 20: 1024x768
-                                             OPTM_G_MON,                                           -- 21: 1152x870
-                                             OPTM_G_MON,                                           -- 22: 512x384
-                                             OPTM_G_MON,                                           -- 23: 640x480 66Hz
-                                             OPTM_G_LINE,                                          -- 24
-                                             OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 25: Back to main menu
+                                             OPTM_G_HDMI,                                          -- 11: 1024x768 60 Hz
+                                             OPTM_G_LINE,                                          -- 12
+                                             OPTM_G_HDMIDVI + OPTM_G_SINGLESEL,                    -- 13: DVI (no sound)
+                                             OPTM_G_RTGNATIVE + OPTM_G_SINGLESEL + OPTM_G_STDSEL,  -- 14: Native resolution
+                                             OPTM_G_LINE,                                          -- 15
+                                             OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 16: Back to main menu
+                                             OPTM_G_SUBMENU,                                       -- 17: Monitor: %s
+                                             OPTM_G_TEXT + OPTM_G_HEADLINE,                        -- 18: Headline "Monitor"
+                                             OPTM_G_MON + OPTM_G_STDSEL,                           -- 19: 640x480 VGA
+                                             OPTM_G_TEXT,                                          -- 20: "800x600: Mac Options" (not selectable)
+                                             OPTM_G_MON,                                           -- 21: 832x624
+                                             OPTM_G_MON,                                           -- 22: 1024x768
+                                             OPTM_G_MON,                                           -- 23: 1152x870
+                                             OPTM_G_MON,                                           -- 24: 512x384
+                                             OPTM_G_MON,                                           -- 25: 640x480 66Hz
                                              OPTM_G_LINE,                                          -- 26
-                                             OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 27: Debug: CPU trace
-                                             OPTM_G_About + OPTM_G_HELP,                           -- 28: About & Help
-                                             OPTM_G_CLOSE                                          -- 29: Close Menu
+                                             OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 27: Back to main menu
+                                             OPTM_G_LINE,                                          -- 28
+                                             OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 29: Debug: CPU trace
+                                             OPTM_G_About + OPTM_G_HELP,                           -- 30: About & Help
+                                             OPTM_G_CLOSE                                          -- 31: Close Menu
                                            );
 
 -- M2M-UPSTREAM menu-rows: the layout word of every item (SEL_OPTM_ROWS):

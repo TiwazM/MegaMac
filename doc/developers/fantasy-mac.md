@@ -1195,6 +1195,22 @@ from the disk - the M5 path begins.
   already for the dirty flag). Also from MacBench's System Information: the Gestalt machine
   is "Macintosh Quadra 800" (only the About box says "Macintosh"), and the Mac believes in
   a built-in FPU (the island has the 68040 subset, AP040_HAS_FPU).
+- **Performance (MacBench 4.0, 2026-10-25): Processor 4, Floating Point 2, Disk 89** against
+  the Power Mac 6100/60 = 100; a real Quadra 800 scores about 20 / 15 / 60 there, so the CPU
+  runs at a fifth of a Quadra's speed while the disk beats one, and Steve's "feels laggy"
+  was right. Diagnosis by sampling the island's fast-port access counter (the trace status
+  line's `fp=`, `tracedump.py` every ~10 s): ~0.3 M/s idle, 0.6..1.0 M line fills/s during the
+  Processor test, 1.8 M/s while StuffIt unpacks. The caches are on and hit (an uncached CPU
+  would show 10+ M/s); the cost is the LATENCY of a fill: CPU (42 MHz) -> async FIFO -> the
+  28 MHz bus domain -> fp toggle -> sdram_ctrl's fixed 16-cycle slots at 113.5 MHz (two per
+  16-byte line) -> toggle back -> FIFO -> CPU, about 25-35 CPU clocks per line against ~7 on
+  a real Quadra 800. 1 M fills x 30 clocks = 30 of the 42 M clocks a second spent waiting.
+  Megamiga never saw it: Dhrystone fits in the 4 KB caches. The lever: a second-level cache
+  in block RAM in the CPU's clock domain (268 of 365 tiles free: 256 KB direct-mapped,
+  16-byte lines, ~3-4 clocks per hit, write-through so the SDRAM stays the truth for the
+  video/DMA paths), which should put the CPU at or above Quadra 800 speed. A design item
+  of its own (M5/M6, "L2"). Also: MacBench shows the CPU clock as "unknown" on every 68K Mac
+  (the Gestalt selector is a Power Mac one).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

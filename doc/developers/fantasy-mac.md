@@ -1244,6 +1244,11 @@ from the disk - the M5 path begins.
   fill sees every store before it; a fill answered with a bus error is not allocated.
   To do (Steve, 2026-10-25): measure 256 KB too (`L2_IDX` 14, ~71 tiles instead of 142) -
   if MacBench's Processor score holds, keep the smaller cache and the tiles.
+  Build M5-l2b-R6 (+0.102 ns, the fix): boots and runs - five minutes in the trace shows
+  the VBL handler counting Ticks ($16A) and the Finder alive; the fp rate at the Finder is
+  ~0.5 M/s because the counter includes the write-through STORES, which the cache cannot
+  absorb (fills alone fell to a few thousand a second at idle). MacBench on it: tomorrow
+  (Steve's nap), next to the 256 KB build M5-l2c-R6 made from the same placement.
 - **M7 note (Steve, 2026-10-25): the 3D unit should be a tile-based renderer, PowerVR
   style.** The HyperRAM gives ~160 MB/s and the scan-out takes 50..100 of it; a Voodoo-style
   immediate renderer reads and writes depth and colour in external memory per fragment, at

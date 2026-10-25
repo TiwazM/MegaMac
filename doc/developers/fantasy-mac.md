@@ -1242,6 +1242,8 @@ from the disk - the M5 path begins.
   patching (store the code, CPUSH, CINV, fetch) does exactly that sequence. Fix: a lookup
   waits until the store path is idle and no store is on its way (l2_srdy, !l2_swe), so a
   fill sees every store before it; a fill answered with a bus error is not allocated.
+  To do (Steve, 2026-10-25): measure 256 KB too (`L2_IDX` 14, ~71 tiles instead of 142) -
+  if MacBench's Processor score holds, keep the smaller cache and the tiles.
 - **M7 note (Steve, 2026-10-25): the 3D unit should be a tile-based renderer, PowerVR
   style.** The HyperRAM gives ~160 MB/s and the scan-out takes 50..100 of it; a Voodoo-style
   immediate renderer reads and writes depth and colour in external memory per fragment, at

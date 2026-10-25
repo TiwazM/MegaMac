@@ -550,6 +550,10 @@ constant C_RTGV_800           : std_logic_vector(2 downto 0) := "010";  --  800x
 constant C_RTGV_1024          : std_logic_vector(2 downto 0) := "011";  -- 1024x768 @ 60 Hz
 constant C_RTGV_720P          : std_logic_vector(2 downto 0) := "100";  -- 1280x720 @ 60 Hz
 constant C_RTGV_1080P         : std_logic_vector(2 downto 0) := "101";  -- 1920x1080 @ 30 Hz
+-- MegaMac 2026-10-25: the Mac's 832x624 and 1152x870 have no HDMI mode of their own; they
+-- are shown 1:1 in the middle of 1024x768 / 1080p30 (M2M exception fb-1to1)
+constant C_RTGV_832           : std_logic_vector(2 downto 0) := "110";  --  832x624  in 1024x768 @ 60 Hz
+constant C_RTGV_1152          : std_logic_vector(2 downto 0) := "111";  -- 1152x870  in 1920x1080 @ 30 Hz
 constant C_RTGV_SETTLE        : natural := 5_000_000;                   -- 100 ms at 50 MHz
 signal main_rtgv              : std_logic_vector(2 downto 0) := C_RTGV_NONE;
 signal qnice_rtgv_cdc         : std_logic_vector(2 downto 0);
@@ -1279,6 +1283,8 @@ begin
             elsif (w = 1024 and h = 768) or (w = 512 and h = 384) then main_rtgv <= C_RTGV_1024;
             elsif (w = 1280 and h = 720) or (w = 640 and h = 360) then main_rtgv <= C_RTGV_720P;
             elsif (w = 1920 and h = 1080) or (w = 960 and h = 540) then main_rtgv <= C_RTGV_1080P;
+            elsif (w =  832 and h = 624) then main_rtgv <= C_RTGV_832;      -- MegaMac: 1:1 in 1024x768
+            elsif (w = 1152 and h = 870) then main_rtgv <= C_RTGV_1152;     -- MegaMac: 1:1 in 1080p30
             end if;
          end if;
       end if;
@@ -1324,6 +1330,8 @@ begin
                          C_VIDEO_SVGA_1024_60  when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_1024  else
                          C_VIDEO_HDMI_16_9_60  when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_720P  else
                          C_VIDEO_HDMI_1080_30  when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_1080P else
+                         C_VIDEO_SVGA_1024_60  when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_832   else
+                         C_VIDEO_HDMI_1080_30  when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_1152  else
                          C_VIDEO_HDMI_16_9_50  when qnice_osm_control_i(C_MENU_HDMI_720_50)   = '1' else
                          C_VIDEO_HDMI_640_60   when qnice_osm_control_i(C_MENU_HDMI_640_60)   = '1' else
                          C_VIDEO_SVGA_800_60   when qnice_osm_control_i(C_MENU_HDMI_800_60)   = '1' else

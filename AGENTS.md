@@ -49,6 +49,12 @@ verbatim so upstream merges stay easy:
   holds the Mac's words as the 68040 writes them (dumps, a future blitter).
   The bit was unused (Megamiga's RTG driver called it "swap bytes", the
   framework dropped it); 0 keeps every other core bit-identical.
+- **M2M exception 23 `fb-1to1`** (MegaMac, 2026-10-25): `digital_pipeline.vhd`
+  shows a framebuffer that is smaller than the HDMI mode (in zoom/crop mode,
+  and not exactly half of it) pixel for pixel in the middle of the screen
+  instead of scaling it: the Mac's 832x624 inside 1024x768, 1152x870 inside
+  1080p30 (`C_RTGV_832`/`C_RTGV_1152` in mega65.vhd). Other cores never
+  produce that case (their native table maps exact and half sizes only).
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

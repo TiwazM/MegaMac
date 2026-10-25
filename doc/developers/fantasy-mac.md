@@ -975,7 +975,33 @@ from the disk - the M5 path begins.
   Build M4-video3-R6 (+0.158 ns), Steve, 2026-10-25: Thousands at 1024x768 right (grey
   desktop, white windows, the Monitors bar a smooth spectrum), and Black & White too (the
   same packed 512-byte rows as 4 and 16 colours: it had shown the doubled screen before the
-  pitch fix). So 1024x768 works at every depth, Steve went through all five. Not yet seen: 1152x870, 832x624, 512x384, and the 32-bit modes.
+  pitch fix). So 1024x768 works at every depth, Steve went through all five.
+  **832x624** (Steve, 2026-10-25): colours right at every depth, but the picture has no
+  HDMI mode of its own and was scaled into the menu's mode (800x600 drops one pixel in 26,
+  720p stretches 1.15x). 1280x1024 as a mode is out: 108 MHz pixel clock, the HDMI domain
+  closes at 74.25 MHz (hence 1080p at 30 Hz), and 30 Hz is below a monitor's range. So M2M
+  exception 23 `fb-1to1`: in zoom/crop (native) mode a framebuffer smaller than the HDMI
+  mode, and not exactly half of it, is shown 1:1 in the middle (`digital_pipeline.vhd`
+  output window = the framebuffer's size, centred); mega65.vhd maps 832x624 to 1024x768
+  and 1152x870 to 1080p30 (`C_RTGV_832`/`C_RTGV_1152`). A 1280x1024-only monitor like
+  Steve's Dell P1917S may refuse 1080p30; "Native resolution" off keeps the scaled picture.
+  **512x384** (Steve, 2026-10-25): right, 2:1 in 1024x768, colours fine; the ROM senses the
+  12-inch RGB code (Monitors > Options offers "512 x 384"). **640x480 66 Hz** (the Hi-Res
+  sense code 6): loads and shows fine on the 640x480 HDMI mode (Steve, 2026-10-25).
+  **Millions** at 640x480 (the 32-bit path, big-endian x, R, G, B through ascal's format bit
+  5): right, the Monitors bar's red/green/blue/grey ramps smooth (Steve, 2026-10-25). Millions
+  is the sixth row of the depth list, behind the scroll arrow. **800x600** (VGA's alternate
+  timing, chosen in Monitors > Options as on the real machine): works, shown 1:1 on the
+  800x600 HDMI mode (Steve, 2026-10-25) - needs a hint in the Monitor submenu and the docs.
+  Build M4-video4-R6 (+0.199 ns, the 1:1 window): 832x624 shown pixel for pixel in the
+  middle of 1024x768 with a border, crisp (Steve, 2026-10-25). Next: the HDMI menu gets a
+  manual 1024x768 entry (the Dell's fallback for 1152x870) and the Monitor submenu a text
+  line pointing to Monitors > Options for 800x600. Bandwidth note (Steve asked
+  whether to offer 32-bit at all, for a future blitter): scan-out 640x480x32 = 74 MB/s,
+  800x600x32 = 115, 832x624x32 = 125 against ~160-200 MB/s HyperRAM with the scaler
+  winning the arbitration; kept, since it only costs while selected and removing it means
+  patching the ROM driver's table (or reporting 1 MB VRAM, which also drops Thousands
+  above 832x624) - to revisit with the blitter's numbers. Not yet seen: 1152x870, 832x624, 512x384, and the 32-bit modes.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

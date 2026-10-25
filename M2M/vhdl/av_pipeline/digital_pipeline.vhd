@@ -160,6 +160,13 @@ architecture synthesis of digital_pipeline is
    signal hdmi_vdisp             : integer;
    signal hdmi_shift             : integer;
 
+   -- M2M-UPSTREAM fb-1to1 (MegaMac 2026-10-25): a framebuffer that is smaller than the
+   -- HDMI mode in zoom/crop mode, and not exactly half of it, is shown pixel for pixel,
+   -- centred (832x624 in 1024x768, 1152x870 in 1080p): no scaling, a border instead
+   signal hdmi_fb_1to1           : std_logic;
+   signal hdmi_fb_w              : integer range 0 to 4095;
+   signal hdmi_fb_h              : integer range 0 to 4095;
+
    -- Auto-calculate display dimensions based on an 4:3 aspect ratio (base window)
    signal hdmi_hmin_base         : integer;
    signal hdmi_hmax_base         : integer;
@@ -252,9 +259,18 @@ begin
    assert G_VIDEO_MODE_VECTOR(7).H_PIXELS <= G_VIDEO_MODE_VECTOR(7).V_PIXELS*4/3;  -- M2M-UPSTREAM rtg-native-modes
    assert G_VIDEO_MODE_VECTOR(8).H_PIXELS >= G_VIDEO_MODE_VECTOR(8).V_PIXELS*4/3;  -- M2M-UPSTREAM rtg-native-modes
 
+   -- M2M-UPSTREAM fb-1to1: the framebuffer 1:1 in the middle of a larger mode
+   hdmi_fb_w    <= to_integer(unsigned(fb_hsize_i));
+   hdmi_fb_h    <= to_integer(unsigned(fb_vsize_i));
+   hdmi_fb_1to1 <= '1' when fb_ena_i = '1' and hdmi_crop_mode_i = '1'
+                            and hdmi_fb_w < hdmi_video_mode.H_PIXELS and hdmi_fb_h < hdmi_video_mode.V_PIXELS
+                            and not (hdmi_fb_w * 2 = hdmi_video_mode.H_PIXELS and hdmi_fb_h * 2 = hdmi_video_mode.V_PIXELS)
+                   else '0';
+
    -- In HDMI 4:3 mode, ignore crop (zoom-in).
    -- We are using constants here to avoid that large networks are synthesized.
-   hdmi_hmin_base <= 0                                                                     when hdmi_crop_mode_i = '1' else
+   hdmi_hmin_base <= (hdmi_video_mode.H_PIXELS - hdmi_fb_w) / 2                              when hdmi_fb_1to1 = '1' else  -- M2M-UPSTREAM fb-1to1
+                0                                                                     when hdmi_crop_mode_i = '1' else
                 (G_VIDEO_MODE_VECTOR(0).H_PIXELS-G_VIDEO_MODE_VECTOR(0).V_PIXELS*4/3)/2   when hdmi_video_mode_i = C_VIDEO_HDMI_16_9_50  else
                 (G_VIDEO_MODE_VECTOR(1).H_PIXELS-G_VIDEO_MODE_VECTOR(1).V_PIXELS*4/3)/2   when hdmi_video_mode_i = C_VIDEO_HDMI_16_9_60  else
                 0                                                                         when hdmi_video_mode_i = C_VIDEO_HDMI_4_3_50   else
@@ -266,7 +282,8 @@ begin
                 0                                                                         when hdmi_video_mode_i = C_VIDEO_HDMI_1080_30  else  -- M2M-UPSTREAM rtg-native-modes
                 0; -- Not used
 
-   hdmi_hmax_base <= hdmi_video_mode.H_PIXELS-1                                               when hdmi_crop_mode_i = '1' else
+   hdmi_hmax_base <= (hdmi_video_mode.H_PIXELS - hdmi_fb_w) / 2 + hdmi_fb_w - 1               when hdmi_fb_1to1 = '1' else  -- M2M-UPSTREAM fb-1to1
+                hdmi_video_mode.H_PIXELS-1                                               when hdmi_crop_mode_i = '1' else
                 (G_VIDEO_MODE_VECTOR(0).H_PIXELS+G_VIDEO_MODE_VECTOR(0).V_PIXELS*4/3)/2-1 when hdmi_video_mode_i = C_VIDEO_HDMI_16_9_50  else
                 (G_VIDEO_MODE_VECTOR(1).H_PIXELS+G_VIDEO_MODE_VECTOR(1).V_PIXELS*4/3)/2-1 when hdmi_video_mode_i = C_VIDEO_HDMI_16_9_60  else
                 hdmi_video_mode.H_PIXELS-1                                                when hdmi_video_mode_i = C_VIDEO_HDMI_4_3_50   else
@@ -278,7 +295,8 @@ begin
                 hdmi_video_mode.H_PIXELS-1                                                when hdmi_video_mode_i = C_VIDEO_HDMI_1080_30  else  -- M2M-UPSTREAM rtg-native-modes
                 hdmi_video_mode.H_PIXELS-1; -- Not used
 
-   hdmi_vmin_base <= 0                                                                        when hdmi_crop_mode_i = '1' else
+   hdmi_vmin_base <= (hdmi_video_mode.V_PIXELS - hdmi_fb_h) / 2                              when hdmi_fb_1to1 = '1' else  -- M2M-UPSTREAM fb-1to1
+                0                                                                        when hdmi_crop_mode_i = '1' else
                 0                                                                         when hdmi_video_mode_i = C_VIDEO_HDMI_16_9_50  else
                 0                                                                         when hdmi_video_mode_i = C_VIDEO_HDMI_16_9_60  else
                 0                                                                         when hdmi_video_mode_i = C_VIDEO_HDMI_4_3_50   else
@@ -290,7 +308,8 @@ begin
                 0                                                                         when hdmi_video_mode_i = C_VIDEO_HDMI_1080_30  else  -- M2M-UPSTREAM rtg-native-modes
                 0; -- Not used
 
-   hdmi_vmax_base <= hdmi_video_mode.V_PIXELS-1                                               when hdmi_crop_mode_i = '1' else
+   hdmi_vmax_base <= (hdmi_video_mode.V_PIXELS - hdmi_fb_h) / 2 + hdmi_fb_h - 1               when hdmi_fb_1to1 = '1' else  -- M2M-UPSTREAM fb-1to1
+                hdmi_video_mode.V_PIXELS-1                                               when hdmi_crop_mode_i = '1' else
                 hdmi_video_mode.V_PIXELS-1                                                when hdmi_video_mode_i = C_VIDEO_HDMI_16_9_50  else
                 hdmi_video_mode.V_PIXELS-1                                                when hdmi_video_mode_i = C_VIDEO_HDMI_16_9_60  else
                 hdmi_video_mode.V_PIXELS-1                                                when hdmi_video_mode_i = C_VIDEO_HDMI_4_3_50   else

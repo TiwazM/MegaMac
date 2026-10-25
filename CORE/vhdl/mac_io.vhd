@@ -64,7 +64,11 @@ entity mac_io is
       kbd_valid_i    : in  std_logic := '0';
       kbd_up_i       : in  std_logic := '0';
       kbd_code_i     : in  std_logic_vector(6 downto 0) := (others => '0');
+      kbd2_valid_i   : in  std_logic := '0';               -- the second transition (2026-10-25)
+      kbd2_up_i      : in  std_logic := '0';
+      kbd2_code_i    : in  std_logic_vector(6 downto 0) := (others => '0');
       kbd_pop_o      : out std_logic;
+      kbd_pop2_o     : out std_logic;
       mouse_dx_i     : in  signed(7 downto 0) := (others => '0');
       mouse_dy_i     : in  signed(7 downto 0) := (others => '0');
       mouse_btn_i    : in  std_logic := '0';
@@ -318,7 +322,11 @@ begin
          kbd_valid_i     => kbd_valid_i,
          kbd_up_i        => kbd_up_i,
          kbd_code_i      => kbd_code_i,
+         kbd2_valid_i    => kbd2_valid_i,
+         kbd2_up_i       => kbd2_up_i,
+         kbd2_code_i     => kbd2_code_i,
          kbd_pop_o       => kbd_pop_o,
+         kbd_pop2_o      => kbd_pop2_o,
          mouse_dx_i      => mouse_dx_i,
          mouse_dy_i      => mouse_dy_i,
          mouse_btn_i     => mouse_btn_i,

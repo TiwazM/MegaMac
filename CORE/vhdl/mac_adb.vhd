@@ -67,7 +67,11 @@ entity mac_adb is
       kbd_valid_i    : in  std_logic := '0';
       kbd_up_i       : in  std_logic := '0';
       kbd_code_i     : in  std_logic_vector(6 downto 0) := (others => '0');
+      kbd2_valid_i   : in  std_logic := '0';               -- a second transition (2026-10-25)
+      kbd2_up_i      : in  std_logic := '0';
+      kbd2_code_i    : in  std_logic_vector(6 downto 0) := (others => '0');
       kbd_pop_o      : out std_logic;
+      kbd_pop2_o     : out std_logic;                      -- both were taken
       -- the mouse (mac_mouse.vhd)
       mouse_dx_i     : in  signed(7 downto 0) := (others => '0');
       mouse_dy_i     : in  signed(7 downto 0) := (others => '0');
@@ -90,6 +94,7 @@ architecture synthesis of mac_adb is
    signal done_r     : std_logic := '0';
    signal data_r     : std_logic_vector(7 downto 0) := (others => '0');
    signal kbd_pop_r  : std_logic := '0';
+   signal kbd_pop2_r : std_logic := '0';
    signal take_r     : std_logic := '0';
 
    -- the transaction (QEMU's adb_data_out / adb_data_in)
@@ -130,6 +135,7 @@ begin
    sr_data_o    <= data_r;
    sr_done_o    <= done_r;
    kbd_pop_o    <= kbd_pop_r;
+   kbd_pop2_o   <= kbd_pop2_r;
    mouse_take_o <= take_r;
 
    kbd_pend <= kbd_valid_i;
@@ -149,7 +155,8 @@ begin
       if rising_edge(clk_i) then
          load_r    <= '0';
          done_r    <= '0';
-         kbd_pop_r <= '0';
+         kbd_pop_r  <= '0';
+         kbd_pop2_r <= '0';
          take_r    <= '0';
          state_q   <= state_i;
          if sr_wr_i = '1' then
@@ -282,12 +289,17 @@ begin
                mou_addr <= x"3"; mou_hand <= x"01";
             elsif v_cmd(7 downto 4) = kbd_addr then
                case v_cmd(3 downto 0) is
-                  when "1100" =>                                   -- Talk 0: one key transition
+                  when "1100" =>                                   -- Talk 0: up to two key transitions
                      if kbd_valid_i = '1' then
                         in0 <= kbd_up_i & kbd_code_i;
-                        in1 <= x"FF";
+                        if kbd2_valid_i = '1' then
+                           in1 <= kbd2_up_i & kbd2_code_i;
+                           kbd_pop2_r <= '1';
+                        else
+                           in1 <= x"FF";
+                           kbd_pop_r <= '1';
+                        end if;
                         timeout <= '0';
-                        kbd_pop_r <= '1';
                      end if;
                   when "1110" =>                                   -- Talk 2: modifiers and LEDs
                      in0 <= x"FF"; in1 <= x"FF"; timeout <= '0';

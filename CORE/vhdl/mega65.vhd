@@ -573,6 +573,7 @@ signal qnice_rtgv_last        : std_logic_vector(2 downto 0) := C_RTGV_NONE;
 signal qnice_rtgv_cnt         : natural range 0 to C_RTGV_SETTLE := 0;
 signal qnice_rtgv             : std_logic_vector(2 downto 0) := C_RTGV_NONE;
 signal qnice_rtg_native       : std_logic;
+signal qnice_video_mode       : video_mode_type;        -- the HDMI mode (also sets the menu's character size)
 
 begin
 
@@ -1372,7 +1373,7 @@ begin
 
    -- the menu's HDMI mode (default 720p 60 Hz: the Macintosh is a 60 Hz machine), or the
    -- native mode of the framebuffer while it shows one of the 1:1 resolutions
-   qnice_video_mode_o <= C_VIDEO_HDMI_640_60   when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_640   else
+   qnice_video_mode   <= C_VIDEO_HDMI_640_60   when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_640   else
                          C_VIDEO_SVGA_800_60   when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_800   else
                          C_VIDEO_SVGA_1024_60  when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_1024  else
                          C_VIDEO_HDMI_16_9_60  when qnice_rtg_native = '1' and qnice_rtgv = C_RTGV_720P  else
@@ -1384,6 +1385,7 @@ begin
                          C_VIDEO_SVGA_800_60   when qnice_osm_control_i(C_MENU_HDMI_800_60)   = '1' else
                          C_VIDEO_SVGA_1024_60  when qnice_osm_control_i(C_MENU_HDMI_1024_60)  = '1' else
                          C_VIDEO_HDMI_16_9_60;
+   qnice_video_mode_o <= qnice_video_mode;
 
    qnice_dvi_o                <= qnice_osm_control_i(C_MENU_HDMI_DVI);        -- 0=HDMI (with sound), 1=DVI (no sound)
    qnice_scandoubler_o        <= '1';                                         -- analog: 31 kHz
@@ -1392,7 +1394,13 @@ begin
    qnice_audio_mute_o         <= '0';
    qnice_audio_filter_o       <= '0';
    qnice_zoom_crop_o          <= qnice_rtg_native;
-   qnice_osm_cfg_scaling_o    <= (others => '1');
+   -- the menu overlay's character size follows the HDMI mode (2026-10-25): the firmware
+   -- lays the menu out on 80 columns of characters, so a 640-pixel mode needs 8-pixel
+   -- characters (vga_osm.vhd's scale index 8 = 50%), 800 pixels 10 (index 6 = 63%), the
+   -- larger modes the full 16 (index 0); Megamiga has a menu option for this instead
+   qnice_osm_cfg_scaling_o    <= "100000000" when qnice_video_mode = C_VIDEO_HDMI_640_60 else
+                                 "001000000" when qnice_video_mode = C_VIDEO_SVGA_800_60 else
+                                 "000000001";
    qnice_ascal_mode_o         <= "00";
    qnice_ascal_polyphase_o    <= '0';
    qnice_ascal_triplebuf_o    <= '0';

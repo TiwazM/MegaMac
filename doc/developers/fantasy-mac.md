@@ -1080,6 +1080,25 @@ from the disk - the M5 path begins.
   4 GB volume in 64 KB blocks, so HD SC Setup partitions are the efficient "two disks"),
   then the 7.5.5 update through the tool (Apple ships it as MacBinary, which the tool
   decodes; BinHex is not decoded - StuffIt Expander on the Mac).
+  **On the board (M5-share, 2026-10-25, the fresh 64 GB card with a 4000 MB disk.img):** the
+  firmware came up (the old M1 settings file reset), the file browser showed the card. Two
+  things seen while installing from the 7.5.3 CD: (1) **the menu overlay is cropped at
+  640x480**: the firmware lays the menu out on 80 columns of 16-pixel characters (1280
+  pixels), so on a native 640x480 HDMI mode it hangs over both edges; Megamiga has an "OSM
+  Scaling" menu for that, MegaMac now derives vga_osm.vhd's scale index from the HDMI mode
+  (`qnice_osm_cfg_scaling_o`: 50% = 8-pixel characters at 640x480, 63% at 800x600, 100%
+  above; mega65.vhd reads its own `qnice_video_mode`). (2) **a stuck key**: "4" typed into
+  HD SC Setup's size field kept repeating, and keys were sometimes swallowed. Cause: the
+  key-event FIFO of mac_keyboard.vhd held 16 transitions and the ADB keyboard handed the Mac
+  ONE per Talk 0 (a real keyboard two), so while the Mac stops polling (disk work) the
+  queue filled and later events, releases included, were dropped - a dropped release is a
+  key the Mac holds for good. Fix: 64 entries, a release never dropped (it replaces the
+  newest entry when full), two transitions per Talk 0 (`ev2_*`/`ev_pop2`, `kbd2_*`/
+  `kbd_pop2` through mac_io.vhd and main.vhd). Workaround until then: press the key again.
+  HD SC Setup on the 4 GB image: its own ceiling is 2 GB per volume at "Initialize"; the
+  rest becomes an "Additional Mac Volume" (up to the ~3 GB left here; no name in HD SC
+  Setup, the Finder names it), which is Steve's "two fixed disks" without a third SCSI
+  unit. Build pending (M5-kbd).
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

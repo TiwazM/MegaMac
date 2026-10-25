@@ -267,6 +267,8 @@ architecture synthesis of main is
    signal io_dbg           : std_logic_vector(3 downto 0);
    signal kbd_valid, kbd_up, kbd_pop : std_logic;
    signal kbd_code         : std_logic_vector(6 downto 0);
+   signal kbd2_valid, kbd2_up, kbd_pop2 : std_logic;       -- the second key transition per ADB poll
+   signal kbd2_code        : std_logic_vector(6 downto 0);
    signal mouse_dx, mouse_dy : signed(7 downto 0);
    signal mouse_btn, mouse_take : std_logic;
    signal rtg_rs           : std_logic_vector(11 downto 1);
@@ -412,7 +414,11 @@ begin
          kbd_valid_i  => kbd_valid,
          kbd_up_i     => kbd_up,
          kbd_code_i   => kbd_code,
+         kbd2_valid_i => kbd2_valid,
+         kbd2_up_i    => kbd2_up,
+         kbd2_code_i  => kbd2_code,
          kbd_pop_o    => kbd_pop,
+         kbd_pop2_o   => kbd_pop2,
          mouse_dx_i   => mouse_dx,
          mouse_dy_i   => mouse_dy,
          mouse_btn_i  => mouse_btn,
@@ -455,7 +461,11 @@ begin
          ev_valid_o      => kbd_valid,
          ev_up_o         => kbd_up,
          ev_code_o       => kbd_code,
-         ev_pop_i        => kbd_pop
+         ev2_valid_o     => kbd2_valid,
+         ev2_up_o        => kbd2_up,
+         ev2_code_o      => kbd2_code,
+         ev_pop_i        => kbd_pop,
+         ev_pop2_i       => kbd_pop2
       ); -- i_keyboard
 
    i_mouse : entity work.mac_mouse

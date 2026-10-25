@@ -5,8 +5,10 @@
 -- kb_key_pressed_n_i, M2M's convention, the numbering of keyboard.vhd / m2m_keyb.vhd).
 -- Every change of a key becomes one ADB key transition (bit 7 = released, bits 6..0
 -- = the Apple Extended Keyboard's key code, the Macintosh's virtual key codes) in a
--- 16-entry FIFO that the ADB keyboard device (mac_adb.vhd) drains with Talk register
--- 0. Caps Lock comes as the latched state (key 72): its changes press and release the
+-- 64-entry FIFO that the ADB keyboard device (mac_adb.vhd) drains with Talk register
+-- 0, two transitions per Talk. A full FIFO drops a press, never a release: a lost
+-- release is a key the Macintosh holds down for good (Steve, 2026-10-25: a size typed
+-- into HD SC Setup kept repeating); then the release overwrites the newest entry. Caps Lock comes as the latched state (key 72): its changes press and release the
 -- Mac's locking Caps Lock. MEGA = Command, ALT = Option, CTRL = Control, both shifts
 -- = Shift, HELP is the framework's menu key and sends nothing.
 ----------------------------------------------------------------------------------
@@ -24,7 +26,11 @@ entity mac_keyboard is
       ev_valid_o     : out std_logic;                      -- an event waits
       ev_up_o        : out std_logic;                      -- '1' = released
       ev_code_o      : out std_logic_vector(6 downto 0);
-      ev_pop_i       : in  std_logic
+      ev2_valid_o    : out std_logic;                      -- a second one behind it
+      ev2_up_o       : out std_logic;
+      ev2_code_o     : out std_logic_vector(6 downto 0);
+      ev_pop_i       : in  std_logic;                      -- take one
+      ev_pop2_i      : in  std_logic := '0'                -- take two
    );
 end entity mac_keyboard;
 
@@ -112,40 +118,48 @@ architecture synthesis of mac_keyboard is
       others => C_NONE);
 
    signal state      : std_logic_vector(79 downto 0) := (others => '0');   -- '1' = pressed
-   type t_fifo is array (0 to 15) of std_logic_vector(7 downto 0);
+   type t_fifo is array (0 to 63) of std_logic_vector(7 downto 0);
    signal fifo       : t_fifo := (others => (others => '0'));
-   signal f_wr, f_rd : unsigned(3 downto 0) := (others => '0');
-   signal f_cnt      : unsigned(4 downto 0) := (others => '0');
+   signal f_wr, f_rd : unsigned(5 downto 0) := (others => '0');
+   signal f_cnt      : unsigned(6 downto 0) := (others => '0');
    signal num_q      : integer range 0 to 79 := 0;
    signal pressed_q  : std_logic := '0';
 begin
-   ev_valid_o <= '1' when f_cnt /= 0 else '0';
-   ev_up_o    <= fifo(to_integer(f_rd))(7);
-   ev_code_o  <= fifo(to_integer(f_rd))(6 downto 0);
+   ev_valid_o  <= '1' when f_cnt /= 0 else '0';
+   ev_up_o     <= fifo(to_integer(f_rd))(7);
+   ev_code_o   <= fifo(to_integer(f_rd))(6 downto 0);
+   ev2_valid_o <= '1' when f_cnt > 1 else '0';
+   ev2_up_o    <= fifo(to_integer(f_rd + 1))(7);
+   ev2_code_o  <= fifo(to_integer(f_rd + 1))(6 downto 0);
 
    p_scan : process (clk_i)
       variable v_push : std_logic;
-      variable v_pop  : std_logic;
+      variable v_pop  : unsigned(1 downto 0);
       variable v_code : std_logic_vector(6 downto 0);
    begin
       if rising_edge(clk_i) then
          v_push := '0';
-         v_pop  := '0';
+         v_pop  := "00";
          num_q     <= key_num_i;
          pressed_q <= not key_pressed_n_i;
          v_code := C_MAP(num_q);
-         if pressed_q /= state(num_q) and v_code /= C_NONE and f_cnt /= 16 then
-            fifo(to_integer(f_wr)) <= (not pressed_q) & v_code;
-            v_push := '1';
+         if pressed_q /= state(num_q) and v_code /= C_NONE then
+            if f_cnt /= 64 then
+               fifo(to_integer(f_wr)) <= (not pressed_q) & v_code;
+               v_push := '1';
+            elsif pressed_q = '0' then
+               fifo(to_integer(f_wr - 1)) <= '1' & v_code;   -- full: a release replaces the newest entry
+            end if;
          end if;
          state(num_q) <= pressed_q;
-         if ev_pop_i = '1' and f_cnt /= 0 then
-            v_pop := '1';
+         if ev_pop2_i = '1' and f_cnt > 1 then
+            v_pop := "10";
+         elsif (ev_pop_i = '1' or ev_pop2_i = '1') and f_cnt /= 0 then
+            v_pop := "01";
          end if;
          if v_push = '1' then f_wr <= f_wr + 1; end if;
-         if v_pop = '1'  then f_rd <= f_rd + 1; end if;
-         if v_push = '1' and v_pop = '0' then f_cnt <= f_cnt + 1;
-         elsif v_push = '0' and v_pop = '1' then f_cnt <= f_cnt - 1; end if;
+         f_rd  <= f_rd + v_pop;
+         f_cnt <= f_cnt + ("" & v_push) - v_pop;
          if rst_i = '1' then
             f_wr <= (others => '0'); f_rd <= (others => '0'); f_cnt <= (others => '0');
             state <= (others => '0');

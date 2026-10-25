@@ -1162,7 +1162,10 @@ from the disk - the M5 path begins.
   Talk 0 OFFERS the queue's head (take0/take1) and the event is popped only when the Mac
   reads its byte (adb_via_receive in_idx 0/1); a restarted request offers the same event
   again. Lesson: with a queue behind a transceiver, pop on the consumer's read, never on
-  the request. Build pending (M5-adb).
+  the request. Build M5-adb-R6 (+0.242 ns), Steve, 2026-10-25: eight Command+N in a row,
+  eight new folders - the keyboard works. (Earlier on M5-lock: with Command held a shortcut
+  nearly never worked, with a fresh press every second time; a lost Shift release made
+  every click extend the selection - all the same lost event.)
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

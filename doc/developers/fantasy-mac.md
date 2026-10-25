@@ -1023,7 +1023,15 @@ from the disk - the M5 path begins.
   on a monitor that never showed 1080p (no EDID is read today). The fallback (Native off,
   HDMI 1024x768, 1152x870 scaled 0.89x) works but "looks ugly" (Steve): on a 1280x1024
   monitor 1024x768 is the mode to live with, 1152x870 is for a Full HD screen (1:1 in
-  1080p30). Bandwidth note (Steve asked
+  1080p30). **Recovery: Help held at the core's start** (firmware only, patched into
+  M4-video5): `CFG_SIGCHECK` reads `M2M$KEYBOARD` (the low-active snapshot, bit 7 = Help)
+  and treats the file as made for another menu (`CFGS_RESET` = 2); `CFG_SIGWARN` shows its
+  own text, waits until every key is released and drops what the scanner queued, then waits
+  for a key. The notice is drawn before the Mac runs, in the menu's HDMI mode. The firmware
+  starts only at power-up, a core load or a LONG press of the reset button (reset_manager:
+  1.5 s restarts the framework, a short press resets the core alone - Steve's first try with
+  a short press did nothing). Steve, 2026-10-25: Help + long reset shows the notice, the
+  Monitor is back at VGA. Bandwidth note (Steve asked
   whether to offer 32-bit at all, for a future blitter): scan-out 640x480x32 = 74 MB/s,
   800x600x32 = 115, 832x624x32 = 125 against ~160-200 MB/s HyperRAM with the scaler
   winning the arbitration; kept, since it only costs while selected and removing it means

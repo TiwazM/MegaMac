@@ -1375,6 +1375,20 @@ _TR_RET         RET
 
 CFG_SIG_KEY     .ASCII_W "menu"
 CFG_SIG_LOG     .ASCII_W "Settings file: made for another menu - reset to the defaults\n"
+; Help held while the core starts: the settings file is reset as well (the way
+; out of a display mode the monitor cannot show, 2026-10-25: the menu is on that
+; signal too). CFGS_RESET = 2 picks the text and waits for the key's release.
+CFG_HLP_LOG     .ASCII_W "Settings file: Help held at the start - reset to the defaults\n"
+CFG_HLP_TXT     .ASCII_P "\n"
+                .ASCII_P " Settings reset\n"
+                .ASCII_P "\n"
+                .ASCII_P " The Help key was held while the core\n"
+                .ASCII_P " started, so the settings file was\n"
+                .ASCII_P " replaced by a new one with the defaults:\n"
+                .ASCII_P " the Monitor is back at 640x480 VGA, HDMI\n"
+                .ASCII_P " at 720p 60 Hz.\n"
+                .ASCII_P "\n"
+                .ASCII_W " Release Help, then press any key.\n"
 CFG_SIG_TXT     .ASCII_P "\n"
                 .ASCII_P " Settings reset\n"
                 .ASCII_P "\n"
@@ -1433,6 +1447,10 @@ _CSH_3          MOVE    R8, @R7++
 ; (CFGS_RESET = 1); the caller then treats it as a new file. Registers preserved.
 CFG_SIGCHECK    SYSCALL(enter, 1)
                 MOVE    R8, R0                  ; R0: file handle
+                MOVE    M2M$KEYBOARD, R1        ; Help held (low active)? then
+                MOVE    @R1, R1                 ; the user wants the defaults
+                AND     M2M$KEY_HELP, R1
+                RBRA    _CSC_HELP, Z
                 SUB     10, SP                  ; SP: this menu's signature,
                 MOVE    SP, R8                  ; SP + 5: the file's
                 RSUB    CFG_SIGHEX, 1
@@ -1447,9 +1465,13 @@ CFG_SIGCHECK    SYSCALL(enter, 1)
                 CMP     0, R10
                 RBRA    _CSC_OK, Z
                 MOVE    CFG_SIG_LOG, R8
-                SYSCALL(puts, 1)
+                MOVE    1, R1                   ; R1: the reason (the text)
+                RBRA    _CSC_RST, 1
+_CSC_HELP       MOVE    CFG_HLP_LOG, R8
+                MOVE    2, R1
+_CSC_RST        SYSCALL(puts, 1)
                 MOVE    CFGS_RESET, R8
-                MOVE    1, @R8
+                MOVE    R1, @R8
                 MOVE    CFGS_LEN, R8            ; no text: CFGS_SIZE makes it
                 MOVE    0, @R8                  ; OPTM_SIZE bytes long
                 MOVE    CFGS_BUF, R8
@@ -1497,11 +1519,23 @@ CFG_SIGWARN     SYSCALL(enter, 1)
                 MOVE    CFGS_RESET, R0
                 CMP     0, @R0
                 RBRA    _CSW_RET, Z
+                MOVE    @R0, R1                 ; R1: the reason
                 MOVE    0, @R0
                 RSUB    SCR$OSM_M_ON, 1
                 RSUB    FRAME_FULLSCR, 1
                 MOVE    CFG_SIG_TXT, R8
-                RSUB    SCR$PRINTSTR, 1
+                CMP     2, R1
+                RBRA    _CSW_0, !Z
+                MOVE    CFG_HLP_TXT, R8
+_CSW_0          RSUB    SCR$PRINTSTR, 1
+                CMP     2, R1                   ; Help: wait until every key
+                RBRA    _CSW_1, !Z              ; is released, drop what the
+_CSW_R          RSUB    HANDLE_IO, 1            ; scanner queued meanwhile
+                MOVE    M2M$KEYBOARD, R2
+                CMP     0xFFFF, @R2
+                RBRA    _CSW_R, !Z
+                RSUB    KEYB$SCAN, 1
+                RSUB    KEYB$GETKEY, 1
 _CSW_1          RSUB    HANDLE_IO, 1
                 RSUB    KEYB$SCAN, 1
                 RSUB    KEYB$GETKEY, 1

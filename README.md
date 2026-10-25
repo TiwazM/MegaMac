@@ -66,6 +66,11 @@ shown 1:1, 832x624 pixel for pixel inside a 1024x768 frame, 1152x870 inside
 off and pick 1024x768 in the HDMI menu). Millions is for 640x480 only; above
 that it exceeds the HyperRAM's bandwidth and the picture breaks up.
 
+If a display mode leaves the monitor dark, the menu is dark with it: **hold
+Help while switching the MEGA65 on**, or while holding its reset button long
+(the long press restarts the core's firmware, a short one only the Macintosh),
+and the settings go back to their defaults, VGA and 720p.
+
 What it is made of
 ------------------
 

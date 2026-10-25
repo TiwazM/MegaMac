@@ -70,8 +70,17 @@ end entity mac_rtc;
 
 architecture synthesis of mac_rtc is
 
-   type t_pram is array (0 to 255) of std_logic_vector(7 downto 0);
-   signal pram       : t_pram := (others => (others => '0'));
+   -- the 256 PRAM bytes: M2M's tdp_ram as block RAM (2026-10-25: as an array here they
+   -- synthesised to 7,757 LUTs - a 256-way multiplexer per read path). Port A is the serial
+   -- protocol's (a read takes two clocks, nothing against a serial bit time of microseconds),
+   -- port B the host port's (the address is the bridge's, stable while a request is pending).
+   signal p_we       : std_logic := '0';
+   signal p_addr     : unsigned(7 downto 0) := (others => '0');
+   signal p_din      : std_logic_vector(7 downto 0) := (others => '0');
+   signal p_q        : std_logic_vector(7 downto 0);
+   signal p_rd       : natural range 0 to 2 := 0;               -- a protocol read in progress
+   signal hb_we      : std_logic := '0';
+   signal hb_q       : std_logic_vector(7 downto 0);
 
    signal seconds    : unsigned(31 downto 0) := G_SECONDS_1904;
 
@@ -103,6 +112,11 @@ architecture synthesis of mac_rtc is
 
 begin
 
+   i_pram : entity work.tdp_ram
+      generic map (ADDR_WIDTH => 8, DATA_WIDTH => 8, RAM_STYLE_SELECT => "block")
+      port map (clock_a => clk_i, address_a => std_logic_vector(p_addr), data_a => p_din, wren_a => p_we, q_a => p_q,
+                clock_b => clk_i, address_b => h_addr_i, data_b => h_wdata_i, wren_b => hb_we, q_b => hb_q);
+
    data_o    <= data_r;
    h_rdata_o <= h_rdata;
    h_ack_o   <= h_ack;
@@ -124,6 +138,17 @@ begin
 
          sclk_q  <= sclk_i;
          enb_n_q <= enb_n_i;
+         p_we    <= '0';
+         hb_we   <= '0';
+
+         -- a protocol read: the RAM answers a clock after the address, then the reply byte
+         if p_rd = 1 then
+            p_rd <= 2;
+         elsif p_rd = 2 then
+            sh_in     <= p_q;
+            sh_in_cnt <= to_unsigned(8, 4);
+            p_rd      <= 0;
+         end if;
 
          if enb_n_i = '1' then
             -- deselected: a transaction frame ends, the bit counters start over
@@ -184,8 +209,8 @@ begin
                      elsif v7(6 downto 4) = "010" then
                         -- PRAM $10..$13
                         if v_rd = '1' then
-                           sh_in     <= pram(16 + to_integer(v_sel));
-                           sh_in_cnt <= to_unsigned(8, 4);
+                           p_addr <= to_unsigned(16, 8) + resize(v_sel, 8);
+                           p_rd   <= 1;
                         else
                            cmd_valid <= '1'; cmd_read <= '0'; cmd_ext <= '0';
                            cmd_reg   <= to_unsigned(8 + 16, 5) + resize(v_sel, 5);
@@ -193,8 +218,8 @@ begin
                      elsif v7(6) = '1' then
                         -- PRAM $00..$0F
                         if v_rd = '1' then
-                           sh_in     <= pram(to_integer(v7(5 downto 2)));
-                           sh_in_cnt <= to_unsigned(8, 4);
+                           p_addr <= resize(v7(5 downto 2), 8);
+                           p_rd   <= 1;
                         else
                            cmd_valid <= '1'; cmd_read <= '0'; cmd_ext <= '0';
                            cmd_reg   <= to_unsigned(8, 5) + resize(v7(5 downto 2), 5);
@@ -207,8 +232,8 @@ begin
                   -- second byte of an extended command: the address in the sector
                   v_idx := to_integer(cmd_sect & unsigned(v(6 downto 2)));
                   if cmd_read = '1' then
-                     sh_in     <= pram(v_idx);
-                     sh_in_cnt <= to_unsigned(8, 4);
+                     p_addr    <= to_unsigned(v_idx, 8);
+                     p_rd      <= 1;
                      cmd_valid <= '0';
                   else
                      alt_valid <= '1';
@@ -218,8 +243,8 @@ begin
                elsif cmd_ext = '1' then
                   -- third byte: the data of an extended write
                   if wprotect = '0' then
-                     pram(to_integer(cmd_sect & alt_addr)) <= v;
-                     dirty <= '1';
+                     p_we   <= '1'; p_addr <= cmd_sect & alt_addr; p_din <= v;
+                     dirty  <= '1';
                   end if;
                   alt_valid <= '0';
                   cmd_valid <= '0';
@@ -239,8 +264,8 @@ begin
                            when others => seconds(31 downto 24) <= unsigned(v);
                         end case;
                      else
-                        pram(to_integer(cmd_reg) - 8) <= v;
-                        dirty <= '1';
+                        p_we   <= '1'; p_addr <= resize(cmd_reg - 8, 8); p_din <= v;
+                        dirty  <= '1';
                      end if;
                   end if;
                   cmd_valid <= '0';
@@ -253,8 +278,8 @@ begin
          if h_req_i = '1' then
             h_ack <= '1';
             case h_op_i is
-               when "00"   => h_rdata <= pram(to_integer(unsigned(h_addr_i)));
-               when "01"   => pram(to_integer(unsigned(h_addr_i))) <= h_wdata_i;
+               when "00"   => h_rdata <= hb_q;                     -- (h_addr_i stable for clocks already)
+               when "01"   => hb_we   <= '1';
                when "10"   => seconds <= unsigned(h_secs_i);
                when others => dirty <= '0';
             end case;

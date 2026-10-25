@@ -878,7 +878,15 @@ from the disk - the M5 path begins.
   sampler's), the write port driven from the access itself so a byte is in the RAM in the
   clock the FIFO count says so (a registered write let the decoder read a flags byte one
   clock before it was there - caught by the bench). Block RAM starts at 0, not `$80`: the
-  wavetable bench clears the voices it does not use. **Build M4-xa on the board (WNS
+  wavetable bench clears the voices it does not use. **A resource audit with the same
+  tool** (`synth_io.tcl -hierarchical`, `synth_dafb.tcl`, `synth_rtc.tcl`): the I/O
+  slice was 16,035 LUTs, of which the RTC/PRAM chip 7,757 (its 256 PRAM bytes as
+  registers, a 256-way multiplexer per read path), the SCSI targets 2,703 (a 256-byte
+  buffer), the ASC 2,516 after the fix; the DAFB is cheap (1,110 LUTs: Vivado prunes
+  the registers the ROM never writes). `mac_rtc.vhd`'s PRAM is a tdp_ram too now
+  (`M4-pramram`): port A the serial protocol (a read takes two clocks, `p_rd`), port
+  B the firmware's host port (the bridge's address is stable while a request is
+  pending, so the read is already there at the request; a write is one clock later). **Build M4-xa on the board (WNS
   +0.181, 94.6k -> 83.3k LUTs): the chime plays** (Steve, 2026-10-25). Open: on the first
   boot after the bitstream load it played a few times with a screen flicker, once on a
   plain reset; a counter watch over a second bitstream load saw the Mac started exactly

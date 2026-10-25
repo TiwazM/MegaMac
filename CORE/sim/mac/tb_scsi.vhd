@@ -173,6 +173,7 @@ architecture sim of tb_scsi is
    signal u1_present : std_logic := '1';
    constant C_U0_SECTS : natural := 131072;    -- 64 MB
    constant C_U1_SECTS : natural := 8192;      -- 4 MB CD = 2048 blocks of 2048
+   signal u1_sects   : std_logic_vector(31 downto 0) := std_logic_vector(to_unsigned(C_U1_SECTS, 32));
 begin
    clk <= not clk after T/2 when not done;
 
@@ -188,7 +189,7 @@ begin
       generic map (G_TMO_LOG2 => 14)
       port map (clk_i => clk, rst_i => rst,
                 u0_present_i => u0_present, u0_cdrom_i => '0', u0_wprot_i => '0', u0_sects_i => std_logic_vector(to_unsigned(C_U0_SECTS, 32)),
-                u1_present_i => u1_present, u1_cdrom_i => '1', u1_wprot_i => '0', u1_sects_i => std_logic_vector(to_unsigned(C_U1_SECTS, 32)),
+                u1_present_i => u1_present, u1_cdrom_i => '1', u1_wprot_i => '0', u1_sects_i => u1_sects,
                 sel_stb_i => sel_stb, sel_id_i => sel_id, sel_atn_i => sel_atn, sel_ok_o => sel_ok, bsy_o => bsy,
                 phase_o => phase, tx_stb_i => tx_stb, tx_data_i => tx_data, tx_rdy_o => tx_rdy,
                 rx_valid_o => rx_valid, rx_data_o => rx_data, rx_ack_i => rx_ack, msgacc_i => msgacc, busrst_i => busrst,
@@ -350,6 +351,47 @@ begin
       cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
       select_cmd(0, cdb6, "011");
       finish(x"00", "TEST UNIT READY");
+
+      ---------------------------------------------------------------- the CD without a disc (M5)
+      u1_sects <= (others => '0'); wait for 3*T;
+      cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
+      select_cmd(3, cdb6, "011");
+      finish(x"02", "CD without a disc: TEST UNIT READY = CHECK CONDITION");
+      cdb6 := (x"03", x"00", x"00", x"00", x"12", x"00");
+      select_cmd(3, cdb6, "001");
+      data_in(18);
+      check(buf(2)(3 downto 0) = x"2" and buf(12) = x"3A", "sense: NOT READY, MEDIUM NOT PRESENT");
+      finish(x"00", "REQUEST SENSE");
+      cdb6 := (x"12", x"00", x"00", x"00", x"24", x"00");          -- INQUIRY works without a disc
+      select_cmd(3, cdb6, "001");
+      data_in(36);
+      check(buf(0) = x"05", "INQUIRY without a disc: still a CD-ROM");
+      finish(x"00", "INQUIRY without a disc");
+      u1_sects <= std_logic_vector(to_unsigned(C_U1_SECTS, 32)); wait for 3*T;   -- a disc arrives
+      cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
+      select_cmd(3, cdb6, "011");
+      finish(x"02", "disc inserted: the first TEST UNIT READY = CHECK CONDITION");
+      cdb6 := (x"03", x"00", x"00", x"00", x"12", x"00");
+      select_cmd(3, cdb6, "001");
+      data_in(18);
+      check(buf(2)(3 downto 0) = x"6" and buf(12) = x"28", "sense: UNIT ATTENTION, medium changed");
+      finish(x"00", "REQUEST SENSE");
+      cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
+      select_cmd(3, cdb6, "011");
+      finish(x"00", "then TEST UNIT READY = GOOD");
+      cdb6 := (x"1B", x"00", x"00", x"00", x"02", x"00");          -- START STOP UNIT: eject
+      select_cmd(3, cdb6, "011");
+      finish(x"00", "eject accepted");
+      cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
+      select_cmd(3, cdb6, "011");
+      finish(x"02", "ejected: TEST UNIT READY = CHECK CONDITION");
+      u1_sects <= (others => '0'); wait for 3*T;                      -- the firmware unmounts, mounts again
+      u1_sects <= std_logic_vector(to_unsigned(C_U1_SECTS, 32)); wait for 3*T;
+      cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
+      select_cmd(3, cdb6, "011");
+      finish(x"02", "a new disc after the eject: UNIT ATTENTION once");
+      select_cmd(3, cdb6, "011");
+      finish(x"00", "and GOOD again");
 
       ---------------------------------------------------------------- INQUIRY disk
       cdb6 := (x"12", x"00", x"00", x"00", x"24", x"00");

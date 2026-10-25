@@ -1098,7 +1098,43 @@ from the disk - the M5 path begins.
   HD SC Setup on the 4 GB image: its own ceiling is 2 GB per volume at "Initialize"; the
   rest becomes an "Additional Mac Volume" (up to the ~3 GB left here; no name in HD SC
   Setup, the Finder names it), which is Steve's "two fixed disks" without a third SCSI
-  unit. Build pending (M5-kbd).
+  unit. Build M5-kbd-R6 on the board (Steve, 2026-10-25): the menu fits at 640x480, the
+  Mac boots from the new 1 GB System volume. Two more findings from this round: (1) the
+  "Disk:"/"CD:" lines stay at "(Load)" when the file was mounted automatically at start
+  (DISK_AUTO does not write the name into the line; the ROM line likewise) - a firmware-only
+  cosmetic for a later patch. (2) **every mount resets the Mac** (DISK_PREP step 6: the
+  SCSI Manager finds its targets only at boot), so mounting the tools CD restarts a
+  running System. The real fix mirrors a CD drive: the CD target always present, TEST
+  UNIT READY "medium not present" (sense 02/3A) without a disc, "unit attention, medium
+  changed" (06/28) once after a mount, the CD-ROM extension then mounts the volume by
+  itself and the firmware skips the reset for unit 1. Done the same evening (Steve: "can
+  we do something about that?"): mac_scsi.vhd keeps a medium flag per unit (present and
+  sectors /= 0 and not ejected); without a medium, TEST UNIT READY, READ, READ CAPACITY,
+  READ TOC and SEEK answer CHECK CONDITION with NOT READY / 3A (INQUIRY, REQUEST SENSE,
+  MODE SENSE still work); a medium that arrives arms UNIT ATTENTION, which the first
+  command other than INQUIRY/REQUEST SENSE collects (sense 06/28, status 02); START STOP
+  UNIT with LoEj and Stop ejects (no medium until the sectors change). Firmware:
+  PREP_START announces unit 1 present + CD-ROM with 0 sectors before the mounts, DISK_PREP
+  takes the CD unit's disc away with sectors 0 instead of clearing its flags, and skips the
+  reset for unit 1. tb_scsi: the no-disc, insert, eject, re-insert sequence. A hard disk
+  mount still resets the Mac (the SCSI Manager finds disks only at boot).
+  **The SD Card Tool on the board (M5-share/M5-kbd, 2026-10-25):** the shared folder
+  answered on the first try: the tool listed /megamac from the card. Steve's findings:
+  a stray character and a missing bracket after each name (the Pascal string's length
+  byte copied along), the 4 GB image shown as -98303 KB (signed), no way to the card's
+  root (the firmware rooted the volume at /megamac like Megamiga's /amiga: now "/", a
+  firmware patch), one file at a time (now shift/command-click and one folder dialog
+  for all; the List Manager's selFlags 0). **Keys still went missing on M5-kbd** (shift
+  not taken, an "a" skipped, Command+N worked once): the scan is not it (matrix_to_keynum
+  visits all 80 keys in ~1.1 ms, key number and status change in the same clock), the
+  queue is not it any more; the remaining suspect is the keyboard's ADB register 2, the
+  held modifiers (bit 15 reserved, 14 Delete, 13 Caps Lock, 12 Reset, 11 Control, 10
+  Shift, 9 Option, 8 Command, 7 Num Lock, 6 Scroll Lock, 2..0 the LEDs; 0 = down), which
+  the model answered with a constant $FFFF = nothing held; QEMU and MAME fill it, so the
+  Mac's driver reads it. mac_keyboard now exports the held modifiers (mods_o from its
+  state array: MEGA, ALT, both shifts, CTRL, Caps Lock, INS/DEL), mac_adb answers Talk 2
+  with them (build pending). A trace of VIA1's shift register ($50F01400, the byte on
+  both lanes) is the next diagnostic if that is not it.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

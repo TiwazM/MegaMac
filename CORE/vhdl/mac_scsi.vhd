@@ -107,7 +107,9 @@ architecture synthesis of mac_scsi is
 
    -- sense keys / codes
    constant SK_NONE     : std_logic_vector(3 downto 0) := x"0";
+   constant SK_NOTREADY : std_logic_vector(3 downto 0) := x"2";
    constant SK_MEDIUM   : std_logic_vector(3 downto 0) := x"3";
+   constant SK_UNITATTN : std_logic_vector(3 downto 0) := x"6";
    constant SK_HARDWARE : std_logic_vector(3 downto 0) := x"4";
    constant SK_ILLEGAL  : std_logic_vector(3 downto 0) := x"5";
    constant SK_PROTECT  : std_logic_vector(3 downto 0) := x"7";
@@ -159,6 +161,17 @@ architecture synthesis of mac_scsi is
    type t_sense is record key : std_logic_vector(3 downto 0); asc, ascq : std_logic_vector(7 downto 0); end record;
    type t_sense_arr is array (0 to 1) of t_sense;
    signal sense     : t_sense_arr := (others => (x"0", x"00", x"00"));
+   -- the medium (M5, 2026-10-25): a present unit with zero sectors has no medium (the CD
+   -- drive without a disc: the firmware keeps the CD target present from the start, a mount
+   -- only sets the sectors, no restart); a START STOP UNIT with LoEj ejects it until the
+   -- sectors change; the first command after a medium arrived gets UNIT ATTENTION, medium
+   -- changed, which is what the CD-ROM extension's poll waits for
+   signal ejected   : std_logic_vector(1 downto 0) := "00";
+   signal attn      : std_logic_vector(1 downto 0) := "00";
+   signal medium    : std_logic_vector(1 downto 0) := "00";   -- registered: present, sectors, not ejected
+   signal sects_q   : std_logic_vector(63 downto 0) := (others => '0');
+   signal attn_clr, eject_set : std_logic := '0';
+   signal attn_unit : std_logic := '0';
    type t_shift_arr is array (0 to 1) of natural range 0 to 2;
    signal bs_shift  : t_shift_arr := (0, 2);
 
@@ -322,6 +335,32 @@ begin
    tx_rdy_o   <= tx_rdy;
    rx_valid_o <= rx_valid;
    rx_data_o  <= rx_data;
+   p_medium : process (clk_i)
+      variable v_sects : std_logic_vector(63 downto 0);
+      variable v_med   : std_logic_vector(1 downto 0);
+   begin
+      if rising_edge(clk_i) then
+         v_sects := u1_sects_i & u0_sects_i;
+         for u in 0 to 1 loop
+            if v_sects(32 * u + 31 downto 32 * u) /= sects_q(32 * u + 31 downto 32 * u) then
+               ejected(u) <= '0';                                   -- a mount (or an unmount) ends an eject
+            end if;
+         end loop;
+         sects_q <= v_sects;
+         v_med(0) := u0_present_i and not ejected(0) when unsigned(u0_sects_i) /= 0 else '0';
+         v_med(1) := u1_present_i and not ejected(1) when unsigned(u1_sects_i) /= 0 else '0';
+         for u in 0 to 1 loop
+            if v_med(u) = '1' and medium(u) = '0' then attn(u) <= '1'; end if;   -- a medium arrived
+         end loop;
+         medium <= v_med;
+         if attn_clr = '1' then attn(to_integer(unsigned'("" & attn_unit))) <= '0'; end if;
+         if eject_set = '1' then ejected(to_integer(unsigned'("" & attn_unit))) <= '1'; end if;
+         if rst_i = '1' then
+            ejected <= "00"; attn <= "00";
+         end if;
+      end if;
+   end process p_medium;
+
    sel_ok     <= '1' when (unsigned(sel_id_i) = G_ID_DISK and u0_present_i = '1') or
                           (unsigned(sel_id_i) = G_ID_CD   and u1_present_i = '1') else '0';
    sel_ok_o   <= sel_ok;
@@ -385,6 +424,8 @@ begin
    begin
       if rising_edge(clk_i) then
          v_u := to_integer(unsigned'("" & unit));
+         attn_clr  <= '0';
+         eject_set <= '0';
 
          ------------------------------------------------------------------
          -- the ATA access sub-machine
@@ -486,9 +527,25 @@ begin
                         set_sense(SK_ILLEGAL, x"25", x"00");             -- LOGICAL UNIT NOT SUPPORTED
                         to_status;
                      end if;
+                  elsif attn(v_u) = '1' and cdb(0) /= x"03" and cdb(0) /= x"12" then
+                     set_sense(SK_UNITATTN, x"28", x"00");                -- NOT READY TO READY CHANGE, MEDIUM MAY HAVE CHANGED
+                     attn_clr  <= '1';
+                     attn_unit <= unit;
+                     to_status;
+                  elsif medium(v_u) = '0' and (cdb(0) = x"00" or cdb(0) = x"08" or cdb(0) = x"0A" or cdb(0) = x"0B" or
+                                               cdb(0) = x"25" or cdb(0) = x"28" or cdb(0) = x"2A" or cdb(0) = x"2B" or
+                                               cdb(0) = x"43" or cdb(0) = x"A8" or cdb(0) = x"AA") then
+                     set_sense(SK_NOTREADY, x"3A", x"00");                -- MEDIUM NOT PRESENT
+                     to_status;
                   else
                      case cdb(0) is
-                        when x"00" | x"01" | x"04" | x"0B" | x"16" | x"17" | x"1B" | x"1D" | x"1E" | x"2B" | x"2F" | x"35" =>
+                        when x"1B" =>                                    -- START STOP UNIT: LoEj + Stop = eject
+                           if cdb(4)(1) = '1' and cdb(4)(0) = '0' then
+                              eject_set <= '1';
+                              attn_unit <= unit;
+                           end if;
+                           to_status;
+                        when x"00" | x"01" | x"04" | x"0B" | x"16" | x"17" | x"1D" | x"1E" | x"2B" | x"2F" | x"35" =>
                            to_status;                                    -- GOOD, nothing to do
                         when x"03" =>                                    -- REQUEST SENSE
                            v_alloc := to_integer(unsigned(cdb(4)));

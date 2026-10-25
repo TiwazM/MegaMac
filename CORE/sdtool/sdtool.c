@@ -1,6 +1,7 @@
 /*
  * MegaMac: the SD card tool (M5, 2026-10-25). A System 7 application that lists the
- * /megamac folder of the MEGA65's SD card and copies files from it to the Macintosh.
+ * MEGA65's SD card (the whole card, /megamac is a folder in it) and copies files from
+ * it to the Macintosh.
  *
  * It talks to the core's firmware through the shared memory at $50F3C000 (share_buf.vhd,
  * Megamiga's shared folder) with the request protocol of MiSTer's MiSTerFileSystem
@@ -14,7 +15,8 @@
  *   +$800  the 4 KB data buffer of READ
  *
  * Built with Retro68 (build.sh); no resources: the window, its list and buttons are
- * made in code, messages go to the status line of the window.
+ * made in code, messages go to the status line of the window. Several files at once:
+ * shift-click / command-click in the list, then "Copy to Mac..." asks for the folder.
  */
 #include <Multiverse.h>         /* Retro68's multiversal interfaces: the whole Toolbox */
 #include <string.h>
@@ -48,7 +50,7 @@
 
 typedef struct {
     Str63   name;
-    long    size;
+    unsigned long size;
     long    days, minute, tick;         /* the Amiga DateStamp */
     Boolean isDir;
 } Entry;
@@ -168,7 +170,7 @@ static long Examine(long key, long type, long *diskKey, Entry *e)
         return SHR_REQ[2];
     *diskKey = SHR_REQ[3];
     e->isDir = SHR_REQ[4] > 0;          /* entry_type: > 0 directory, < 0 file */
-    e->size = SHR_REQ[5];
+    e->size = (unsigned long)SHR_REQ[5];
     e->days = SHR_REQ[7];
     e->minute = SHR_REQ[8];
     e->tick = SHR_REQ[9];
@@ -257,11 +259,18 @@ static void FillList(void)
         if (entries[i].isDir) {
             BlockMoveData("\p  (folder)", num, 11);
         } else {
-            long kb = (entries[i].size + 1023) / 1024;
-            NumToString(kb, num);
-            BlockMoveData("\p  (", s + 1 + s[0], 3); s[0] += 3;
-            BlockMoveData(num + 1, s + 1 + s[0], num[0]); s[0] += num[0];
-            BlockMoveData("\p KB)", num, 5);
+            unsigned long kb = (entries[i].size + 1023UL) / 1024UL;
+            if (kb >= 10240UL) {                            /* 10 MB and up: in MB */
+                NumToString((long)(kb / 1024UL), num);
+                BlockMoveData("\p MB)", s, 5);               /* (s: a scratch for the unit) */
+            } else {
+                NumToString((long)kb, num);
+                BlockMoveData("\p KB)", s, 5);
+            }
+            BlockMoveData(s + 1, num + 1 + num[0], 4);      /* number + " KB)" / " MB)" */
+            num[0] += 4;
+            BlockMoveData(entries[i].name, s, entries[i].name[0] + 1);
+            BlockMoveData("  (", s + 1 + s[0], 3); s[0] += 3;
         }
         BlockMoveData(num + 1, s + 1 + s[0], num[0]); s[0] += num[0];
         c.h = 0; c.v = i;
@@ -407,34 +416,32 @@ static OSErr WriteFork(short refNum, long fh, long total, long *progress, const 
     return noErr;
 }
 
-static void CopyEntry(short row)
+/* what a file is before copying it: its name on the Mac, type and creator, the forks of
+   a MacBinary file. Reads the first 128 bytes. */
+typedef struct {
+    Str63          macName;
+    OSType         type, creator;
+    Boolean        macBinary;
+    unsigned long  dataLen, rsrcLen;
+    unsigned short finderFlags;
+} Probe;
+
+static Boolean ProbeEntry(Entry *e, Probe *p)
 {
-    StandardFileReply reply;
-    Str63 defName;
-    Entry *e = &entries[row];
-    long fh, err, got, progress = 0;
-    OSType type, creator;
-    OSErr oerr;
-    short refNum;
+    long fh, err, got;
     unsigned char header[128];
-    Boolean macBinary = false;
-    long dataLen = e->size, rsrcLen = 0;
-    unsigned short finderFlags = 0;
-
-    if (e->isDir) {
-        EnterFolder(row);
-        return;
-    }
-    BlockMoveData(e->name, defName, e->name[0] + 1);
-    if (defName[0] > 31)
-        defName[0] = 31;
-    TypeFromName(e->name, &type, &creator);
-
-    /* a MacBinary file: look at its header before asking for a name */
+    BlockMoveData(e->name, p->macName, e->name[0] + 1);
+    if (p->macName[0] > 31)
+        p->macName[0] = 31;
+    TypeFromName(e->name, &p->type, &p->creator);
+    p->macBinary = false;
+    p->dataLen = e->size;
+    p->rsrcLen = 0;
+    p->finderFlags = 0;
     fh = OpenFile(dirKey[depth], e->name, &err);
     if (fh < 0) {
         StatusWithNumber("\pCannot open the file (error ", err, "\p)");
-        return;
+        return false;
     }
     if (e->size >= 128) {
         got = ReadFile(fh, 128);
@@ -443,106 +450,170 @@ static void CopyEntry(short row)
             for (i = 0; i < 128; i++)
                 header[i] = SHR_DATA[i];
             if (IsMacBinary(header)) {
-                macBinary = true;
-                BlockMoveData(header + 1, defName, header[1] + 1);
-                if (defName[0] > 31)
-                    defName[0] = 31;
-                type = GetLong(header + 65);
-                creator = GetLong(header + 69);
-                finderFlags = (unsigned short)header[73] << 8 | header[101];
-                dataLen = GetLong(header + 83);
-                rsrcLen = GetLong(header + 87);
+                p->macBinary = true;
+                BlockMoveData(header + 1, p->macName, header[1] + 1);
+                if (p->macName[0] > 31)
+                    p->macName[0] = 31;
+                p->type = GetLong(header + 65);
+                p->creator = GetLong(header + 69);
+                p->finderFlags = (unsigned short)header[73] << 8 | header[101];
+                p->dataLen = GetLong(header + 83);
+                p->rsrcLen = GetLong(header + 87);
             }
         }
     }
     CloseFile(fh);
+    return true;
+}
 
-    StandardPutFile("\pCopy to the Macintosh as:", defName, &reply);
-    if (!reply.sfGood) {
-        SetStatus(pathName);
-        return;
-    }
-    if (reply.sfReplacing)
-        FSpDelete(&reply.sfFile);
-    oerr = FSpCreate(&reply.sfFile, creator, type, smSystemScript);
+/* copy the entry to the file spec (created here; an existing file is replaced) */
+static Boolean CopyToSpec(Entry *e, Probe *p, FSSpec *spec)
+{
+    long fh, err, progress = 0;
+    OSErr oerr;
+    short refNum;
+    FSpDelete(spec);
+    oerr = FSpCreate(spec, p->creator, p->type, smSystemScript);
     if (oerr) {
         StatusWithNumber("\pCannot create the file (error ", oerr, "\p)");
-        return;
+        return false;
     }
     fh = OpenFile(dirKey[depth], e->name, &err);
     if (fh < 0) {
         StatusWithNumber("\pCannot open the file (error ", err, "\p)");
-        return;
+        return false;
     }
-    if (macBinary) {
+    if (p->macBinary) {
         /* skip the header, then the data fork, its padding, the resource fork */
         long pad;
         ReadFile(fh, 128);
-        oerr = FSpOpenDF(&reply.sfFile, fsWrPerm, &refNum);
+        oerr = FSpOpenDF(spec, fsWrPerm, &refNum);
         if (!oerr) {
-            oerr = WriteFork(refNum, fh, dataLen, &progress, e->name);
+            oerr = WriteFork(refNum, fh, p->dataLen, &progress, e->name);
             FSClose(refNum);
         }
-        pad = (128 - (dataLen & 127)) & 127;
+        pad = (128 - (p->dataLen & 127)) & 127;
         if (!oerr && pad)
             ReadFile(fh, pad);
-        if (!oerr && rsrcLen) {
-            oerr = FSpOpenRF(&reply.sfFile, fsWrPerm, &refNum);
+        if (!oerr && p->rsrcLen) {
+            oerr = FSpOpenRF(spec, fsWrPerm, &refNum);
             if (!oerr) {
-                oerr = WriteFork(refNum, fh, rsrcLen, &progress, e->name);
+                oerr = WriteFork(refNum, fh, p->rsrcLen, &progress, e->name);
                 FSClose(refNum);
             }
         }
     } else {
-        oerr = FSpOpenDF(&reply.sfFile, fsWrPerm, &refNum);
+        oerr = FSpOpenDF(spec, fsWrPerm, &refNum);
         if (!oerr) {
-            oerr = WriteFork(refNum, fh, dataLen, &progress, e->name);
+            oerr = WriteFork(refNum, fh, p->dataLen, &progress, e->name);
             FSClose(refNum);
         }
     }
     CloseFile(fh);
     if (oerr) {
         StatusWithNumber("\pThe copy failed (error ", oerr, "\p)");
-        FSpDelete(&reply.sfFile);
-        return;
+        FSpDelete(spec);
+        return false;
     }
     /* the Finder flags of a MacBinary file and the date of the original */
     {
         CInfoPBRec pb;
         Str63 n;
-        BlockMoveData(reply.sfFile.name, n, reply.sfFile.name[0] + 1);
+        BlockMoveData(spec->name, n, spec->name[0] + 1);
         memset(&pb, 0, sizeof(pb));
         pb.hFileInfo.ioNamePtr = n;
-        pb.hFileInfo.ioVRefNum = reply.sfFile.vRefNum;
-        pb.hFileInfo.ioDirID = reply.sfFile.parID;
+        pb.hFileInfo.ioVRefNum = spec->vRefNum;
+        pb.hFileInfo.ioDirID = spec->parID;
         pb.hFileInfo.ioFDirIndex = 0;
         if (PBGetCatInfoSync(&pb) == noErr) {
             pb.hFileInfo.ioNamePtr = n;
-            pb.hFileInfo.ioDirID = reply.sfFile.parID;
-            if (macBinary)
-                pb.hFileInfo.ioFlFndrInfo.fdFlags = finderFlags & ~0x0100;   /* not "inited" */
+            pb.hFileInfo.ioDirID = spec->parID;
+            if (p->macBinary)
+                pb.hFileInfo.ioFlFndrInfo.fdFlags = p->finderFlags & ~0x0100;   /* not "inited" */
             pb.hFileInfo.ioFlMdDat = MacSeconds(e);
             pb.hFileInfo.ioFlCrDat = pb.hFileInfo.ioFlMdDat;
             PBSetCatInfoSync(&pb);
         }
     }
-    StatusWithNumber("\pCopied ", progress / 1024, "\p KB");
+    return true;
+}
+
+/* the selected rows, in order; returns their number */
+static short SelectedRows(short *rows)
+{
+    Cell c;
+    short n = 0;
+    c.h = 0; c.v = 0;
+    while (n < MAX_ENTRIES && LGetSelect(true, &c, list)) {
+        rows[n++] = c.v;
+        c.v++;
+    }
+    return n;
+}
+
+/* one file: ask for its name and place; several: ask for the folder once */
+static void CopySelection(void)
+{
+    static short rows[MAX_ENTRIES];
+    short n = SelectedRows(rows), i, files = 0, done = 0;
+    StandardFileReply reply;
+    Probe p;
+    FSSpec spec;
+
+    for (i = 0; i < n; i++)
+        if (!entries[rows[i]].isDir)
+            files++;
+    if (files == 0) {
+        if (n == 1)
+            EnterFolder(rows[0]);
+        return;
+    }
+    if (files == 1) {
+        Entry *e = NULL;
+        for (i = 0; i < n; i++)
+            if (!entries[rows[i]].isDir)
+                e = &entries[rows[i]];
+        if (!ProbeEntry(e, &p))
+            return;
+        StandardPutFile("\pCopy to the Macintosh as:", p.macName, &reply);
+        if (!reply.sfGood) {
+            SetStatus(pathName);
+            return;
+        }
+        if (CopyToSpec(e, &p, &reply.sfFile))
+            StatusWithNumber("\pCopied ", (long)((p.dataLen + p.rsrcLen) / 1024UL), "\p KB");
+        return;
+    }
+    StandardPutFile("\pCopy the files into the folder of (the name is ignored):", "\pSelected files", &reply);
+    if (!reply.sfGood) {
+        SetStatus(pathName);
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        Entry *e = &entries[rows[i]];
+        if (e->isDir)
+            continue;
+        if (!ProbeEntry(e, &p))
+            break;
+        FSMakeFSSpec(reply.sfFile.vRefNum, reply.sfFile.parID, p.macName, &spec);
+        if (!CopyToSpec(e, &p, &spec))
+            break;
+        done++;
+    }
+    StatusWithNumber("\pCopied ", done, "\p files");
 }
 
 /* ------------------------------------------------------------------ the window */
 
 static void DoAction(short which)
 {
-    short row = SelectedRow();
-    if (which == 1) {                   /* Open */
-        if (row >= 0) {
-            if (entries[row].isDir) EnterFolder(row); else CopyEntry(row);
-        }
+    if (which == 1) {                   /* Open: a folder, or copy the file(s) */
+        short row = SelectedRow();
+        if (row >= 0 && entries[row].isDir) EnterFolder(row); else CopySelection();
     } else if (which == 2) {            /* Up */
         LeaveFolder();
     } else if (which == 3) {            /* Copy to Mac... */
-        if (row >= 0)
-            CopyEntry(row);
+        CopySelection();
     }
 }
 
@@ -615,7 +686,7 @@ static void MakeWindow(void)
     SetRect(&bounds, 0, 0, 1, 0);
     cell.h = 0; cell.v = 0;
     list = LNew(&r, &bounds, cell, 0, win, true, false, false, true);
-    (*list)->selFlags = lOnlyOne;
+    (*list)->selFlags = 0;              /* several files: shift-click a range, command-click single ones */
     SetRect(&r, 10, 300 - 44, 90, 300 - 24);
     btnOpen = NewControl(win, &r, "\pOpen", true, 0, 0, 1, pushButProc, 0);
     SetRect(&r, 100, 300 - 44, 180, 300 - 24);
@@ -642,7 +713,7 @@ int main(void)
     MakeWindow();
     depth = 0;
     dirKey[0] = 0;
-    BlockMoveData("\p/megamac/", pathName, 10);
+    BlockMoveData("\p/", pathName, 2);
 
     if (Gestalt(gestaltAddressingModeAttr, &resp) != noErr || !(resp & (1L << gestalt32BitAddressing))) {
         SetStatus("\pTurn 32-Bit Addressing on (Memory control panel) and restart.");

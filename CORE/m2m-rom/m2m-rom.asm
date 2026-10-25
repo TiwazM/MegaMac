@@ -127,11 +127,18 @@ _DP_SZOK        MOVE    R2, R4                  ; R5:R4 = size >> 9 (sectors)
                 AND     0xFFFB, SR
                 SHR     9, R5
 
-                ; 1. the unit goes away while it changes
+                ; 1. the unit goes away while it changes (the CD drive stays, its disc goes:
+                ;    sectors 0 = no medium, M5)
                 MOVE    R6, R8
                 RSUB    SCSI_UNIT, 1            ; R8: the unit's SCSI words
+                CMP     1, R6
+                RBRA    _DP_CDAWAY, Z
                 MOVE    0, @R8                  ; flags = 0 (RAMROM: the SCSI device)
-                MOVE    R6, R8
+                RBRA    _DP_AWAY, 1
+_DP_CDAWAY      ADD     1, R8
+                MOVE    0, @R8++                ; sectors lo, hi = 0
+                MOVE    0, @R8
+_DP_AWAY                MOVE    R6, R8
                 RSUB    ENG_UNIT, 1             ; R8: the unit's engine registers (IDE device)
                 MOVE    ENG_MODE_OFF, @R8
 
@@ -245,9 +252,12 @@ _DP_FLG         MOVE    R1, @R8
                 MOVE    DISK_ERR_FAT, R9
                 RBRA    _DP_RET, 1
 
-                ; 6. the Macintosh starts over and finds the disk
-_DP_SEEKOK      RSUB    MAC_RESET, 1
-                XOR     R8, R8
+                ; 6. the Macintosh starts over and finds the disk - not for the CD (unit 1):
+                ;    its drive was there all along, the disc just arrived (UNIT ATTENTION)
+_DP_SEEKOK      CMP     1, R6
+                RBRA    _DP_NORST, Z
+                RSUB    MAC_RESET, 1
+_DP_NORST       XOR     R8, R8
                 XOR     R9, R9
                 RBRA    _DP_RET, 1
 
@@ -545,6 +555,11 @@ BROWSE_EXTRA    XOR     R8, R8
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
 PREP_START      INCRB
                 RSUB    MAC_HOLD, 1             ; the Mac waits for the mounts: one start
+                MOVE    1, R8                   ; M5: the CD drive is always there, with or
+                RSUB    SCSI_UNIT, 1            ; without a disc (sectors 0 = no medium), so
+                MOVE    SCSI_FL_PRESENT, R0     ; that the Mac loads its CD-ROM driver at boot
+                OR      SCSI_FL_CDROM, R0       ; and a later mount is a disc inserted, no
+                MOVE    R0, @R8                 ; restart (mac_scsi.vhd, 2026-10-25)
                 RSUB    CFG_SIGWARN, 1          ; a settings file was reset
                 RSUB    PRAM_LOAD, 1            ; the PRAM from the card, the clock
                 MOVE    DISK_AUTO_DISK, R8
@@ -2215,7 +2230,7 @@ SHR_E_SEEK      .EQU    219                     ; ERROR_SEEK_ERROR
 SHR_E_NODISK    .EQU    226                     ; ERROR_NO_DISK
 SHR_E_NOMORE    .EQU    232                     ; ERROR_NO_MORE_ENTRIES
 
-SHR_DIRNAME     .ASCII_W "/megamac"
+SHR_DIRNAME     .ASCII_W "/"                    ; MegaMac: the whole card (Steve: "cannot go to root")
 SHR_VOLNAME     .ASCII_W "SDCard"
 
 ; the packet types and their handlers; each handler returns the DOS error

@@ -23,7 +23,7 @@ cycle. Progress, design notes and the open items are in
 | M2 | VIA1/VIA2, interrupt glue, the I/O slice, RTC/PRAM, SONIC, SCSI chip and ADB transceiver models, a CPU trace (screen and serial) with the PC | done (2026-10-22) |
 | M3 | Framebuffer: the Macintosh picture on HDMI; ADB keyboard and mouse | done (2026-10-22) |
 | M4 | Boots Mac OS from a disk image on the SD card; PRAM persists | **done (2026-10-25)**: the 53C96 SCSI chip with a hard disk and a CD-ROM target served by the SD sector engine; HD SC Setup formats the image, the installer fills it, the Mac boots from it; the Z8530 and EASC models (sound, including the ROM's CD-XA compressed chime); the 256 PRAM bytes in `/megamac/pram.bin`, the clock from the MEGA65's battery RTC; 60 MB of RAM in the four banks the ROM sizes and packs |
-| M5 | **Release 1: System 7.5.5**: the SD Card Tool (done 2026-10-25) lists the SD card and copies files to the Mac; the 7.5.5 update is installed (2026-10-25) and a round of real use follows; Ethernet (the built-in SONIC on the MEGA65's PHY); Color QuickDraw with the Macintosh pixel formats from 1-bit to 32-bit colour | next |
+| M5 | **Release 1: System 7.5.5**: the SD Card Tool (done 2026-10-25) lists the SD card and copies files to the Mac; the 7.5.5 update and a round of real use follow; Ethernet (the built-in SONIC on the MEGA65's PHY); Color QuickDraw with the Macintosh pixel formats from 1-bit to 32-bit colour | next |
 | M6 | QuickDraw acceleration: rectangle fills, bitmap copies and scrolling go to the blitter | |
 | M7 | The fantasy GPU: 2D acceleration beyond the blitter, then a Voodoo 1 inspired, Glide compatible 3D unit if the FPGA has room | |
 

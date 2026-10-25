@@ -1012,7 +1012,15 @@ from the disk - the M5 path begins.
   Steve: "how will other users know"), the help page is rewritten for M4/M5 (it still said
   M1), the README gets a Display section. OPTM_SIZE 32, demand 701, MENU_HEAP_SIZE 704,
   HEAP_SIZE 6464/19776; the settings file is reset once (menu signature). Steve, 2026-10-25:
-  the entry works, the cursor skips the hint line. Bandwidth note (Steve asked
+  the entry works, the cursor skips the hint line. **1152x870 on the Dell P1917S** (Steve,
+  2026-10-25): "input timing not supported" - 1080p30 refused, as feared, and the core's menu
+  is on that signal too. Recovery without blind typing: load a bitstream with another menu
+  layout (M4-video4), whose start resets the settings file and shows the notice in the
+  menu's own HDMI mode before the Mac runs, Space, then the current build again (its start
+  resets the unsigned file once more): Monitor back at VGA. On such a monitor: Native
+  resolution off + HDMI 1024x768 before choosing 1152x870. Open: a safer behaviour, e.g. the
+  core falling back to the menu's mode when a 1152x870 framebuffer meets a Native setting
+  on a monitor that never showed 1080p (no EDID is read today). Bandwidth note (Steve asked
   whether to offer 32-bit at all, for a future blitter): scan-out 640x480x32 = 74 MB/s,
   800x600x32 = 115, 832x624x32 = 125 against ~160-200 MB/s HyperRAM with the scaler
   winning the arbitration; kept, since it only costs while selected and removing it means

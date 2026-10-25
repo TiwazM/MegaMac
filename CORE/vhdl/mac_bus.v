@@ -204,7 +204,8 @@ wire        mr_hit;                                          // M4: 60 MB in fou
 wire  [3:0] mr_unit;
 mac_rammap f_map (.addr(f_addr[31:22]), .bases(djmemc_bases), .hit(mr_hit), .unit(mr_unit));
 wire is_ram   = mr_hit & ~is_rom;
-wire is_vram  = (f_addr[31:22] == 10'h3E4);                 // $F9000000-$F93FFFFF
+wire is_vram  = (f_addr[31:22] == 10'h3E4) & ~f_addr[21];   // $F9000000-$F91FFFFF: 2 MB for the CPU (the ROM's
+                                                             // VRAM probe finds 2 MB; the expander's shadow is above)
 wire is_rtg   = (f_addr[31:12] == 20'hF9800);               // $F9800000-$F9800FFF
 wire is_slice = (f_addr[31:26] == 6'b010100);               // $50000000-$53FFFFFF, 256 KB repeated
 wire is_ide   = is_slice &  f_addr[17];                      // slice offset $20000-$3FFFF (e.g. $50F20000)

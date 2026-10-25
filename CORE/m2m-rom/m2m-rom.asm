@@ -2069,13 +2069,14 @@ PRAM_COPY       .BLOCK 256                      ; the bytes as last loaded/saved
 
 ; The On-Screen-Menu uses the heap for several data structures. This heap is
 ; located before the main system heap in memory. AGENTS.md hard rule 11:
-; demand = 20 + characters of OPTM_ITEMS (264, \n = 2) + 1 + 4 x OPTM_SIZE (20)
-; + 1 = 366, plus (vdrives 0 + submenus 1 + manual ROMs 3 + 1) x (OPTM_DX + 2 =
-; 25) = 125: 491, rounded up to the next 32 = 512 (M4: the Disk:/CD: lines).
-MENU_HEAP_SIZE  .EQU 512
+; demand = 20 + characters of OPTM_ITEMS (361, \n = 2) + 1 + 4 x OPTM_SIZE (30)
+; + 1 = 503, plus (vdrives 0 + submenus 2 + manual ROMs 3 + 1) x (OPTM_DX + 2 =
+; 25) = 150: 653, rounded up to the next 32 = 672 (M5: the Monitor submenu;
+; M4: 491 -> 512 with the Disk:/CD: lines).
+MENU_HEAP_SIZE  .EQU 672
 
 #ifndef RELEASE
-HEAP_SIZE       .EQU 6656                       ; 7168 - 512
+HEAP_SIZE       .EQU 6496                       ; 7168 - 672
 HEAP            .BLOCK 1
 #else
 ; The combined total (MENU_HEAP_SIZE + HEAP_SIZE) must leave STACK_SIZE words
@@ -2083,7 +2084,7 @@ HEAP            .BLOCK 1
 ; variables end around 0xA5xx, so 0xFED0 - 0x600 (stack) - 0xA600 = 0x58D0 =
 ; 22736 words would fit; 20480 keeps 2000 words of margin. Recheck HEAP in
 ; m2m-rom.lis whenever variables are added.
-HEAP_SIZE       .EQU 19968                      ; 20480 - 512
+HEAP_SIZE       .EQU 19808                      ; 20480 - 672
 HEAP            .BLOCK 1
 
 ; Megamiga: 0xFED0 since the FAT32 write layer grew the device handle

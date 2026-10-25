@@ -13,6 +13,8 @@ architecture sim of tb_vexp is
    signal depth : std_logic_vector(1 downto 0) := "01";
    signal base  : std_logic_vector(21 downto 0) := std_logic_vector(to_unsigned(16#1000#, 22));
    signal lines : std_logic_vector(11 downto 0) := std_logic_vector(to_unsigned(480, 12));
+   signal stride : std_logic_vector(13 downto 0) := std_logic_vector(to_unsigned(1024, 14));
+   signal size   : std_logic_vector(21 downto 0) := std_logic_vector(to_unsigned(480 * 1024, 22));
    signal c_sel, c_we, c_lds_n, c_uds_n, c_ready : std_logic := '0';
    signal c_addr : std_logic_vector(21 downto 1) := (others => '0');
    signal c_din, c_dout : std_logic_vector(15 downto 0) := (others => '0');
@@ -28,7 +30,7 @@ architecture sim of tb_vexp is
 begin
    clk <= not clk after T/2 when not done;
    uut : entity work.mac_vexp
-      port map (clk_i => clk, rst_i => rst, depth_i => depth, base_i => base, lines_i => lines,
+      port map (clk_i => clk, rst_i => rst, depth_i => depth, base_i => base, stride_i => stride, size_i => size,
                 c_sel_i => c_sel, c_we_i => c_we, c_addr_i => c_addr, c_lds_n_i => c_lds_n, c_uds_n_i => c_uds_n,
                 c_data_i => c_din, c_data_o => c_dout, c_ready_o => c_ready,
                 v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
@@ -100,6 +102,21 @@ begin
       cyc(16#0800#, '1', x"1234", '0', '0');
       wait for 2*T;
       check(nlog - n0 = 1, "before the screen: the write alone");
+      -- another stride: 800x600's 832 bytes (the row from the divider), row 3, bytes 6/7
+      stride <= std_logic_vector(to_unsigned(832, 14)); size <= std_logic_vector(to_unsigned(600 * 832, 22));
+      wait for 2*T;
+      n0 := nlog;
+      cyc(16#1000# + 3 * 832 + 6, '1', x"00FF", '0', '0');
+      wait for 2*T;
+      check(nlog - n0 = 9, "stride 832: 1 + 8 writes (" & integer'image(nlog - n0) & ")");
+      check(wlog(n0 + 1).addr = (16#200000# + 3 * 832 + 48) / 2, "stride 832: shadow word 0 at shadow + 3*832 + 48 (" & integer'image(wlog(n0 + 1).addr * 2 - 16#200000#) & ")");
+      check(wlog(n0 + 1).data = x"0101" and wlog(n0 + 5).data = x"0000", "stride 832: the pixels");
+      n0 := nlog;
+      cyc(16#1000# + 600 * 832, '1', x"1234", '0', '0');
+      wait for 2*T;
+      check(nlog - n0 = 1, "stride 832: below the screen, the write alone");
+      stride <= std_logic_vector(to_unsigned(1024, 14)); size <= std_logic_vector(to_unsigned(480 * 1024, 22));
+      wait for 2*T;
       -- a read passes through with the data
       n0 := nlog;
       cyc(16#1000#, '0', x"0000", '0', '0');

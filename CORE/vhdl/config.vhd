@@ -185,7 +185,7 @@ constant OPTM_S_SAVING     : string := "<Saving>";          -- the internal writ
 -- Size of menu and menu items: one line per item, the index = M2M$CFM_DATA bit = settings-file
 -- byte = C_MENU_* constant in mega65.vhd (keep both in step). Headlines get their separator
 -- line drawn automatically (OPTM_HEADLINE_LINE).
-constant OPTM_SIZE         : natural := 20;
+constant OPTM_SIZE         : natural := 30;
 constant OPTM_DX           : natural := 23;
 constant OPTM_DY           : natural := 14;
 
@@ -206,10 +206,20 @@ constant OPTM_ITEMS        : string :=
    " Native resolution\n"   &  -- 13: C_MENU_RTG_NATIVE: HDMI shows the framebuffer 1:1
    "\n"                     &  -- 14: Line
    " Back to main menu\n"   &  -- 15: close the submenu
-   "\n"                     &  -- 16: Line
-   " Debug: CPU trace\n"    &  -- 17: the access trace page (m2m-rom.asm TRACE_PAGE)
-   " About & Help\n"        &  -- 18: help screen
-   " Close Menu\n";            -- 19
+   " Monitor: %s\n"         &  -- 16: Monitor submenu (M5: the monitor the ROM senses, one resolution each)
+   " Monitor\n"             &  -- 17: Headline
+   " 640x480 VGA\n"         &  -- 18: C_MENU_MON_VGA (default)
+   " 832x624\n"             &  -- 19: C_MENU_MON_16IN (the 16-inch colour display)
+   " 1024x768\n"            &  -- 20: C_MENU_MON_19IN (the 19-inch display)
+   " 1152x870\n"            &  -- 21: C_MENU_MON_21IN (the 21-inch colour display)
+   " 512x384\n"             &  -- 22: C_MENU_MON_12IN (the 12-inch RGB display)
+   " 640x480 66Hz\n"        &  -- 23: C_MENU_MON_HIRES (the Hi-Res display)
+   "\n"                     &  -- 24: Line
+   " Back to main menu\n"   &  -- 25: close the submenu
+   "\n"                     &  -- 26: Line
+   " Debug: CPU trace\n"    &  -- 27: the access trace page (m2m-rom.asm TRACE_PAGE)
+   " About & Help\n"        &  -- 28: help screen
+   " Close Menu\n";            -- 29
 
 -- menu groups (monotonic increasing; single-select items need unique identifiers)
 constant OPTM_G_ROM        : integer := 1;   -- the Macintosh ROM (manual CRT/ROM load 0)
@@ -220,6 +230,7 @@ constant OPTM_G_HDMIDVI    : integer := 5;   -- DVI (no sound)
 constant OPTM_G_RTGNATIVE  : integer := 6;   -- native resolution
 constant OPTM_G_TRACE      : integer := 7;   -- Debug: CPU trace (momentary)
 constant OPTM_G_About      : integer := 8;   -- help screen
+constant OPTM_G_MON        : integer := 9;   -- Monitor radio (takes effect at the Macintosh's next restart)
 
 -- Smart dependencies (M2M-UPSTREAM osm-deps): tag a line so that it is only visible
 -- while one of the items of a "mother" group is selected. This is a pure VISIBILITY
@@ -299,10 +310,20 @@ constant OPTM_GROUPS       : OPTM_GTYPE := ( OPTM_G_TEXT + OPTM_G_HEADLINE,     
                                              OPTM_G_RTGNATIVE + OPTM_G_SINGLESEL + OPTM_G_STDSEL,  -- 13: Native resolution
                                              OPTM_G_LINE,                                          -- 14
                                              OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 15: Back to main menu
-                                             OPTM_G_LINE,                                          -- 16
-                                             OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 17: Debug: CPU trace
-                                             OPTM_G_About + OPTM_G_HELP,                           -- 18: About & Help
-                                             OPTM_G_CLOSE                                          -- 19: Close Menu
+                                             OPTM_G_SUBMENU,                                       -- 16: Monitor: %s
+                                             OPTM_G_TEXT + OPTM_G_HEADLINE,                        -- 17: Headline "Monitor"
+                                             OPTM_G_MON + OPTM_G_STDSEL,                           -- 18: 640x480 VGA
+                                             OPTM_G_MON,                                           -- 19: 832x624
+                                             OPTM_G_MON,                                           -- 20: 1024x768
+                                             OPTM_G_MON,                                           -- 21: 1152x870
+                                             OPTM_G_MON,                                           -- 22: 512x384
+                                             OPTM_G_MON,                                           -- 23: 640x480 66Hz
+                                             OPTM_G_LINE,                                          -- 24
+                                             OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 25: Back to main menu
+                                             OPTM_G_LINE,                                          -- 26
+                                             OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 27: Debug: CPU trace
+                                             OPTM_G_About + OPTM_G_HELP,                           -- 28: About & Help
+                                             OPTM_G_CLOSE                                          -- 29: Close Menu
                                            );
 
 -- M2M-UPSTREAM menu-rows: the layout word of every item (SEL_OPTM_ROWS):

@@ -898,6 +898,52 @@ from the disk - the M5 path begins.
   ROM loader's request register (`CRTROM_CSR_ST_LDNG` = mega65.vhd's `main_rom_hold`;
   `MAC_HOLD`/`MAC_RELEASE`, `MAC_RESET` is a no-op meanwhile) and releases it once the
   mounts are done: one chime, one video init (Steve confirmed).
+- **Display modes (M5 `video`, started 2026-10-25):** a ROM analysis (subagent, from the
+  disassembly; notes in the scratchpad's `ramsize/dafb/`) of the DAFB driver, which decides
+  the design: (1) the ROM's driver offers ONE resolution per monitor type it senses on the
+  DAFB's sense lines ($1C; raw code = the lines tied to ground, or for code 7 the extended
+  code from three drive/read rounds) and changes only the depth at run time - no
+  multiple-scan codes, no cscSwitchMode: VGA (7/$17) 640x480 60 Hz, 16-inch (7/$2D)
+  832x624, 19-inch (7/$3A) 1024x768, 21-inch (code 0) 1152x870, 12-inch RGB (2) 512x384,
+  Hi-Res (6) 640x480 66.7 Hz; SVGA 800x600 only as VGA's alternate sResource, which the
+  init leaves disabled. So the monitor is a core menu setting (`Monitor:` submenu, radio
+  group `OPTM_G_MON` 9, items 18..23, `C_MENU_MON_*`; one setting at the Mac's restart);
+  mac_dafb answers the sense with QEMU's macfb_sense_read for (code, ext) = VGA (7,5),
+  16-inch (7,3), 19-inch (7,6), 21-inch 0, 12-inch 2, Hi-Res 6 (the ext values found by
+  brute force against the ROM's procedure). (2) The registers, generically: VADDR1 $00 =
+  base >> 9, VADDR2 $04 = (base >> 5) & $F (base = VRAM + minorBase: $1000 for 640x480,
+  512x384, 1024x768; $80 for 1152x870 and the 1 MB 832x624; $E00 for the 2 MB ones; $A00
+  for 1152x870 16-bit); CTRL1 $08 low word = the row stride in LONGWORDS (the same at
+  every depth of a monitor: $100 = 1024 bytes at 640x480, $D0 = 832 at 832x624/800x600,
+  $90/$120 = 576/1152 at 1152x870, $80/$100 = 512/1024 at 1024x768, x2 for 16 bit, x4 for
+  32); CTRL2 $0C low byte = bits per horizontal counter unit (depends on the pixel clock,
+  not a depth code); the depth comes from the RAMDAC command byte written through the
+  indexed register $220 (index from $200): $80/$88/$90/$98/$9E/$9C for 1/2/4/8/16/32 bit at
+  640x480 (bits 4..3 = log2 depth, bits 2..1 = 11 for 16, 10 for 32), $A0.., $C0.. on the
+  others. (3) 16-bit ("Thousands") exists only when the driver's RAMDAC probe finds the
+  AC842a: $200 = 0, $220 = 6, $200 = 1, $220 = 0, $200 = 0, read $220 & $F = 6 (index 1
+  must read 0 for the simpler variant); QEMU ignores $220, hence no 16-bit there. (4) The
+  VRAM probe writes signatures at +$7FFFC, +$FFFFC, +$17FFFC, +$1FFFFC and reads them
+  back: 2 MB when all hold; with 2 MB the driver offers 16-bit at 1024x768 and 1152x870 and
+  32-bit at 640x480/800x600/832x624 (none above), with 1 MB 16-bit up to 832x624 and
+  32-bit only at 512x384. (5) The driver's VBL: $108 bit 2 must set at every blank, clear
+  on a $10C write; $120, $1C and $220 read back. Pixel formats: 16-bit = 0RRRRRGG GGGBBBBB
+  big-endian words, 32-bit = xRGB bytes.
+  The implementation: `mac_bus.v` limits the CPU's VRAM window to 2 MB (the expander's
+  shadow is above); `mac_dafb.vhd` decodes the mode generically (width/height from
+  `mon_i`, stride from CTRL1, base from VADDR, depth from the RAMDAC command; the indexed
+  $220 register file; the sense per monitor) and hands the scaler format `000011` (8 bpp
+  palette) / `101100` (16 bpp 1:5:5:5, bytes swapped: the Mac's big-endian words through
+  this VRAM path = the Amiga driver's R5G5B5PC + swap, Megamiga.card.asm) / `000110` (32
+  bpp xRGB = the Amiga's A8R8G8B8); the scaler's format path is six bits wide now
+  (`main.vhd`, `mega65.vhd`); `mac_vexp.vhd` takes the row stride and the screen size from
+  the DAFB (a 13-step restoring divider finds the row of a write; the pass-through select
+  drops once the memory acknowledged, or the memory took the write twice). 32-bit is
+  implemented only so that no mode the control panel offers with 2 MB is dark (a depth
+  is remembered in PRAM); 832x624 x 32 at 720p60 reads 125 MB/s from the HyperRAM, the
+  one to watch. HDMI: 640x480/800x600/1024x768 native, the others scaled to the menu's
+  mode. Benches: `tb_dafb` (the probe, the generic decode at 640x480 and 832x624, the
+  sense of three monitors), `tb_vexp` (stride 832). Heap: OPTM_SIZE 30, MENU_HEAP_SIZE 672.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

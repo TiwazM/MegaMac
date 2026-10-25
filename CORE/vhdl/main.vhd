@@ -70,7 +70,7 @@ entity main is
       rtg_ena_o               : out std_logic;
       rtg_hsize_o             : out std_logic_vector(11 downto 0);
       rtg_vsize_o             : out std_logic_vector(11 downto 0);
-      rtg_format_o            : out std_logic_vector( 4 downto 0);
+      rtg_format_o            : out std_logic_vector( 5 downto 0);
       rtg_base_o              : out std_logic_vector(31 downto 0);
       rtg_stride_o            : out std_logic_vector(13 downto 0);
       rtg_pal_a_o             : out std_logic_vector( 7 downto 0);
@@ -81,6 +81,8 @@ entity main is
       vexp_depth_o            : out std_logic_vector(1 downto 0);
       vexp_base_o             : out std_logic_vector(21 downto 0);
       vexp_lines_o            : out std_logic_vector(11 downto 0);
+      vexp_stride_o           : out std_logic_vector(13 downto 0);
+      vexp_size_o             : out std_logic_vector(21 downto 0);
       -- the blitter registers (rtg_blitter.vhd in the parent)
       blt_sel_o               : out std_logic;
       blt_wr_o                : out std_logic;
@@ -96,6 +98,7 @@ entity main is
       trace_uds_n_o           : out std_logic;
       trace_lds_n_o           : out std_logic;
       dbg_o                   : out std_logic_vector(15 downto 0);  -- the interrupt state for the firmware's 'd'
+      mon_i                   : in  std_logic_vector(2 downto 0) := "000";  -- M5: the monitor on the DAFB's sense lines
       cpu_berr_o              : out std_logic;
       cpu_resetout_n_o        : out std_logic;
 
@@ -500,6 +503,7 @@ begin
          irq_o    => dafb_irq,
          dbg_o    => dafb_dbg,
          vram_wr_i => fram_sel_o and fram_rtg_o and fram_we_o,
+         mon_i    => mon_i,
          ena_o    => dafb_ena,
          hsize_o  => rtg_hsize_o,
          vsize_o  => rtg_vsize_o,
@@ -511,7 +515,9 @@ begin
          pal_wr_o => rtg_pal_wr_o,
          exp_depth_o => vexp_depth_o,
          exp_base_o  => vexp_base_o,
-         exp_lines_o => vexp_lines_o
+         exp_lines_o => vexp_lines_o,
+         exp_stride_o => vexp_stride_o,
+         exp_size_o   => vexp_size_o
       ); -- i_dafb
 
    ---------------------------------------------------------------------------

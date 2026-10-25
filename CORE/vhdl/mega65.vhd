@@ -337,6 +337,12 @@ constant C_MENU_HDMI_640_60   : natural := 9;
 constant C_MENU_HDMI_800_60   : natural := 10;
 constant C_MENU_HDMI_DVI      : natural := 12;
 constant C_MENU_RTG_NATIVE    : natural := 13;
+constant C_MENU_MON_VGA       : natural := 18;
+constant C_MENU_MON_16IN      : natural := 19;
+constant C_MENU_MON_19IN      : natural := 20;
+constant C_MENU_MON_21IN      : natural := 21;
+constant C_MENU_MON_12IN      : natural := 22;
+constant C_MENU_MON_HIRES     : natural := 23;
 
 ---------------------------------------------------------------------------------------------
 -- Core clock domain
@@ -358,6 +364,8 @@ signal main_fram_ready        : std_logic;
 signal main_vexp_depth        : std_logic_vector(1 downto 0);
 signal main_vexp_base         : std_logic_vector(21 downto 0);
 signal main_vexp_lines        : std_logic_vector(11 downto 0);
+signal main_vexp_stride       : std_logic_vector(13 downto 0);
+signal main_vexp_size         : std_logic_vector(21 downto 0);
 signal vx_sel, vx_we, vx_lds_n, vx_uds_n, vx_ready : std_logic;
 signal vx_addr                : std_logic_vector(21 downto 1);
 signal vx_wrdata, vx_rddata   : std_logic_vector(15 downto 0);
@@ -406,7 +414,7 @@ signal main_hd_led            : std_logic := '0';
 signal main_hd_led_cnt        : unsigned(23 downto 0) := (others => '0');
 
 -- RTG registers (main.vhd) and the blitter
-signal main_rtg_format        : std_logic_vector(4 downto 0);
+signal main_rtg_format        : std_logic_vector(5 downto 0);
 signal main_blt_sel           : std_logic;
 signal main_blt_wr            : std_logic;
 signal main_blt_rs            : std_logic_vector(7 downto 1);
@@ -424,6 +432,7 @@ signal main_trace_rd          : std_logic;
 signal main_trace_uds_n       : std_logic;
 signal main_trace_lds_n       : std_logic;
 signal main_dbg               : std_logic_vector(15 downto 0);
+signal main_mon               : std_logic_vector(2 downto 0);   -- M5: the monitor on the DAFB's sense lines (the menu)
 signal main_cpu_berr          : std_logic;
 signal main_cpu_resetout_n    : std_logic;
 signal qnice_trace_ce         : std_logic;
@@ -723,6 +732,8 @@ begin
          vexp_depth_o         => main_vexp_depth,
          vexp_base_o          => main_vexp_base,
          vexp_lines_o         => main_vexp_lines,
+         vexp_stride_o        => main_vexp_stride,
+         vexp_size_o          => main_vexp_size,
          blt_sel_o            => main_blt_sel,
          blt_wr_o             => main_blt_wr,
          blt_rs_o             => main_blt_rs,
@@ -735,6 +746,7 @@ begin
          trace_uds_n_o        => main_trace_uds_n,
          trace_lds_n_o        => main_trace_lds_n,
          dbg_o                => main_dbg,
+         mon_i                => main_mon,
          cpu_berr_o           => main_cpu_berr,
          cpu_resetout_n_o     => main_cpu_resetout_n,
          cpu_cacr_o           => main_cpu_cacr,
@@ -778,7 +790,7 @@ begin
          joy_2_fire_n_i       => main_joy_2_fire_n_i
       ); -- i_main
 
-   fb_format_o  <= '0' & main_rtg_format;
+   fb_format_o  <= main_rtg_format;
    fb_pal_clk_o <= main_clk;
 
    ---------------------------------------------------------------------------------------------
@@ -815,6 +827,15 @@ begin
          qnice_we_i     => qnice_dev_we_i,
          qnice_data_o   => qnice_trace_data
       ); -- i_mac_trace
+
+   -- M5: the monitor the Macintosh ROM senses on the DAFB (one resolution each; the ROM
+   -- looks at its start, so a change takes effect at the Macintosh's next restart)
+   main_mon <= "001" when main_osm_control_i(C_MENU_MON_16IN)  = '1' else
+               "010" when main_osm_control_i(C_MENU_MON_19IN)  = '1' else
+               "011" when main_osm_control_i(C_MENU_MON_21IN)  = '1' else
+               "100" when main_osm_control_i(C_MENU_MON_12IN)  = '1' else
+               "101" when main_osm_control_i(C_MENU_MON_HIRES) = '1' else
+               "000";
 
    ---------------------------------------------------------------------------------------------
    -- M4: the firmware's window into the Macintosh PRAM and clock (C_DEV_MAC_PRAM): the
@@ -1068,7 +1089,8 @@ begin
          rst_i     => main_vram_rst,
          depth_i   => main_vexp_depth,
          base_i    => main_vexp_base,
-         lines_i   => main_vexp_lines,
+         stride_i  => main_vexp_stride,
+         size_i    => main_vexp_size,
          c_sel_i   => main_fram_sel and main_fram_rtg,
          c_we_i    => main_fram_we,
          c_addr_i  => main_fram_addr(21 downto 1),

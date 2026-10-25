@@ -55,6 +55,10 @@ entity mac_dafb is
       ready_o        : out std_logic;
 
       vram_wr_i      : in  std_logic := '1';               -- the CPU writes the board memory (M4: ena_o waits for the first)
+      -- M5: the monitor on the sense lines (the menu; the ROM senses it at its start, one
+      -- resolution each): 0 VGA 640x480, 1 16-inch 832x624, 2 19-inch 1024x768,
+      -- 3 21-inch 1152x870, 4 12-inch 512x384, 5 Hi-Res 640x480
+      mon_i          : in  std_logic_vector(2 downto 0) := "000";
       irq_o          : out std_logic;                      -- the slot interrupt (high = active)
       dbg_o          : out std_logic_vector(5 downto 0);   -- INTR STATUS 2..0 & INTR MASK 2..0 (the firmware's 'd')
 
@@ -62,7 +66,7 @@ entity mac_dafb is
       ena_o          : out std_logic;
       hsize_o        : out std_logic_vector(11 downto 0);
       vsize_o        : out std_logic_vector(11 downto 0);
-      format_o       : out std_logic_vector(4 downto 0);
+      format_o       : out std_logic_vector(5 downto 0);   -- ascal's: 8 bpp palette, or 16 bpp 1:5:5:5 byte-swapped
       base_o         : out std_logic_vector(31 downto 0);
       stride_o       : out std_logic_vector(13 downto 0);
       pal_a_o        : out std_logic_vector(7 downto 0);
@@ -73,7 +77,9 @@ entity mac_dafb is
       -- packed screen's byte offset in the VRAM and its height
       exp_depth_o    : out std_logic_vector(1 downto 0);
       exp_base_o     : out std_logic_vector(21 downto 0);
-      exp_lines_o    : out std_logic_vector(11 downto 0)
+      exp_lines_o    : out std_logic_vector(11 downto 0);
+      exp_stride_o   : out std_logic_vector(13 downto 0);  -- the row stride (the same at every depth)
+      exp_size_o     : out std_logic_vector(21 downto 0)   -- lines x stride
    );
 end entity mac_dafb;
 
@@ -108,10 +114,17 @@ architecture synthesis of mac_dafb is
    -- (a vram_written in main.vhd failed the build by 7.8 ns on that crossing).
    signal vram_cnt   : unsigned(12 downto 0) := (others => '0');
    signal vram_seen  : std_logic := '0';
-   signal m_w, m_h   : unsigned(11 downto 0) := (others => '0');
-   signal m_depth    : natural range 0 to 24 := 0;
+   signal m_w, m_h   : unsigned(11 downto 0) := (others => '0');   -- from mon_i
+   signal m_depth    : natural range 0 to 32 := 0;
+   -- the RAMDAC's command register: two indexed bytes at $220, the index from $200 (bit 0);
+   -- the ROM probes index 0 (write 6, read 6 = the AC842a with the 16-bit set) and reads
+   -- index 1 as 0 (the simpler variant)
+   signal dac_idx    : std_logic := '0';
+   signal dac_cmd0   : std_logic_vector(7 downto 0) := (others => '0');
+   signal dac_cmd1   : std_logic_vector(7 downto 0) := (others => '0');
    signal m_stride   : unsigned(13 downto 0) := (others => '0');
-   signal m_off      : unsigned(15 downto 0) := (others => '0');
+   signal m_size     : unsigned(21 downto 0) := (others => '0');   -- lines x stride, one clock after a mode
+   signal m_off      : unsigned(20 downto 0) := (others => '0');   -- the frame buffer's byte offset in the VRAM
 
    -- the VBL
    signal vbl_cnt    : natural range 0 to G_VBL_PERIOD - 1 := 0;
@@ -124,16 +137,48 @@ architecture synthesis of mac_dafb is
    signal pal_a_r    : std_logic_vector(7 downto 0) := (others => '0');
    signal pal_dw_r   : std_logic_vector(23 downto 0) := (others => '0');
 
-   -- the VGA monitor's sense (QEMU macfb_sense_read, sense code 7, ext_sense 5)
-   function sense_read(w : std_logic_vector(2 downto 0)) return std_logic_vector is
-      variable nw : std_logic_vector(2 downto 0);
+   -- the monitor's sense lines (QEMU macfb_sense_read): a sense code (the lines tied to
+   -- ground) or, for code 7, the extended sense (ext bit clear = two pins tied: bit 0 pins
+   -- 7-4, bit 1 pins 10-7, bit 2 pins 4-10) read back against the lines the host drives.
+   -- The ROM's extended codes: VGA $17 = ext 5, 16-inch $2D = ext 3, 19-inch $3A = ext 6;
+   -- the 21-inch is code 0, the 12-inch RGB 2, the Hi-Res 6 (the ROM analysis, 2026-10-25).
+   function sense_read(w : std_logic_vector(2 downto 0); mon : std_logic_vector(2 downto 0)) return std_logic_vector is
+      variable nw    : std_logic_vector(2 downto 0);
+      variable code  : std_logic_vector(2 downto 0);
+      variable ext   : std_logic_vector(2 downto 0);
+      variable v     : std_logic_vector(2 downto 0);
    begin
       nw := not w;
-      -- ext_sense bit 1 clear: pins 10-7 together
-      if (nw and "110") /= "000" then
-         return nw or "110";
+      case mon is
+         when "001"  => code := "111"; ext := "011";    -- 16-inch 832x624
+         when "010"  => code := "111"; ext := "110";    -- 19-inch 1024x768
+         when "011"  => code := "000"; ext := "000";    -- 21-inch 1152x870
+         when "100"  => code := "010"; ext := "000";    -- 12-inch RGB 512x384
+         when "101"  => code := "110"; ext := "000";    -- Hi-Res 640x480
+         when others => code := "111"; ext := "101";    -- VGA 640x480
+      end case;
+      if code = "111" then
+         v := "000";
+         if ext(0) = '0' and (nw and "011") /= "000" then v := nw or "011"; end if;
+         if ext(1) = '0' and (nw and "110") /= "000" then v := nw or "110"; end if;
+         if ext(2) = '0' and (nw and "101") /= "000" then v := nw or "101"; end if;
+         return v;
       end if;
-      return "000";
+      return (not code) or nw;
+   end function;
+
+   -- the depth from the RAMDAC's command byte (index 0 of $220: the ROM's per-depth values
+   -- $80/$88/$90/$98/$9E/$9C for 1/2/4/8/16/32 bits at 640x480, $A0.., $C0.. on the others)
+   function f_depth(cmd : std_logic_vector(7 downto 0)) return natural is
+   begin
+      if cmd(2 downto 1) = "11" then return 16; end if;
+      if cmd(2 downto 1) = "10" then return 32; end if;
+      case cmd(4 downto 3) is
+         when "00"   => return 1;
+         when "01"   => return 2;
+         when "10"   => return 4;
+         when others => return 8;
+      end case;
    end function;
 
 begin
@@ -146,14 +191,19 @@ begin
    ena_o    <= m_ena and vram_seen;
    hsize_o  <= std_logic_vector(m_w);
    vsize_o  <= std_logic_vector(m_h);
-   format_o <= "00011";                                    -- ascal: 8 bpp with the palette
-   -- 8 bit: the packed screen itself; 1/2/4 bit: the expander's shadow (row 0 at its start)
-   base_o   <= std_logic_vector(G_VRAM_BASE + resize(m_off, 32)) when m_depth = 8 else
+   -- ascal: 8 bpp with the palette, 16 bpp 1:5:5:5 with the bytes swapped (the Mac's
+   -- big-endian words; 4 + 8 + 32 in the Amiga driver's terms, Megamiga.card.asm), or
+   -- 32 bpp xRGB (the Amiga's A8R8G8B8 through the same byte order: code 6)
+   format_o <= "101100" when m_depth = 16 else "000110" when m_depth = 32 else "000011";
+   -- 8/16/32 bit: the packed screen itself; 1/2/4 bit: the expander's shadow (row 0 at its start)
+   base_o   <= std_logic_vector(G_VRAM_BASE + resize(m_off, 32)) when m_depth >= 8 else
                std_logic_vector(G_VRAM_BASE + resize(G_SHADOW, 32));
    stride_o <= std_logic_vector(m_stride);
    exp_depth_o <= "01" when m_depth = 1 else "10" when m_depth = 2 else "11" when m_depth = 4 else "00";
    exp_base_o  <= std_logic_vector(resize(m_off, 22));
    exp_lines_o <= std_logic_vector(m_h);
+   exp_stride_o <= std_logic_vector(m_stride);
+   exp_size_o   <= std_logic_vector(m_size);
    pal_a_o  <= pal_a_r;
    pal_dw_o <= pal_dw_r;
    pal_wr_o <= pal_wr_r;
@@ -164,7 +214,6 @@ begin
       variable v_val   : std_logic_vector(31 downto 0);
       variable v_word  : std_logic_vector(15 downto 0);
       variable v_byte  : std_logic_vector(7 downto 0);
-      variable v_c1, v_c2 : std_logic_vector(7 downto 0);
       variable v_next  : natural range 0 to 768;
    begin
       if rising_edge(clk_i) then
@@ -174,6 +223,22 @@ begin
          if vram_wr_i = '1' and vram_cnt(12) = '0' then vram_cnt <= vram_cnt + 1; end if;
          if G_WR_GATE then vram_seen <= vram_cnt(12); else vram_seen <= '1'; end if;
          if rst_i = '1' then vram_cnt <= (others => '0'); vram_seen <= '0'; end if;
+
+         -- the mode, from the registers as the ROM's driver programs them (the ROM analysis,
+         -- 2026-10-25): width and height from the monitor; the row stride = CTRL1's low word
+         -- in longwords; the frame-buffer base from VADDR1 (bits 20..9) and VADDR2 (8..5);
+         -- the depth from the RAMDAC command byte
+         case mon_i is
+            when "001"  => m_w <= to_unsigned(832, 12);  m_h <= to_unsigned(624, 12);
+            when "010"  => m_w <= to_unsigned(1024, 12); m_h <= to_unsigned(768, 12);
+            when "011"  => m_w <= to_unsigned(1152, 12); m_h <= to_unsigned(870, 12);
+            when "100"  => m_w <= to_unsigned(512, 12);  m_h <= to_unsigned(384, 12);
+            when others => m_w <= to_unsigned(640, 12);  m_h <= to_unsigned(480, 12);
+         end case;
+         m_stride <= unsigned(regs(C_R_CTRL1)(11 downto 0)) & "00";
+         m_off    <= unsigned(regs(0)(11 downto 0)) & unsigned(regs(1)(3 downto 0)) & "00000";
+         m_depth  <= f_depth(dac_cmd0);
+         m_size   <= resize(m_h * m_stride, 22);
 
          -- the VBL: 60.15 Hz into the status register
          if vbl_cnt = G_VBL_PERIOD - 1 then
@@ -205,7 +270,7 @@ begin
 
                if rd_i = '1' then
                   if v_reg = C_R_SENSE then
-                     dout_r <= x"00" & "00000" & sense_read(v_val(2 downto 0));
+                     dout_r <= x"00" & "00000" & sense_read(v_val(2 downto 0), mon_i);
                   else
                      dout_r <= v_word;
                   end if;
@@ -223,39 +288,9 @@ begin
                      regs(v_reg) <= v_val;
                   end if;
 
-                  -- a CTRL register: the mode (QEMU's VGA table, the low bytes)
+                  -- a CTRL register written: the ROM has set a mode, the picture may come
                   if (v_reg = C_R_CTRL1 or v_reg = C_R_CTRL2) and v_val /= x"00000000" then
-                     if v_reg = C_R_CTRL1 then
-                        v_c1 := v_val(7 downto 0);  v_c2 := regs(C_R_CTRL2)(7 downto 0);
-                     else
-                        v_c1 := regs(C_R_CTRL1)(7 downto 0);  v_c2 := v_val(7 downto 0);
-                     end if;
-                     if v_c1 = x"00" then                              -- 640x480 (CTRL1 $100)
-                        m_w <= to_unsigned(640, 12); m_h <= to_unsigned(480, 12);
-                        m_stride <= to_unsigned(16#400#, 14); m_off <= x"1000";
-                        case v_c2 is
-                           when x"1E"  => m_depth <= 1;  m_ena <= '1';
-                           when x"0E"  => m_depth <= 2;  m_ena <= '1';
-                           when x"06"  => m_depth <= 4;  m_ena <= '1';
-                           when x"02"  => m_depth <= 8;  m_ena <= '1';
-                           when x"FF"  => m_depth <= 24; m_ena <= '0'; m_stride <= to_unsigned(16#1000#, 14);
-                           when others => null;
-                        end case;
-                     elsif v_c1 = x"D0" then                           -- 800x600 (CTRL1 $0D0)
-                        m_w <= to_unsigned(800, 12); m_h <= to_unsigned(600, 12);
-                        m_stride <= to_unsigned(16#340#, 14); m_off <= x"0E00";
-                        case v_c2 is
-                           when x"0E"  => m_depth <= 1;  m_ena <= '1';
-                           when x"06"  => m_depth <= 2;  m_ena <= '1';
-                           when x"02"  => m_depth <= 4;  m_ena <= '1';
-                           when x"00"  => m_depth <= 8;  m_ena <= '1';
-                           when others => null;
-                        end case;
-                     elsif v_c1 = x"40" and v_c2 = x"00" then          -- 800x600 24 bit (CTRL1 $340, CTRL2 $100)
-                        m_w <= to_unsigned(800, 12); m_h <= to_unsigned(600, 12);
-                        m_stride <= to_unsigned(16#D00#, 14); m_off <= x"0E00";
-                        m_depth <= 24; m_ena <= '0';
-                     end if;
+                     m_ena <= '1';
                   end if;
                end if;
 
@@ -267,8 +302,20 @@ begin
                   lut_idx <= to_integer(unsigned(din_i(7 downto 0))) * 3;
                   lut_ent <= unsigned(din_i(7 downto 0));
                   lut_ch  <= 0;
+                  dac_idx <= din_i(0);
                elsif rd_i = '1' then
                   dout_r <= (others => '0');
+               end if;
+
+            elsif rs_i(11 downto 4) = x"22" then
+               ------------------------------------------------------------
+               -- $220..$223: the RAMDAC command register, indexed by the last $200 write
+               ------------------------------------------------------------
+               if wr_i = '1' then
+                  if lds_n_i = '0' then v_byte := din_i(7 downto 0); else v_byte := din_i(15 downto 8); end if;
+                  if dac_idx = '0' then dac_cmd0 <= v_byte; else dac_cmd1 <= v_byte; end if;
+               elsif rd_i = '1' then
+                  if dac_idx = '0' then dout_r <= dac_cmd0 & dac_cmd0; else dout_r <= (others => '0'); end if;
                end if;
 
             elsif rs_i(11 downto 4) = x"21" then
@@ -315,6 +362,9 @@ begin
             regs(C_R_ISTAT) <= (others => '0');
             regs(C_R_SENSE) <= (others => '0');
             m_ena    <= '0';
+            dac_idx  <= '0';
+            dac_cmd0 <= (others => '0');
+            dac_cmd1 <= (others => '0');
          end if;
       end if;
    end process p_dafb;

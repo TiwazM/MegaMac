@@ -30,10 +30,13 @@ entity mac_vexp is
       rst_i          : in  std_logic;
 
       -- the mode (mac_dafb.vhd): depth 0 = off (8 bit and more), 1/2/3 = 1/2/4 bit;
-      -- the packed screen's byte offset in the VRAM and its height
+      -- the packed screen's byte offset in the VRAM, its row stride (the ROM's, the same
+      -- at every depth: 1024 for 640x480, 832 for 800x600, ... - M5, 2026-10-25) and its
+      -- size in bytes (lines x stride)
       depth_i        : in  std_logic_vector(1 downto 0);
       base_i         : in  std_logic_vector(21 downto 0);
-      lines_i        : in  std_logic_vector(11 downto 0);
+      stride_i       : in  std_logic_vector(13 downto 0) := std_logic_vector(to_unsigned(1024, 14));
+      size_i         : in  std_logic_vector(21 downto 0) := std_logic_vector(to_unsigned(480 * 1024, 22));
 
       -- from the CPU (main.vhd's VRAM port)
       c_sel_i        : in  std_logic;
@@ -58,13 +61,20 @@ entity mac_vexp is
 end entity mac_vexp;
 
 architecture synthesis of mac_vexp is
-   type t_state is (S_PASS, S_WAIT, S_EXP, S_DONE);
+   type t_state is (S_PASS, S_WAIT, S_ROW, S_EXP, S_DONE);
+   signal off_q      : unsigned(21 downto 0);              -- the offset of the write in progress
    signal state      : t_state := S_PASS;
    signal exp_on     : std_logic;                          -- this write is in the packed screen
    signal pix        : std_logic_vector(15 downto 0);      -- the packed bytes: 15..8 = the odd Macintosh byte
    signal lo_en, hi_en : std_logic;                        -- which bytes were written
-   signal row        : unsigned(11 downto 0);
-   signal col        : unsigned(9 downto 0);               -- the byte within the row (even byte of the word)
+   signal col        : unsigned(10 downto 0);              -- the byte within the row (even byte of the word)
+   signal rowoff     : unsigned(21 downto 0);              -- row x stride = the offset of the row
+   -- the row and the byte within it: off / stride, a restoring divider (13 quotient bits,
+   -- one per clock; it runs while the packed write waits for the HyperRAM anyway)
+   signal div_rem    : unsigned(26 downto 0);
+   signal div_i      : natural range 0 to 12;
+   signal div_busy   : std_logic := '0';
+   signal v_seen     : std_logic := '0';
    signal n_last     : natural range 0 to 8;               -- the last shadow word to write
    signal n_idx      : natural range 0 to 8;
    signal sh_word    : unsigned(21 downto 1);              -- the first shadow word
@@ -105,18 +115,19 @@ begin
    c_data_o  <= v_data_i;
    c_ready_o <= ready_r when state = S_DONE else (v_ready_i and not exp_on);
 
-   -- pass-through (also while the packed write waits for its ready), the shadow words after it
-   v_sel_o   <= c_sel_i   when state = S_PASS or state = S_WAIT else '1' when state = S_EXP else '0';
+   -- pass-through (also while the packed write waits for its ready - but not once it has
+   -- it, while the divider still runs: the memory would take the write again), the shadow
+   -- words after it
+   v_sel_o   <= c_sel_i   when state = S_PASS or (state = S_WAIT and v_seen = '0') else '1' when state = S_EXP else '0';
    v_we_o    <= c_we_i    when state = S_PASS or state = S_WAIT else '1';
    v_addr_o  <= c_addr_i  when state = S_PASS or state = S_WAIT else std_logic_vector(sh_word + to_unsigned(n_idx, 21));
    v_lds_n_o <= c_lds_n_i when state = S_PASS or state = S_WAIT else '0';
    v_uds_n_o <= c_uds_n_i when state = S_PASS or state = S_WAIT else '0';
-   v_data_o  <= c_data_i  when state = S_PASS or state = S_WAIT else two_pixels(pix, depth_q, n_idx);
+   v_data_o  <= c_data_i  when state /= S_EXP else two_pixels(pix, depth_q, n_idx);   -- (n_idx is set for S_EXP only)
 
    off       <= unsigned(c_addr_i & '0') - unsigned(base_i);
    in_screen <= '1' when depth_i /= "00" and c_we_i = '1' and unsigned(c_addr_i & '0') >= unsigned(base_i)
-                         and off(21 downto 10) < unsigned(lines_i) else '0';
-   -- (the row stride is 1024 bytes: bits 21..10 of the offset are the row, 9..0 the byte)
+                         and off < unsigned(size_i) else '0';
 
    p_exp : process (clk_i)
       variable v_bytes : natural range 0 to 2;
@@ -124,35 +135,54 @@ begin
    begin
       if rising_edge(clk_i) then
          ready_r <= '0';
+
+         -- the divider: off = row * stride + col
+         if div_busy = '1' then
+            if div_rem >= shift_left(resize(unsigned(stride_i), 27), div_i) then
+               div_rem <= div_rem - shift_left(resize(unsigned(stride_i), 27), div_i);
+            end if;
+            if div_i = 0 then div_busy <= '0'; else div_i <= div_i - 1; end if;
+         end if;
+
          case state is
             when S_PASS =>
                exp_on <= '0';
                if c_sel_i = '1' and in_screen = '1' then
-                  exp_on  <= '1';
-                  depth_q <= depth_i;
-                  pix     <= c_data_i;
-                  lo_en   <= not c_lds_n_i;
-                  hi_en   <= not c_uds_n_i;
-                  row     <= off(21 downto 10);
-                  col     <= off(9 downto 0);
-                  state   <= S_WAIT;
+                  exp_on   <= '1';
+                  depth_q  <= depth_i;
+                  pix      <= c_data_i;
+                  lo_en    <= not c_lds_n_i;
+                  hi_en    <= not c_uds_n_i;
+                  div_rem  <= resize(off, 27);
+                  off_q    <= off;
+                  div_i    <= 12;
+                  div_busy <= '1';
+                  v_seen   <= '0';
+                  state    <= S_WAIT;
                end if;
 
             when S_WAIT =>
-               -- the packed write itself goes through; when rtg_vram took it, the shadow follows
-               if v_ready_i = '1' then
-                  -- the first shadow word: shadow + row * 1024 + the pixel of the even byte, as a
-                  -- word address; a byte write expands only its byte (the even byte's words come
-                  -- first, the odd byte's after them)
-                  case depth_q is
-                     when "01"   => v_n := 4;  sh_word <= resize((G_SHADOW + (row & "0000000000") + (col & "000")) srl 1, 21);
-                     when "10"   => v_n := 2;  sh_word <= resize((G_SHADOW + (row & "0000000000") + (col & "00")) srl 1, 21);
-                     when others => v_n := 1;  sh_word <= resize((G_SHADOW + (row & "0000000000") + (col & "0")) srl 1, 21);
-                  end case;
-                  if lo_en = '1' then n_idx <= 0; else n_idx <= v_n; end if;
-                  if hi_en = '1' then n_last <= 2 * v_n - 1; else n_last <= v_n - 1; end if;
-                  state   <= S_EXP;
+               -- the packed write itself goes through; when rtg_vram took it and the row is
+               -- known, the shadow follows
+               if v_ready_i = '1' then v_seen <= '1'; end if;
+               if (v_ready_i = '1' or v_seen = '1') and div_busy = '0' then
+                  col    <= div_rem(10 downto 0);
+                  rowoff <= resize(off_q - div_rem(10 downto 0), 22);
+                  state  <= S_ROW;
                end if;
+
+            when S_ROW =>
+               -- the first shadow word: shadow + row * stride + the pixel of the even byte, as a
+               -- word address; a byte write expands only its byte (the even byte's words come
+               -- first, the odd byte's after them)
+               case depth_q is
+                  when "01"   => v_n := 4;  sh_word <= resize((G_SHADOW + rowoff + (col & "000")) srl 1, 21);
+                  when "10"   => v_n := 2;  sh_word <= resize((G_SHADOW + rowoff + (col & "00")) srl 1, 21);
+                  when others => v_n := 1;  sh_word <= resize((G_SHADOW + rowoff + (col & "0")) srl 1, 21);
+               end case;
+               if lo_en = '1' then n_idx <= 0; else n_idx <= v_n; end if;
+               if hi_en = '1' then n_last <= 2 * v_n - 1; else n_last <= v_n - 1; end if;
+               state <= S_EXP;
 
             when S_EXP =>
                if v_ready_i = '1' then
@@ -172,8 +202,9 @@ begin
          end case;
 
          if rst_i = '1' then
-            state  <= S_PASS;
-            exp_on <= '0';
+            state    <= S_PASS;
+            exp_on   <= '0';
+            div_busy <= '0';
          end if;
       end if;
    end process p_exp;

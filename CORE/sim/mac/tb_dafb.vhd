@@ -15,7 +15,10 @@ architecture sim of tb_dafb is
    signal din, dout : std_logic_vector(15 downto 0) := x"0000";
    signal ready, irq, ena, pal_wr : std_logic;
    signal hsize, vsize : std_logic_vector(11 downto 0);
-   signal format : std_logic_vector(4 downto 0);
+   signal format : std_logic_vector(5 downto 0);
+   signal mon : std_logic_vector(2 downto 0) := "000";
+   signal exp_depth : std_logic_vector(1 downto 0);
+   signal exp_size : std_logic_vector(21 downto 0);
    signal base : std_logic_vector(31 downto 0);
    signal stride : std_logic_vector(13 downto 0);
    signal pal_a : std_logic_vector(7 downto 0);
@@ -29,7 +32,7 @@ begin
       generic map (G_VBL_PERIOD => 2000, G_WR_GATE => false)
       port map (clk_i => clk, rst_i => rst, aen_i => aen, rd_i => rd, wr_i => wr, uds_n_i => uds_n, lds_n_i => lds_n,
                 rs_i => rs, din_i => din, dout_o => dout, ready_o => ready, irq_o => irq,
-                ena_o => ena, hsize_o => hsize, vsize_o => vsize, format_o => format, base_o => base,
+                mon_i => mon, exp_size_o => exp_size, exp_depth_o => exp_depth, ena_o => ena, hsize_o => hsize, vsize_o => vsize, format_o => format, base_o => base,
                 stride_o => stride, pal_a_o => pal_a, pal_dw_o => pal_dw, pal_wr_o => pal_wr);
    process (clk)
    begin
@@ -83,16 +86,41 @@ begin
       wl(16#1C#, x"00000006"); rw(16#1E#, v); check(v(2 downto 0) = "000", "sense: 6 driven -> 0 (pins 10-7 not pulled)");
       wl(16#1C#, x"00000001"); rw(16#1E#, v); check(v(2 downto 0) = "110", "sense: 1 driven -> 6");
       wl(16#1C#, x"00000003"); rw(16#1E#, v); check(v(2 downto 0) = "110", "sense: 3 driven -> 6");
-      -- the mode: CTRL1 $100 + CTRL2 $702 = 640x480 at 8 bit
+      -- the mode, as the ROM's driver programs it: VADDR1 = base >> 9, VADDR2 = (base >> 5) & $F,
+      -- CTRL1 = row bytes / 4, the depth from the RAMDAC command byte ($200 = 0, then $222)
       check(ena = '0', "no picture before a mode");
+      wl(16#00#, x"00000008"); wl(16#04#, x"00000000");         -- base $1000
       wl(16#0C#, x"00000702");
-      wl(16#08#, x"00000100");
+      wl(16#08#, x"00000100");                                  -- 1024 bytes per row
+      -- the RAMDAC probe: index 0 = 6 reads back 6, index 1 reads 0
+      wl(16#200#, x"00000000"); wl(16#220#, x"00000006");
+      wl(16#200#, x"00000001"); wl(16#220#, x"00000000"); rw(16#222#, v); check(v(7 downto 0) = x"00", "RAMDAC index 1 reads 0");
+      wl(16#200#, x"00000000"); rw(16#222#, v); check(v(7 downto 0) = x"06", "RAMDAC index 0 reads back 6 (the 16-bit set)");
+      wl(16#220#, x"00000098");                                 -- 8 bit
+      wait for 2*T;
       check(ena = '1' and unsigned(hsize) = 640 and unsigned(vsize) = 480, "640x480 8 bit: picture on");
-      check(unsigned(stride) = 16#400# and base = x"00401000", "stride $400, base VRAM + $1000");
-      wl(16#08#, x"000000D0"); wl(16#0C#, x"00000700");
-      check(ena = '1' and unsigned(hsize) = 800 and unsigned(stride) = 16#340# and base = x"00400E00", "800x600 8 bit");
-      wl(16#0C#, x"0000071E"); wl(16#08#, x"00000100");
-      check(ena = '1' and unsigned(hsize) = 640 and base = x"00600000", "640x480 1 bit: the shadow screen as the picture");
+      check(unsigned(stride) = 16#400# and base = x"00401000" and format = "000011", "stride $400, base VRAM + $1000, 8 bpp palette");
+      check(exp_depth = "00", "8 bit: no expander");
+      wl(16#220#, x"00000080"); wait for 2*T;                   -- 1 bit
+      check(base = x"00600000" and exp_depth = "01" and unsigned(exp_size) = 480 * 1024, "640x480 1 bit: the shadow screen as the picture, the expander on");
+      wl(16#220#, x"00000090"); wait for 2*T;
+      check(exp_depth = "11", "4 bit: the expander at 4");
+      wl(16#08#, x"00000200"); wl(16#220#, x"0000009E"); wait for 2*T;   -- 16 bit: 2048 bytes per row
+      check(unsigned(stride) = 16#800# and base = x"00401000" and format = "101100" and exp_depth = "00", "640x480 16 bit: 1:5:5:5 swapped, stride $800");
+      wl(16#08#, x"00000400"); wl(16#220#, x"0000009C"); wait for 2*T;   -- 32 bit
+      check(unsigned(stride) = 16#1000# and format = "000110", "640x480 32 bit: xRGB, stride $1000");
+      -- the 16-inch monitor: 832x624, its base $E00 (2 MB), the sense ext 3
+      mon <= "001"; wait for 2*T;
+      wl(16#00#, x"00000007"); wl(16#04#, x"00000000"); wl(16#08#, x"000000D0"); wl(16#220#, x"000000B8"); wait for 2*T;
+      check(unsigned(hsize) = 832 and unsigned(vsize) = 624 and unsigned(stride) = 16#340# and base = x"00400E00" and format = "000011", "16-inch 832x624 8 bit, base VRAM + $E00");
+      wl(16#1C#, x"00000003"); rw(16#1E#, v); check(v(2 downto 0) = "101", "16-inch sense: 3 driven -> 5");
+      wl(16#1C#, x"00000005"); rw(16#1E#, v); check(v(2 downto 0) = "000", "16-inch sense: 5 driven -> 0");
+      wl(16#1C#, x"00000006"); rw(16#1E#, v); check(v(2 downto 0) = "101", "16-inch sense: 6 driven -> 5");
+      mon <= "011"; wait for 2*T;
+      wl(16#1C#, x"00000007"); rw(16#1E#, v); check(v(2 downto 0) = "111", "21-inch sense: released -> code 0 (all low)");
+      check(unsigned(hsize) = 1152 and unsigned(vsize) = 870, "21-inch 1152x870");
+      mon <= "000"; wait for 2*T;
+      wl(16#08#, x"00000100"); wl(16#220#, x"00000098"); wl(16#00#, x"00000008"); wait for 2*T;
       -- the palette: entry 1 = 12 34 56 through $200 / $213
       acc(16#200#, false, x"0001", '0', '0', v);              -- the ROM: a word at $200
       wb(16#213#, x"12"); wb(16#213#, x"34");

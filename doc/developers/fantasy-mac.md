@@ -1166,6 +1166,13 @@ from the disk - the M5 path begins.
   eight new folders - the keyboard works. (Earlier on M5-lock: with Command held a shortcut
   nearly never worked, with a fresh press every second time; a lost Shift release made
   every click extend the selection - all the same lost event.)
+  **The tool's copies were corrupt** (Steve, 2026-10-25: StuffIt called the copied
+  Speedometer-4-02.sit corrupted, the MacBinary mb40.sea_.bin came out as a plain
+  document): sdtool.c read the data buffer at byte offset $800 - the QNICE WORD address of
+  share_buf's buffer (SHR_W_DATA 0x8800 = word $800) - instead of byte $1000, so every
+  4 KB chunk was 2 KB of the empty request area followed by half the data; the 128-byte
+  MacBinary probe read zeros and never matched. Fixed (third image). The CD path was never
+  involved: a 13.5 MB copy from the CD took 3 s, a duplicate 2 s.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

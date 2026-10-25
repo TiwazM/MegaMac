@@ -12,7 +12,7 @@
  *   +$002  word: $A55A while the request is pending, the number once it is answered
  *   +$004  the request / the response: 32-bit big-endian fields, field 0 the size
  *   +$FF8  status: $4D53 ('MS'), bit 15 of the next word = the volume is present
- *   +$800  the 4 KB data buffer of READ
+ *   +$1000 the 4 KB data buffer of READ (QNICE word $800; +$800 was a bug that halved every copy, 2026-10-25)
  *
  * Built with Retro68 (build.sh); no resources: the window, its list and buttons are
  * made in code, messages go to the status line of the window. Several files at once:
@@ -28,7 +28,7 @@
 #define SHR_REQ         ((volatile long *)(SHARE_BASE + 0x004))
 #define SHR_REQB        ((volatile unsigned char *)(SHARE_BASE + 0x004))
 #define SHR_STATUS      ((volatile unsigned short *)(SHARE_BASE + 0xFF8))
-#define SHR_DATA        ((volatile unsigned char *)(SHARE_BASE + 0x800))
+#define SHR_DATA        ((volatile unsigned char *)(SHARE_BASE + 0x1000))   /* the 4 KB data buffer (QNICE word $800) */
 #define SHR_DATA_SIZE   4096
 
 #define STATUS_MAGIC    0x4D53

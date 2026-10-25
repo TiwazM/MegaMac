@@ -1181,7 +1181,9 @@ from the disk - the M5 path begins.
   Control as $36; the Mac's KMAP turns them into $7B..$7E and $3B. So raw $7E (our Up) sat
   next to the Power key $7F, raw $7C (our Right) was the right Option key, raw $3B (our
   Control) a left arrow. mac_keyboard's map now holds the raw codes; every other key's raw
-  code equals its virtual one. Build pending (M5-keys).
+  code equals its virtual one. Build M5-keys-R6 (+0.242 ns), Steve, 2026-10-25: the
+  arrows work; the third tool image copies whole: MB40.SEA arrived as the self-extracting
+  application and runs on a double-click. The SD card tool is DONE for M5.
 - Open: Eric's Solitaire Sampler (CD Extras) hangs at launch - the menu bar appears, then the
   CPU loops in the ROM's Memory Manager block walk (`4080DE04`, the same block header read
   over and over, `$A6C1A`); VBL and ADB keep running. A corrupted heap, cause unknown (the

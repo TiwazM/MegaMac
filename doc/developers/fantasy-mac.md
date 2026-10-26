@@ -1346,7 +1346,17 @@ from the disk - the M5 path begins.
   build M5-misplit2 is moot. Icarus 13 refuses the core's forward references and two
   enum assignments: `run_fdiv_irq.sh` copies the sources to `work/rtl` and
   `hoist_iverilog13.py` hoists the declarations (the repo files stay as they are).
-  Build M5-fpfix (the fix + the full split) pending.
+  **M5-fpfix-R6 (+0.085, 2c2efbc) on the board, 2026-10-26 late: every loop finishes.**
+  CPU Info (ns per iteration, subq + bne included, 42 MHz = 23.8 ns a clock): ALU add 91,
+  read long aligned 116, at 2 mod 4 333, write aligned 150, at 2 mod 4 300, push+pop 383,
+  FADD 333, FMUL 233, FDIV 750, FSQRT 916, FMOVE.D aligned 366, at 2 mod 4 800, FSIN
+  (the ROM's FPSP) 22500. Reading: FDIV and FSQRT are the unit's 28 and 35 clocks; but
+  FADD takes 14 clocks and an aligned FMOVE.D 15 where a 68040 needs 3 - the cost is
+  the core's hand-over per FP instruction (dispatch, the request pulse, `accepted` two
+  clocks later, the release; an operand's two longword reads one after the other), not
+  the arithmetic. That overhead, ~10 clocks per FP instruction, is where MacBench's FP
+  6 against a Quadra's 15 comes from, and the next FP item (the M8 territory: release
+  earlier, overlap the operand fetch with the previous operation).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

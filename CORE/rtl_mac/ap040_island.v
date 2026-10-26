@@ -75,7 +75,7 @@ module ap040_island
 	// split into pieces the cache serves and the store buffer posts (ap040_pipe_bcu
 	// MISPLIT); 0 = it goes to the bus as a whole, unposted and uncached. Mac OS keeps
 	// its stack word-aligned, so every stack push and pop was such an access.
-	parameter MISPLIT     = 0,
+	parameter MISPLIT     = 0,      // 2 = reads only (MegaMac 2026-10-26: the FP test hung with 1)
 	// copyback for the Zorro RAM pages the MMU (or a TTR) marks CM = 01; needs POST_STORES
 	parameter COPYBACK    = 0,
 	// 1: writes are acknowledged when queued (see above); 0: when done

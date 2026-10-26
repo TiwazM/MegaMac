@@ -261,9 +261,10 @@ function automatic logic [7:0] sp_byte(input logic [31:0] d, input logic [1:0] s
 		default: return d[7:0];
 	endcase
 endfunction
-// (MISPLIT) misaligned: split; a longword at 2 mod 4 into words
-function automatic logic misal(input logic [31:0] a, input logic [1:0] sz);
-	return (MISPLIT != 0) && ((sz == SZ_L && a[1:0] != 2'b00) || (sz == SZ_W && a[0]));
+// (MISPLIT) misaligned: split; a longword at 2 mod 4 into words. MegaMac
+// 2026-10-26: MISPLIT = 2 splits reads only (a store goes out whole, as with 0)
+function automatic logic misal(input logic [31:0] a, input logic [1:0] sz, input logic st);
+	return (MISPLIT == 1 || (MISPLIT == 2 && !st)) && ((sz == SZ_L && a[1:0] != 2'b00) || (sz == SZ_W && a[0]));
 endfunction
 function automatic logic wsplit(input logic [31:0] a, input logic [1:0] sz);
 	return (MISPLIT != 0) && sz == SZ_L && a[1:0] == 2'b10;
@@ -456,7 +457,7 @@ always @(posedge clk) begin
 			a = go_fifo ? sb_a[sb_rp] : st_addr; d = go_fifo ? sb_d[sb_rp] : st_data; z = go_fifo ? sb_s[sb_rp] : st_size;
 			mem_req <= 1'b1; kind <= K_ST; k_fifo <= go_fifo; mem_write <= 1'b1; mem_instr <= 1'b0; mem_lock <= 1'b0;
 			mem_fc <= go_fifo ? sb_f[sb_rp] : st_fc; mem_rb <= go_fifo ? sb_b[sb_rp] : st_rb;
-			if (crosses(tc_e, tc_p, a, z) || misal(a, z)) begin
+			if (crosses(tc_e, tc_p, a, z) || misal(a, z, 1'b1)) begin
 				sp_on <= 1'b1; sp_w <= wsplit(a, z); sp_i <= 2'd0; sp_s <= z; sp_a <= a; sp_d <= d;
 				mem_addr <= a;
 				if (wsplit(a, z)) begin mem_size <= SZ_W; mem_wdata <= {16'd0, d[31:16]}; end
@@ -467,7 +468,7 @@ always @(posedge clk) begin
 		end else if (go_rd) begin
 			mem_req <= 1'b1; kind <= K_RD; mem_write <= 1'b0; mem_instr <= 1'b0;
 			mem_addr <= dq_a; mem_fc <= dq_f; mem_lock <= dq_l;
-			if (crosses(tc_e, tc_p, dq_a, dq_s) || misal(dq_a, dq_s)) begin
+			if (crosses(tc_e, tc_p, dq_a, dq_s) || misal(dq_a, dq_s, 1'b0)) begin
 				sp_on <= 1'b1; sp_w <= wsplit(dq_a, dq_s); sp_i <= 2'd0; sp_s <= dq_s; sp_a <= dq_a; sp_acc <= 24'd0;
 				mem_size <= wsplit(dq_a, dq_s) ? SZ_W : SZ_B;
 			end else mem_size <= dq_s;

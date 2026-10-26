@@ -1309,6 +1309,10 @@ from the disk - the M5 path begins.
   on in `mac_bus.v`**; the gain is to be measured (the counters' `br` should collapse,
   MacBench Processor and FP both; the FPSP's exception frames and the FP test's own
   stack traffic are the same misaligned longwords).
+  **M5-misplit-R6 (+0.049 ns, 6979f72) on the board, 2026-10-26 late:** `memrate.py`
+  while the Mac boots and idles - fills 0.26 M/s, posted stores 0.30, walks 0.02, L2
+  hits 0.55, **16-bit-bus RAM reads 0.000** (0.6..1.0 M/s before). The splash build
+  M5-splash-R6 (+0.102) showed the logo at the start, colours right, first try.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

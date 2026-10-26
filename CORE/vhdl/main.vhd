@@ -45,6 +45,8 @@ entity main is
       -- the island's fp port (aligned longs, line fills) into the SDRAM
       fp_req_o                : out std_logic;
       fp_we_o                 : out std_logic;
+      fp_walk_o               : out std_logic;                      -- the counters (mac_trace)
+      l2_hits_o               : out std_logic_vector(31 downto 0);
       fp_line_o               : out std_logic;
       fp_addr_o               : out std_logic_vector(25 downto 2);
       fp_be_o                 : out std_logic_vector(3 downto 0);
@@ -199,6 +201,8 @@ architecture synthesis of main is
          ram_dout     : in  std_logic_vector(15 downto 0);
          ram_ready    : in  std_logic;
          fp_req       : out std_logic;
+         fp_walk      : out std_logic;
+         l2_hits      : out std_logic_vector(31 downto 0);
          fp_we        : out std_logic;
          fp_line      : out std_logic;
          fp_addr      : out std_logic_vector(25 downto 2);
@@ -341,6 +345,8 @@ begin
          ram_ready    => fram_ready_i,
          fp_req       => fp_req_o,
          fp_we        => fp_we_o,
+         fp_walk      => fp_walk_o,
+         l2_hits      => l2_hits_o,
          fp_line      => fp_line_o,
          fp_addr      => fp_addr_o,
          fp_be        => fp_be_o,

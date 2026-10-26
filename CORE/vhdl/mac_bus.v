@@ -57,6 +57,8 @@ module mac_bus
 	// fp port, straight through to mac_sdram
 	output            fp_req,
 	output            fp_we,
+	output            fp_walk,      // MegaMac 2026-10-26: the counters
+	output     [31:0] l2_hits,
 	output            fp_line,
 	output     [25:2] fp_addr,
 	output      [3:0] fp_be,
@@ -174,6 +176,7 @@ ap040_island #(
 	.mac_overlay(overlay),
 	.fp_req(fp_req),
 	.fp_we(fp_we),
+	.fp_walk(fp_walk), .l2_hits(l2_hits),
 	.fp_line(fp_line),
 	.fp_addr(fp_addr),
 	.fp_be(fp_be),

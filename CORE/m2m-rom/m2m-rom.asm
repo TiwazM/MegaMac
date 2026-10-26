@@ -1793,6 +1793,10 @@ TRACE_DUMP      SYSCALL(enter, 1)
                 MOVE    TRACE_LINE, R8
                 SYSCALL(puts, 1)
                 SYSCALL(crlf, 1)
+                RSUB    _TR_STATUS2, 1          ; the traffic counters (2026-10-26)
+                MOVE    TRACE_LINE, R8
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
                 MOVE    R7, R4                  ; the oldest entry = wp
                 MOVE    1024, R2
 _TR_DROW        AND     0x03FF, R4
@@ -1894,6 +1898,34 @@ _TR_UNFREEZE    MOVE    MAC_DEV_TRACE, @R0
                 RET
 
 ; the status line into TRACE_LINE, R7 = wp (R0/R1 = the device registers)
+; _TR_STATUS2: "fi=... wr=... wk=... or=... br=... l2=..." - the memory traffic since the
+; reset, by kind, snapshotted at the freeze (status words 16..27): line fills, fast-port
+; writes, table walks, other fast-port reads, RAM reads on the 16-bit bus, L2 hits
+_TR_STATUS2     MOVE    MAC_DEV_TRACE, @R0
+                MOVE    1, @R1
+                MOVE    TRACE_LINE, R9
+                MOVE    TRACE_C1, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     16, R2                  ; R2: the first counter word
+                MOVE    6, R6                   ; R6: counters
+                MOVE    TRACE_C1, R5            ; R5: the label of the next one
+_TRS2_L         MOVE    R2, R3
+                ADD     1, R3
+                MOVE    @R3, R8                 ; hi
+                RSUB    _TR_HEX4, 1
+                MOVE    @R2, R8                 ; lo
+                RSUB    _TR_HEX4, 1
+                ADD     2, R2
+                ADD     5, R5                   ; the labels: 5 words each (" xx=" + 0)
+                SUB     1, R6
+                RBRA    _TRS2_E, Z
+                MOVE    R5, R8
+                RSUB    _TR_STRCPY, 1
+                RBRA    _TRS2_L, 1
+_TRS2_E         MOVE    0, @R9
+                RET
+
 _TR_STATUS      MOVE    MAC_DEV_TRACE, @R0
                 MOVE    1, @R1
 
@@ -2084,6 +2116,12 @@ TRACE_S4        .ASCII_W " fl="
 TRACE_S5        .ASCII_W " be="
 TRACE_S6        .ASCII_W " pc="
 TRACE_S7        .ASCII_W " h="
+TRACE_C1        .ASCII_W " fi="                 ; the counters' labels: 5 words each, in order
+                .ASCII_W " wr="
+                .ASCII_W " wk="
+                .ASCII_W " or="
+                .ASCII_W " br="
+                .ASCII_W " l2="
 TRACE_UHDR      .ASCII_W "TRACE"
 SCREEN_H1       .ASCII_W "SCREEN1 640 480"
 SCREEN_H8       .ASCII_W "SCREEN8 640 480"

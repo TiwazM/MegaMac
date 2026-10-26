@@ -381,6 +381,8 @@ signal main_vram_rst          : std_logic;
 -- the island's fp port
 signal main_fp_req            : std_logic;
 signal main_fp_we             : std_logic;
+signal main_fp_walk           : std_logic;                 -- the counters (mac_trace)
+signal main_l2_hits           : std_logic_vector(31 downto 0);
 signal main_fp_line           : std_logic;
 signal main_fp_addr           : std_logic_vector(25 downto 2);
 signal main_fp_be             : std_logic_vector(3 downto 0);
@@ -722,6 +724,8 @@ begin
          fram_ready_i         => main_fram_ready,
          fp_req_o             => main_fp_req,
          fp_we_o              => main_fp_we,
+         fp_walk_o            => main_fp_walk,
+         l2_hits_o            => main_l2_hits,
          fp_line_o            => main_fp_line,
          fp_addr_o            => main_fp_addr,
          fp_be_o              => main_fp_be,
@@ -840,6 +844,9 @@ begin
          lds_n_i        => main_trace_lds_n,
          dbg_i          => main_dbg,
          fp_stb_i       => main_fp_req,
+         fp_walk_i      => main_fp_walk,
+         fp_line_i      => main_fp_line,
+         l2_hits_i      => main_l2_hits,
          fp_addr_i      => main_fp_addr,
          fp_we_i        => main_fp_we,
          fp_wdata_i     => main_fp_wdata,

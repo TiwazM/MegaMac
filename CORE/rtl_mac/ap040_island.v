@@ -123,6 +123,8 @@ module ap040_island
 	output reg        fp_req,
 	output reg        fp_we,
 	output reg        fp_line,
+	output reg        fp_walk,      // MegaMac 2026-10-26: this request is a table walk (the counters)
+	output     [31:0] l2_hits,      // MegaMac: L2 hits so far (bus clock, from a Gray-coded count)
 	//output reg [24:2] fp_addr,      // SDRAM long address (bank 24:23)
 	output reg [25:2] fp_addr,      // SDRAM long address (bank 24:23, 25 = column bit 9)
 	output reg  [3:0] fp_be,        // [3] = the byte at the long's address
@@ -286,6 +288,25 @@ wire        n_hit  = !wk_req && !(f_req && FASTRAM != 0) && m_req && !m_write &&
                      is_data(m_addr, c_ide_s1) && s_ok0 &&
                      ((n_dl && m_addr[1:0] == 2'b00 && s_ok1) || (m_size == `AP040_SZ_W && !m_addr[0]));
 wire        n_board = n_walk ? is_board(wk_addr, c_ide_s1) : !n_fill && is_board(m_addr, c_ide_s1);
+
+// MegaMac 2026-10-26: L2 hits, counted in the CPU clock, Gray-coded across to the bus clock
+// (a count that moves by one per clock crosses exactly in Gray code)
+reg  [31:0] l2h_cnt = 32'd0;
+wire [31:0] l2h_gray = l2h_cnt ^ (l2h_cnt >> 1);
+(* ASYNC_REG = "TRUE" *) reg [31:0] l2h_s0, l2h_s1;
+function [31:0] gray2bin32(input [31:0] g);
+	integer i;
+	begin
+		gray2bin32[31] = g[31];
+		for (i = 30; i >= 0; i = i - 1) gray2bin32[i] = gray2bin32[i + 1] ^ g[i];
+	end
+endfunction
+assign l2_hits = gray2bin32(l2h_s1);
+always @(posedge clk_cpu) if (L2 != 0 && l2_look && l2_done && l2_hit) l2h_cnt <= l2h_cnt + 1'b1;
+always @(posedge clk) begin
+	l2h_s0 <= l2h_gray;
+	l2h_s1 <= l2h_s0;
+end
 
 // MegaMac: the L2's view of the request at hand (after every declaration it uses)
 wire [31:0]  l2_waddr = wk_req ? wk_addr : m_addr;                                                // the store on its way to the queue
@@ -700,6 +721,7 @@ always @(posedge clk) begin
 				fp_req   <= ~fp_req;
 				fp_we    <= b_ent[QE-4];
 				fp_line  <= e_fill;
+				fp_walk  <= b_ent[QE-2];
 				//fp_addr  <= e_z3 ? {1'b1, e_addr[23:2]} : {2'b01, e_addr[22:2]};
 				fp_addr  <= e_mrom ? {6'd0, e_addr[19:2]} :                  // MegaMac: ROM, first MB
 				            e_mram ? ({e_mrunit, e_addr[21:2]} + 24'h040000) : // MegaMac: RAM, the bank's unit, from 1 MB on

@@ -8,8 +8,8 @@ declaration there plus `assign x = e;` at its old place). Repeat until it compil
 import re, subprocess, sys, os
 
 cmd = sys.argv[1:]
-pat_use = re.compile(r"^(work/rtl/\S+?):(\d+): error: Unable to bind wire/reg/memory `(\w+)' in")
-pat_decl = re.compile(r"^(work/rtl/\S+?):(\d+):\s+: A symbol with that name was declared here")
+pat_use = re.compile(r"^(\S*work/rtl/\S+?):(\d+): error: Unable to bind wire/reg/memory `(\w+)' in")
+pat_decl = re.compile(r"^(\S*work/rtl/\S+?):(\d+):\s+: A symbol with that name was declared here")
 
 def statement_at(lines, i):
     """the full statement starting at line i (0-based) up to the ';'"""

@@ -49,3 +49,4 @@ work/
 CORE/elab_*.out
 CORE/sdtool/build/
 CORE/sdtool/megamac-tools.iso
+CORE/sim/mac/work/

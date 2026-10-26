@@ -1,0 +1,73 @@
+#!/bin/bash
+# MegaMac: the upstream AP68040-pipelined test suite (ranzbak/AP68040-pipelined, tb/) run
+# against THIS fork's copy of the core (CORE/rtl_mac/ap040), 2026-10-26.
+#   CORE/sim/mac/run_upstream.sh            everything below
+#   CORE/sim/mac/run_upstream.sh benches    only the benches with inline programs
+#   CORE/sim/mac/run_upstream.sh programs   only the assembled programs
+# Needs iverilog (13 is fine: the core's sources are copied to work/rtl and
+# hoist_iverilog13.py moves the forward-referenced declarations, see run_fdiv_irq.sh)
+# and, for the programs, vasmm68k_mot (vasm from http://www.ibaug.de/vasm/vasm.tar.gz:
+# mkdir obj; make CPU=m68k SYNTAX=mot). The upstream tree is cloned into work/upstream
+# once (git). Four legs, as upstream's run_pipe_tests.sh has them: the benches that
+# carry their programs (the FPU ones with tb_fpu_stub.v), the integer programs with the
+# stub unit, the LC040 frame programs without a unit, and fpureal*.s with the REAL
+# ap040_fpu.v (hand-computed IEEE results). The FPSP-library leg needs Thomas Richter's
+# 68040.library and is not run. Results: 2026-10-26 (commit 28a759c): 23 benches and
+# 63 programs pass.
+set -e
+cd "$(dirname "$0")"
+R=$PWD/../../rtl_mac/ap040
+W=$PWD/work
+mkdir -p $W/rtl $W/up
+[ -d $W/upstream ] || git clone -q --depth 1 https://github.com/ranzbak/AP68040-pipelined $W/upstream
+U=$W/upstream/tb
+for f in $R/ap040_*.v; do
+	case $f in *ap040_l2.v|*compat*) continue;; esac
+	cp "$f" $W/rtl/
+done
+sed -i.bak \
+	-e "s/d.cls = (sh.form == F_PACK) ? CL_PACK : CL_UNPK;/d.cls = cls_t'((sh.form == F_PACK) ? CL_PACK : CL_UNPK);/" \
+	-e "s/d.cls = (op\[11:8\] == 4'h1) ? CL_BSR : CL_BCC;/d.cls = cls_t'((op[11:8] == 4'h1) ? CL_BSR : CL_BCC);/" \
+	$W/rtl/ap040_decode.v && rm -f $W/rtl/ap040_decode.v.bak
+SRC="$R/ap040_pipe_pkg.sv $(ls $W/rtl/*.v)"
+# the hoisting (idempotent): compile the FDIV bench once, which touches every module
+python3 hoist_iverilog13.py iverilog -g2012 -I $R -o $W/hoist.vvp tb_fdiv_irq.sv $SRC > /dev/null
+pass=0; fail=0
+what=${1:-all}
+
+if [ $what = all ] || [ $what = benches ]; then
+	echo "== the benches with inline programs"
+	for f in $U/tb_ap040_pipe_*.v; do
+		n=$(basename $f .v)
+		case $n in *prog*|*compat*|*l1_wbuf*|*reset*) continue;; esac     # (reset: a bench-side compile error with our ports)
+		extra=""; grep -q "tb_fpu_stub" $f && extra="$U/tb_fpu_stub.v"
+		if iverilog -g2012 -I $R -I $U -o $W/up/$n.vvp $f $extra $SRC > $W/up/$n.clog 2>&1 &&
+		   timeout 120 vvp $W/up/$n.vvp 2>&1 | grep -q "ALL TESTS PASSED"; then pass=$((pass+1))
+		else echo "  FAIL $n"; fail=$((fail+1)); fi
+	done
+fi
+
+if [ $what = all ] || [ $what = programs ]; then
+	echo "== the assembled programs (three legs)"
+	( cd $U && iverilog -g2012 -I $R -o $W/up/prog_lc.vvp tb_ap040_pipe_prog.v $SRC > $W/up/prog_lc.clog 2>&1 )
+	( cd $U && iverilog -g2012 -DFPU_STUB -I $R -o $W/up/prog_stub.vvp tb_ap040_pipe_prog.v tb_fpu_stub.v $SRC > $W/up/prog_stub.clog 2>&1 )
+	( cd $U && iverilog -g2012 -DFPU_REAL -I $R -o $W/up/prog_fpr.vvp tb_ap040_pipe_prog.v $SRC > $W/up/prog_fpr.clog 2>&1 )
+	for s in $U/pipe_asm/*.s; do
+		n=$(basename $s .s)
+		[ -f $U/pipe_asm/$n.exp ] || continue
+		grep -q "expect-berr" $s && continue                                # bus-mode only
+		case $n in
+			fpureal*) vvp=prog_fpr;;
+			fline4|lc_mi_fmt4|rte_formats) vvp=prog_lc;;
+			*) vvp=prog_stub;;
+		esac
+		( cd $U/pipe_asm && vasmm68k_mot -Fbin -m68040 -no-opt -quiet -o $W/up/$n.bin $n.s > /dev/null 2>&1 ) || { echo "  ASM-FAIL $n"; fail=$((fail+1)); continue; }
+		python3 $U/bin2hex.py $W/up/$n.bin $W/up/$n.hex
+		cyc=$(sed -n 's/^; diff:.*--cycles \([0-9]*\).*/\1/p' $s | head -1)
+		if ( cd $U && timeout 600 vvp $W/up/$vvp.vvp +prog=$W/up/$n.hex +expect=pipe_asm/$n.exp +cycles=${cyc:-20000} > $W/up/$n.log 2>&1 ) &&
+		   grep -q "ALL TESTS PASSED" $W/up/$n.log; then pass=$((pass+1))
+		else echo "  FAIL $n: $(grep -m1 -i 'fail' $W/up/$n.log | cut -c1-90)"; fail=$((fail+1)); fi
+	done
+fi
+echo "upstream suite on this core: $pass passed, $fail failed"
+[ $fail = 0 ]

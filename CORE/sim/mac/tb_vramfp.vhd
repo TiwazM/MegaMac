@@ -3,8 +3,8 @@
 -- mac_vexp.vhd and rtg_vram.vhd, with a HyperRAM model on the Avalon side (2026-10-27).
 -- Checks: a fast longword write lands as the right bytes in the right words, a byte
 -- write touches one lane, a fast read returns the longword in every lane, a RAM request
--- passes to the SDRAM side with no clock of delay and its ack comes back, the CPU's own
--- 16-bit port works between fast accesses, and the toggles stay consistent over a mix.
+-- the CPU's own 16-bit port works between fast accesses, and the request/ack toggles
+-- stay consistent back to back.
 ----------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -22,10 +22,7 @@ architecture sim of tb_vramfp is
    signal fp_addr    : std_logic_vector(25 downto 2) := (others => '0');
    signal fp_be      : std_logic_vector(3 downto 0) := (others => '0');
    signal fp_wdata   : std_logic_vector(31 downto 0) := (others => '0');
-   signal fp_rdata   : std_logic_vector(127 downto 0);
-   -- the SDRAM model: acks two clocks after a request, data = the address
-   signal sd_req, sd_ack : std_logic := '0';
-   signal sd_rdata   : std_logic_vector(127 downto 0) := (others => '0');
+   signal fp_rdata   : std_logic_vector(31 downto 0);
    -- the CPU's port
    signal c_sel, c_we, c_lds_n, c_uds_n, c_ready : std_logic := '0';
    signal c_addr     : std_logic_vector(21 downto 1) := (others => '0');
@@ -54,9 +51,8 @@ begin
 
    dut : entity work.mac_vramfp
       port map (clk_i => clk, rst_i => rst,
-         fp_req_i => fp_req, fp_we_i => fp_we, fp_addr_i => fp_addr, fp_be_i => fp_be, fp_wdata_i => fp_wdata,
-         fp_rdata_o => fp_rdata, fp_ack_o => fp_ack,
-         sd_req_o => sd_req, sd_rdata_i => sd_rdata, sd_ack_i => sd_ack,
+         fpv_req_i => fp_req, fp_we_i => fp_we, fp_addr_i => fp_addr, fp_be_i => fp_be, fp_wdata_i => fp_wdata,
+         fpv_rdata_o => fp_rdata, fpv_ack_o => fp_ack,
          c_sel_i => c_sel, c_we_i => c_we, c_addr_i => c_addr, c_lds_n_i => c_lds_n, c_uds_n_i => c_uds_n,
          c_data_i => c_wdata, c_data_o => c_rdata, c_ready_o => c_ready,
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
@@ -103,30 +99,13 @@ begin
       end if;
    end process;
 
-   -- the SDRAM model: the ack two clocks after the request, the data = the address replicated
-   p_sd : process (clk)
-      variable n : natural := 0;
-   begin
-      if rising_edge(clk) then
-         if sd_req /= sd_ack and n = 0 then n := 2;
-         elsif n > 0 then
-            n := n - 1;
-            if n = 0 then
-               sd_rdata <= "000000" & fp_addr & "00" & "000000" & fp_addr & "00" & "000000" & fp_addr & "00" & "000000" & fp_addr & "00";
-               sd_ack <= sd_req;
-            end if;
-         end if;
-      end if;
-   end process;
-
    p_test : process
-      procedure fast(we : std_logic; a : natural; be : std_logic_vector(3 downto 0); d : std_logic_vector(31 downto 0); vram : boolean) is
+      procedure fast(we : std_logic; a : natural; be : std_logic_vector(3 downto 0); d : std_logic_vector(31 downto 0)) is
          variable t : natural := 0;
       begin
          wait until rising_edge(clk);
          fp_we <= we; fp_be <= be; fp_wdata <= d;
-         if vram then fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(a, 22)(21 downto 2));
-         else fp_addr <= std_logic_vector(to_unsigned(a, 26)(25 downto 2)); end if;
+         fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(a, 22)(21 downto 2));
          fp_req <= not fp_req;
          loop
             wait until rising_edge(clk); t := t + 1;
@@ -147,44 +126,38 @@ begin
          c_sel <= '0';
          wait until rising_edge(clk);
       end procedure;
-      variable sd_before : std_logic;
    begin
       wait for 200 ns; rst <= '0'; wait for 100 ns;
 
       -- 1: a fast longword write at VRAM byte $100: bytes 11 22 33 44
-      fast('1', 16#100#, "1111", x"11223344", true);
+      fast('1', 16#100#, "1111", x"11223344");
       wait for 400 ns;
       check(mem(16#80#) = x"2211", "word 0 of the longword: even byte 11 in lane 0, odd 22 in lane 1", errors);
       check(mem(16#81#) = x"4433", "word 1: 33 / 44", errors);
       -- 2: a byte write of the byte at +1 (fp_be(2)) only
-      fast('1', 16#100#, "0100", x"00AA0000", true);
+      fast('1', 16#100#, "0100", x"00AA0000");
       wait for 400 ns;
       check(mem(16#80#) = x"AA11" and mem(16#81#) = x"4433", "a byte write touches one lane", errors);
       -- 3: a write with the first word's strobes off: only word 1
-      fast('1', 16#100#, "0011", x"0000BBCC", true);
+      fast('1', 16#100#, "0011", x"0000BBCC");
       wait for 400 ns;
       check(mem(16#80#) = x"AA11" and mem(16#81#) = x"CCBB", "a write skipping word 0", errors);
       -- 4: a fast read of the longword: 11 AA BB CC in every lane
-      fast('0', 16#100#, "1111", x"00000000", true);
-      check(fp_rdata(31 downto 0) = x"11AABBCC" and fp_rdata(127 downto 96) = x"11AABBCC", "a fast read: 11AABBCC in the lanes", errors);
-      -- 5: a RAM request passes in its clock and comes back
-      sd_before := sd_req;
-      fast('0', 16#1234#, "1111", x"00000000", false);
-      check(sd_req /= sd_before, "a RAM request reached the SDRAM side", errors);
-      check(fp_rdata(25 downto 2) = fp_addr, "the SDRAM's answer came back", errors);
+      fast('0', 16#100#, "1111", x"00000000");
+      check(fp_rdata = x"11AABBCC", "a fast read: 11AABBCC", errors);
       -- 6: the CPU's own port between fast accesses: a word write and a read back
       cpu('1', 16#90#, '0', '0', x"5678");
       wait for 300 ns;
       check(mem(16#90#) = x"5678", "the CPU's 16-bit write went through", errors);
       cpu('0', 16#90#, '0', '0', x"0000");
       check(c_rdata = x"5678", "the CPU's 16-bit read came back", errors);
-      -- 7: a mix: fast write, RAM, fast read, RAM: the toggles stay consistent
-      fast('1', 16#200#, "1111", x"DEADBEEF", true);
-      fast('1', 16#3000#, "1111", x"00000000", false);
-      fast('0', 16#200#, "1111", x"00000000", true);
-      check(fp_rdata(63 downto 32) = x"DEADBEEF", "after a mix the fast read is right", errors);
-      fast('0', 16#4000#, "1111", x"00000000", false);
-      check(fp_rdata(25 downto 2) = fp_addr, "and the next RAM answer too", errors);
+      -- 7: back to back: write, read, write, read - the toggles stay consistent
+      fast('1', 16#200#, "1111", x"DEADBEEF");
+      fast('0', 16#200#, "1111", x"00000000");
+      check(fp_rdata = x"DEADBEEF", "a fast read right behind its write", errors);
+      fast('1', 16#204#, "1111", x"01020304");
+      fast('0', 16#204#, "1111", x"00000000");
+      check(fp_rdata = x"01020304", "and the next pair too", errors);
 
       if errors = 0 then report "PASS: tb_vramfp"; else report "FAILED: tb_vramfp, " & integer'image(errors) & " errors"; end if;
       wait;

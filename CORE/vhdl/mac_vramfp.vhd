@@ -7,21 +7,24 @@
 -- Now the island sends an aligned access to the 2 MB VRAM window ($F9000000-
 -- $F91FFFFF) through its fast port like a RAM access: the island processes every
 -- transaction from ONE ordered queue, so a VRAM read behind posted VRAM writes
--- stays behind them; fp_addr(25) marks a VRAM access (ap040_island.v e_mvram).
+-- stays behind them. Such an access uses the port's data lines (fp_we/addr/be/
+-- wdata, fp_addr(25) set: ap040_island.v e_mvram) with its OWN request and ack
+-- toggles (fpv_req/fpv_ack) and a 32-bit answer (fpv_rdata), so mac_sdram's request
+-- register is never touched: a first version derived the SDRAM's request from the
+-- island's with combinational logic, which the SDRAM controller samples from its
+-- 113 MHz clock - a glitch there was a phantom request, a corrupted RAM test and the
+-- chimes of death (2026-10-27, 01:00).
 --
--- This block sits between that port and mac_sdram: a RAM request passes through
--- unchanged and without a clock of delay (the request and the ack are toggles:
--- sd_req = fp_req xor the parity of the VRAM requests, fp_ack = sd_ack xor the parity
--- of the VRAM completions); a VRAM request is served here as one or two 16-bit
--- accesses of the pixel expander / rtg_vram (sel until a one-clock ready, a clock's
--- gap between accesses), and the CPU's own 16-bit VRAM port (main.vhd's fram_* with
--- fram_rtg) shares that path - never at the same time, the queue sees to it.
+-- A VRAM request is served as one or two 16-bit accesses of the pixel expander /
+-- rtg_vram (sel until a one-clock ready, a clock's gap between accesses; through
+-- the expander so the 1/2/4-bit shadow screens stay right), and the CPU's own 16-bit
+-- VRAM port (main.vhd's fram_* with fram_rtg) shares that path - never at the same
+-- time, the queue sees to it.
 --
 -- Byte order: fp_wdata(31 downto 24) is the byte at the longword's address, fp_be(3)
 -- its strobe; the VRAM port carries the even Macintosh byte in bits 7..0 (lane 0, the
 -- lds strobe) and the odd one in 15..8 (mac_bus.v swaps the CPU's 16-bit cycles the
--- same way). A read's longword goes back in all four lanes of fp_rdata (the island
--- picks by the address). A write word with both strobes off is skipped.
+-- same way). A write word with both strobes off is skipped; a read reads both.
 ----------------------------------------------------------------------------------
 
 library ieee;
@@ -33,19 +36,14 @@ entity mac_vramfp is
       clk_i          : in  std_logic;
       rst_i          : in  std_logic;
 
-      -- the island's fast port (main.vhd): toggles
-      fp_req_i       : in  std_logic;
+      -- the island's fast port (main.vhd): the VRAM toggle and the shared data lines
+      fpv_req_i      : in  std_logic;
       fp_we_i        : in  std_logic;
       fp_addr_i      : in  std_logic_vector(25 downto 2);
       fp_be_i        : in  std_logic_vector(3 downto 0);
       fp_wdata_i     : in  std_logic_vector(31 downto 0);
-      fp_rdata_o     : out std_logic_vector(127 downto 0);
-      fp_ack_o       : out std_logic;
-
-      -- the same port towards mac_sdram, the VRAM requests held back
-      sd_req_o       : out std_logic;
-      sd_rdata_i     : in  std_logic_vector(127 downto 0);
-      sd_ack_i       : in  std_logic;
+      fpv_rdata_o    : out std_logic_vector(31 downto 0);
+      fpv_ack_o      : out std_logic;
 
       -- the CPU's 16-bit VRAM access (main.vhd's fram_* when fram_rtg)
       c_sel_i        : in  std_logic;
@@ -75,10 +73,8 @@ architecture synthesis of mac_vramfp is
 
    type t_state is (S_IDLE, S_W0, S_G0, S_W1, S_DONE);
    signal state      : t_state := S_IDLE;
-   signal req_seen   : std_logic := '0';                   -- fp_req_i as last taken
-   signal vreq_par   : std_logic := '0';                   -- parity of the VRAM requests taken
-   signal vdone_par  : std_logic := '0';                   -- ... of the VRAM requests completed
-   signal last_vram  : std_logic := '0';                   -- the last completed request was a VRAM one
+   signal req_seen   : std_logic := '0';                   -- fpv_req_i as last taken
+   signal ack        : std_logic := '0';
    signal we_r       : std_logic := '0';
    signal be_r       : std_logic_vector(3 downto 0) := (others => '0');
    signal wd_r       : std_logic_vector(31 downto 0) := (others => '0');
@@ -86,17 +82,11 @@ architecture synthesis of mac_vramfp is
    signal rd0, rd1   : std_logic_vector(15 downto 0) := (others => '0');
    signal rd_long    : std_logic_vector(31 downto 0) := (others => '0');
    signal fast       : std_logic;                          -- this block owns the VRAM port
-   signal edge       : std_logic;
-   signal edge_vram  : std_logic;
 
 begin
 
-   edge      <= fp_req_i xor req_seen;
-   edge_vram <= edge and fp_addr_i(25);
-   -- a RAM request goes through in this very clock; a VRAM one toggles nothing there
-   sd_req_o   <= fp_req_i xor vreq_par xor edge_vram;
-   fp_ack_o   <= sd_ack_i xor vdone_par;
-   fp_rdata_o <= rd_long & rd_long & rd_long & rd_long when last_vram = '1' else sd_rdata_i;
+   fpv_ack_o   <= ack;
+   fpv_rdata_o <= rd_long;
 
    fast <= '1' when state /= S_IDLE else '0';
 
@@ -117,22 +107,17 @@ begin
       if rising_edge(clk_i) then
          case state is
             when S_IDLE =>
-               if edge = '1' then
-                  req_seen <= fp_req_i;
-                  if fp_addr_i(25) = '1' then
-                     vreq_par <= not vreq_par;
-                     we_r     <= fp_we_i;
-                     be_r     <= fp_be_i;
-                     wd_r     <= fp_wdata_i;
-                     addr_r   <= fp_addr_i(21 downto 2);
-                     if fp_we_i = '1' and fp_be_i(3 downto 2) = "00" then
-                        if fp_be_i(1 downto 0) = "00" then state <= S_DONE;
-                        else state <= S_W1; end if;
-                     else
-                        state <= S_W0;
-                     end if;
+               if fpv_req_i /= req_seen then
+                  req_seen <= fpv_req_i;
+                  we_r     <= fp_we_i;
+                  be_r     <= fp_be_i;
+                  wd_r     <= fp_wdata_i;
+                  addr_r   <= fp_addr_i(21 downto 2);
+                  if fp_we_i = '1' and fp_be_i(3 downto 2) = "00" then
+                     if fp_be_i(1 downto 0) = "00" then state <= S_DONE;
+                     else state <= S_W1; end if;
                   else
-                     last_vram <= '0';
+                     state <= S_W0;
                   end if;
                end if;
             when S_W0 =>
@@ -148,14 +133,13 @@ begin
                   rd1 <= v_data_i;
                   state <= S_DONE;
                end if;
-            when S_DONE =>
-               rd_long   <= rd0(7 downto 0) & rd0(15 downto 8) & rd1(7 downto 0) & rd1(15 downto 8);
-               vdone_par <= not vdone_par;
-               last_vram <= '1';
-               state     <= S_IDLE;
+            when S_DONE =>                                  -- (also the adapter's skipped clock)
+               rd_long <= rd0(7 downto 0) & rd0(15 downto 8) & rd1(7 downto 0) & rd1(15 downto 8);
+               ack     <= req_seen;
+               state   <= S_IDLE;
          end case;
          if rst_i = '1' then
-            state <= S_IDLE; req_seen <= '0'; vreq_par <= '0'; vdone_par <= '0'; last_vram <= '0';
+            state <= S_IDLE; req_seen <= '0'; ack <= '0';
          end if;
       end if;
    end process p_fast;

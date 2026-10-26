@@ -65,6 +65,9 @@ module mac_bus
 	output     [31:0] fp_wdata,
 	input     [127:0] fp_rdata,
 	input             fp_ack,
+	output            fpv_req,      // MegaMac 2026-10-27: the VRAM's own fast-port toggle (mac_vramfp.vhd)
+	input             fpv_ack,
+	input      [31:0] fpv_rdata,
 
 	// RTG registers and blitter
 	output            rtg_aen,
@@ -184,6 +187,7 @@ ap040_island #(
 	.fp_wdata(fp_wdata),
 	.fp_rdata(fp_rdata),
 	.fp_ack(fp_ack),
+	.fpv_req(fpv_req), .fpv_ack(fpv_ack), .fpv_rdata(fpv_rdata),
 	.ide_win(9'd0),                 // no read-ahead stream (the board's ids_rdy_i is tied 0)
 	.ids_rdy(ids_rdy),
 	.ids_we(1'b0),

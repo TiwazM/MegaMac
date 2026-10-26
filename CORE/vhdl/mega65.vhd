@@ -389,10 +389,10 @@ signal main_fp_be             : std_logic_vector(3 downto 0);
 signal main_fp_wdata          : std_logic_vector(31 downto 0);
 signal main_fp_rdata          : std_logic_vector(127 downto 0);
 signal main_fp_ack            : std_logic;
--- M5 (2026-10-27): the VRAM through the fast port (mac_vramfp.vhd): the SDRAM's share of the port
-signal sd_fp_req              : std_logic;
-signal sd_fp_rdata            : std_logic_vector(127 downto 0);
-signal sd_fp_ack              : std_logic;
+-- M5 (2026-10-27): the VRAM through the fast port (mac_vramfp.vhd): the island's VRAM toggle
+signal main_fpv_req           : std_logic;
+signal main_fpv_ack           : std_logic;
+signal main_fpv_rdata         : std_logic_vector(31 downto 0);
 signal vfp_sel, vfp_we, vfp_lds_n, vfp_uds_n, vfp_wr : std_logic;
 signal vfp_addr               : std_logic_vector(21 downto 1);
 signal vfp_wrdata, vfp_rddata : std_logic_vector(15 downto 0);
@@ -746,6 +746,9 @@ begin
          fp_data_o            => main_fp_wdata,
          fp_data_i            => main_fp_rdata,
          fp_ack_i             => main_fp_ack,
+         fpv_req_o            => main_fpv_req,
+         fpv_ack_i            => main_fpv_ack,
+         fpv_rdata_i          => main_fpv_rdata,
          vram_fastwr_i        => vfp_wr,
          ide_sel_o            => main_ide_sel,
          ide_rw_o             => main_ide_rw,
@@ -1100,14 +1103,14 @@ begin
          fram_ready_o   => main_sdram_ready,
          cpu_reset_n_i  => not main_ide_rst,
          cpu_cacr_i     => main_cpu_cacr(3 downto 0),
-         fp_req_i       => sd_fp_req,           -- M5: the SDRAM's share of the fast port (mac_vramfp.vhd)
+         fp_req_i       => main_fp_req,
          fp_we_i        => main_fp_we,
          fp_line_i      => main_fp_line,
          fp_addr_i      => main_fp_addr,
          fp_be_i        => main_fp_be,
          fp_data_i      => main_fp_wdata,
-         fp_data_o      => sd_fp_rdata,
-         fp_ack_o       => sd_fp_ack,
+         fp_data_o      => main_fp_rdata,
+         fp_ack_o       => main_fp_ack,
          dm_req_i       => ide_dm_req,
          dm_we_i        => ide_dm_we,
          dm_line_i      => ide_dm_line,
@@ -1237,22 +1240,20 @@ begin
 
    main_vram_rst <= main_reset_core_i or main_rst;
 
-   -- M5 (2026-10-27): the VRAM through the island's fast port - the block between the port,
-   -- mac_sdram and the pixel expander; the CPU's 16-bit VRAM cycles share the expander's port
+   -- M5 (2026-10-27): the VRAM through the island's fast port - the block serves the island's
+   -- VRAM toggle (the data lines shared with mac_sdram's port) through the pixel expander; the
+   -- CPU's 16-bit VRAM cycles share the expander's port
    i_vramfp : entity work.mac_vramfp
       port map (
          clk_i      => main_clk,
-         rst_i      => main_vram_rst,
-         fp_req_i   => main_fp_req,
+         rst_i      => main_vram_rst or main_ide_rst,   -- with the VRAM adapter AND the CPU (the island's toggles)
+         fpv_req_i  => main_fpv_req,
          fp_we_i    => main_fp_we,
          fp_addr_i  => main_fp_addr,
          fp_be_i    => main_fp_be,
          fp_wdata_i => main_fp_wdata,
-         fp_rdata_o => main_fp_rdata,
-         fp_ack_o   => main_fp_ack,
-         sd_req_o   => sd_fp_req,
-         sd_rdata_i => sd_fp_rdata,
-         sd_ack_i   => sd_fp_ack,
+         fpv_rdata_o => main_fpv_rdata,
+         fpv_ack_o  => main_fpv_ack,
          c_sel_i    => main_fram_sel and main_fram_rtg,
          c_we_i     => main_fram_we,
          c_addr_i   => main_fram_addr(21 downto 1),

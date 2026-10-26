@@ -134,6 +134,12 @@ module ap040_island
 	output reg [25:2] fp_addr,      // SDRAM long address (bank 24:23, 25 = column bit 9)
 	output reg  [3:0] fp_be,        // [3] = the byte at the long's address
 	output reg [31:0] fp_wdata,
+	// MegaMac 2026-10-27: the VRAM window's accesses (e_mvram) use the same data lines but
+	// their own request/ack toggles and a 32-bit answer, so mac_sdram's request register
+	// stays untouched (a combinational split of fp_req glitched its 113 MHz sampler)
+	output reg        fpv_req,
+	input             fpv_ack,
+	input      [31:0] fpv_rdata,
 	input     [127:0] fp_rdata,
 	input             fp_ack,
 
@@ -597,6 +603,7 @@ reg         b_ans;                        // the entry in progress wants an answ
 reg         b_walk;
 reg         b_fill;                       // the entry is a line fill
 reg         b_fp;                         // the entry is on the Fast RAM port
+reg         b_fpv;          // MegaMac: ... and it is a VRAM one (fpv_req/fpv_ack)
 reg         r_write, r_instr;
 reg   [1:0] r_size;
 reg  [31:0] r_addr, r_wdata;
@@ -662,7 +669,7 @@ wire [31:0] e_wpos = (e_size == `AP040_SZ_B) ? {4{e_wdat[7:0]}} :
                      (e_size == `AP040_SZ_W) ? {e_wdat[15:0] >> (8 * e_addr[0]), e_wdat[15:0] << (8 * e_addr[0])} :
                                                e_wdat;
 // a single read's answer, right-aligned by size like the adapter's
-wire [31:0] f_long = fp_rdata[127 - 32 * r_addr[3:2] -: 32];
+wire [31:0] f_long = b_fpv ? fpv_rdata : fp_rdata[127 - 32 * r_addr[3:2] -: 32];   // MegaMac: a VRAM answer
 wire [31:0] f_rd   = (r_size == `AP040_SZ_B) ? {24'd0, f_long[31 - 8 * r_addr[1:0] -: 8]} :
                      (r_size == `AP040_SZ_W) ? {16'd0, f_long[31 - 8 * r_addr[1:0] -: 16]} : f_long;
 
@@ -696,6 +703,8 @@ always @(posedge clk) begin
 		b_brd    <= 0;
 		b_req    <= 0;
 		b_fp     <= 0;
+		b_fpv    <= 0;
+		fpv_req  <= 0;
 		b_rp     <= 0;
 		b_rpg    <= 0;
 		b_ack_tr <= 0;
@@ -714,7 +723,7 @@ always @(posedge clk) begin
 			b_snp_addr_r <= snoop_addr;
 		end
 		// (a Fast RAM access still in the controller after a reset is let finish)
-		if (!b_req && !b_fp && fp_ack == fp_req && !b_empty) begin
+		if (!b_req && !b_fp && fp_ack == fp_req && fpv_ack == fpv_req && !b_empty) begin
 			// the next entry; it was written before the pointer that shows it
 			{b_ans, b_walk, b_fill, r_write, r_instr, r_size, r_fc, r_addr, r_wdata} <= b_ent[QE-1:0];
 			if (MACBUS != 0 && e_addr[31:28] == 4'h4) mac_overlay <= 1'b0;   // MegaMac: first ROM access
@@ -728,7 +737,8 @@ always @(posedge clk) begin
 				ids_cons <= (e_size == `AP040_SZ_L) ? 2'd2 : 2'd1;
 			else if (e_fp) begin
 				b_fp     <= 1;
-				fp_req   <= ~fp_req;
+				if (e_mvram) begin b_fpv <= 1; fpv_req <= ~fpv_req; end   // MegaMac: the VRAM's own toggle
+				else fp_req <= ~fp_req;
 				fp_we    <= b_ent[QE-4];
 				fp_line  <= e_fill;
 				fp_walk  <= b_ent[QE-2];
@@ -743,8 +753,9 @@ always @(posedge clk) begin
 			end
 			else b_req <= 1;
 		end
-		else if (b_fp && fp_ack == fp_req) begin
+		else if (b_fp && (b_fpv ? (fpv_ack == fpv_req) : (fp_ack == fp_req))) begin
 			b_fp      <= 0;
+			b_fpv     <= 0;
 			b_rdata_r <= b_fill ? fp_rdata : {96'd0, f_rd};
 			b_err_r   <= 0;
 			if (b_ans) b_ack_tr <= ~b_ack_tr;

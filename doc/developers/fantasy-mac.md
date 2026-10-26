@@ -1427,6 +1427,21 @@ from the disk - the M5 path begins.
   passing in its clock, the CPU's port between, a mix): PASS. CPU Info got "VRAM write
   long" / "VRAM read long" loops (1.9 MB into the window, nothing displays there) for
   the before/after. Expected: a pixel longword at ~3-5 clocks instead of ~25.
+  **M5-vramfp-R6 (+0.079) on the board at 01:00: the chimes of death, black screen** -
+  the ROM's RAM test fails. The trace: the CPU in the ROM's error loop polling the SWIM
+  ($50F0C022), no fast-port traffic. The cause was in the first mac_vramfp: it derived
+  mac_sdram's request from the island's with combinational logic (`fp_req xor` the VRAM
+  parities), and `sdram_ctrl.v` samples `fpReq` straight from its 113 MHz clock: a
+  glitch between two 28 MHz edges is a phantom request there, so the RAM test read
+  garbage - invisible to the bench, which samples at edges. Rework (commit "VRAM
+  toggle"): the island itself gives a VRAM entry its own request/ack toggles
+  (`fpv_req`/`fpv_ack`, `b_fpv`, a 32-bit `fpv_rdata` answer) on the shared data lines
+  through mac_bus.v and main.vhd, mac_sdram's port is untouched and zero-latency as
+  before, and mac_vramfp.vhd only serves the VRAM toggle; its reset follows the CPU's
+  (`main_ide_rst`) as mac_sdram's fast-port side does, so the toggles resynchronise on
+  a Mac reset. Bench PASS. Lesson: a signal that crosses into another clock domain must
+  come from a register, never from combinational logic - and a bench on one clock will
+  never show the difference.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

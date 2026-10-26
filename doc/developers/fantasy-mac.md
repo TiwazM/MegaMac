@@ -1268,6 +1268,8 @@ from the disk - the M5 path begins.
   ~15).** The CPU is at a Quadra's speed now; the FPU is the next gap (the island's 68040
   subset: slow operations or traps into the ROM's FPSP - to measure which). Build B
   (M5-64b: the window, the counters, the L2 OFF) decides what the cache adds to the 18.
+  **M5-64b-R6 (no L2): Processor 15, Floating Point 6** (Steve, 2026-10-26) - the 512 KB
+  L2 is worth 20% of the CPU (15 -> 18), nothing for the FPU. Next: M5-64c with 256 KB.
 - **M7 note (Steve, 2026-10-25): the 3D unit should be a tile-based renderer, PowerVR
   style.** The HyperRAM gives ~160 MB/s and the scan-out takes 50..100 of it; a Voodoo-style
   immediate renderer reads and writes depth and colour in external memory per fragment, at

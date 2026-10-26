@@ -1263,6 +1263,11 @@ from the disk - the M5 path begins.
   saw them. Until the 60 MB upgrade (M4) the Mac ran within 32 MB and was cached. Fix:
   the windows are 64 MB. The L2 stays (its own gain is to be measured again, honestly now);
   the fp counter never distinguished fills from uncached reads, which hid this for a day.
+  **Build M5-64a-R6 (the 64 MB window + the 512 KB L2, +0.102 ns), Steve, 2026-10-26:
+  MacBench Processor 18 (from 4; a Quadra 800 ~20), Floating Point 6 (from 2; a Quadra
+  ~15).** The CPU is at a Quadra's speed now; the FPU is the next gap (the island's 68040
+  subset: slow operations or traps into the ROM's FPSP - to measure which). Build B
+  (M5-64b: the window, the counters, the L2 OFF) decides what the cache adds to the 18.
 - **M7 note (Steve, 2026-10-25): the 3D unit should be a tile-based renderer, PowerVR
   style.** The HyperRAM gives ~160 MB/s and the scan-out takes 50..100 of it; a Voodoo-style
   immediate renderer reads and writes depth and colour in external memory per fragment, at

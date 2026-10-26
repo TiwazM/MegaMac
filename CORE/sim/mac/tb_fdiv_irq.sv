@@ -9,6 +9,8 @@ module tb_fdiv_irq;
 	parameter IRQ_PERIOD = 97;
 	parameter IRQ_LEN    = 6;
 	parameter CE_PROF    = 0;        // 1: ce low every third clock
+	parameter PROG       = 0;        // the loop body: 0 FDIV.X FP1,FP0; 1 FADD.X FP1,FP0; 2 FMOVE.D (A0),FP0 aligned; 3 the same at 2 mod 4
+	parameter TRACE      = 0;        // 1: a clock-by-clock trace of two iterations
 	localparam [31:0] PC_RESET = 32'h0000_0400;
 
 	reg clk = 0, nreset = 0, ce = 1;
@@ -80,7 +82,14 @@ module tb_fdiv_irq;
 		dut.u_l1.mem[widx(a)] = w;
 	endtask
 
-	integer cyc = 0, irqs = 0, busy_req = 0, i;
+	integer cyc = 0, irqs = 0, busy_req = 0, i, t_loop = 0, iter = 0;
+	always @(posedge clk) if (nreset && ce && dbg_wb_valid && dbg_wb_pc == 32'h422) begin
+		if (t_loop == 0) t_loop = cyc;
+		iter = iter + 1;
+	end
+	always @(posedge clk) if (TRACE != 0 && nreset && iter >= 5 && iter <= 6)
+		$display("  clk %0d ce=%b ph=%0d wb=%h req=%b acc=%b done=%b bg=%b rd_req=%b rd_ack=%b fp_stt=%0d fp_k=%0d",
+			cyc, ce, dut.u_eaf.ph, dbg_wb_pc, fp_req, fp_accepted, fp_done, dut.u_eaf.fp_bg, dut.u_eaf.rd_req, dut.u_eaf.rd_ack, dut.u_eaf.fp_stt, dut.u_eaf.fp_k);
 	always @(posedge clk) begin
 		cyc <= cyc + 1;
 		if (CE_PROF != 0) ce <= ((cyc % 3) != 2);
@@ -109,20 +118,26 @@ module tb_fdiv_irq;
 		poke(32'h410, 16'h7203);                                              // MOVEQ #3,D1
 		poke(32'h412, 16'hF201); poke(32'h414, 16'h4080);                     // FMOVE.L D1,FP1
 		poke(32'h416, 16'h46FC); poke(32'h418, 16'h2000);                     // MOVE #$2000,SR (interrupts on)
-		poke(32'h41A, 16'h7064);                                              // MOVEQ #100,D0
-		poke(32'h41C, 16'hF200); poke(32'h41E, 16'h0420);                     // FDIV.X FP1,FP0
-		poke(32'h420, 16'h5380);                                              // SUBQ.L #1,D0
-		poke(32'h422, 16'h66F8);                                              // BNE.S $41C
-		poke(32'h424, 16'hF202); poke(32'h426, 16'h6000);                     // FMOVE.L FP0,D2
-		poke(32'h428, 16'h60FE);                                              // BRA.S *
+		poke(32'h41A, 16'h207C); poke(32'h41C, 16'h0000); poke(32'h41E, (PROG == 3) ? 16'h04F2 : 16'h04F0);   // MOVEA.L #$4F0/$4F2,A0
+		poke(32'h4F0, 16'h3FF8); poke(32'h4F2, 16'h0000); poke(32'h4F4, 16'h0000); poke(32'h4F6, 16'h0000);   // 1.5 at $4F0 (its bytes 2..9 at $4F2: 0000 0000 0000 0000 = 0.0, fine)
+		poke(32'h420, 16'h7064);                                              // MOVEQ #100,D0
+		case (PROG)
+			1: begin poke(32'h422, 16'hF200); poke(32'h424, 16'h0422); end    // FADD.X FP1,FP0
+			2, 3: begin poke(32'h422, 16'hF210); poke(32'h424, 16'h5400); end // FMOVE.D (A0),FP0
+			default: begin poke(32'h422, 16'hF200); poke(32'h424, 16'h0420); end   // FDIV.X FP1,FP0
+		endcase
+		poke(32'h426, 16'h5380);                                              // SUBQ.L #1,D0
+		poke(32'h428, 16'h66F8);                                              // BNE.S $422
+		poke(32'h42A, 16'hF202); poke(32'h42C, 16'h6000);                     // FMOVE.L FP0,D2
+		poke(32'h42E, 16'h60FE);                                              // BRA.S *
 		poke(32'h440, 16'h4E73);                                              // RTE (the interrupt handler)
 		poke(32'h064, 16'h0000); poke(32'h066, 16'h0440);                     // vector 25: level-1 autovector
 		repeat (3) @(posedge clk); nreset = 1;
 		i = 0;
-		while (i < 60000 && !(dbg_wb_valid && dbg_wb_pc == 32'h428)) begin @(posedge clk); i = i + 1; end
-		if (dbg_wb_valid && dbg_wb_pc == 32'h428)
-			$display("PASS: the loop finished after %0d clocks, %0d interrupts taken, D0=%h D2=%h, requests while busy: %0d",
-				i, irqs, dbg_d0, dbg_d2, busy_req);
+		while (i < 60000 && !(dbg_wb_valid && dbg_wb_pc == 32'h42E)) begin @(posedge clk); i = i + 1; end
+		if (dbg_wb_valid && dbg_wb_pc == 32'h42E)
+			$display("PASS: the loop finished after %0d clocks (%0d per iteration), %0d interrupts taken, D0=%h D2=%h, requests while busy: %0d",
+				i, (i - t_loop) / 100, irqs, dbg_d0, dbg_d2, busy_req);
 		else
 			$display("HANG after %0d clocks: %0d interrupts taken, D0=%h, EA-fetch pc=%h ph=%0d fp_bg=%b fp_sent=%b fp_dn=%b unit fst=%0d, requests while busy: %0d",
 				i, irqs, dbg_d0, dbg_eaf_pc, dut.u_eaf.ph, dut.u_eaf.fp_bg, dut.u_eaf.fp_sent, dut.u_eaf.fp_dn, u_fpu.fst, busy_req);

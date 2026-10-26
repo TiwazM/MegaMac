@@ -260,9 +260,7 @@ reg  [4:0] fst;
 // destination-operand checks in F_EXEC and F_BIN.  Only the arithmetic
 // and rounding states are strictly past every such decision: from here
 // on nothing but done or an enabled-exception exc_req can follow.
-assign accepted = (fst == F_ADDX) || (fst == F_MULT) ||
-                  (fst == F_DIVL) || (fst == F_SQRTL) ||
-                  (fst == F_NORM2) || (fst == F_ROUND);
+// `accepted`: below, after sh_ret is declared (MegaMac 2026-10-26: it reads sh_ret)
 
 reg  [2:0] r_fmt, r_dst;
 reg        r_ae7;           // accrued-IOP before this instruction (fault backout)
@@ -298,6 +296,15 @@ reg   [6:0] loop_n;
 reg [127:0] mul_pd;           // registered DSP full product (F_MULT)
 reg   [3:0] op_kind;          // 0 none, 1 add, 2 mul, 3 div, 4 sqrt
 reg   [4:0] sh_ret;           // staged shifter return state
+// (MegaMac 2026-10-26) ... and the alignment shift in front of the mantissa add:
+// F_BIN made every destination-datatype decision before it sent the operand through
+// F_SHR with sh_ret = F_ADDX (the add's only way there), so an FADD/FSUB of operands
+// of different magnitude is released up to five clocks earlier (1.0 + 1e-9: a 30-bit
+// shift in four staged steps held the core at P_FPU for all of them).
+assign accepted = (fst == F_ADDX) || (fst == F_MULT) ||
+                  (fst == F_DIVL) || (fst == F_SQRTL) ||
+                  (fst == F_NORM2) || (fst == F_ROUND) ||
+                  (fst == F_SHR && sh_ret == F_ADDX);
 reg   [1:0] r_pr;             // rounding precision latched for F_UNFL
 reg signed [17:0] e_w;        // working exponent (wrap safe)
 

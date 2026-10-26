@@ -1893,10 +1893,16 @@ wire  [4:0] fp_nb    = i.imm[4:0];
 wire  [1:0] fp_beats = (fp_nb <= 5'd4) ? 2'd1 : (fp_nb == 5'd8) ? 2'd2 : 2'd3;
 wire  [1:0] fp_bsz   = fp_scc ? SZ_B :
                        (fp_mvm || fp_sv || fp_rs) ? SZ_L : (fp_nb == 5'd1) ? SZ_B : (fp_nb == 5'd2) ? SZ_W : SZ_L;
+// (MegaMac 2026-10-26) a plain multi-longword operand's next beat is issued in the
+// clock the current one answers (fp_kn, and rd_go below), not the clock after: one
+// clock per beat off every FMOVE.D/.X and arithmetic with an 8- or 12-byte operand
+wire        fp_pipe  = !fp_cr && !fp_mvm && !fp_sv && !fp_rs && !fp_scc && !fp_frm && (fp_nb > 5'd4);
+wire        fp_bnext = fp_pipe && cap && rd_tag == T_SLD && !fp_blast;
+wire  [1:0] fp_kn    = fp_bnext ? fp_k + 2'd1 : fp_k;
 wire [31:0] fp_baddr = fp_scc ? fp_addr :
                        fp_frm ? fp_fadr :
                        (fp_mvm || fp_sv || fp_rs) ? fp_addr :
-                       (fp_nb <= 5'd2) ? fp_addr : (fp_addr + {28'd0, fp_k, 2'b00});
+                       (fp_nb <= 5'd2) ? fp_addr : (fp_addr + {28'd0, fp_kn, 2'b00});
 wire [31:0] fp_bdata = fp_scc          ? fp_sccv :
                        (fp_sv && fp_frm) ? (fp_bsy ? fp_busy_w(fp_fn) : fp_frame_w(fp_fn[3:0])) :
                        fp_sv           ? fp_svw :
@@ -2246,7 +2252,7 @@ wire irq_go = irq_arm && eac_v_use && !rst_pending && !older_busy &&
 wire stp_t st_i = aerr_st(irq_st(fp_st(pm_st(st1, ph == P_PMMU || ph == P_CINV, pm_got, stall_in),
                                      (HAS_FPU != 0) && (ph == P_FPU), stall_in, fp_live, fp_unimp, fp_unsupp,
                                      i.next_pc, fp_ea_v ? fp_addr : i.pc, fp_ea_v ? fp_addr : 32'd0,
-                                     (fp_stt == FS_RD) && !rd_pend && !((fp_cr || fp_mvm || fp_rs) && fp_crd) && !fp_mw,
+                                     (fp_stt == FS_RD) && (!rd_pend || fp_bnext) && !((fp_cr || fp_mvm || fp_rs) && fp_crd) && !fp_mw,
                                      fp_baddr, fp_bsz,
                                      (fp_stt == FS_WR),
                                      (fp_mvm || fp_sv || fp_scc) ? (fp_crd && fp_k == 2'd3) : (fp_k == fp_beats),

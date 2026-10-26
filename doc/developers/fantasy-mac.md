@@ -1324,6 +1324,29 @@ from the disk - the M5 path begins.
   reads split, stores whole (commit "reads only") - if the FP test runs there, the
   store half is the culprit (suspects: a split posted store next to the FPU's operand
   or FSAVE/FRESTORE frame traffic, or a locked/misaligned RMW).
+  **Found the same night, and it was not the split.** The rewritten CPU Info (a line per
+  loop) showed, on the split core and on the no-split core alike: ALU add 91 ns, read
+  long aligned 116, at 2 mod 4 333 (split) / 1008 (no split), write aligned 150, at 2
+  mod 4 300 / 358, push+pop 383, FADD 366 / 333, FMUL 233 - and **FDIV never finishes,
+  on both cores.** The unit alone divides 1.0 / 1.0000001 in 28 clocks ten times over
+  (`CORE/sim/mac/tb_fpu_fdiv.sv`); the divider is a fixed 23 rounds. The core alone
+  with the real FPU and a level-1 interrupt every N clocks (`tb_fdiv_irq.sv`, the
+  upstream `tb_ap040_pipe_fpu_bg.v` idea with interrupts) hangs at N = 61 exactly like
+  the board - `fp_bg` stuck at 1, the unit idle, the handler running round the stuck
+  instruction - and the monitor shows why: the FDIV is RELEASED at `accepted` (clock
+  47), its `done` comes at clock 72 in the clock the interrupt entry redirects EX
+  (`flush` = 1), and `ap040_ea_fetch.v`'s clause that clears `fp_bg` on `done` sat in
+  the normal-path branch below `else if (flush)`. A 4-clock FADD or FMUL almost never
+  has its `done` in such a clock; a 28-clock FDIV in a loop meets the Mac's interrupts
+  within milliseconds. Fix (commit "released FP operation's done"): the flush and the
+  store-fault branches take the `done` (and a released operation's exception) too. The
+  bench passes at every period tried (41..131 clocks and none). So MacBench's FP test
+  "hung only with the split" because the split made the test's instructions between
+  two FDIVs faster, not because of the split: `MISPLIT` is back to 1. The reads-only
+  build M5-misplit2 is moot. Icarus 13 refuses the core's forward references and two
+  enum assignments: `run_fdiv_irq.sh` copies the sources to `work/rtl` and
+  `hoist_iverilog13.py` hoists the declarations (the repo files stay as they are).
+  Build M5-fpfix (the fix + the full split) pending.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

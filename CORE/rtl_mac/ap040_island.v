@@ -71,6 +71,11 @@ module ap040_island
 	parameter SB_MMU      = 0,
 	parameter BTFN        = 0,
 	parameter LDX         = 0,
+	// MegaMac 2026-10-26: 1 = a longword at 2 mod 4 (and a word at an odd address) is
+	// split into pieces the cache serves and the store buffer posts (ap040_pipe_bcu
+	// MISPLIT); 0 = it goes to the bus as a whole, unposted and uncached. Mac OS keeps
+	// its stack word-aligned, so every stack push and pop was such an access.
+	parameter MISPLIT     = 0,
 	// copyback for the Zorro RAM pages the MMU (or a TTR) marks CM = 01; needs POST_STORES
 	parameter COPYBACK    = 0,
 	// 1: writes are acknowledged when queued (see above); 0: when done
@@ -488,6 +493,7 @@ ap040_pipe_tg68k_compat #(
 	.AP040_SB_MMU(SB_MMU),
 	.AP040_BTFN(BTFN),
 	.AP040_LDX(LDX),
+	.AP040_MISPLIT(MISPLIT),
 	.AP040_COPYBACK(COPYBACK),
 	.AP040_MACBUS(MACBUS)
 ) core (

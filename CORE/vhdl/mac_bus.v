@@ -144,6 +144,7 @@ ap040_island #(
 	.PRECISE(CPU040_OPTS[4]),     .SB_MMU(CPU040_OPTS[5]),
 	.BTFN(CPU040_OPTS[6]),        .LDX(CPU040_OPTS[7]),
 	.COPYBACK(CPU040_OPTS[8]),
+	.MISPLIT(1),                    // MegaMac 2026-10-26: Mac OS's word-aligned stack (every push/pop a longword at 2 mod 4)
 	.WRITE_BUF(1),
 	.FASTRAM(1),
 	.MACBUS(1),

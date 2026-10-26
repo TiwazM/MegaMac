@@ -1290,6 +1290,25 @@ from the disk - the M5 path begins.
   (`CORE/sdtool/cpuinfo.c`, on `megamac-tools.iso` next to the SD card tool) shows
   CACR, TC, ITT0/1, DTT0/1, URP, SRP and a PTEST of its stack from the running system
   (Mac OS runs applications in supervisor mode, so MOVEC works). To run next.
+  **Resolved the same evening (CPU Info on the board, 2026-10-26):** CACR $80008000
+  (both caches on), TC $0000C000 (MMU on, 8 KB pages), ITT0/DTT0 $F900C060 (the VRAM
+  window transparent and uncached), ITT1/DTT1 $807FC040 ($80000000 up transparent,
+  serialized), SRP $03BFFA00, the stack page resident and COPYBACK (MMUSR $03A4C031).
+  So nothing is off or inhibited - and the trace dump then showed the real thing: all
+  1024 bus cycles of the idle window were stack accesses, 347 longword reads and 329
+  longword writes, EVERY ONE at an address of 2 mod 4 (`$03A47AD2`, `$03A47ACE`..),
+  pushes and pops of MOVEM-style prologues. **Mac OS keeps its stack word-aligned, not
+  longword-aligned**, and the island serves only an access that fits one aligned
+  longword: the cache's `fits_long` sends anything else to C_PASS (the 16-bit bus, two
+  cycles each), the data fast path demands `dfp_addr[1:0] = 00`, the store buffer does
+  not post it. A real 68040 splits a misaligned operand itself and caches it (M68040UM
+  7.x). The island has the machinery - `ap040_pipe_bcu` `MISPLIT`: a longword at 2 mod
+  4 becomes two word accesses (the page-crossing byte split's state machine, `sp_w`),
+  each served by the cache and postable - but it was never switched on and the island
+  did not expose it. **Build M5-misplit: `MISPLIT` plumbed through `ap040_island.v`,
+  on in `mac_bus.v`**; the gain is to be measured (the counters' `br` should collapse,
+  MacBench Processor and FP both; the FPSP's exception frames and the FP test's own
+  stack traffic are the same misaligned longwords).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

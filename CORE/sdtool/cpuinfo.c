@@ -8,14 +8,19 @@
  * resident, bits 6..5 the page's cache mode, bit 1 = transparent). Mac OS runs an
  * application in supervisor mode, so MOVEC and PTEST work from here.
  *
+ * Then four correctness checks of what the core delivers for accesses at 2 mod 4 (Mac
+ * OS keeps its stack word-aligned): a longword read, a longword write, an FMOVE.D
+ * from such an address, and FDIV with known operands - each against the value a
+ * 68040 gives, with the value seen when it differs.
+ *
  * Then it times loops, nanoseconds per iteration (TickCount, 60 Hz), one line as each
- * finishes: an ALU add; a longword read and a longword write at an aligned address and
- * at 2 mod 4 (Mac OS keeps its stack word-aligned, so this is what the core must do
- * well); a stack push + pop; FADD, FMUL, FDIV, FSQRT with register operands; FMOVE.D
- * from an aligned and a misaligned memory operand; and FSIN, which a real 68040 does
+ * finishes: an ALU add; a longword read and write at an aligned address and at 2 mod 4;
+ * a stack push + pop; FADD, FMUL, FDIV, FSQRT with register operands (loaded from
+ * aligned memory the program builds at run time, so no linker placement is involved);
+ * FMOVE.D from an aligned and a misaligned operand; and FSIN, which a real 68040 does
  * not have either: it traps to the ROM's FPSP software, so its time is the trap path.
- * Before each loop the step number goes to the shared memory at $50F3DFF0 (an
- * uncached I/O word the core's serial trace can see), so a hang names its loop even
+ * Before each step the step number goes to the shared memory at $50F3DFF0 (an
+ * uncached I/O word the core's serial trace can see), so a hang names its step even
  * when the screen does not change.
  *
  * Built with Retro68 (build.sh, -m68040 for the FPU instructions) next to the SD card
@@ -36,17 +41,42 @@ static const void *names[T_N] = { "\pALU add", "\pread long aligned", "\pread lo
 static const long counts[T_N] = { 2000000L, 2000000L, 2000000L, 2000000L, 2000000L, 1000000L, 500000L, 500000L,
     200000L, 200000L, 500000L, 500000L, 20000L };
 
+enum { C_RD, C_WR, C_FMV, C_FDIV, C_N };
+static const void *checkNames[C_N] = { "\pread long at 2", "\pwrite long at 2", "\pFMOVE.D at 2", "\pFDIV 3 / 1.5" };
+
 static WindowPtr win;
 static unsigned long cacr, tc, itt0, itt1, dtt0, dtt1, urp, srp, mmusr, stackAddr;
 static Boolean quitting, canProgress;
-static int done;                        /* loops timed so far */
+static int checksDone, done;            /* checks made, loops timed so far */
+static Boolean checkOk[C_N];
+static unsigned long checkGot[C_N], checkGot2[C_N];
 static unsigned long ns[T_N];
-static double fOne __attribute__((aligned(4))) = 1.0;
-static double fTiny __attribute__((aligned(4))) = 1e-9;
-static double fMul __attribute__((aligned(4))) = 1.0000001;
-static double fTwo __attribute__((aligned(4))) = 2.0;
-static double fHalf __attribute__((aligned(4))) = 0.5;
-static unsigned char cells[32] __attribute__((aligned(4)));   /* [0..3] aligned long, [2..5] a long at 2 mod 4, [8..15] / [10..17] doubles */
+static unsigned char raw[128];
+static unsigned char *buf;              /* raw, longword-aligned at run time */
+
+/* the doubles the loops use, built from their bit patterns in aligned memory */
+#define D_ONE   (buf + 64)              /* 1.0        3FF00000 00000000 */
+#define D_TINY  (buf + 72)              /* 1e-9       3E112E0B E826D695 */
+#define D_MUL   (buf + 80)              /* 1.0000001  3FF00000 1AD7F29B */
+#define D_TWO   (buf + 88)              /* 2.0        40000000 00000000 */
+#define D_HALF  (buf + 96)              /* 0.5        3FE00000 00000000 */
+#define D_THREE (buf + 104)             /* 3.0        40080000 00000000 */
+#define D_1P5   (buf + 112)             /* 1.5        3FF80000 00000000 */
+
+static void PutLong(unsigned char *p, unsigned long v)
+{
+    *(volatile unsigned long *)p = v;
+}
+
+static unsigned long GetLong(unsigned char *p)
+{
+    return *(volatile unsigned long *)p;
+}
+
+static void Progress(int step)
+{
+    if (canProgress) *PROGRESS = (unsigned short)step;
+}
 
 static void ReadRegisters(void)
 {
@@ -69,6 +99,53 @@ static void ReadRegisters(void)
     __asm__ volatile(".word 0xF568" : : "a"(a0) : "memory");
     __asm__ volatile(".word 0x4E7A\n\t.word 0x0805" : "=d"(d0));
     mmusr = d0;
+}
+
+/* ---------------------------------------------------------------- the checks */
+static void FmoveD(void *from, void *to)        /* fmove.d (from),fp0 ; fmove.d fp0,(to) */
+{
+    __asm__ volatile("fmove.d (%0),%%fp0\n\tfmove.d %%fp0,(%1)" : : "a"(from), "a"(to) : "fp0", "memory");
+}
+
+static void FdivD(void *a, void *b, void *to)   /* (to) = (a) / (b), doubles */
+{
+    __asm__ volatile("fmove.d (%0),%%fp0\n\tfmove.d (%1),%%fp1\n\tfdiv.x %%fp1,%%fp0\n\tfmove.d %%fp0,(%2)"
+                     : : "a"(a), "a"(b), "a"(to) : "fp0", "fp1", "memory");
+}
+
+static void RunCheck(int which)
+{
+    unsigned long got, got2;
+    Progress(0x40 | (which + 1));
+    PutLong(buf, 0x11223344UL); PutLong(buf + 4, 0x55667788UL); PutLong(buf + 8, 0x99AABBCCUL);
+    switch (which) {
+        case C_RD:
+            got = GetLong(buf + 2);
+            checkOk[which] = (got == 0x33445566UL); checkGot[which] = got;
+            break;
+        case C_WR:
+            PutLong(buf + 6, 0xDEADBEEFUL);
+            got = GetLong(buf + 4); got2 = GetLong(buf + 8);
+            checkOk[which] = (got == 0x5566DEADUL && got2 == 0xBEEFBBCCUL);
+            checkGot[which] = got; checkGot2[which] = got2;
+            break;
+        case C_FMV:
+            /* 1.5 as a double at buf + 18: bytes 3F F8 00 00 00 00 00 00 */
+            PutLong(buf + 16, 0x00003FF8UL); PutLong(buf + 20, 0UL); PutLong(buf + 24, 0UL);
+            PutLong(buf + 32, 0UL); PutLong(buf + 36, 0UL);
+            FmoveD(buf + 18, buf + 32);
+            got = GetLong(buf + 32); got2 = GetLong(buf + 36);
+            checkOk[which] = (got == 0x3FF80000UL && got2 == 0UL);
+            checkGot[which] = got; checkGot2[which] = got2;
+            break;
+        case C_FDIV:
+            PutLong(buf + 32, 0UL); PutLong(buf + 36, 0UL);
+            FdivD(D_THREE, D_1P5, buf + 32);
+            got = GetLong(buf + 32); got2 = GetLong(buf + 36);
+            checkOk[which] = (got == 0x40000000UL && got2 == 0UL);
+            checkGot[which] = got; checkGot2[which] = got2;
+            break;
+    }
 }
 
 /* ---------------------------------------------------------------- the timed loops */
@@ -97,32 +174,32 @@ static void LoopPush(long n)
                      : "+d"(n) : : "d1", "cc", "memory");
 }
 
-static void LoopFadd(long n)
+static void LoopFadd(long n, void *a, void *b)
 {
-    __asm__ volatile("fmove.d %1,%%fp0\n\tfmove.d %2,%%fp1\n"
+    __asm__ volatile("fmove.d (%1),%%fp0\n\tfmove.d (%2),%%fp1\n"
                      "1:\n\tfadd.x %%fp1,%%fp0\n\tsubq.l #1,%0\n\tbne 1b"
-                     : "+d"(n) : "m"(fOne), "m"(fTiny) : "fp0", "fp1", "cc");
+                     : "+d"(n) : "a"(a), "a"(b) : "fp0", "fp1", "cc");
 }
 
-static void LoopFmul(long n)
+static void LoopFmul(long n, void *a, void *b)
 {
-    __asm__ volatile("fmove.d %1,%%fp0\n\tfmove.d %2,%%fp1\n"
+    __asm__ volatile("fmove.d (%1),%%fp0\n\tfmove.d (%2),%%fp1\n"
                      "1:\n\tfmul.x %%fp1,%%fp0\n\tsubq.l #1,%0\n\tbne 1b"
-                     : "+d"(n) : "m"(fOne), "m"(fMul) : "fp0", "fp1", "cc");
+                     : "+d"(n) : "a"(a), "a"(b) : "fp0", "fp1", "cc");
 }
 
-static void LoopFdiv(long n)
+static void LoopFdiv(long n, void *a, void *b)
 {
-    __asm__ volatile("fmove.d %1,%%fp0\n\tfmove.d %2,%%fp1\n"
+    __asm__ volatile("fmove.d (%1),%%fp0\n\tfmove.d (%2),%%fp1\n"
                      "1:\n\tfdiv.x %%fp1,%%fp0\n\tsubq.l #1,%0\n\tbne 1b"
-                     : "+d"(n) : "m"(fOne), "m"(fMul) : "fp0", "fp1", "cc");
+                     : "+d"(n) : "a"(a), "a"(b) : "fp0", "fp1", "cc");
 }
 
-static void LoopFsqrt(long n)
+static void LoopFsqrt(long n, void *a)
 {
-    __asm__ volatile("fmove.d %1,%%fp0\n"
+    __asm__ volatile("fmove.d (%1),%%fp0\n"
                      "1:\n\tfsqrt.x %%fp0\n\tfadd.x %%fp0,%%fp0\n\tsubq.l #1,%0\n\tbne 1b"
-                     : "+d"(n) : "m"(fTwo) : "fp0", "cc");
+                     : "+d"(n) : "a"(a) : "fp0", "cc");
 }
 
 static void LoopFmove(long n, void *p)
@@ -131,41 +208,41 @@ static void LoopFmove(long n, void *p)
                      : "+d"(n) : "a"(p) : "fp0", "cc", "memory");
 }
 
-static void LoopFsin(long n)
+static void LoopFsin(long n, void *a)
 {
-    __asm__ volatile("fmove.d %1,%%fp0\n"
+    __asm__ volatile("fmove.d (%1),%%fp0\n"
                      "1:\n\tfsin.x %%fp0\n\tsubq.l #1,%0\n\tbne 1b"
-                     : "+d"(n) : "m"(fHalf) : "fp0", "cc");
+                     : "+d"(n) : "a"(a) : "fp0", "cc");
 }
 
 static void RunOne(int which)
 {
     unsigned long t0, t1, guard = 0;
     long n = counts[which];
-    if (canProgress) *PROGRESS = (unsigned short)(which + 1);
+    Progress(which + 1);
     t0 = TickCount();
     while (TickCount() == t0 && ++guard < 400000UL)    /* start on a tick edge, never wait for ever */
         ;
     t0 = TickCount();
     switch (which) {
         case T_ALU:   LoopAlu(n); break;
-        case T_RDA:   LoopRead(n, cells); break;
-        case T_RDM:   LoopRead(n, cells + 2); break;
-        case T_WRA:   LoopWrite(n, cells); break;
-        case T_WRM:   LoopWrite(n, cells + 2); break;
+        case T_RDA:   LoopRead(n, buf); break;
+        case T_RDM:   LoopRead(n, buf + 2); break;
+        case T_WRA:   LoopWrite(n, buf); break;
+        case T_WRM:   LoopWrite(n, buf + 2); break;
         case T_PUSH:  LoopPush(n); break;
-        case T_FADD:  LoopFadd(n); break;
-        case T_FMUL:  LoopFmul(n); break;
-        case T_FDIV:  LoopFdiv(n); break;
-        case T_FSQRT: LoopFsqrt(n); break;
-        case T_FMVA:  *(double *)(cells + 8) = 1.5; LoopFmove(n, cells + 8); break;
-        case T_FMVM:  LoopFmove(n, cells + 10); break;
-        case T_FSIN:  LoopFsin(n); break;
+        case T_FADD:  LoopFadd(n, D_ONE, D_TINY); break;
+        case T_FMUL:  LoopFmul(n, D_ONE, D_MUL); break;
+        case T_FDIV:  LoopFdiv(n, D_ONE, D_MUL); break;
+        case T_FSQRT: LoopFsqrt(n, D_TWO); break;
+        case T_FMVA:  LoopFmove(n, D_1P5); break;
+        case T_FMVM:  LoopFmove(n, buf + 18); break;      /* 1.5 at 2 mod 4 (from the check) */
+        case T_FSIN:  LoopFsin(n, D_HALF); break;
     }
     t1 = TickCount();
     /* ns per iteration = ticks * 16666667 / n, in 32-bit integers: ticks * 166667 / (n / 100) */
     ns[which] = (t1 - t0) * 166667UL / (unsigned long)(n / 100);
-    if (canProgress) *PROGRESS = (unsigned short)(0x80 | (which + 1));
+    Progress(0x80 | (which + 1));
 }
 
 /* ---------------------------------------------------------------- the window */
@@ -207,26 +284,41 @@ static void DrawWindow(void)
     TextFont(0); TextSize(12);
     MoveTo(16, 20); DrawString("\pMegaMac CPU Info - the 68040's control registers");
     TextFont(4); TextSize(9);    /* Monaco */
-    MoveTo(16, 40); DrawString("\pCACR"); MoveTo(90, 40); HexString(cacr, s); DrawString(s);
-    MoveTo(180, 40); DrawString("\pdata cache "); DrawString((ConstStr255Param)OnOff(cacr, 31));
+    MoveTo(16, 38); DrawString("\pCACR"); MoveTo(90, 38); HexString(cacr, s); DrawString(s);
+    MoveTo(180, 38); DrawString("\pdata cache "); DrawString((ConstStr255Param)OnOff(cacr, 31));
     DrawString("\p, instruction cache "); DrawString((ConstStr255Param)OnOff(cacr, 15));
-    MoveTo(16, 56); DrawString("\pTC"); MoveTo(90, 56); HexString(tc, s); DrawString(s);
-    MoveTo(180, 56); DrawString("\pMMU "); DrawString((ConstStr255Param)OnOff(tc, 15));
+    MoveTo(16, 52); DrawString("\pTC"); MoveTo(90, 52); HexString(tc, s); DrawString(s);
+    MoveTo(180, 52); DrawString("\pMMU "); DrawString((ConstStr255Param)OnOff(tc, 15));
     DrawString((tc & 0x4000) ? "\p, 8 KB pages" : "\p, 4 KB pages");
-    ShowLine(72, "\pITT0", itt0, OnOff(itt0, 15));
-    ShowLine(88, "\pITT1", itt1, OnOff(itt1, 15));
-    ShowLine(104, "\pDTT0", dtt0, OnOff(dtt0, 15));
-    ShowLine(120, "\pDTT1", dtt1, OnOff(dtt1, 15));
-    ShowLine(136, "\pURP", urp, "\p");
-    ShowLine(152, "\pSRP", srp, "\p");
-    ShowLine(176, "\pstack", stackAddr, "\pPTEST of this address:");
+    ShowLine(66, "\pITT0", itt0, OnOff(itt0, 15));
+    ShowLine(80, "\pITT1", itt1, OnOff(itt1, 15));
+    ShowLine(94, "\pDTT0", dtt0, OnOff(dtt0, 15));
+    ShowLine(108, "\pDTT1", dtt1, OnOff(dtt1, 15));
+    ShowLine(122, "\pURP", urp, "\p");
+    ShowLine(136, "\pSRP", srp, "\p");
+    ShowLine(152, "\pstack", stackAddr, "\pPTEST of this address:");
     cm = (mmusr >> 5) & 3;
-    ShowLine(192, "\pMMUSR", mmusr, (mmusr & 2) ? (const void *)"\ptransparent" : (mmusr & 1) ? modes[cm] : (const void *)"\pnot resident");
+    ShowLine(166, "\pMMUSR", mmusr, (mmusr & 2) ? (const void *)"\ptransparent" : (mmusr & 1) ? modes[cm] : (const void *)"\pnot resident");
 
-    MoveTo(16, 216); DrawString("\pNanoseconds per loop iteration (subq + bne included):");
+    MoveTo(16, 186); DrawString("\pAccesses at 2 mod 4 (what a 68040 delivers):");
+    for (i = 0; i < C_N; i++) {
+        short y = 200 + 14 * i;
+        MoveTo(16, y);
+        DrawString((ConstStr255Param)checkNames[i]);
+        MoveTo(130, y);
+        if (i < checksDone) {
+            if (checkOk[i]) DrawString("\pOK");
+            else {
+                DrawString("\pBAD, got "); HexString(checkGot[i], s); DrawString(s);
+                if (i != C_RD) { DrawString("\p "); HexString(checkGot2[i], s); DrawString(s); }
+            }
+        } else if (i == checksDone) DrawString("\p...");
+    }
+
+    MoveTo(16, 266); DrawString("\pNanoseconds per loop iteration (subq + bne included):");
     for (i = 0; i < T_N; i++) {
         short x = (i < 7) ? 16 : 240;
-        short y = 232 + 16 * (i < 7 ? i : i - 7);
+        short y = 280 + 14 * (i < 7 ? i : i - 7);
         MoveTo(x, y);
         DrawString((ConstStr255Param)names[i]);
         MoveTo(x + 130, y);
@@ -238,7 +330,7 @@ static void DrawWindow(void)
         }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 356); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 396); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -256,17 +348,30 @@ int main(void)
     InitCursor();
 
     canProgress = (Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)) != 0;
+    buf = (unsigned char *)(((unsigned long)raw + 3) & ~3UL);
+    PutLong(D_ONE, 0x3FF00000UL);   PutLong(D_ONE + 4, 0UL);
+    PutLong(D_TINY, 0x3E112E0BUL);  PutLong(D_TINY + 4, 0xE826D695UL);
+    PutLong(D_MUL, 0x3FF00000UL);   PutLong(D_MUL + 4, 0x1AD7F29BUL);
+    PutLong(D_TWO, 0x40000000UL);   PutLong(D_TWO + 4, 0UL);
+    PutLong(D_HALF, 0x3FE00000UL);  PutLong(D_HALF + 4, 0UL);
+    PutLong(D_THREE, 0x40080000UL); PutLong(D_THREE + 4, 0UL);
+    PutLong(D_1P5, 0x3FF80000UL);   PutLong(D_1P5 + 4, 0UL);
     ReadRegisters();
-    SetRect(&r, 40, 50, 40 + 470, 50 + 372);
+    SetRect(&r, 40, 40, 40 + 470, 40 + 412);
     win = NewWindow(NULL, &r, "\pCPU Info", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();
-    while (done < T_N) {                /* the registers are on the screen: the loops, one line each */
+    while (checksDone < C_N) {          /* the registers are on the screen: the checks, then the loops */
+        RunCheck(checksDone);
+        checksDone++;
+        DrawWindow();
+    }
+    while (done < T_N) {
         RunOne(done);
         done++;
         DrawWindow();
     }
-    if (canProgress) *PROGRESS = 0xFF;
+    Progress(0xFF);
 
     while (!quitting) {
         if (WaitNextEvent(everyEvent, &ev, 10, NULL)) {

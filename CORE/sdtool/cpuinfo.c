@@ -8,14 +8,15 @@
  * resident, bits 6..5 the page's cache mode, bit 1 = transparent). Mac OS runs an
  * application in supervisor mode, so MOVEC and PTEST work from here.
  *
- * Then it times a few things, nanoseconds per loop iteration (TickCount, 60 Hz): an
- * ALU add, a memory read from the stack, a stack push + pop, FADD, FMUL, FDIV, FSQRT
- * (the 68040's own FPU instructions) and FSIN, which a real 68040 does not have either:
- * it traps to the ROM's FPSP software, so its time is the trap and stack path.
- *
- * Why: the core's trace counters showed most data reads bypassing the cache, and
- * MacBench's floating-point score is a third of a Quadra's; this tells from the Mac's
- * side whether the caches are on, how RAM is mapped, and which operation is slow.
+ * Then it times loops, nanoseconds per iteration (TickCount, 60 Hz), one line as each
+ * finishes: an ALU add; a longword read and a longword write at an aligned address and
+ * at 2 mod 4 (Mac OS keeps its stack word-aligned, so this is what the core must do
+ * well); a stack push + pop; FADD, FMUL, FDIV, FSQRT with register operands; FMOVE.D
+ * from an aligned and a misaligned memory operand; and FSIN, which a real 68040 does
+ * not have either: it traps to the ROM's FPSP software, so its time is the trap path.
+ * Before each loop the step number goes to the shared memory at $50F3DFF0 (an
+ * uncached I/O word the core's serial trace can see), so a hang names its loop even
+ * when the screen does not change.
  *
  * Built with Retro68 (build.sh, -m68040 for the FPU instructions) next to the SD card
  * tool; no resources: one window, a click or a key quits.
@@ -26,11 +27,26 @@
 #define CR(code) ({ register unsigned long v__ __asm__("d0"); \
                     __asm__ volatile(".word 0x4E7A\n\t.word " code : "=d"(v__)); v__; })
 
+#define PROGRESS ((volatile unsigned short *)(0x50F3C000UL + 0xFF0))
+
+enum { T_ALU, T_RDA, T_RDM, T_WRA, T_WRM, T_PUSH, T_FADD, T_FMUL, T_FDIV, T_FSQRT, T_FMVA, T_FMVM, T_FSIN, T_N };
+static const void *names[T_N] = { "\pALU add", "\pread long aligned", "\pread long at 2", "\pwrite long aligned",
+    "\pwrite long at 2", "\ppush+pop", "\pFADD", "\pFMUL", "\pFDIV", "\pFSQRT", "\pFMOVE.D aligned",
+    "\pFMOVE.D at 2", "\pFSIN (FPSP)" };
+static const long counts[T_N] = { 2000000L, 2000000L, 2000000L, 2000000L, 2000000L, 1000000L, 500000L, 500000L,
+    200000L, 200000L, 500000L, 500000L, 20000L };
+
 static WindowPtr win;
 static unsigned long cacr, tc, itt0, itt1, dtt0, dtt1, urp, srp, mmusr, stackAddr;
-static Boolean quitting, timed;
-static unsigned long nsAlu, nsRead, nsPush, nsFadd, nsFmul, nsFdiv, nsFsqrt, nsFsin;
-static double fOne = 1.0, fTiny = 1e-9, fMul = 1.0000001, fTwo = 2.0, fHalf = 0.5;
+static Boolean quitting, canProgress;
+static int done;                        /* loops timed so far */
+static unsigned long ns[T_N];
+static double fOne __attribute__((aligned(4))) = 1.0;
+static double fTiny __attribute__((aligned(4))) = 1e-9;
+static double fMul __attribute__((aligned(4))) = 1.0000001;
+static double fTwo __attribute__((aligned(4))) = 2.0;
+static double fHalf __attribute__((aligned(4))) = 0.5;
+static unsigned char cells[32] __attribute__((aligned(4)));   /* [0..3] aligned long, [2..5] a long at 2 mod 4, [8..15] / [10..17] doubles */
 
 static void ReadRegisters(void)
 {
@@ -63,11 +79,16 @@ static void LoopAlu(long n)
                      : "+d"(n) : : "d1", "d2", "cc");
 }
 
-static void LoopRead(long n)
+static void LoopRead(long n, void *p)
 {
-    long cell = 0;
     __asm__ volatile("1:\n\tmove.l (%1),%%d1\n\tsubq.l #1,%0\n\tbne 1b"
-                     : "+d"(n) : "a"(&cell) : "d1", "cc", "memory");
+                     : "+d"(n) : "a"(p) : "d1", "cc", "memory");
+}
+
+static void LoopWrite(long n, void *p)
+{
+    __asm__ volatile("1:\n\tmove.l %%d1,(%1)\n\tsubq.l #1,%0\n\tbne 1b"
+                     : "+d"(n) : "a"(p) : "d1", "cc", "memory");
 }
 
 static void LoopPush(long n)
@@ -104,6 +125,12 @@ static void LoopFsqrt(long n)
                      : "+d"(n) : "m"(fTwo) : "fp0", "cc");
 }
 
+static void LoopFmove(long n, void *p)
+{
+    __asm__ volatile("1:\n\tfmove.d (%1),%%fp0\n\tsubq.l #1,%0\n\tbne 1b"
+                     : "+d"(n) : "a"(p) : "fp0", "cc", "memory");
+}
+
 static void LoopFsin(long n)
 {
     __asm__ volatile("fmove.d %1,%%fp0\n"
@@ -111,29 +138,34 @@ static void LoopFsin(long n)
                      : "+d"(n) : "m"(fHalf) : "fp0", "cc");
 }
 
-static unsigned long TimeLoop(void (*f)(long), long n)
+static void RunOne(int which)
 {
-    unsigned long t0, t1;
+    unsigned long t0, t1, guard = 0;
+    long n = counts[which];
+    if (canProgress) *PROGRESS = (unsigned short)(which + 1);
     t0 = TickCount();
-    while (TickCount() == t0)            /* start on a tick edge */
+    while (TickCount() == t0 && ++guard < 400000UL)    /* start on a tick edge, never wait for ever */
         ;
     t0 = TickCount();
-    f(n);
+    switch (which) {
+        case T_ALU:   LoopAlu(n); break;
+        case T_RDA:   LoopRead(n, cells); break;
+        case T_RDM:   LoopRead(n, cells + 2); break;
+        case T_WRA:   LoopWrite(n, cells); break;
+        case T_WRM:   LoopWrite(n, cells + 2); break;
+        case T_PUSH:  LoopPush(n); break;
+        case T_FADD:  LoopFadd(n); break;
+        case T_FMUL:  LoopFmul(n); break;
+        case T_FDIV:  LoopFdiv(n); break;
+        case T_FSQRT: LoopFsqrt(n); break;
+        case T_FMVA:  *(double *)(cells + 8) = 1.5; LoopFmove(n, cells + 8); break;
+        case T_FMVM:  LoopFmove(n, cells + 10); break;
+        case T_FSIN:  LoopFsin(n); break;
+    }
     t1 = TickCount();
-    return (unsigned long)((double)(t1 - t0) * 16666667.0 / (double)n);
-}
-
-static void RunTimings(void)
-{
-    nsAlu   = TimeLoop(LoopAlu,   2000000L);
-    nsRead  = TimeLoop(LoopRead,  2000000L);
-    nsPush  = TimeLoop(LoopPush,  1000000L);
-    nsFadd  = TimeLoop(LoopFadd,  500000L);
-    nsFmul  = TimeLoop(LoopFmul,  500000L);
-    nsFdiv  = TimeLoop(LoopFdiv,  200000L);
-    nsFsqrt = TimeLoop(LoopFsqrt, 200000L);
-    nsFsin  = TimeLoop(LoopFsin,  20000L);     /* the FPSP trap: slow everywhere */
-    timed = true;
+    /* ns per iteration = ticks * 16666667 / n, in 32-bit integers: ticks * 166667 / (n / 100) */
+    ns[which] = (t1 - t0) * 166667UL / (unsigned long)(n / 100);
+    if (canProgress) *PROGRESS = (unsigned short)(0x80 | (which + 1));
 }
 
 /* ---------------------------------------------------------------- the window */
@@ -159,17 +191,6 @@ static void ShowLine(short y, const void *label, unsigned long v, const void *no
     DrawString((ConstStr255Param)note);
 }
 
-static void ShowTime(short x, short y, const void *label, unsigned long ns)
-{
-    Str255 s;
-    MoveTo(x, y);
-    DrawString((ConstStr255Param)label);
-    MoveTo(x + 70, y);
-    NumToString((long)ns, s);
-    DrawString(s);
-    DrawString("\p ns");
-}
-
 static const void *OnOff(unsigned long v, int bit)
 {
     return (v & (1UL << bit)) ? (const void *)"\pon" : (const void *)"\poff";
@@ -179,6 +200,7 @@ static void DrawWindow(void)
 {
     Str255 s;
     unsigned long cm;
+    int i;
     static const void *modes[] = { "\pwrite-through", "\pcopyback", "\pnot cached (serialized)", "\pnot cached" };
     SetPort(win);
     EraseRect(&win->portRect);
@@ -200,30 +222,30 @@ static void DrawWindow(void)
     ShowLine(176, "\pstack", stackAddr, "\pPTEST of this address:");
     cm = (mmusr >> 5) & 3;
     ShowLine(192, "\pMMUSR", mmusr, (mmusr & 2) ? (const void *)"\ptransparent" : (mmusr & 1) ? modes[cm] : (const void *)"\pnot resident");
-    MoveTo(16, 212); DrawString("\pTTx: bits 31-24 base, 23-16 mask, 15 enable, 6-5 cache mode (0 wt, 1 cb, 2/3 off)");
 
-    MoveTo(16, 236);
-    if (!timed) {
-        DrawString("\pTiming the loops (a few seconds)...");
-    } else {
-        DrawString("\pPer loop iteration (subq + bne included):");
-        ShowTime(16, 252, "\pALU add", nsAlu);
-        ShowTime(16, 268, "\pread (SP)", nsRead);
-        ShowTime(16, 284, "\ppush+pop", nsPush);
-        ShowTime(16, 300, "\pFADD", nsFadd);
-        ShowTime(230, 252, "\pFMUL", nsFmul);
-        ShowTime(230, 268, "\pFDIV", nsFdiv);
-        ShowTime(230, 284, "\pFSQRT", nsFsqrt);
-        ShowTime(230, 300, "\pFSIN FPSP", nsFsin);
+    MoveTo(16, 216); DrawString("\pNanoseconds per loop iteration (subq + bne included):");
+    for (i = 0; i < T_N; i++) {
+        short x = (i < 7) ? 16 : 240;
+        short y = 232 + 16 * (i < 7 ? i : i - 7);
+        MoveTo(x, y);
+        DrawString((ConstStr255Param)names[i]);
+        MoveTo(x + 130, y);
+        if (i < done) {
+            NumToString((long)ns[i], s);
+            DrawString(s);
+        } else if (i == done) {
+            DrawString("\p...");
+        }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 328); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 356); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
 {
     EventRecord ev;
     Rect r;
+    long resp;
 
     InitGraf(&qd.thePort);
     InitFonts();
@@ -233,10 +255,18 @@ int main(void)
     InitDialogs(NULL);
     InitCursor();
 
+    canProgress = (Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)) != 0;
     ReadRegisters();
-    SetRect(&r, 40, 60, 40 + 460, 60 + 344);
+    SetRect(&r, 40, 50, 40 + 470, 50 + 372);
     win = NewWindow(NULL, &r, "\pCPU Info", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
+    DrawWindow();
+    while (done < T_N) {                /* the registers are on the screen: the loops, one line each */
+        RunOne(done);
+        done++;
+        DrawWindow();
+    }
+    if (canProgress) *PROGRESS = 0xFF;
 
     while (!quitting) {
         if (WaitNextEvent(everyEvent, &ev, 10, NULL)) {
@@ -250,10 +280,6 @@ int main(void)
                         BeginUpdate(win);
                         DrawWindow();
                         EndUpdate(win);
-                        if (!timed) {           /* the registers are on the screen: now the loops */
-                            RunTimings();
-                            InvalRect(&win->portRect);
-                        }
                     }
                     break;
                 default:

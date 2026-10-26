@@ -1442,6 +1442,11 @@ from the disk - the M5 path begins.
   a Mac reset. Bench PASS. Lesson: a signal that crosses into another clock domain must
   come from a register, never from combinational logic - and a bench on one clock will
   never show the difference.
+  **M5-vramfp2-R6 (+0.085, 0c99798) on the board, 02:00: boots** to System 7's "not shut
+  down properly" dialog (the serial screen grab: text, icons and the menu picture all
+  drawn through the fast path on the 1-bit screen; fills, stores and walks advancing).
+  The numbers - Speedometer's Graphics against 0.37, CPU Info's VRAM write/read lines
+  (the tools CD with them is on Steve's side) - come with the next card trip.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

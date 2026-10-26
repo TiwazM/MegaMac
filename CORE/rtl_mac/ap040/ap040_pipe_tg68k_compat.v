@@ -363,9 +363,11 @@ end
 // fast RAM alone is clean (stage_cu9, xSysInfo 1.01).  Why chip RAM fails
 // is open (findings/storebuf/results.md).
 // MegaMac: the Macintosh RAM and ROM windows (AP040_MACBUS)
-wire mac_ram_mm  = (mm_addr[31:25] == 7'd0);    // 32 MB
+// (64 MB since 2026-10-26: at 32 MB everything the Mac keeps at the top of its 60 MB -
+// the Finder, every application, the stack - ran uncached, the whole 5x of MacBench)
+wire mac_ram_mm  = (mm_addr[31:26] == 6'd0);    // 64 MB
 wire mac_rom_mm  = (mm_addr[31:28] == 4'h4);
-wire mac_ram_stw = (stw_addr[31:25] == 7'd0);
+wire mac_ram_stw = (stw_addr[31:26] == 6'd0);
 wire mac_rom_stw = (stw_addr[31:28] == 4'h4);
 wire mem_postok = mm_postok &&
                (cache_allow_all ? (mm_addr[15:8] != 8'hF1) :
@@ -738,7 +740,7 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		if (!nreset) ifp_ie_q <= 1'b0;
 		else if (ce_core) ifp_ie_q <= ifp_req && cacr_out[15];
 	wire ia_chip  = (ifp_pa[31:21] == 11'd0);
-	wire ia_win   = (AP040_MACBUS != 0) ? ((ifp_pa[31:25] == 7'd0) || (ifp_pa[31:28] == 4'h4)) :   // MegaMac
+	wire ia_win   = (AP040_MACBUS != 0) ? ((ifp_pa[31:26] == 6'd0) || (ifp_pa[31:28] == 4'h4)) :   // MegaMac (64 MB, 2026-10-26)
 		((ifp_pa[31:24] == w_z3b0) && w_z3e0) ||
 		((ifp_pa[31:25] == w_z3b1) && w_z3e1) ||
 		(!ifp_pa[31:24] && (ifp_pa[23] ^ |ifp_pa[22:21]) && w_z2e) ||
@@ -784,7 +786,7 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 				 (dfp_size == `AP040_SZ_W && dfp_addr[11:0] != 12'hFFF) ||
 				 (dfp_size == `AP040_SZ_L && dfp_addr[11:0] < 12'hFFD));
 		end
-	wire da_win = (AP040_MACBUS != 0) ? ((dfp_pa[31:25] == 7'd0) || (dfp_pa[31:28] == 4'h4)) :   // MegaMac
+	wire da_win = (AP040_MACBUS != 0) ? ((dfp_pa[31:26] == 6'd0) || (dfp_pa[31:28] == 4'h4)) :   // MegaMac (64 MB, 2026-10-26)
 		((dfp_pa[31:24] == w_z3b0) && w_z3e0) ||
 		((dfp_pa[31:25] == w_z3b1) && w_z3e1) ||
 		(!dfp_pa[31:24] && (dfp_pa[23] ^ |dfp_pa[22:21]) && w_z2e) ||

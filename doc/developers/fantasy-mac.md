@@ -1251,6 +1251,18 @@ from the disk - the M5 path begins.
   (Steve's nap), next to the 256 KB build M5-l2c-R6 made from the same placement
   (+0.068 ns, 168 BRAM tiles against 238.5: the 256 KB cache costs 71.5 tiles, the 512 KB
   one 142; `~/megamac-builds/M5-l2c-R6/fw/mega65_r6.bit`, the source stays at L2_IDX 15).
+- **MacBench on the L2 build: Processor 4, Floating Point 2 - unchanged (2026-10-26).** The
+  cache absorbed nothing the test waited for. THE cause, found while ruling out a timer
+  error: `ap040_pipe_tg68k_compat.v`'s Macintosh windows (`mac_ram_mm`/`mac_ram_stw`,
+  M1) called only the first 32 MB cacheable - the fill channel (`cache_zwin`) and the
+  posted stores (`mem_postok`) stop at $02000000. The Mac allocates from the top of RAM
+  down: with 60 MB the Finder, every application and the stack live above 32 MB (the
+  traces showed $02CF9Dxx, $03A89E8A, $03AABA3A), so every instruction fetch and data
+  access there went uncached through the queue (~30 clocks each, which is the measured
+  0.6..1.8 M/s), no fills, no posted stores, and the L2 - which serves fills only - never
+  saw them. Until the 60 MB upgrade (M4) the Mac ran within 32 MB and was cached. Fix:
+  the windows are 64 MB. The L2 stays (its own gain is to be measured again, honestly now);
+  the fp counter never distinguished fills from uncached reads, which hid this for a day.
 - **M7 note (Steve, 2026-10-25): the 3D unit should be a tile-based renderer, PowerVR
   style.** The HyperRAM gives ~160 MB/s and the scan-out takes 50..100 of it; a Voodoo-style
   immediate renderer reads and writes depth and colour in external memory per fragment, at

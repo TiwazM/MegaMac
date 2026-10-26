@@ -1363,7 +1363,13 @@ from the disk - the M5 path begins.
   -> 28 (the misaligned split, 256 KB L2) - past the Quadra 800 whose ROM this runs. FP
   6 -> 9 with the split (the FPSP's and the test's stack traffic); the remaining FP gap
   is the per-instruction hand-over above. Disk 89 -> 160 (the split; the sector engine
-  was never the limit).
+  was never the limit). Speedometer 4.02 (Quadra 605 = 1.0): CPU 1.578, Graphics 0.369,
+  Disk 3.891, Math 12.729 (the 605 has no FPU: its SANE software against our unit), PR
+  0.889. **Graphics 0.37 is the next bottleneck**: every QuickDraw pixel write goes to
+  the VRAM ($F9xxxxxx, DTT0 = transparent, not cached, serialized) over the 16-bit bus
+  into the HyperRAM - no posting, no cache; a write buffer / posted path for the VRAM
+  window is the lever. The FP lever is the core's ~10-clock hand-over per FP
+  instruction (FMOVE.D 15 clocks vs 3 on a 68040).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

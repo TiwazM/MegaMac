@@ -1313,6 +1313,17 @@ from the disk - the M5 path begins.
   while the Mac boots and idles - fills 0.26 M/s, posted stores 0.30, walks 0.02, L2
   hits 0.55, **16-bit-bus RAM reads 0.000** (0.6..1.0 M/s before). The splash build
   M5-splash-R6 (+0.102) showed the logo at the start, colours right, first try.
+  **But MacBench's Floating Point test hangs on it** (the Processor test before it
+  completes; under the test's "cannot cancel" dialog the CPU idles - a few thousand
+  fills a second, only VIA interrupt traffic on the bus, the cursor still moves, clicks
+  do nothing). The Finder, launching, drawing all work. CPU Info's timing section also
+  showed nothing - but it had shown nothing on the 256 KB build either (Steve), so that
+  is the app (rewritten: a line per loop as it finishes, aligned/misaligned read and
+  write loops, FMOVE.D from aligned/misaligned memory, integer maths, a progress word
+  at $50F3DFF0 the serial trace can see). Next build M5-misplit2: `MISPLIT` = 2 =
+  reads split, stores whole (commit "reads only") - if the FP test runs there, the
+  store half is the culprit (suspects: a split posted store next to the FPU's operand
+  or FSAVE/FRESTORE frame traffic, or a locked/misaligned RMW).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

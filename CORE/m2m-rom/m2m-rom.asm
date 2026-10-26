@@ -563,6 +563,14 @@ BROWSE_EXTRA    XOR     R8, R8
 ; Core specific callback functions: Custom tasks
 ; ----------------------------------------------------------------------------
 
+; PREP_AUTOLOAD (M2M-UPSTREAM pre-autoload, M5 2026-10-26): right before the shell
+; loads the ROMs; the home card is mounted and the settings file read. The boot
+; picture /megamac/splash.bin goes into the VRAM and onto the screen (SPLASH_LOAD,
+; code bank BANK_MAC), so the ROM load and the mounts show the logo instead of a
+; black screen. No registers in or out.
+PREP_AUTOLOAD   RSUB    SPLASH_LOAD, 1
+                RET
+
 ; PREP_START: right before the core starts. M4: the images with the fixed names
 ; /megamac/disk.img and /megamac/cd.iso on the card of the settings file are
 ; mounted (DISK_PREP), so that a card with them boots without the menu; the
@@ -1602,6 +1610,7 @@ CUSTOM_MSG      XOR     R8, R8
 BANK_F32W       .EQU    0                       ; FAT32 write layer: core
 BANK_F32F       .EQU    1                       ; FAT32 write layer: files
 BANK_SHARE      .EQU    2                       ; M5: the shared folder (the SD card application)
+BANK_MAC        .EQU    3                       ; M5: MegaMac's own code: the boot picture (SPLASH_LOAD)
 
 ; M5: the shared folder's entry points (Megamiga 0.6.1): code bank BANK_SHARE;
 ; a develop build has no banks, so the folder does nothing there
@@ -1613,6 +1622,14 @@ SHARE_STEP      RSUB    FAR_CALL, 1
 #else
 SHARE_INIT      RET
 SHARE_STEP      RET
+#endif
+
+; M5: the boot picture (code bank BANK_MAC; a develop build shows none)
+#ifdef RELEASE
+SPLASH_LOAD     RSUB    FAR_CALL, 1
+                .DW     BANK_MAC, B3_SPLASH_LOAD
+#else
+SPLASH_LOAD     RET
 #endif
 
 ; ----------------------------------------------------------------------------
@@ -4880,6 +4897,164 @@ _SRN_E          MOVE    CFGS_PB, R9              ; the entry address
                 RET
 
 ; End of the shared folder bank
+
+                .ORG    0x9000                  ; M2M$CODE_WIN
+                .DW     0x4B03                  ; bank 3: BANK_MAC (M5: MegaMac's own code)
+; ----------------------------------------------------------------------------
+; The boot picture (M5, 2026-10-26): /megamac/splash.bin on the home card is a
+; 256-byte header - "MMSP", the version 1, the width and the height, big-endian
+; words at bytes 4..9 - and width x height 16-bit pixels (1:5:5:5, big-endian,
+; as the Macintosh writes them; CORE/tools/make_splash.py makes the file from a
+; PNG). The pixels go into the HyperRAM behind the VRAM's first 256 bytes (byte
+; $400100: 4K-word window SPL_WIN of M2M$HYPERRAM, word 128) through the
+; framework's HyperRAM device, a word per two bytes with the first byte low (the
+; HyperRAM word order of the Mac's bus), then the register MAC_DEV_SPLASH shows
+; the picture until the Macintosh draws (mac_dafb.vhd). A missing file: nothing;
+; a bad one: nothing, the log says so. ~0.7 s for 256x256 (f32_fread, a byte
+; per call).
+; ----------------------------------------------------------------------------
+
+SPL_WIN         .EQU    0x0200                  ; byte $400000 / 2 / 4096: the VRAM
+SPL_HDR_W       .EQU    128                     ; the header: 256 bytes = 128 words
+SPL_HDR_REST    .EQU    123                     ; its words behind the height
+
+; B3_SPLASH_LOAD: registers preserved
+B3_SPLASH_LOAD  INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    R10, R2
+                MOVE    R11, R3
+                MOVE    R12, R4
+                RSUB    SDC$HOMEDEV, 1          ; R8: device handle, R9: 0 = mounted
+                CMP     0, R9
+                RBRA    _SPL_RET, !Z
+                MOVE    DISK_FDH, R9            ; (free until DISK_AUTO in PREP_START)
+                MOVE    SPL_FILE, R10
+                XOR     R11, R11                ; / separates the path
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10                  ; R10: 0 = open
+                RBRA    _SPL_RET, !Z            ; no file: silently nothing
+                RSUB    _SPL_WORD, 1            ; the header: "MM"
+                CMP     0, R10
+                RBRA    _SPL_BAD, !Z
+                CMP     0x4D4D, R9
+                RBRA    _SPL_BAD, !Z
+                RSUB    _SPL_WORD, 1            ; "SP"
+                CMP     0, R10
+                RBRA    _SPL_BAD, !Z
+                CMP     0x5350, R9
+                RBRA    _SPL_BAD, !Z
+                RSUB    _SPL_WORD, 1            ; the version
+                CMP     0, R10
+                RBRA    _SPL_BAD, !Z
+                CMP     1, R9
+                RBRA    _SPL_BAD, !Z
+                RSUB    _SPL_WORD, 1            ; the width: 1..1024
+                CMP     0, R10
+                RBRA    _SPL_BAD, !Z
+                MOVE    R9, R5                  ; R5: the width
+                SUB     1, R9
+                AND     0xFC00, R9
+                RBRA    _SPL_BAD, !Z
+                RSUB    _SPL_WORD, 1            ; the height: 1..1024
+                CMP     0, R10
+                RBRA    _SPL_BAD, !Z
+                MOVE    R9, R6                  ; R6: the height
+                SUB     1, R9
+                AND     0xFC00, R9
+                RBRA    _SPL_BAD, !Z
+                MOVE    SPL_HDR_REST, R7        ; the rest of the header
+_SPL_SKIP       RSUB    _SPL_WORD, 1
+                CMP     0, R10
+                RBRA    _SPL_BAD, !Z
+                SUB     1, R7
+                RBRA    _SPL_SKIP, !Z
+
+                MOVE    R5, R12                 ; R12: the width (for the inner bank)
+                MOVE    R6, R8
+                INCRB
+                MOVE    R8, R1                  ; R1: rows left
+                MOVE    SPL_WIN, R2             ; R2: the 4K-word window
+                MOVE    M2M$RAMROM_DATA, R3     ; R3: the write pointer, behind the header
+                ADD     SPL_HDR_W, R3
+                MOVE    M2M$RAMROM_DATA, R4     ; R4: the window's end
+                ADD     0x1000, R4
+_SPL_ROW        MOVE    R12, R0                 ; R0: words left in the row
+_SPL_PIX        RSUB    _SPL_WORD, 1            ; R11: the pixel, the first byte low
+                CMP     0, R10
+                RBRA    _SPL_SHORT, !Z
+                MOVE    M2M$RAMROM_DEV, R8      ; (the FAT32 read may have used the window)
+                MOVE    M2M$HYPERRAM, @R8
+                MOVE    M2M$RAMROM_4KWIN, R8
+                MOVE    R2, @R8
+                MOVE    R11, @R3++
+                CMP     R4, R3                  ; the window full?
+                RBRA    _SPL_PIX1, !Z
+                MOVE    M2M$RAMROM_DATA, R3     ; the next one
+                ADD     1, R2
+_SPL_PIX1       SUB     1, R0
+                RBRA    _SPL_PIX, !Z
+                SUB     1, R1
+                RBRA    _SPL_ROW, !Z
+                DECRB
+
+                MOVE    M2M$RAMROM_DEV, R8      ; the register: the width, the height, on
+                MOVE    MAC_DEV_SPLASH, @R8
+                MOVE    M2M$RAMROM_4KWIN, R8
+                MOVE    0, @R8
+                MOVE    M2M$RAMROM_DATA, R8
+                ADD     1, R8
+                MOVE    R5, @R8++               ; word 1: the width
+                MOVE    R6, @R8                 ; word 2: the height
+                MOVE    M2M$RAMROM_DATA, R8
+                MOVE    1, @R8                  ; word 0: on
+                MOVE    SPL_LOG_OK, R8
+                SYSCALL(puts, 1)
+                MOVE    R5, R8
+                SYSCALL(puthex, 1)
+                MOVE    SPL_LOG_X, R8
+                SYSCALL(puts, 1)
+                MOVE    R6, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+                RBRA    _SPL_RET, 1
+
+_SPL_SHORT      DECRB                           ; (the inner bank; nothing shown)
+_SPL_BAD        MOVE    SPL_LOG_BAD, R8
+                SYSCALL(puts, 1)
+_SPL_RET        MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R10
+                MOVE    R3, R11
+                MOVE    R4, R12
+                DECRB
+                RET
+
+; _SPL_WORD: the file's next two bytes: R9 = the big-endian word, R11 = the word
+; with the first byte low; R10 = 0 when read, else the FAT32 error (FAT32$EOF at
+; the end). The caller tests R10 (flags do not survive RET).
+_SPL_WORD       MOVE    DISK_FDH, R8
+                SYSCALL(f32_fread, 1)           ; R9: the byte, R10: 0 = OK
+                CMP     0, R10
+                RBRA    _SPLW_RET, !Z
+                MOVE    R9, R11                 ; R11: the first byte
+                MOVE    DISK_FDH, R8
+                SYSCALL(f32_fread, 1)
+                CMP     0, R10
+                RBRA    _SPLW_RET, !Z
+                MOVE    R9, R10                 ; R10: the second byte
+                SWAP    R11, R9                 ; R9: the first byte << 8
+                OR      R10, R9                 ; ..| the second: big-endian
+                SWAP    R10, R10                ; the second byte << 8
+                OR      R10, R11                ; ..| the first: the first byte low
+                XOR     R10, R10                ; R10: 0 = read
+_SPLW_RET       RET
+
+SPL_FILE        .ASCII_W "/megamac/splash.bin"
+SPL_LOG_OK      .ASCII_W "Splash: /megamac/splash.bin shown, "
+SPL_LOG_X       .ASCII_W " x "
+SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or too short (CORE/tools/make_splash.py)\n"
+; End of MegaMac's bank
 #endif
 
 ; ----------------------------------------------------------------------------

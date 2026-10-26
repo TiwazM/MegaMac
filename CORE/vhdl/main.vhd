@@ -113,6 +113,8 @@ entity main is
       trace_lds_n_o           : out std_logic;
       dbg_o                   : out std_logic_vector(15 downto 0);  -- the interrupt state for the firmware's 'd'
       mon_i                   : in  std_logic_vector(2 downto 0) := "000";  -- M5: the monitor on the DAFB's sense lines
+      splash_i                : in  std_logic_vector(24 downto 0) := (others => '0');  -- M5: the boot picture: on & width & height (mac_dafb)
+      splash_act_o            : out std_logic;                     -- it is on the screen
       cpu_berr_o              : out std_logic;
       cpu_resetout_n_o        : out std_logic;
 
@@ -538,6 +540,10 @@ begin
          dbg_o    => dafb_dbg,
          vram_wr_i => fram_sel_o and fram_rtg_o and fram_we_o,
          mon_i    => mon_i,
+         spl_on_i => splash_i(24),
+         spl_w_i  => splash_i(23 downto 12),
+         spl_h_i  => splash_i(11 downto 0),
+         spl_act_o => splash_act_o,
          ena_o    => dafb_ena,
          hsize_o  => rtg_hsize_o,
          vsize_o  => rtg_vsize_o,

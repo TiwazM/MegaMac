@@ -9,6 +9,7 @@ dd if=/dev/zero of="$IMG" bs=1024 count=2048 2> /dev/null      # 2 MB, a multipl
 hformat -l "MegaMac Tools" "$IMG" > /dev/null
 hmount "$IMG" > /dev/null
 hcopy -m build/SDTool.bin ":SD Card Tool"                       # MacBinary: both forks, type and creator
+hcopy -m build/CPUInfo.bin ":CPU Info"                         # the 68040 control registers (cpuinfo.c)
 hcopy -t ReadMe.txt ":Read Me"
 hattrib -t TEXT -c ttxt ":Read Me"                             # a SimpleText document
 hls -l

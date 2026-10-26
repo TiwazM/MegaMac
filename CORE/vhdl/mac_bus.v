@@ -147,7 +147,7 @@ ap040_island #(
 	.WRITE_BUF(1),
 	.FASTRAM(1),
 	.MACBUS(1),
-	.L2(1), .L2_IDX(15)             // MegaMac 2026-10-25: the 512 KB second-level cache
+	.L2(1), .L2_IDX(14)             // MegaMac 2026-10-26: the 256 KB second-level cache (MacBench 17; 512 KB 18, none 15: Steve chose 256, the block RAM goes to the 3D unit and Ethernet)
 ) cpu_inst_p (
 	.clk_cpu(clk_cpu),
 	.clk(clk),

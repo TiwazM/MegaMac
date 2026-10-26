@@ -59,6 +59,15 @@ entity mac_dafb is
       -- resolution each): 0 VGA 640x480, 1 16-inch 832x624, 2 19-inch 1024x768,
       -- 3 21-inch 1152x870, 4 12-inch 512x384, 5 Hi-Res 640x480
       mon_i          : in  std_logic_vector(2 downto 0) := "000";
+      -- M5 (2026-10-26): the boot picture - while spl_on_i is set and the CPU has not
+      -- drawn yet (vram_seen), the framebuffer is the 16-bit picture at the VRAM's start
+      -- (behind a 256-byte header; the firmware loads /megamac/splash.bin there), 1:1 in
+      -- the HDMI mode of the monitor; the first screen the CPU draws ends it for good,
+      -- until spl_on_i drops (the firmware re-arms it with a new picture)
+      spl_on_i       : in  std_logic := '0';
+      spl_w_i        : in  std_logic_vector(11 downto 0) := (others => '0');
+      spl_h_i        : in  std_logic_vector(11 downto 0) := (others => '0');
+      spl_act_o      : out std_logic;
       irq_o          : out std_logic;                      -- the slot interrupt (high = active)
       dbg_o          : out std_logic_vector(5 downto 0);   -- INTR STATUS 2..0 & INTR MASK 2..0 (the firmware's 'd')
 
@@ -117,6 +126,11 @@ architecture synthesis of mac_dafb is
    signal vram_seen  : std_logic := '0';
    signal m_w, m_h   : unsigned(11 downto 0) := (others => '0');   -- from mon_i
    signal m_depth    : natural range 0 to 32 := 0;
+   -- the boot picture (registered here: the outputs start at i_dafb's registers, see above)
+   signal spl_on_r   : std_logic := '0';
+   signal spl_w_r, spl_h_r : unsigned(11 downto 0) := (others => '0');
+   signal spl_done   : std_logic := '0';                           -- the CPU has drawn: over
+   signal spl_act    : std_logic;
    -- the RAMDAC's command register: two indexed bytes at $220, the index from $200 (bit 0);
    -- the ROM probes index 0 (write 6, read 6 = the AC842a with the 16-bit set) and reads
    -- index 1 as 0 (the simpler variant)
@@ -190,25 +204,29 @@ begin
    irq_o    <= '1' when (regs(C_R_ISTAT)(2 downto 0) and regs(C_R_IMASK)(2 downto 0)) /= "000" else '0';
    dbg_o    <= regs(C_R_ISTAT)(2 downto 0) & regs(C_R_IMASK)(2 downto 0);
 
-   ena_o    <= m_ena and vram_seen;
-   hsize_o  <= std_logic_vector(m_w);
-   vsize_o  <= std_logic_vector(m_h);
+   spl_act   <= spl_on_r and not vram_seen and not spl_done;
+   spl_act_o <= spl_act;
+   ena_o    <= '1' when spl_act = '1' else m_ena and vram_seen;
+   hsize_o  <= std_logic_vector(spl_w_r) when spl_act = '1' else std_logic_vector(m_w);
+   vsize_o  <= std_logic_vector(spl_h_r) when spl_act = '1' else std_logic_vector(m_h);
    -- ascal: 8 bpp with the palette, 16 bpp 1:5:5:5 and 32 bpp xRGB, both BIG-ENDIAN as
    -- the Mac writes them (format bit 5, M2M exception fb-bigendian, 2026-10-25: ascal's own
    -- 16-bit pixel is the word little-endian, its 32-bit one the bytes R, G, B, x - the
    -- Amiga driver's "swap bytes" bit 5 was never implemented, and with it ignored a grey Mac
    -- desktop showed dark red, white pink)
-   format_o <= "101100" when m_depth = 16 else "100110" when m_depth = 32 else "000011";
+   format_o <= "101100" when spl_act = '1' or m_depth = 16 else "100110" when m_depth = 32 else "000011";
    -- 8/16/32 bit: the packed screen itself; 1/2/4 bit: the expander's shadow (row 0 at its start)
-   base_o   <= std_logic_vector(G_VRAM_BASE + resize(m_off, 32)) when m_depth >= 8 else
+   base_o   <= std_logic_vector(G_VRAM_BASE + 256) when spl_act = '1' else
+               std_logic_vector(G_VRAM_BASE + resize(m_off, 32)) when m_depth >= 8 else
                std_logic_vector(G_VRAM_BASE + resize(G_SHADOW, 32));
    -- the scaler's stride: the packed screen's, or the shadow's pitch (1024 bytes, 2048 at
    -- 1152x870: the ROM packs the 1/2/4-bit rows of the big monitors, 512 bytes at 1024x768,
    -- so the shadow has its own pitch, a power of two - 2026-10-25)
    m_pitch  <= to_unsigned(2048, 14) when m_w > 1024 else to_unsigned(1024, 14);
-   stride_o <= std_logic_vector(m_stride) when m_depth >= 8 else std_logic_vector(m_pitch);
+   stride_o <= std_logic_vector(resize(spl_w_r & '0', 14)) when spl_act = '1' else
+               std_logic_vector(m_stride) when m_depth >= 8 else std_logic_vector(m_pitch);
    exp_pitch_o <= std_logic_vector(m_pitch);
-   exp_depth_o <= "01" when m_depth = 1 else "10" when m_depth = 2 else "11" when m_depth = 4 else "00";
+   exp_depth_o <= "00" when spl_act = '1' else "01" when m_depth = 1 else "10" when m_depth = 2 else "11" when m_depth = 4 else "00";
    exp_base_o  <= std_logic_vector(resize(m_off, 22));
    exp_lines_o <= std_logic_vector(m_h);
    exp_stride_o <= std_logic_vector(m_stride);
@@ -232,6 +250,10 @@ begin
          if vram_wr_i = '1' and vram_cnt(12) = '0' then vram_cnt <= vram_cnt + 1; end if;
          if G_WR_GATE then vram_seen <= vram_cnt(12); else vram_seen <= '1'; end if;
          if rst_i = '1' then vram_cnt <= (others => '0'); vram_seen <= '0'; end if;
+         spl_on_r <= spl_on_i;
+         spl_w_r  <= unsigned(spl_w_i);
+         spl_h_r  <= unsigned(spl_h_i);
+         if spl_on_r = '0' then spl_done <= '0'; elsif vram_seen = '1' then spl_done <= '1'; end if;
 
          -- the mode, from the registers as the ROM's driver programs them (the ROM analysis,
          -- 2026-10-25): width and height from the monitor; the row stride = CTRL1's low word

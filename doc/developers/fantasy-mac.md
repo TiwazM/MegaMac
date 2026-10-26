@@ -1270,6 +1270,54 @@ from the disk - the M5 path begins.
   (M5-64b: the window, the counters, the L2 OFF) decides what the cache adds to the 18.
   **M5-64b-R6 (no L2): Processor 15, Floating Point 6** (Steve, 2026-10-26) - the 512 KB
   L2 is worth 20% of the CPU (15 -> 18), nothing for the FPU. Next: M5-64c with 256 KB.
+  **M5-64c-R6 (256 KB L2 + the counters, +0.102): Processor 17, Floating Point 6** (Steve,
+  2026-10-26, evening). So: none 15, 256 KB 17, 512 KB 18. **Steve's decision: 256 KB is the
+  default** (`mac_bus.v` `L2_IDX` 14, 71.5 block RAM tiles): the 3D unit and Ethernet want
+  the other 70 tiles more than the one point. M5-64c is the reference for the next builds.
+- **What the traffic counters say (2026-10-26, `CORE/tools/memrate.py` on M5-64b during
+  MacBench and idle):** fills 0.2..0.5 M/s, posted stores 0.1..0.4, walks ~0.01, other
+  fast-port reads 0, and **RAM reads on the 16-bit bus 0.6..1.0 M/s - even idle**. The
+  trace dump of the idle Mac: 695 of 1024 bus cycles are such reads, aligned longwords
+  (two 16-bit halves each) of the STACK ($03A47ACx..B0x) and the low-memory globals
+  ($2B0, $160), from ROM code (`$40809A0A`.., `$6F0C6`). Those reads never see the data
+  cache: the island's data fast path (`dfp_hit`/`dfp_ram` in the compat wrapper) needs
+  `cacr_out[31]` (data cache on), an aligned size, `da_win` and the MMU's `dfp_ok` - the
+  translation transparent (TC.E = 0 or a DTT hit) or an ATC hit - and one of them fails
+  for every data read while instruction fetches fill fine. That is the "path, not size"
+  the accelerator developer meant, and the remaining gap to the Quadra's 20 (and some of
+  the FPU's 6: an FPSP trap is mostly stack and memory traffic). The 68040's own
+  registers decide between "data cache off" and "translation": **the CPU Info app**
+  (`CORE/sdtool/cpuinfo.c`, on `megamac-tools.iso` next to the SD card tool) shows
+  CACR, TC, ITT0/1, DTT0/1, URP, SRP and a PTEST of its stack from the running system
+  (Mac OS runs applications in supervisor mode, so MOVEC works). To run next.
+- **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
+  black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
+  and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte
+  header "MMSP" + version + width + height, then 16-bit 1:5:5:5 big-endian pixels;
+  `CORE/tools/make_splash.py` makes it from a PNG with its own decoder, no Pillow;
+  `CORE/splash/` holds the logo and the file) is read by the firmware right before the
+  ROM auto-load: **M2M exception 24 `pre-autoload`** - `shell.asm` calls a new core
+  callback `PREP_AUTOLOAD` between `HELP_MENU_INIT` and `CRTROM_AUTOLOAD` (the card is
+  mounted, the settings file read; other cores would need a `PREP_AUTOLOAD RET`).
+  MegaMac's `SPLASH_LOAD` (code bank 3 `BANK_MAC`, `B3_SPLASH_LOAD`) copies the pixels
+  into the HyperRAM behind the VRAM's first 256 bytes through `M2M$HYPERRAM` (4K-word
+  window 0x200 = byte $400000; a word per two file bytes, the first byte low, which is
+  the HyperRAM order of the Mac's own 16-bit writes - if the board shows swapped colours,
+  `make_splash.py --swap` makes a file in the other order, no core change), then writes
+  the new QNICE device `C_DEV_MAC_SPLASH` 0x010D (word 1 width, word 2 height, word 0 bit
+  0 on; bit 1 reads back "on the screen"). `mac_dafb.vhd` (`spl_*`): while on and the CPU
+  has not drawn (`vram_seen`, which the Mac's reset clears), the framebuffer outputs are
+  the picture - 16-bit format, base VRAM + 256, stride 2w, the expander off; the first
+  4096 VRAM writes end it and `spl_done` keeps it ended across Mac resets until the
+  firmware drops the bit (a later picture re-arms it). All of it registered inside i_dafb
+  because CORE.xdc's false path to the scaler clocks covers only i_dafb's registers (the
+  M4 lesson). `p_rtgv` in mega65.vhd picks the HDMI mode of the configured MONITOR while
+  the picture shows (832x624 -> 1024x768, 1152x870 -> 1080p30, 512x384 -> 1024x768, VGA
+  -> 640x480), so the Mac's own screen comes without a second mode change; the picture is
+  centred 1:1 by M2M exception 23 (with Native resolution off it is scaled). A missing
+  file: black as before; a bad one: a log line. 256x256 loads in ~0.7 s (a byte per
+  `f32_fread`); a fast loader (extent map + the SD engine, which would also take the ROM
+  load from seconds to a fraction) is the follow-up.
 - **M7 note (Steve, 2026-10-25): the 3D unit should be a tile-based renderer, PowerVR
   style.** The HyperRAM gives ~160 MB/s and the scan-out takes 50..100 of it; a Voodoo-style
   immediate renderer reads and writes depth and colour in external memory per fragment, at

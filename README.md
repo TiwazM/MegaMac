@@ -71,6 +71,13 @@ Help while switching the MEGA65 on**, or while holding its reset button long
 (the long press restarts the core's firmware, a short one only the Macintosh),
 and the settings go back to their defaults, VGA and 720p.
 
+The start shows the MegaMac logo instead of a black screen while the ROM
+loads and the disks mount: put `CORE/splash/splash.bin` on the card as
+`/megamac/splash.bin`. Any picture does: `CORE/tools/make_splash.py
+picture.png splash.bin` turns a PNG (up to 1024x1024, RGB or RGBA) into the
+file; it is shown pixel for pixel in the middle of the screen until the Mac
+draws its first screen. No file, no logo.
+
 Files from the SD card
 ----------------------
 
@@ -80,7 +87,8 @@ Mac: a MacBinary file (`.bin`) is decoded into its forks, type and creator,
 other files get a type by their name. It comes on `megamac-tools.iso`, an
 HFS CD image made by `CORE/sdtool/build.sh` (Retro68 in Docker, hfsutils):
 put it on the card, mount it on the `CD:` line, drag the tool to the hard
-disk. The core side is Megamiga's shared folder: the firmware answers
+disk. The same CD carries `CPU Info`, which shows the 68040's cache and
+MMU registers as the running system set them. The core side is Megamiga's shared folder: the firmware answers
 MiSTer's file-system protocol through 8 KB of shared memory at `$50F3C000`.
 The `CD:` line takes any HFS volume image, so a folder of files made with
 hfsutils (`hformat`, `hcopy`) on your computer mounts as a read-only CD too.

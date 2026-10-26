@@ -115,6 +115,10 @@ _SS_FBSL        MOVE    FB_SLOT, R9
                 RSUB    CRTROM_INIT, 1          ; CRT/ROM loader system
                 RSUB    KEYB$INIT, 1            ; keyboard library
                 RSUB    HELP_MENU_INIT, 1       ; menu library
+                RSUB    PREP_AUTOLOAD, 1        ; M2M-UPSTREAM pre-autoload: a core
+                                                ; callback right before the ROMs load
+                                                ; (the card is mounted, the settings
+                                                ; file read): MegaMac's boot picture
                 RSUB    CRTROM_AUTOLOAD, 1      ; auto-load ROMs
 
                 ; ------------------------------------------------------------

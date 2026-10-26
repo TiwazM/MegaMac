@@ -55,6 +55,14 @@ verbatim so upstream merges stay easy:
   instead of scaling it: the Mac's 832x624 inside 1024x768, 1152x870 inside
   1080p30 (`C_RTGV_832`/`C_RTGV_1152` in mega65.vhd). Other cores never
   produce that case (their native table maps exact and half sizes only).
+- **M2M exception 24 `pre-autoload`** (MegaMac, 2026-10-26): `shell.asm`
+  calls the core callback `PREP_AUTOLOAD` right before `CRTROM_AUTOLOAD`
+  (the card is mounted, the settings file read). MegaMac's boot picture
+  uses it: `SPLASH_LOAD` (firmware bank 3 `BANK_MAC`) copies
+  `/megamac/splash.bin` (`CORE/tools/make_splash.py`, `CORE/splash/`) into
+  the VRAM through `M2M$HYPERRAM` and sets QNICE device `C_DEV_MAC_SPLASH`
+  0x010D; `mac_dafb.vhd` shows it until the Mac draws. Another core needs a
+  `PREP_AUTOLOAD RET`.
 - **M5 SD card tool** (2026-10-25): Megamiga's shared folder lives on in
   MegaMac - `CORE/vhdl/share_buf.vhd` at `$50F3C000` (mac_bus.v's old IDE
   port, which the Mac never saw), QNICE device `C_DEV_MAC_SHARE` 0x010C, the

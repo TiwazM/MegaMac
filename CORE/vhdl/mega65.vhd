@@ -472,6 +472,12 @@ signal qnice_scsi_data        : std_logic_vector(15 downto 0);
 signal main_scsi_cfg          : std_logic_vector(69 downto 0);
 signal main_scsi_state        : std_logic_vector(5 downto 0);    -- the units: locked, medium, ejected
 signal qnice_scsi_state       : std_logic_vector(5 downto 0);    -- (word 6 of the device)
+-- M5: the boot picture's register (C_DEV_MAC_SPLASH -> main -> mac_dafb.vhd)
+signal qnice_splash           : std_logic_vector(24 downto 0) := (others => '0');   -- on & width & height
+signal qnice_splash_data      : std_logic_vector(15 downto 0);
+signal main_splash            : std_logic_vector(24 downto 0);
+signal main_splash_act        : std_logic;
+signal qnice_splash_act       : std_logic;
 
 -- CPU state
 signal main_cpu_cacr          : std_logic_vector(31 downto 0);
@@ -781,6 +787,8 @@ begin
          trace_lds_n_o        => main_trace_lds_n,
          dbg_o                => main_dbg,
          mon_i                => main_mon,
+         splash_i             => main_splash,
+         splash_act_o         => main_splash_act,
          cpu_berr_o           => main_cpu_berr,
          cpu_resetout_n_o     => main_cpu_resetout_n,
          cpu_cacr_o           => main_cpu_cacr,
@@ -996,6 +1004,67 @@ begin
          dst_clk_i     => main_clk,
          dst_data_o    => main_scsi_cfg
       ); -- i_cdc_scsi_cfg
+
+   ---------------------------------------------------------------------------------------------
+   -- M5 (2026-10-26): the boot picture's register, QNICE device C_DEV_MAC_SPLASH (window 0,
+   -- word addresses): word 0 bit 0 = show the picture the firmware loaded into the VRAM's
+   -- start (256-byte header, 16-bit pixels: SPLASH_LOAD in m2m-rom.asm), word 1 its width,
+   -- word 2 its height; word 0 bit 1 reads back whether it is on the screen (mac_dafb.vhd
+   -- ends it with the CPU's first screen). The words cross into the core clock through
+   -- cdc_stable; the HDMI mode follows the monitor meanwhile (p_rtgv).
+   ---------------------------------------------------------------------------------------------
+
+   p_splash : process (qnice_clk_i)
+   begin
+      if falling_edge(qnice_clk_i) then
+         if qnice_dev_ce_i = '1' and qnice_dev_we_i = '1' and qnice_dev_id_i = C_DEV_MAC_SPLASH and
+            qnice_dev_addr_i(27 downto 12) = x"0000" then
+            case qnice_dev_addr_i(3 downto 0) is
+               when x"0" => qnice_splash(24)           <= qnice_dev_data_i(0);
+               when x"1" => qnice_splash(23 downto 12) <= qnice_dev_data_i(11 downto 0);
+               when x"2" => qnice_splash(11 downto 0)  <= qnice_dev_data_i(11 downto 0);
+               when others => null;
+            end case;
+         end if;
+         if qnice_rst_i = '1' then
+            qnice_splash <= (others => '0');
+         end if;
+      end if;
+   end process p_splash;
+
+   p_splash_rd : process (all)
+   begin
+      case qnice_dev_addr_i(3 downto 0) is
+         when x"0"   => qnice_splash_data <= x"000" & "00" & qnice_splash_act & qnice_splash(24);
+         when x"1"   => qnice_splash_data <= x"0" & qnice_splash(23 downto 12);
+         when x"2"   => qnice_splash_data <= x"0" & qnice_splash(11 downto 0);
+         when others => qnice_splash_data <= (others => '0');
+      end case;
+   end process p_splash_rd;
+
+   i_cdc_splash : entity work.cdc_stable
+      generic map (
+         G_DATA_SIZE    => 25,
+         G_REGISTER_SRC => false              -- qnice_splash is a register
+      )
+      port map (
+         src_clk_i     => qnice_clk_i,
+         src_data_i    => qnice_splash,
+         dst_clk_i     => main_clk,
+         dst_data_o    => main_splash
+      ); -- i_cdc_splash
+
+   i_cdc_splash_act : entity work.cdc_stable
+      generic map (
+         G_DATA_SIZE    => 1,
+         G_REGISTER_SRC => true
+      )
+      port map (
+         src_clk_i     => main_clk,
+         src_data_i(0) => main_splash_act,
+         dst_clk_i     => qnice_clk_i,
+         dst_data_o(0) => qnice_splash_act
+      ); -- i_cdc_splash_act
 
    ---------------------------------------------------------------------------------------------
    -- The memory: ROM + RAM in the board SDRAM (mac_sdram.vhd); the instance names
@@ -1348,7 +1417,14 @@ begin
          w := to_integer(unsigned(fb_hsize_o));
          h := to_integer(unsigned(fb_vsize_o));
          main_rtgv <= C_RTGV_NONE;
-         if fb_ena_o = '1' then
+         if main_splash_act = '1' then         -- M5: the boot picture: the mode the
+            case main_mon is                   -- monitor's resolution gets, so the mode
+               when "001"         => main_rtgv <= C_RTGV_832;    -- stays when the Mac draws
+               when "010" | "100" => main_rtgv <= C_RTGV_1024;
+               when "011"         => main_rtgv <= C_RTGV_1152;
+               when others        => main_rtgv <= C_RTGV_640;
+            end case;
+         elsif fb_ena_o = '1' then
             if    (w =  640 and h = 480) or (w = 320 and h = 240) then main_rtgv <= C_RTGV_640;
             elsif (w =  800 and h = 600) or (w = 400 and h = 300) then main_rtgv <= C_RTGV_800;
             elsif (w = 1024 and h = 768) or (w = 512 and h = 384) then main_rtgv <= C_RTGV_1024;
@@ -1515,6 +1591,10 @@ begin
          -- M4: the SCSI targets' configuration
          when C_DEV_MAC_SCSI =>
             qnice_dev_data_o <= qnice_scsi_data;
+
+         -- M5: the boot picture's register
+         when C_DEV_MAC_SPLASH =>
+            qnice_dev_data_o <= qnice_splash_data;
 
          -- M5: the shared memory of the SD card folder: registered readout (falling edge)
          when C_DEV_MAC_SHARE =>

@@ -66,6 +66,7 @@ constant C_DEV_MAC_SCSI       : std_logic_vector(15 downto 0) := x"0109";     --
 constant C_DEV_MAC_IDE1       : std_logic_vector(15 downto 0) := x"010A";     -- the IDE board again: the device of the "CD:" menu line
 constant C_DEV_MAC_PRAM       : std_logic_vector(15 downto 0) := x"010B";     -- the PRAM and clock window (mac_pram_bridge.vhd)
 constant C_DEV_MAC_SHARE      : std_logic_vector(15 downto 0) := x"010C";     -- the shared memory of the SD card folder (share_buf.vhd)
+constant C_DEV_MAC_SPLASH     : std_logic_vector(15 downto 0) := x"010D";     -- the boot picture's register (mega65.vhd -> mac_dafb.vhd)
 
 ----------------------------------------------------------------------------------------------------------
 -- Virtual drives: none (disks are IDE images handled by the firmware's ATA server)

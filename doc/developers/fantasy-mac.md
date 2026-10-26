@@ -1404,6 +1404,29 @@ from the disk - the M5 path begins.
   instruction: a clock or two off each is a few percent. The Quadra's 15 needs the
   hand-over at ~3 clocks - release at dispatch, late unimp/unsupp as a flush-and-rerun -
   a design item, parked.
+- **The VRAM through the fast port (M5 `vramfp`, 2026-10-27 00:30, build pending).**
+  Speedometer's Graphics 0.37 (the Quadra 605 = 1) and MacBench: every QuickDraw pixel
+  longword was two 16-bit cycles through the island's slow bus path (~12 CPU clocks
+  each: the queue, the 42 -> 28 MHz crossing, the handshake), reads the same, while the
+  VRAM side was already posted (`rtg_vram` acks in a clock) and write-combining
+  (`rtg_wcomb` gathers 16-word HyperRAM bursts). Now an aligned access to the 2 MB VRAM
+  window takes the island's fast port like RAM: `ap040_island.v` `e_mvram` sends it with
+  `fp_addr[25]` set (reads and writes, never fills - DTT0 keeps the window uncached);
+  the compat posts the writes (`mem_postok` / `stw_ram` include the window although
+  DTT0 says serialized: nothing reads it but the CPU, which the island's ONE ordered
+  queue keeps behind them, and the scan-out; the DAFB registers at $F98xxxxx stay
+  synchronous). `CORE/vhdl/mac_vramfp.vhd` sits between the port, `mac_sdram` and the
+  pixel expander: a RAM request passes in its own clock (the request and the ack are
+  toggles: sd_req = fp_req xor the parity of VRAM requests, fp_ack = sd_ack xor the
+  parity of VRAM completions), a VRAM request becomes one or two 16-bit accesses of
+  `mac_vexp` -> `rtg_vram` (so the 1/2/4-bit shadow stays right), and the CPU's own
+  16-bit VRAM port shares that path (never at the same time). `main.vhd` counts the
+  fast write words for the DAFB's 4096-write gate (`vram_fastwr_i`). Bench
+  `CORE/sim/mac/tb_vramfp.vhd` (the block with the real expander and adapter and a
+  HyperRAM model: byte lanes, a skipped word, a fast read in every lane, a RAM request
+  passing in its clock, the CPU's port between, a mix): PASS. CPU Info got "VRAM write
+  long" / "VRAM read long" loops (1.9 MB into the window, nothing displays there) for
+  the before/after. Expected: a pixel longword at ~3-5 clocks instead of ~25.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

@@ -369,14 +369,20 @@ wire mac_ram_mm  = (mm_addr[31:26] == 6'd0);    // 64 MB
 wire mac_rom_mm  = (mm_addr[31:28] == 4'h4);
 wire mac_ram_stw = (stw_addr[31:26] == 6'd0);
 wire mac_rom_stw = (stw_addr[31:28] == 4'h4);
-wire mem_postok = mm_postok &&
+// MegaMac 2026-10-27: a write into the 2 MB VRAM window is posted too, although DTT0 calls
+// it serialized: nothing reads it back but the CPU (ordered behind it in the island's queue)
+// and the scan-out. The DAFB's registers ($F98xxxxx) stay synchronous.
+wire mm_vram  = (AP040_MACBUS != 0) && (mm_addr[31:22] == 10'h3E4) && !mm_addr[21];
+wire stw_vram = (AP040_MACBUS != 0) && (stw_addr[31:22] == 10'h3E4) && !stw_addr[21];
+wire mem_postok = (mm_postok &&
                (cache_allow_all ? (mm_addr[15:8] != 8'hF1) :
                 (AP040_MACBUS != 0) ? mac_ram_mm :
                 (((mm_addr[31:24] == sw_z3b0) && sw_z3e0) ||
                  ((mm_addr[31:25] == sw_z3b1) && sw_z3e1) ||
-                 (!mm_addr[31:24] && (mm_addr[23] ^ |mm_addr[22:21]) && sw_z2e)));
+                 (!mm_addr[31:24] && (mm_addr[23] ^ |mm_addr[22:21]) && sw_z2e)))) ||
+               (mm_vram && mm_write && !mem_lock);
 wire stw_ram = cache_allow_all ? (stw_addr[15:8] != 8'hF1) :
-               (AP040_MACBUS != 0) ? (mac_ram_stw || mac_rom_stw) :
+               (AP040_MACBUS != 0) ? (mac_ram_stw || mac_rom_stw || stw_vram) :
                (((stw_addr[31:24] == sw_z3b0) && sw_z3e0) ||
                 ((stw_addr[31:25] == sw_z3b1) && sw_z3e1) ||
                 (!stw_addr[31:24] && (stw_addr[23] ^ |stw_addr[22:21]) && sw_z2e) ||

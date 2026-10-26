@@ -17,8 +17,9 @@
  * finishes: an ALU add; a longword read and write at an aligned address and at 2 mod 4;
  * a stack push + pop; FADD, FMUL, FDIV, FSQRT with register operands (loaded from
  * aligned memory the program builds at run time, so no linker placement is involved);
- * FMOVE.D from an aligned and a misaligned operand; and FSIN, which a real 68040 does
- * not have either: it traps to the ROM's FPSP software, so its time is the trap path.
+ * FMOVE.D from an aligned and a misaligned operand; FSIN, which a real 68040 does not
+ * have either: it traps to the ROM's FPSP software, so its time is the trap path; and a
+ * longword write and read of the VRAM (QuickDraw's path to the screen).
  * Before each step the step number goes to the shared memory at $50F3DFF0 (an
  * uncached I/O word the core's serial trace can see), so a hang names its step even
  * when the screen does not change.
@@ -34,12 +35,14 @@
 
 #define PROGRESS ((volatile unsigned short *)(0x50F3C000UL + 0xFF0))
 
-enum { T_ALU, T_RDA, T_RDM, T_WRA, T_WRM, T_PUSH, T_FADD, T_FMUL, T_FDIV, T_FSQRT, T_FMVA, T_FMVM, T_FSIN, T_N };
+enum { T_ALU, T_RDA, T_RDM, T_WRA, T_WRM, T_PUSH, T_FADD, T_FMUL, T_FDIV, T_FSQRT, T_FMVA, T_FMVM, T_FSIN, T_VWR, T_VRD, T_N };
 static const void *names[T_N] = { "\pALU add", "\pread long aligned", "\pread long at 2", "\pwrite long aligned",
     "\pwrite long at 2", "\ppush+pop", "\pFADD", "\pFMUL", "\pFDIV", "\pFSQRT", "\pFMOVE.D aligned",
-    "\pFMOVE.D at 2", "\pFSIN (FPSP)" };
+    "\pFMOVE.D at 2", "\pFSIN (FPSP)", "\pVRAM write long", "\pVRAM read long" };
 static const long counts[T_N] = { 2000000L, 2000000L, 2000000L, 2000000L, 2000000L, 1000000L, 500000L, 500000L,
-    200000L, 200000L, 500000L, 500000L, 20000L };
+    200000L, 200000L, 500000L, 500000L, 20000L, 500000L, 500000L };
+/* a longword of the VRAM nothing displays: 1.9 MB into the 2 MB window ($F9000000 in 32-bit mode) */
+#define VRAM_PROBE ((void *)(0xF9000000UL + 0x1F0000UL))
 
 enum { C_RD, C_WR, C_FMV, C_FDIV, C_N };
 static const void *checkNames[C_N] = { "\pread long at 2", "\pwrite long at 2", "\pFMOVE.D at 2", "\pFDIV 3 / 1.5" };
@@ -238,6 +241,8 @@ static void RunOne(int which)
         case T_FMVA:  LoopFmove(n, D_1P5); break;
         case T_FMVM:  LoopFmove(n, buf + 18); break;      /* 1.5 at 2 mod 4 (from the check) */
         case T_FSIN:  LoopFsin(n, D_HALF); break;
+        case T_VWR:   if (canProgress) LoopWrite(n, VRAM_PROBE); break;
+        case T_VRD:   if (canProgress) LoopRead(n, VRAM_PROBE); break;
     }
     t1 = TickCount();
     /* ns per iteration = ticks * 16666667 / n, in 32-bit integers: ticks * 166667 / (n / 100) */
@@ -317,8 +322,8 @@ static void DrawWindow(void)
 
     MoveTo(16, 266); DrawString("\pNanoseconds per loop iteration (subq + bne included):");
     for (i = 0; i < T_N; i++) {
-        short x = (i < 7) ? 16 : 240;
-        short y = 280 + 14 * (i < 7 ? i : i - 7);
+        short x = (i < 8) ? 16 : 240;
+        short y = 280 + 14 * (i < 8 ? i : i - 8);
         MoveTo(x, y);
         DrawString((ConstStr255Param)names[i]);
         MoveTo(x + 130, y);
@@ -330,7 +335,7 @@ static void DrawWindow(void)
         }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 396); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 410); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -357,7 +362,7 @@ int main(void)
     PutLong(D_THREE, 0x40080000UL); PutLong(D_THREE + 4, 0UL);
     PutLong(D_1P5, 0x3FF80000UL);   PutLong(D_1P5 + 4, 0UL);
     ReadRegisters();
-    SetRect(&r, 40, 40, 40 + 470, 40 + 412);
+    SetRect(&r, 40, 40, 40 + 470, 40 + 426);
     win = NewWindow(NULL, &r, "\pCPU Info", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();

@@ -647,11 +647,15 @@ wire  [3:0] e_mrunit;
 mac_rammap e_map (.addr(e_addr[31:22]), .bases(c_mb_s1), .hit(e_mrhit), .unit(e_mrunit));
 wire        e_mram = MACBUS != 0 && e_mrhit && !e_movl;
 wire        e_mrom = MACBUS != 0 && ((e_addr[31:28] == 4'h4) || e_movl);
+// MegaMac 2026-10-27: the 2 MB VRAM window ($F9000000-$F91FFFFF) goes through the fast port
+// too, as single reads and writes (never fills: DTT0 keeps it uncached, the compat posts its
+// writes). fp_addr[25] marks such an access; mac_vramfp.vhd serves it (mac_sdram never sees it)
+wire        e_mvram = MACBUS != 0 && (e_addr[31:22] == 10'h3E4) && !e_addr[21];
 wire        e_fit  = (e_size == `AP040_SZ_B) ||
                      (e_size == `AP040_SZ_W && e_addr[1:0] != 2'b11) ||
                      (e_size == `AP040_SZ_L && e_addr[1:0] == 2'b00);
 //wire        e_fp   = FASTRAM != 0 && !e_cons && (e_fill || ((e_z2 || e_z3) && e_fit));
-wire        e_fp   = FASTRAM != 0 && !e_cons && (e_fill || ((e_z2 || e_z3 || e_z3b || e_mram || e_mrom) && e_fit));   // MegaMac: + e_mram/e_mrom
+wire        e_fp   = FASTRAM != 0 && !e_cons && (e_fill || ((e_z2 || e_z3 || e_z3b || e_mram || e_mrom || e_mvram) && e_fit));   // MegaMac: + e_mram/e_mrom/e_mvram
 wire  [3:0] e_be   = (e_size == `AP040_SZ_B) ? (4'b1000 >> e_addr[1:0]) :
                      (e_size == `AP040_SZ_W) ? (4'b1100 >> e_addr[1:0]) : 4'b1111;
 wire [31:0] e_wpos = (e_size == `AP040_SZ_B) ? {4{e_wdat[7:0]}} :
@@ -729,7 +733,8 @@ always @(posedge clk) begin
 				fp_line  <= e_fill;
 				fp_walk  <= b_ent[QE-2];
 				//fp_addr  <= e_z3 ? {1'b1, e_addr[23:2]} : {2'b01, e_addr[22:2]};
-				fp_addr  <= e_mrom ? {6'd0, e_addr[19:2]} :                  // MegaMac: ROM, first MB
+				fp_addr  <= e_mvram ? {1'b1, 3'd0, e_addr[21:2]} :           // MegaMac: VRAM (mac_vramfp.vhd)
+				            e_mrom ? {6'd0, e_addr[19:2]} :                  // MegaMac: ROM, first MB
 				            e_mram ? ({e_mrunit, e_addr[21:2]} + 24'h040000) : // MegaMac: RAM, the bank's unit, from 1 MB on
 				            e_z3b ? {1'b1, e_addr[24:2]} :
 				            e_z3  ? {2'b01, e_addr[23:2]} : {3'b001, e_addr[22:2]};

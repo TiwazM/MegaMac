@@ -115,6 +115,7 @@ entity main is
       mon_i                   : in  std_logic_vector(2 downto 0) := "000";  -- M5: the monitor on the DAFB's sense lines
       splash_i                : in  std_logic_vector(24 downto 0) := (others => '0');  -- M5: the boot picture: on & width & height (mac_dafb)
       splash_act_o            : out std_logic;                     -- it is on the screen
+      vram_fastwr_i           : in  std_logic := '0';              -- M5: a VRAM write word through the fast port (mac_vramfp.vhd in mega65.vhd)
       cpu_berr_o              : out std_logic;
       cpu_resetout_n_o        : out std_logic;
 
@@ -538,7 +539,7 @@ begin
          ready_o  => rtg_ready,
          irq_o    => dafb_irq,
          dbg_o    => dafb_dbg,
-         vram_wr_i => fram_sel_o and fram_rtg_o and fram_we_o,
+         vram_wr_i => (fram_sel_o and fram_rtg_o and fram_we_o) or vram_fastwr_i,
          mon_i    => mon_i,
          spl_on_i => splash_i(24),
          spl_w_i  => splash_i(23 downto 12),

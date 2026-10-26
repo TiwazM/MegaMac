@@ -1393,6 +1393,17 @@ from the disk - the M5 path begins.
   unit to split the access (the board does it, 800 ns). The upstream `fpureal*.s`
   result programs need `vasmm68k_mot`, which the session could not download (policy):
   install vasm to run them (`tb/run_pipe_tests.sh`'s fpr legs against our rtl).
+  Steve built vasm (ibaug.de) the same night: `CORE/sim/mac/run_upstream.sh` runs the
+  whole upstream suite against this fork's core - 23 inline benches + 63 assembled
+  programs in their legs (integer with the stub unit, the LC040 frame programs without
+  one, `fpureal*` with the real unit): **86 of 86 at 28a759c**. Run it after every core
+  change (~3 min). **M5-fpspeed-R6 (+0.047) on the board, 23:00:** CPU Info FADD 300 ns
+  (333), FMOVE.D aligned 333 (366), at 2 mod 4 766 (800), FSIN 21.7 us (22.5), the rest
+  unchanged; **MacBench unchanged: 28 / 9 / 160.** The FP test lives in the FPSP (a
+  transcendental is ~900 of our clocks), whose code is FP instruction after FP
+  instruction: a clock or two off each is a few percent. The Quadra's 15 needs the
+  hand-over at ~3 clocks - release at dispatch, late unimp/unsupp as a flush-and-rerun -
+  a design item, parked.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

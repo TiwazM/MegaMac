@@ -1370,6 +1370,29 @@ from the disk - the M5 path begins.
   into the HyperRAM - no posting, no cache; a write buffer / posted path for the VRAM
   window is the lever. The FP lever is the core's ~10-clock hand-over per FP
   instruction (FMOVE.D 15 clocks vs 3 on a 68040).
+- **The FP hand-over, first cuts (2026-10-26, 23:00, commit 28a759c; build M5-fpspeed
+  pending).** `tb_fdiv_irq.sv` grew `PROG` (FDIV / FADD / FMOVE.D (A0) loops) and a
+  clock-by-clock `TRACE`; it reproduces the board's numbers (FADD 13 clocks an iteration,
+  FMOVE.D 14, FDIV 31). The trace of one FADD: the request leaves the clock EA-fetch
+  enters P_FPU, the unit's `accepted` comes SIX clocks later (FDIV: two), and nothing
+  behind the instruction moves until it is released on `accepted`. The six: F_EXEC, F_BIN,
+  then the staged exponent-alignment shift F_SHR (a 30-bit shift for 1.0 + 1e-9 = four
+  steps) before F_ADDX, where `accepted` was first raised. Cut 1 (`ap040_fpu.v`):
+  `accepted` also during F_SHR with `sh_ret = F_ADDX` - F_BIN made every destination-
+  datatype decision before it - so the release comes with the shift's first step: FADD
+  13 -> 11. Cut 2 (`ap040_ea_fetch.v`): a plain multi-longword operand's next beat is
+  issued in the clock the current one answers (`fp_bnext`/`fp_kn`, `rd_go` allows
+  `rd_pend` with it), not the clock after: FMOVE.D 14 -> 13. Both pass the interrupt
+  sweep and the 23 upstream core benches that carry their programs (run against our
+  copies). What is left per FP instruction: request -> accepted 2..3 clocks (F_EXEC,
+  F_BIN), the release clock, the refetch behind it ~3; the 68040 pipelines FP
+  instructions at ~3 clocks. Going further means releasing at dispatch and treating a
+  late unimp/unsupp like a mispredicted branch (flush the younger instructions, re-run
+  the FP instruction unreleased) - a design change with benches, not a cut. The misaligned
+  FMOVE.D variant (PROG 3) hangs in THIS bench only: its L1 memory stand-in has no bus
+  unit to split the access (the board does it, 800 ns). The upstream `fpureal*.s`
+  result programs need `vasmm68k_mot`, which the session could not download (policy):
+  install vasm to run them (`tb/run_pipe_tests.sh`'s fpr legs against our rtl).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

@@ -1357,6 +1357,13 @@ from the disk - the M5 path begins.
   the arithmetic. That overhead, ~10 clocks per FP instruction, is where MacBench's FP
   6 against a Quadra's 15 comes from, and the next FP item (the M8 territory: release
   earlier, overlap the operand fetch with the previous operation).
+  **MacBench 4.0 on M5-fpfix (Steve, 2026-10-26, 22:00): Processor 28, Floating Point
+  9, Disk 160** (the 6100/60 = 100; a Quadra 800 scores about 20 / 15 / ~90). The day:
+  Processor 4 -> 18 (the 64 MB cacheable window) -> 15/17/18 (no L2 / 256 KB / 512 KB)
+  -> 28 (the misaligned split, 256 KB L2) - past the Quadra 800 whose ROM this runs. FP
+  6 -> 9 with the split (the FPSP's and the test's stack traffic); the remaining FP gap
+  is the per-instruction hand-over above. Disk 89 -> 160 (the split; the sector engine
+  was never the limit).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

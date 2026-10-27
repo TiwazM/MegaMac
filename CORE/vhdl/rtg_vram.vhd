@@ -92,6 +92,10 @@ architecture synthesis of rtg_vram is
    signal data      : std_logic_vector(15 downto 0) := (others => '1');
    signal avm_write : std_logic := '0';
    signal avm_read  : std_logic := '0';
+   signal avm_addr_r  : std_logic_vector(31 downto 0) := (others => '0');   -- the FSM's Avalon outputs
+   signal avm_wdata_r : std_logic_vector(15 downto 0) := (others => '0');
+   signal avm_be_r    : std_logic_vector(1 downto 0) := (others => '0');
+   signal avm_burst_r : std_logic_vector(7 downto 0) := x"01";
    signal watchdog  : unsigned(12 downto 0) := (others => '0');
 
    signal lines_lo  : t_lines;                       -- byte lanes, one write port each
@@ -107,6 +111,13 @@ architecture synthesis of rtg_vram is
 
    signal hit0      : std_logic;
    signal hit1      : std_logic;
+   -- MegaMac 2026-10-27 (M5 vstrm1): a streamed write goes straight through - while the
+   -- port is idle and the client streams, the port's registers drive the Avalon write and
+   -- the word is taken in the clock it is presented (ready_c_o = not waitrequest): one
+   -- clock a word instead of two (S_IDLE -> S_WRITE and back). A streamed read, a write
+   -- that does not stream (the expander's packed word, the CPU's port) take the FSM.
+   signal strm_wr   : std_logic;
+   signal strm_take : std_logic;
    signal f_lf      : std_logic := '0';                          -- the fill is a line fetch (lf_*)
    signal lf_valid  : std_logic := '0';
    signal lf_done   : std_logic := '0';
@@ -115,13 +126,19 @@ architecture synthesis of rtg_vram is
 begin
 
    ready_o          <= ready;
-   ready_c_o        <= '1' when state = S_WRITE and avm_waitrequest_i = '0' else '0';
+   strm_wr          <= '1' when state = S_IDLE and strm_i = '1' and sel_i = '1' and we_i = '1' else '0';
+   strm_take        <= strm_wr and not avm_waitrequest_i;
+   ready_c_o        <= '1' when (state = S_WRITE and avm_waitrequest_i = '0') or strm_take = '1' else '0';
    data_o           <= data;
-   avm_write_o      <= avm_write;
+   avm_write_o      <= avm_write or strm_wr;
    avm_read_o       <= avm_read;
    lf_data_o        <= lf_data;
    lf_valid_o       <= lf_valid;
    lf_done_o        <= lf_done;
+   avm_address_o    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) + unsigned(addr_i)) when strm_wr = '1' else avm_addr_r;
+   avm_writedata_o  <= data_i when strm_wr = '1' else avm_wdata_r;
+   avm_byteenable_o <= (not uds_n_i) & (not lds_n_i) when strm_wr = '1' else avm_be_r;
+   avm_burstcount_o <= x"01" when strm_wr = '1' else avm_burst_r;
 
    hit0 <= '1' when valid(0) = '1' and tags(0) = addr_i(21 downto 5) else '0';
    hit1 <= '1' when valid(1) = '1' and tags(1) = addr_i(21 downto 5) else '0';
@@ -144,9 +161,16 @@ begin
 
          case state is
             when S_IDLE =>
-               if sel_i = '1' then
-                  avm_writedata_o  <= data_i;
-                  avm_byteenable_o <= (not uds_n_i) & (not lds_n_i);
+               if strm_wr = '1' then                       -- a streamed write: through (see strm_wr)
+                  if strm_take = '1' and (hit0 or hit1) = '1' then   -- keep the line up to date
+                     if hit1 = '1' then v_l := 1; else v_l := 0; end if;
+                     v_we   := (not uds_n_i) & (not lds_n_i);
+                     v_widx := v_l * 16 + to_integer(unsigned(addr_i(4 downto 1)));
+                     v_wd   := data_i;
+                  end if;
+               elsif sel_i = '1' then
+                  avm_wdata_r      <= data_i;
+                  avm_be_r         <= (not uds_n_i) & (not lds_n_i);
                   watchdog         <= (others => '0');
                   if hit1 = '1' then
                      v_l := 1;
@@ -154,9 +178,9 @@ begin
                      v_l := 0;
                   end if;
                   if we_i = '1' then
-                     avm_address_o    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
+                     avm_addr_r       <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
                                                           unsigned(addr_i));
-                     avm_burstcount_o <= x"01";
+                     avm_burst_r      <= x"01";
                      avm_write        <= '1';
                      state            <= S_WRITE;
                      if (hit0 or hit1) = '1' then     -- keep the line up to date
@@ -171,9 +195,9 @@ begin
                      victim <= 1 - v_l;
                      state  <= S_DONE;
                   else                                -- miss: fetch the whole block
-                     avm_address_o    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
+                     avm_addr_r       <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
                                          unsigned(std_logic_vector'(addr_i(21 downto 5) & "0000")));
-                     avm_burstcount_o <= x"10";
+                     avm_burst_r      <= x"10";
                      avm_read         <= '1';
                      valid(victim)    <= '0';
                      tags(victim)     <= addr_i(21 downto 5);
@@ -187,9 +211,9 @@ begin
                      state            <= S_READ;
                   end if;
                elsif lf_req_i = '1' and lf_done = '0' then   -- a line fetch (MegaMac vcache)
-                  avm_address_o    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
+                  avm_addr_r       <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
                                       unsigned(std_logic_vector'(lf_addr_i & "0000")));
-                  avm_burstcount_o <= x"10";
+                  avm_burst_r      <= x"10";
                   avm_read         <= '1';
                   watchdog         <= (others => '0');
                   valid(victim)    <= '0';

@@ -1615,6 +1615,25 @@ from the disk - the M5 path begins.
   tb_vramfp: a line fill from the cache, a line fill that misses; tb_vexp unchanged;
   the upstream core suite run against the changed compat (MACBUS = 0 there: the
   override is inert, the run guards the edit).
+- **The adapter at one clock a word (M5 `vstrm1`, 2026-10-27 22:10; build pending;
+  Steve's order for the evening: this, then the low-depth formats).** With the reads in
+  the L1 the write stream is what is left at 8/16 bit: a longword cost the adapter's four
+  clocks (133 ns), two a word, because `rtg_vram` went S_IDLE -> S_WRITE -> S_IDLE for
+  every streamed word. Now a streamed write bypasses the FSM: while the port is idle and
+  the client streams (`strm_i`, `sel_i`, `we_i`), the port's registers drive the Avalon
+  write directly (`strm_wr`: address, data, byte enables, burst 1 combinational from the
+  port; the FSM's own registered copies `avm_*_r` serve its other accesses) and the word
+  is taken in the clock it is presented (`ready_c_o` = not waitrequest), one clock a
+  word; the read-ahead line it may hit is updated as before. No registered ready follows
+  a streamed take any more (the clients' `skip_rdy` only ever ignored it). The bench
+  found the hole: the expander's own packed-screen word was now taken in the clock the
+  expander first saw it (the client streams through S_PASS), so the expander waited in
+  S_WAIT for a completion that never came and mirrored nothing - `mac_vexp` keeps an
+  in-screen word off the streaming path (`v_strm_o`/`c_ready_c_o` gated with
+  `in_screen`), so it goes the registered way the expander owns. tb_vramfp: the
+  120-longword burst 360 clocks (was 417: the queue never fills, the island's 3 clocks a
+  write are the pace now), the 1-bit packed word 34 (was 36); tb_vexp passes. Expected
+  on the board: VRAM write long ~70 ns in CPU Info.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

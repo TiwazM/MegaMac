@@ -126,8 +126,11 @@ begin
    c_ready_o <= ready_r when state = S_DONE else (v_ready_i and not exp_on);
    -- MegaMac 2026-10-27: the shadow words stream (two clocks a word instead of four); a
    -- streaming client's own accesses pass through with their combinational "taken"
-   v_strm_o    <= '1' when state = S_EXP else c_strm_i when state = S_PASS else '0';
-   c_ready_c_o <= v_ready_c_i when state = S_PASS else '0';
+   -- (a packed-screen word never streams: the adapter takes a streamed word in the clock it
+   -- sees it - one clock a word since vstrm1 - and this block must own that word's completion
+   -- to mirror it, so it goes the registered way, which the client waits for through exp_on)
+   v_strm_o    <= '1' when state = S_EXP else (c_strm_i and not in_screen) when state = S_PASS else '0';
+   c_ready_c_o <= (v_ready_c_i and not in_screen) when state = S_PASS else '0';
 
    -- pass-through (also while the packed write waits for its ready - but not once it has
    -- it, while the divider still runs: the memory would take the write again), the shadow

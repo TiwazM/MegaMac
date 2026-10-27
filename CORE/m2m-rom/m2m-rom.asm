@@ -995,6 +995,41 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_P, Z
                 CMP     0x004D, R1              ; 'M': the 256 PRAM bytes, 16 per line ('P' is the screen, 'm' a filter)
                 RBRA    _HCIO_PP, Z
+                CMP     0x0068, R1              ; 'h': 256 samples of the PC (the profiler, 2026-10-27)
+                RBRA    _HCIO_H, Z
+                RBRA    _HCIO_RET, 1
+
+                ; 'h': the PC sampled 256 times, 8 hex digits and a space each, one line -
+                ; each sample freezes the ring (the trace snapshots the PC at the freeze edge,
+                ; status words 8/9), waits for the words to cross, prints, unfreezes; the UART
+                ; paces the samples (~0.8 ms each). CORE/tools/pcprof.py sends it in a loop.
+_HCIO_H         MOVE    R8, @--SP
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_TRACE, @R0
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    1, @R1
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     7, R2                   ; R2: the freeze word
+                MOVE    M2M$RAMROM_DATA, R3
+                ADD     8, R3                   ; R3: pc hi, R3 + 1: pc lo
+                MOVE    256, R4
+_HCIO_H1        MOVE    1, @R2                  ; freeze: the snapshot
+                MOVE    16, R5
+_HCIO_H2        SUB     1, R5                   ; ~2.5 us for the words to cross
+                RBRA    _HCIO_H2, !Z
+                MOVE    @R3, R8
+                SYSCALL(puthex, 1)
+                MOVE    R3, R6
+                ADD     1, R6
+                MOVE    @R6, R8
+                SYSCALL(puthex, 1)
+                MOVE    0, @R2                  ; unfreeze
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                SUB     1, R4
+                RBRA    _HCIO_H1, !Z
+                SYSCALL(crlf, 1)
+                MOVE    @SP++, R8
                 RBRA    _HCIO_RET, 1
 
 _HCIO_PP        MOVE    R8, @--SP

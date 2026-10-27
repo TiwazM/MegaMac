@@ -98,6 +98,7 @@ architecture synthesis of mac_trace is
    signal c_fill, c_wr, c_walk, c_fpo, c_busrd, c_vw, c_vr : unsigned(31 downto 0) := (others => '0');
    signal s_fp, s_fill, s_wr, s_walk, s_fpo, s_busrd, s_l2, s_vw, s_vr : unsigned(31 downto 0) := (others => '0');
    signal frozen_d   : std_logic := '0';
+   signal s_pc       : std_logic_vector(31 downto 0) := (others => '0');   -- the PC at the freeze (MegaMac 2026-10-27: the profiler's sample; pc_last itself never settles for cdc_stable)
    signal dbg_q      : std_logic_vector(15 downto 0) := (others => '0');
    signal status_c   : std_logic_vector(32 * 16 - 1 downto 0);
    -- the PC fetch: core side
@@ -263,6 +264,7 @@ begin
             s_fp <= fp_cnt; s_fill <= c_fill; s_wr <= c_wr; s_walk <= c_walk;
             s_fpo <= c_fpo; s_busrd <= c_busrd; s_l2 <= unsigned(l2_hits_i);
             s_vw <= c_vw; s_vr <= c_vr;
+            s_pc <= pc_last;
          end if;
          if rst_i = '1' then
             wp       <= (others => '0');
@@ -286,7 +288,7 @@ begin
                std_logic_vector(s_fill(31 downto 16)) & std_logic_vector(s_fill(15 downto 0)) &    -- 17, 16
                x"0000" & x"0000" & x"0000" & x"0000" & x"0000" &                                    -- 15..11 (unused; 11 is dbg_i)
                "000000000000000" & halt_last &
-               pc_last(15 downto 0) & pc_last(31 downto 16) &
+               s_pc(15 downto 0) & s_pc(31 downto 16) &                                              -- 9, 8: the PC at the freeze
                x"0000" &
                std_logic_vector(berr_cnt) &
                "0000000000000" & frozen & (not resetout_n_i) & overlay_i &

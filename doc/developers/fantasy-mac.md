@@ -1646,6 +1646,18 @@ from the disk - the M5 path begins.
   120-longword burst 360 clocks (was 417: the queue never fills, the island's 3 clocks a
   write are the pace now), the 1-bit packed word 34 (was 36); tb_vexp passes. Expected
   on the board: VRAM write long ~70 ns in CPU Info.
+- **A PC profiler (M5 `pcprof`, 2026-10-27 23:00; build pending; Steve's order: profile
+  the Speedometer 8-bit test before choosing between the low-depth formats and the core).**
+  The trace's PC fetch is free-running (pc_last follows the CPU every few clocks), but the
+  status words cross to QNICE through `cdc_stable`, which only passes a value that holds
+  still - so the old `pc=` of the status line was whatever happened to settle. Now
+  `mac_trace` snapshots the PC at the freeze edge (`s_pc`, status words 8/9), like the
+  counters, and the firmware's new serial command `h` samples it 256 times: freeze, wait
+  ~2.5 us for the words to cross, print 8 hex digits, unfreeze - the UART paces it at
+  ~0.8 ms a sample, which is uncorrelated with anything the Mac does.
+  `CORE/tools/pcprof.py -t 15` sends `h` for a while and prints the share by region (ROM
+  $408xxxxx, RAM, other), the top PCs and the top 64-byte buckets. No new hardware beyond
+  the snapshot register; the ring is untouched (frozen for microseconds per sample).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

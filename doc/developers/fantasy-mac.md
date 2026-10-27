@@ -1447,6 +1447,21 @@ from the disk - the M5 path begins.
   drawn through the fast path on the 1-bit screen; fills, stores and walks advancing).
   The numbers - Speedometer's Graphics against 0.37, CPU Info's VRAM write/read lines
   (the tools CD with them is on Steve's side) - come with the next card trip.
+  **Measured (Steve, 2026-10-27 morning): Speedometer Graphics 0.370 - unchanged.** CPU
+  Info on the fast path: VRAM write long 366 ns (~15 clocks: two 16-bit adapter accesses
+  of ~3 bus clocks each plus the queue and the 28 MHz crossing), VRAM read long 633 ns
+  (~27, even as a read-ahead hit), the four alignment checks OK, the rest as before.
+  So the slow bus was never the graphics bottleneck. The suspect now is the pixel
+  EXPANDER in the 1-bit mode the desktop runs in: a 16-bit screen write is mirrored as
+  8 shadow-screen writes and the CPU waits for the last (mac_vexp.vhd's header: "1 + 8 /
+  4 / 2 writes") - nine adapter accesses per word of pixels, ~40 CPU clocks. To confirm:
+  Speedometer at 256 colours (expander off). If it jumps, the lever is the 1/2/4-bit
+  path: either a faster expander (its 8 shadow words as one stream into the write
+  combiner, no per-word handshake) or, better, the scaler reading 1/2/4-bit framebuffers
+  itself (an ascal format for low depths with the palette: no shadow, no expansion, 8x
+  less scan-out bandwidth) - an M2M exception. For 8-bit and up the fast path's own
+  cost (15 / 27 clocks) is next: ack writes from a small FIFO instead of after the
+  adapter, a 32-bit read-ahead hit.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

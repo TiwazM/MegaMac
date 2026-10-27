@@ -329,7 +329,7 @@ begin
    c_u    <= '0' when m_active = '1' or m_state = M_READ or m_state = M_RDWAIT else '1';
    c_l    <= '0' when m_active = '1' or m_state = M_READ or m_state = M_RDWAIT else '1';
    c_rw   <= '0' when m_active = '1' else '1';
-   c_dma  <= '1';
+   c_dma  <= '0' when m_state = M_READ or m_state = M_RDWAIT else '1';   -- (the controller runs a chipset slot on ~chipDMA | ~chipRW: a read needs DMA low)
 
    -- the read window, QNICE side (ramrd)
    p_qnice_rd : process (qnice_clk_i)

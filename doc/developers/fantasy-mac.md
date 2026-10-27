@@ -1679,7 +1679,27 @@ from the disk - the M5 path begins.
   `CORE/tools/pcprof.py -t 15` sends `h` for a while and prints the share by region (ROM
   $408xxxxx, RAM, other), the top PCs and the top 64-byte buckets. No new hardware beyond
   the snapshot register; the ring is untouched (frozen for microseconds per sample).
-- **A window into the Macintosh's RAM (M5 `ramrd`, 2026-10-27 23:50; build pending).**
+- **A window into the Macintosh's RAM (M5 `ramrd`, 2026-10-27 23:50; builds M5-ramrd-R6 -
+  reads came back constant: the controller runs a chipset slot only on ~chipDMA | ~chipRW,
+  a read needs the DMA line low - and M5-ramrd2-R6 with that fixed, +0.085 ns each, the
+  second is the reference, has fw/; the first serial command after a load is lost, send
+  one more). THE ANSWER (00:35, 2026-10-28): $9D20..$9EFF is the "Enhanced QuickDraw" copy
+  routine of the 040 System patches (the one Apple's note on the LC 475 / Quadra 605
+  describes: MOVE16 for scrolls and solid copies): a computed entry into unrolled loops -
+  eight `move16 (a4)+,(a5)+` and a dbra at $9E32..$9E56 (128 bytes an iteration), a
+  sixteen-fold `move.l (a4)+,(a5)+` loop at $9E58, masked first/last longwords (eor/and/eor)
+  at $9E18 / $9E84, the row step `adda.w d6,a4 / d7,a5` at $9E90. The profile's hot PCs are
+  the MOVE16s themselves (27 percent of the 8-bit test, ~80 of the 16-bit). On this core a
+  MOVE16 is four longword reads (the source line: an L1 fill when it is VRAM - now
+  write-through cacheable - a hit when it is RAM) and FOUR POSTED STORES, and each store
+  costs the island's bus side its 3-clock pop / toggle / ack cadence: ~400 ns of writes per
+  16 bytes, before the reads. A Quadra 605 moves the line in one burst, ~480 ns all in.
+  The levers, in order: (1) VRAM writes fire-and-forget at the island's bus side - a
+  one-clock strobe `fpv_wr` with the queue's almost-full as backpressure instead of the
+  toggle+ack per write (reads keep the toggles), so the bus side pops a write every clock:
+  the queue's 8 words at a clock each become the limit, ~280 ns a MOVE16; (2) MOVE16 as one
+  128-bit line store through the fast port (the core already holds the line in m16_buf),
+  one pop per 16 bytes; (3) a 32-bit path into the adapter, two words a clock.
   The profile's hottest loop sits in RAM ($9E32..$9E56) and the firmware could only WRITE
   the SDRAM (the ROM loader). Now `mac_sdram.vhd` reads a word for QNICE through the
   chipset port the loader already drives: window 0xFFFE of the ROM device, word 0 / 1 =

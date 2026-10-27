@@ -1538,12 +1538,12 @@ from the disk - the M5 path begins.
   front of the 24-clock HyperRAM miss (QuickDraw's destination reads), a 32-bit path
   into the adapter (two words a longword is the HyperRAM-side limit at 28 MB/s).
 - **The VRAM read cache (M5 `vcache`, 2026-10-27 night; build M5-vcache-R6, +0.085 ns
-  from REF M5-vwq-R6, boots System 7 - the HDMI grab at 22:03 caught Steve's first
-  Speedometer run on it - and is the reference, has fw/). Measured (Steve, 22:10):
+  from REF M5-vwq-R6, boots System 7 - the HDMI grab at 21:03 caught Steve's first
+  Speedometer run on it - and is the reference, has fw/). Measured (Steve, 21:10):
   1 bit 0.534, 2 bit 0.492, 4 bit 0.428, 8 bit 0.716, 16 bit 0.658 - plus 16 percent at
   8 bit over the queue alone, plus 26 over vstrm; the island's own round trip per read
   (the CPU side's queue, the pointer's two-stage sync, the pop, the ack's sync back,
-  ~9 bus clocks) is what a hit still pays. CPU Info on it (22:15): VRAM write long 133
+  ~9 bus clocks) is what a hit still pays. CPU Info on it (21:15): VRAM write long 133
   ns (was 366 in the morning: the adapter's four clocks), VRAM read long 466 (was 633):
   the VRAM block's 4 clocks plus ~330 ns of island round trip for a serialized read.
   The lever left for reads is no round trip at all: the 68040's own data cache in

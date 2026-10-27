@@ -63,10 +63,12 @@ entity mac_vramfp is
       -- the island's fast port (main.vhd): the VRAM toggle and the shared data lines
       fpv_req_i      : in  std_logic;
       fp_we_i        : in  std_logic;
+      fp_line_i      : in  std_logic := '0';               -- a line fill: 16 bytes at fp_addr(21:4), answered on fpv_rline_o (vramwt)
       fp_addr_i      : in  std_logic_vector(25 downto 2);
       fp_be_i        : in  std_logic_vector(3 downto 0);
       fp_wdata_i     : in  std_logic_vector(31 downto 0);
       fpv_rdata_o    : out std_logic_vector(31 downto 0);
+      fpv_rline_o    : out std_logic_vector(127 downto 0); -- the line, its first byte in bits 127..120 (the island's fp_rdata order)
       fpv_ack_o      : out std_logic;
 
       -- the CPU's 16-bit VRAM access (main.vhd's fram_* when fram_rtg)
@@ -116,6 +118,9 @@ architecture synthesis of mac_vramfp is
    signal wd_r       : std_logic_vector(31 downto 0) := (others => '0');
    signal addr_r     : std_logic_vector(21 downto 2) := (others => '0');
    signal rd_long    : std_logic_vector(31 downto 0) := (others => '0');
+   signal rd_lineb   : std_logic_vector(127 downto 0) := (others => '0');
+   signal rd_isline  : std_logic := '0';                   -- the open read is a line fill
+   signal h_k        : unsigned(1 downto 0) := (others => '0');   -- the line's longword being read
    signal fast       : std_logic;                          -- this block owns the VRAM port
    signal skip_rdy   : std_logic := '0';                   -- a streamed accept's registered ready follows a clock later: not an answer
    signal wr_r       : std_logic := '0';
@@ -166,6 +171,7 @@ begin
 
    fpv_ack_o   <= ack;
    fpv_rdata_o <= rd_long;
+   fpv_rline_o <= rd_lineb;
    acc_wr_o    <= acc_wr_r;
    acc_rd_o    <= acc_rd_r;
    lf_req_o    <= lf_req;
@@ -229,10 +235,12 @@ begin
                   end if;
                end if;
             elsif rd_pend = '0' then
-               rd_pend  <= '1';
-               rd_addr  <= fp_addr_i(21 downto 2);
-               req_seen <= fpv_req_i;
-               acc_rd_r <= '1';
+               rd_pend   <= '1';
+               rd_addr   <= fp_addr_i(21 downto 2);
+               rd_isline <= fp_line_i;
+               h_k       <= (others => '0');
+               req_seen  <= fpv_req_i;
+               acc_rd_r  <= '1';
             end if;
          end if;
 
@@ -318,11 +326,21 @@ begin
                   rstate <= R_HIT;                          -- (a short fill answers from what came: invalid afterwards)
                end if;
             when R_HIT =>
-               v_ci    := rd_line * 8 + to_integer(unsigned(rd_addr(4 downto 2)));
+               -- a longword, or the four of a 16-byte line one a clock (h_k), the first in the
+               -- top bits of fpv_rline_o
+               if rd_isline = '1' then
+                  v_ci := rd_line * 8 + to_integer(unsigned(rd_addr(4) & std_logic_vector(h_k)));
+               else
+                  v_ci := rd_line * 8 + to_integer(unsigned(rd_addr(4 downto 2)));
+               end if;
                rd_long <= ce_lo(v_ci) & ce_hi(v_ci) & co_lo(v_ci) & co_hi(v_ci);
-               ack     <= req_seen;
-               rd_pend <= '0';
-               rstate  <= R_IDLE;
+               rd_lineb(127 - 32 * to_integer(h_k) downto 96 - 32 * to_integer(h_k)) <= ce_lo(v_ci) & ce_hi(v_ci) & co_lo(v_ci) & co_hi(v_ci);
+               h_k     <= h_k + 1;
+               if rd_isline = '0' or h_k = 3 then
+                  ack     <= req_seen;
+                  rd_pend <= '0';
+                  rstate  <= R_IDLE;
+               end if;
          end case;
 
          -- another writer: the CPU's 16-bit port, the blitter

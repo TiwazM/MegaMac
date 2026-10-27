@@ -1575,6 +1575,33 @@ from the disk - the M5 path begins.
   line. Reads no longer touch the port or the expander at all. tb_vramfp: a hit in 4
   clocks, a miss 25, a read behind a write of the same longword 4 with the new data, a
   byte write updates one byte, the 16-bit port's write drops the lines; tb_vexp passes.
+- **The screen in the 68040's data cache (M5 `vramwt`, 2026-10-27 night; build pending;
+  Steve's go after the question whether the L1 can be kept coherent against a blitter).**
+  CPU Info on the read cache: VRAM write 133 ns, read 466, and only ~140 of the read is
+  the VRAM block - the rest is the island's round trip for a serialized read, which no
+  VRAM-side change removes. So the 2 MB VRAM window is now data-cacheable WRITE-THROUGH
+  in the core, although DTT0 ($F900C060) declares all of $F9 cache-inhibited serialized:
+  `ap040_pipe_tg68k_compat.v` adds `mm_vram_d` (the window, data accesses) to the
+  cacheable window (`cache_zwin`, so `fill_ok` too), masks the MMU's `mm_nocache` for it
+  and lets the data fast path answer there (`dfp_vram` in `da_win`, `dfp_tci` ignored);
+  `cb_win` (copyback) stays the RAM alone, so a VRAM line is write-through: every store
+  goes straight out (posted, `mem_postok` already took the window) and updates the line
+  if present. The DAFB's registers ($F98xxxxx, bit 21 set) are outside the window and
+  keep their mode. A line fill of VRAM goes the island's fill path with the VRAM toggle
+  (`b_fpv & b_fill`): new `fpv_rline[127:0]` through mac_bus.v / main.vhd / mega65.vhd,
+  answered by `mac_vramfp` from its own cache (a hit: the four longwords one a clock,
+  the first in the top bits as mac_sdram's fp_rdata; a miss: the block fetched first).
+  COHERENCE: the CPU's writes never linger (write-through), so the scan-out, the
+  expander and a future blitter always see them (once the island's queue drained,
+  which a read of any blitter register guarantees). The other direction is M6's hard
+  requirement: anything writing VRAM behind the CPU must either strobe the core's
+  snoop port (`cache_snoop_stb/addr`, Minimig's chipset path, tied off in mac_bus.v;
+  one strobe per 16-byte line would do, through a small FIFO instead of the 7 MHz
+  level handshake) or the driver must CINVA DC after each operation. Today's other
+  writers: the firmware's splash (before the ROM's CINVA at boot) and nothing else.
+  tb_vramfp: a line fill from the cache, a line fill that misses; tb_vexp unchanged;
+  the upstream core suite run against the changed compat (MACBUS = 0 there: the
+  override is inert, the run guards the edit).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

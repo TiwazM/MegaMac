@@ -23,6 +23,8 @@ architecture sim of tb_vramfp is
    signal fp_be      : std_logic_vector(3 downto 0) := (others => '0');
    signal fp_wdata   : std_logic_vector(31 downto 0) := (others => '0');
    signal fp_rdata   : std_logic_vector(31 downto 0);
+   signal fp_rline   : std_logic_vector(127 downto 0);
+   signal fp_line    : std_logic := '0';
    -- the CPU's port
    signal c_sel, c_we, c_lds_n, c_uds_n, c_ready : std_logic := '0';
    signal c_addr     : std_logic_vector(21 downto 1) := (others => '0');
@@ -60,7 +62,7 @@ begin
    dut : entity work.mac_vramfp
       port map (clk_i => clk, rst_i => rst,
          fpv_req_i => fp_req, fp_we_i => fp_we, fp_addr_i => fp_addr, fp_be_i => fp_be, fp_wdata_i => fp_wdata,
-         fpv_rdata_o => fp_rdata, fpv_ack_o => fp_ack,
+         fpv_rdata_o => fp_rdata, fpv_rline_o => fp_rline, fpv_ack_o => fp_ack, fp_line_i => fp_line,
          c_sel_i => c_sel, c_we_i => c_we, c_addr_i => c_addr, c_lds_n_i => c_lds_n, c_uds_n_i => c_uds_n,
          c_data_i => c_wdata, c_data_o => c_rdata, c_ready_o => c_ready,
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
@@ -232,7 +234,15 @@ begin
       wait for 300 ns;
       fast('0', 16#834#, "1111", x"00000000");
       check(fp_rdata = x"7856BABE", "a write by the 16-bit port drops the lines: the read fetches again", errors);
-      check(acc_wr_n = 1 + 1 + 1 + 2 + 16 + 120 + 2 and acc_rd_n = 1 + 2 + 2 + 5, "the counters saw the requests (" & integer'image(acc_wr_n) & " writes, " & integer'image(acc_rd_n) & " reads)", errors);
+      -- 7e: line fills (the 68040's data cache in write-through mode, vramwt): 16 bytes at once,
+      --     the first longword in the top bits; a hit from the cache, a miss fetched
+      fp_line <= '1';
+      fast('0', 16#830#, "1111", x"00000000");             -- the block fetched in 7d (hit)
+      check(fp_rline = x"AC0C0C0C" & x"7856BABE" & x"AE0E0E0E" & x"AF0F0F0F", "a line fill answered from the cache: longwords 12..15 (13 as 7d left it)", errors);
+      fast('0', 16#8A0#, "1111", x"00000000");             -- longwords 40..43: a miss
+      check(fp_rline = x"C8282828" & x"C9292929" & x"CA2A2A2A" & x"CB2B2B2B", "a line fill that misses fetches its block", errors);
+      fp_line <= '0';
+      check(acc_wr_n = 1 + 1 + 1 + 2 + 16 + 120 + 2 and acc_rd_n = 1 + 2 + 2 + 5 + 2, "the counters saw the requests (" & integer'image(acc_wr_n) & " writes, " & integer'image(acc_rd_n) & " reads)", errors);
 
       -- 8: the 1-bit screen (the expander on): a fast write of the first screen word mirrors 16 shadow
       --    bytes at $1000 (word $800..): AA55 -> even byte AA = pixels 1010..., odd 55 = 0101...

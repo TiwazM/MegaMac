@@ -140,6 +140,7 @@ module ap040_island
 	output reg        fpv_req,
 	input             fpv_ack,
 	input      [31:0] fpv_rdata,
+	input     [127:0] fpv_rline,    // MegaMac 2026-10-27 (vramwt): a VRAM line fill's answer
 	input     [127:0] fp_rdata,
 	input             fp_ack,
 
@@ -756,7 +757,7 @@ always @(posedge clk) begin
 		else if (b_fp && (b_fpv ? (fpv_ack == fpv_req) : (fp_ack == fp_req))) begin
 			b_fp      <= 0;
 			b_fpv     <= 0;
-			b_rdata_r <= b_fill ? fp_rdata : {96'd0, f_rd};
+			b_rdata_r <= b_fill ? (b_fpv ? fpv_rline : fp_rdata) : {96'd0, f_rd};   // MegaMac: a VRAM line
 			b_err_r   <= 0;
 			if (b_ans) b_ack_tr <= ~b_ack_tr;
 		end

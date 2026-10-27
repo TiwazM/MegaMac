@@ -393,6 +393,7 @@ signal main_fp_ack            : std_logic;
 signal main_fpv_req           : std_logic;
 signal main_fpv_ack           : std_logic;
 signal main_fpv_rdata         : std_logic_vector(31 downto 0);
+signal main_fpv_rline         : std_logic_vector(127 downto 0);   -- a VRAM line fill's answer (vramwt)
 signal vfp_sel, vfp_we, vfp_lds_n, vfp_uds_n, vfp_wr : std_logic;
 signal vfp_addr               : std_logic_vector(21 downto 1);
 signal vfp_wrdata, vfp_rddata : std_logic_vector(15 downto 0);
@@ -754,6 +755,7 @@ begin
          fpv_req_o            => main_fpv_req,
          fpv_ack_i            => main_fpv_ack,
          fpv_rdata_i          => main_fpv_rdata,
+         fpv_rline_i          => main_fpv_rline,
          vram_fastwr_i        => vfp_wr,
          ide_sel_o            => main_ide_sel,
          ide_rw_o             => main_ide_rw,
@@ -1256,10 +1258,12 @@ begin
          rst_i      => main_vram_rst or main_ide_rst,   -- with the VRAM adapter AND the CPU (the island's toggles)
          fpv_req_i  => main_fpv_req,
          fp_we_i    => main_fp_we,
+         fp_line_i  => main_fp_line,
          fp_addr_i  => main_fp_addr,
          fp_be_i    => main_fp_be,
          fp_wdata_i => main_fp_wdata,
          fpv_rdata_o => main_fpv_rdata,
+         fpv_rline_o => main_fpv_rline,
          fpv_ack_o  => main_fpv_ack,
          c_sel_i    => main_fram_sel and main_fram_rtg,
          c_we_i     => main_fram_we,

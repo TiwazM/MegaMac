@@ -686,7 +686,15 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 	//	(!mm_addr[31:24] && (mm_addr[23] ^ |mm_addr[22:21]) && cache_z2_ena) ||
 	//	cache_chip;
 	// Megamiga: the Zorro windows (the fill channel's) and the motherboard ones
-	wire cache_zwin = (AP040_MACBUS != 0) ? (mac_ram_mm || mac_rom_mm) :       // MegaMac
+	// MegaMac 2026-10-27 (M5 vramwt): the 2 MB VRAM window is data-cacheable WRITE-THROUGH
+	// although DTT0 calls all of $F9 cache-inhibited (the DAFB's registers at $F98xxxxx keep
+	// that): QuickDraw reads every destination longword before it writes it, and a serialized
+	// read through the island costs ~470 ns; a line fill serves four. Writes still go straight
+	// through (posted, mem_postok), so the picture is as new as the island's queue; the
+	// expander and the scan-out never see the cache. Anything else writing VRAM behind the
+	// CPU (the blitter, M6) must snoop (s_stb/s_addr) or the driver must CINVA DC.
+	wire mm_vram_d  = mm_vram && !mm_instr;
+	wire cache_zwin = (AP040_MACBUS != 0) ? (mac_ram_mm || mac_rom_mm || mm_vram_d) :   // MegaMac
 		((mm_addr[31:24] == cache_z3_base0) && cache_z3_ena0) ||
 		((mm_addr[31:25] == cache_z3_base1) && cache_z3_ena1) ||
 		(!mm_addr[31:24] && (mm_addr[23] ^ |mm_addr[22:21]) && cache_z2_ena);
@@ -792,7 +800,8 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 				 (dfp_size == `AP040_SZ_W && dfp_addr[11:0] != 12'hFFF) ||
 				 (dfp_size == `AP040_SZ_L && dfp_addr[11:0] < 12'hFFD));
 		end
-	wire da_win = (AP040_MACBUS != 0) ? ((dfp_pa[31:26] == 6'd0) || (dfp_pa[31:28] == 4'h4)) :   // MegaMac (64 MB, 2026-10-26)
+	wire dfp_vram = (AP040_MACBUS != 0) && (dfp_pa[31:22] == 10'h3E4) && !dfp_pa[21];   // MegaMac vramwt
+	wire da_win = (AP040_MACBUS != 0) ? ((dfp_pa[31:26] == 6'd0) || (dfp_pa[31:28] == 4'h4) || dfp_vram) :   // MegaMac (64 MB, 2026-10-26)
 		((dfp_pa[31:24] == w_z3b0) && w_z3e0) ||
 		((dfp_pa[31:25] == w_z3b1) && w_z3e1) ||
 		(!dfp_pa[31:24] && (dfp_pa[23] ^ |dfp_pa[22:21]) && w_z2e) ||
@@ -800,11 +809,11 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		((dfp_pa[31:19] == {8'h00, 5'b11000}) && w_slow) ||
 		(dfp_pa[31:21] == 11'd0);
 	wire dfp_thit;
-	assign dfp_hit = IFP_ON && dfp_ok_q && dfp_tok && !dfp_tci &&
+	assign dfp_hit = IFP_ON && dfp_ok_q && dfp_tok && (!dfp_tci || dfp_vram) &&
 	                 (cache_allow_all || da_win) && dfp_thit;
 	// (forwarding) the same without the tag hit: the location is RAM
 	// (forwarding: the store supplies the bytes, so any alignment)
-	assign dfp_ram = IFP_ON && dfp_rok_q && dfp_tok && !dfp_tci && (cache_allow_all || da_win);
+	assign dfp_ram = IFP_ON && dfp_rok_q && dfp_tok && (!dfp_tci || dfp_vram) && (cache_allow_all || da_win);
 
 	ap040_cache #(
 		.POST_STORES(AP040_POST_STORES),
@@ -841,7 +850,7 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		.c_addr(mm_addr),
 		.c_wdata(mm_wdata),
 		.c_fc(mm_fc),
-		.c_nocache(mm_nocache | ~cache_allow |
+		.c_nocache((mm_nocache & ~mm_vram_d) | ~cache_allow |            // MegaMac vramwt: DTT0's CM overridden for the VRAM
 		           (mm_instr & cache_chip & ~cache_allow_all)),
 		.c_cb((AP040_COPYBACK != 0) && mm_cb && cb_win),
 		.walk_busy(mm_walk),

@@ -56,6 +56,7 @@ entity main is
       fpv_req_o               : out std_logic;                     -- M5: the VRAM's own fast-port toggle (mac_vramfp.vhd)
       fpv_ack_i               : in  std_logic := '0';
       fpv_rdata_i             : in  std_logic_vector(31 downto 0) := (others => '0');
+      fpv_rline_i             : in  std_logic_vector(127 downto 0) := (others => '0');   -- a VRAM line fill's answer (vramwt)
 
       -- IDE board (ide_board.vhd in the parent)
       ide_sel_o               : out std_logic;
@@ -219,6 +220,7 @@ architecture synthesis of main is
          fpv_req      : out std_logic;
          fpv_ack      : in  std_logic;
          fpv_rdata    : in  std_logic_vector(31 downto 0);
+         fpv_rline    : in  std_logic_vector(127 downto 0);
          rtg_aen      : out std_logic;
          rtg_rd       : out std_logic;
          rtg_wr       : out std_logic;
@@ -365,6 +367,7 @@ begin
          fpv_req      => fpv_req_o,
          fpv_ack      => fpv_ack_i,
          fpv_rdata    => fpv_rdata_i,
+         fpv_rline    => fpv_rline_i,
          rtg_aen      => rtg_aen,
          rtg_rd       => rtg_rd,
          rtg_wr       => rtg_wr,

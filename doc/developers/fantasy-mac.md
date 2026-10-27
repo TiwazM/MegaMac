@@ -1462,8 +1462,9 @@ from the disk - the M5 path begins.
   less scan-out bandwidth) - an M2M exception. For 8-bit and up the fast path's own
   cost (15 / 27 clocks) is next: ack writes from a small FIFO instead of after the
   adapter, a 32-bit read-ahead hit.
-- **The streaming accept (M5 `vstream`, 2026-10-27, build pending; Steve at work, the
-  256-colour run comes tonight).** `rtg_vram` took one 16-bit word per handshake: sel
+- **The streaming accept (M5 `vstream`, 2026-10-27; build M5-vstrm-R6, +0.085 ns from
+  REF M5-vramfp2, boots System 7 - screen grab at 13:30 - and is the reference, has fw/;
+  the Speedometer numbers and the help-corner check are Steve's tonight).** `rtg_vram` took one 16-bit word per handshake: sel
   until a registered one-clock ready, then a forced gap clock (for TG68K), 3-4 bus
   clocks a word; the expander paid that for the packed word and its 8 shadow words, plus
   a 12-clock divider for the row - ~40 bus clocks a 1-bit screen word. Now a client that
@@ -1493,7 +1494,8 @@ from the disk - the M5 path begins.
   at the top at every scale, so the help window is at 456..640 (50 %) / 490..800 (63 %)
   and the file browser (the whole canvas) fills the upper right quarter of the picture.
   The analog overlay keeps the centre pivot (its shift is 0 and its picture narrower
-  than the canvas). Built with vstream (one build).
+  than the canvas). Built with vstream (M5-vstrm-R6); the corner itself is unchecked
+  until Steve opens the menu on the 640x480 screen.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

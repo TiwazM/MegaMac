@@ -1499,7 +1499,10 @@ from the disk - the M5 path begins.
   The analog overlay keeps the centre pivot (its shift is 0 and its picture narrower
   than the canvas). Built with vstream (M5-vstrm-R6); the corner itself is unchecked
   until Steve opens the menu on the 640x480 screen.
-- **The VRAM write queue (M5 `vwq`, 2026-10-27 evening; build pending).** The colour
+- **The VRAM write queue (M5 `vwq`, 2026-10-27 evening; build M5-vwq-R6, +0.085 ns from
+  REF M5-vstrm-R6 in 18 minutes, boots System 7 - HDMI grab at 19:31, the boot wrote
+  582k longwords and read 96k through the fast port by the new counters - and is the
+  reference, has fw/; Speedometer on it is Steve's).** The colour
   run that decided it (Steve, Speedometer 4.02 Color Benchmarks, Quadra 605 = 1.0, on
   M5-vstrm-R6): 1 bit 0.470, 2 bit 0.425, 4 bit 0.352, 8 bit 0.567, 16 bit 0.491. The
   expander is not the limit - at 8 bit nothing but the fast port is in the way and it

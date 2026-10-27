@@ -1646,8 +1646,29 @@ from the disk - the M5 path begins.
   120-longword burst 360 clocks (was 417: the queue never fills, the island's 3 clocks a
   write are the pace now), the 1-bit packed word 34 (was 36); tb_vexp passes. Expected
   on the board: VRAM write long ~70 ns in CPU Info.
-- **A PC profiler (M5 `pcprof`, 2026-10-27 23:00; build pending; Steve's order: profile
-  the Speedometer 8-bit test before choosing between the low-depth formats and the core).**
+- **A PC profiler (M5 `pcprof`, 2026-10-27 23:00; build M5-pcprof-R6, +0.085 ns from REF
+  M5-vstrm1-R6 in 3 minutes, boots, is the reference, has fw/; Steve's order: profile the
+  Speedometer 8-bit test before choosing between the low-depth formats and the core).**
+  THE PROFILE (23:25, 102,713 samples over the whole Color Benchmarks run, ~1,200 a
+  second; `prof_color.txt` in the session's scratchpad, time-stamped): every test shows
+  the same phases - a RAM loop at $9E32..$9E56 (64-byte bucket $9E00/$9E40: 27 percent of
+  the 8-bit test's samples, 36 of the 4-bit, ~80 of the 16-bit), ROM QuickDraw loops, and
+  30-60 percent IDLE seconds (the event loop $A08E and the ROM's idle code $4082A180 /
+  $40829FC0: the test sleeps between its parts). The ROM hot spots, disassembled: $4082FFC0
+  the masked longword fill (and (a1) / or / move.l (a1)+, then move.l d4,(a1)+ dbra - the
+  solid fill), $4082CE00 the bit-field copy (bfextu (a4){6:32} + read-modify-write of the
+  destination: CopyBits' unaligned case), $40829F80 a column-wise masked fill (move.l
+  d3,(a4); adda.w d7,a4; dbra: one longword per ROW - every access a new cache line),
+  $4083BC80 an edge sort, $40834E40 the line DDA (add/addx), $4080E180 the memory
+  manager's block walk. The RAM loop is in the system heap (a System / enabler patch - the
+  040 QuickDraw code with MOVE16 is the suspect) and the firmware has no way to read the
+  Mac's RAM: the ROM loader writes the SDRAM only. Next: a QNICE read window into the SDRAM
+  (sdram_ctrl's unused floppy port), a firmware dump command, then the loop's bytes.
+  Also the Quadra 800 record in Speedometer's Comparison (Steve, 22:55): the real machine
+  draws at 1.22..1.29 at every depth (that is the mark, not 1.0); CPU 1.31 vs our 1.59,
+  but Dhrystone 1.45 vs 0.94, Permute 1.28 vs 0.87, KWhet 6.74 vs 3.65 - the call-heavy
+  tests lose to the misaligned stack (push+pop 383 ns, Mac OS keeps SP at 2 mod 4) while
+  Int. Matrix / Sieve / the sorts win 2.1..2.3 vs 1.3; FPU 0.81 vs 0.98; Disk 3.82 vs 1.90.
   The trace's PC fetch is free-running (pc_last follows the CPU every few clocks), but the
   status words cross to QNICE through `cdc_stable`, which only passes a value that holds
   still - so the old `pc=` of the status line was whatever happened to settle. Now

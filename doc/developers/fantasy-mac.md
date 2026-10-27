@@ -1478,6 +1478,22 @@ from the disk - the M5 path begins.
   writes too. `tb_vramfp` grew a 1-bit case and prints the clocks: a longword write is
   acknowledged 5 bus clocks after the request (was ~8), a 1-bit screen word with its
   shadow 36 (the divider 12 of them), a read-ahead miss 24. `tb_vexp` passes unchanged.
+- **The help menu in the upper right corner (M2M exception 25 `osm-corner`,
+  2026-10-27, Steve's wish).** The firmware already lays the options menu at the right
+  edge of its 45x36-character canvas (`SCR$OSM_O_X = SYS_DX - OSM_O_DX`), and the
+  digital pipeline puts the canvas at the HDMI picture's right edge (`hdmi_shift =
+  H_PIXELS - VGA_DX`), so in the 1024x768 and 1080p modes the menu was in the corner.
+  In the 640x480 and 800x600 modes mega65.vhd shrinks the menu (vga_osm scale index 8 =
+  50 %, 6 = 63 %) and the scaler shrinks AROUND THE WINDOW'S CENTRE (`pivot_x = dx *
+  16 / 2`, which for the 23-column help window is 184 pixels from the canvas' left edge,
+  while the window lies at 352..720): the help landed at 188..372 of 640. Now a generic
+  `G_OSM_CORNER` (globals.vhd `HDMI_OSM_CORNER`, through framework / av_pipeline /
+  digital_pipeline / video_overlay to `vga_osm.vhd`) makes the pivot (VGA_DX, 0), the
+  top right corner: the canvas' right edge stays at the picture's right edge and its top
+  at the top at every scale, so the help window is at 456..640 (50 %) / 490..800 (63 %)
+  and the file browser (the whole canvas) fills the upper right quarter of the picture.
+  The analog overlay keeps the centre pivot (its shift is 0 and its picture narrower
+  than the canvas). Built with vstream (one build).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

@@ -63,6 +63,15 @@ verbatim so upstream merges stay easy:
   the VRAM through `M2M$HYPERRAM` and sets QNICE device `C_DEV_MAC_SPLASH`
   0x010D; `mac_dafb.vhd` shows it until the Mac draws. Another core needs a
   `PREP_AUTOLOAD RET`.
+- **M2M exception 25 `osm-corner`** (MegaMac, 2026-10-27): `vga_osm.vhd`
+  scales a shrunken menu around the TOP RIGHT corner of its canvas
+  (generic `G_OSM_CORNER`, pivot (G_VGA_DX, 0)) instead of the window's
+  centre, threaded `globals.vhd HDMI_OSM_CORNER` -> framework ->
+  av_pipeline `G_HDMI_OSM_CORNER` -> digital_pipeline -> video_overlay; the
+  analog overlay and every default keep the original pivot. The canvas
+  already sits at the HDMI picture's right edge (`hdmi_shift`), so the help
+  menu now stays in the upper right corner in the 640x480 (50 %) and 800x600
+  (63 %) modes too, where the centre pivot dragged it into the middle.
 - **M5 SD card tool** (2026-10-25): Megamiga's shared folder lives on in
   MegaMac - `CORE/vhdl/share_buf.vhd` at `$50F3C000` (mac_bus.v's old IDE
   port, which the Mac never saw), QNICE device `C_DEV_MAC_SHARE` 0x010C, the

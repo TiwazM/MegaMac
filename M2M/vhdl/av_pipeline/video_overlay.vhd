@@ -9,7 +9,10 @@ entity video_overlay is
       G_VGA_DY          : natural;
       G_FONT_FILE       : string;
       G_FONT_DX         : natural;
-      G_FONT_DY         : natural
+      G_FONT_DY         : natural;
+      -- M2M-UPSTREAM osm-corner (MegaMac 2026-10-27): true = the OSM scaling pivot is the
+      -- top right corner of the canvas instead of the window's centre (vga_osm.vhd)
+      G_OSM_CORNER      : boolean := false
    );
    port (
       vga_clk_i         : in  std_logic;
@@ -117,7 +120,8 @@ begin
          G_VGA_DY              => G_VGA_DY,
          G_FONT_FILE           => G_FONT_FILE,
          G_FONT_DX             => G_FONT_DX,
-         G_FONT_DY             => G_FONT_DY
+         G_FONT_DY             => G_FONT_DY,
+         G_OSM_CORNER          => G_OSM_CORNER   -- M2M-UPSTREAM osm-corner
       )
       port map (
          clk_i                 => vga_clk_i,

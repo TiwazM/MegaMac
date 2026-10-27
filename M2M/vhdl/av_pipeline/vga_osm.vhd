@@ -29,7 +29,12 @@ entity vga_osm is
       G_VGA_DY              : natural;
       G_FONT_FILE           : string;
       G_FONT_DX             : natural;
-      G_FONT_DY             : natural
+      G_FONT_DY             : natural;
+      -- M2M-UPSTREAM osm-corner (MegaMac 2026-10-27): true = a scaled-down menu keeps the
+      -- top right corner of the canvas where it is (the pivot is (G_VGA_DX, 0)) instead
+      -- of the window's centre, so a menu drawn at the canvas' right edge stays in the
+      -- upper right corner of the picture at every scale. false = original behaviour.
+      G_OSM_CORNER          : boolean := false
    );
    port (
       clk_i                 : in  std_logic;
@@ -316,8 +321,13 @@ begin
          vga_osm_y  := to_integer(vga_osm_cfg_xy_i(7 downto 0));
          vga_osm_dx := to_integer(vga_osm_cfg_dxdy_i(15 downto 8));
          vga_osm_dy := to_integer(vga_osm_cfg_dxdy_i(7 downto 0));
-         pivot_x    := vga_osm_dx * G_FONT_DX / 2;
-         pivot_y    := vga_osm_dy * G_FONT_DY / 2;
+         if G_OSM_CORNER then                        -- M2M-UPSTREAM osm-corner
+            pivot_x := G_VGA_DX;
+            pivot_y := 0;
+         else
+            pivot_x := vga_osm_dx * G_FONT_DX / 2;
+            pivot_y := vga_osm_dy * G_FONT_DY / 2;
+         end if;
          delta_x    := vga_col_i - pivot_x;
          delta_y    := vga_row_i - pivot_y;
 

@@ -942,7 +942,10 @@ begin
          G_FONT_DY               => FONT_DY,
          -- M2M-UPSTREAM line-doubler (AExp 2026-10-10): the core selects the
          -- scandoubler's plain line doubler in its globals.vhd
-         G_VGA_LINEDOUBLER       => VGA_LINEDOUBLER
+         G_VGA_LINEDOUBLER       => VGA_LINEDOUBLER,
+         -- M2M-UPSTREAM osm-corner (MegaMac 2026-10-27): the HDMI menu scales around
+         -- the top right corner of its canvas, so it stays in that corner in every mode
+         G_HDMI_OSM_CORNER       => HDMI_OSM_CORNER
       )
       port map (
          -- Input from Core

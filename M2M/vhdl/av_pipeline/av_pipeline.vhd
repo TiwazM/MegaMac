@@ -32,7 +32,12 @@ entity av_pipeline is
       -- scandoubler doubles the lines with its plain line doubler (needs
       -- video_clk_i >= 2 x the pixel rate of video_ce_i) instead of MiSTer's
       -- Hq2x (needs 4 x). false keeps the original behaviour.
-      G_VGA_LINEDOUBLER       : boolean := false
+      G_VGA_LINEDOUBLER       : boolean := false;
+      -- M2M-UPSTREAM osm-corner (MegaMac 2026-10-27): true = the HDMI overlay scales the
+      -- menu around the top right corner of its canvas (which hdmi_shift puts at the
+      -- picture's right edge) instead of the window's centre, so a scaled-down menu
+      -- stays in the upper right corner. false keeps the original behaviour.
+      G_HDMI_OSM_CORNER       : boolean := false
    );
    port (
       -- From CORE
@@ -823,7 +828,8 @@ begin
          G_VGA_DY            => G_VGA_DY,
          G_FONT_FILE         => G_FONT_FILE,
          G_FONT_DX           => G_FONT_DX,
-         G_FONT_DY           => G_FONT_DY
+         G_FONT_DY           => G_FONT_DY,
+         G_OSM_CORNER        => G_HDMI_OSM_CORNER   -- M2M-UPSTREAM osm-corner
       )
       port map (
          -- Input from Core (video and audio)

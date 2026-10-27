@@ -1580,7 +1580,16 @@ from the disk - the M5 path begins.
   Steve's go after the question whether the L1 can be kept coherent against a blitter).
   CPU Info on it (Steve, 21:53, in the HDMI grab): VRAM read long 100 ns (was 466 an hour
   earlier, 633 in the morning) - the loop's longword lives in the L1 now; VRAM write 133
-  as before. Speedometer on it pending.**
+  as before. Speedometer (Steve, 22:00): 1 bit 0.505, 2 bit 0.475, 4 bit 0.414, 8 bit
+  0.806, 16 bit 0.780 - plus 12 / 18 percent at 8 / 16 bit over the read cache (the day:
+  8 bit 0.567 -> 0.806, 16 bit 0.491 -> 0.780), while the three expander depths lost 3-5
+  percent (0.534 -> 0.505 at 1 bit): there every packed write costs the expander's ~36
+  clocks and the reads were already a small share; the small loss is unexplained (a
+  write-through store's tag cycle in the compat, or noise). What is left at 8/16 bit is
+  the write stream itself (133 ns a longword = the adapter's four clocks) and QuickDraw's
+  own CPU work; at 1/2/4 bit the expander. Next: rtg_vram taking a streamed word every
+  clock (writes 2x, cheap), then the ascal 1/2/4-bit framebuffer formats (no expander)
+  or the blitter (M6).**
   CPU Info on the read cache: VRAM write 133 ns, read 466, and only ~140 of the read is
   the VRAM block - the rest is the island's round trip for a serialized read, which no
   VRAM-side change removes. So the 2 MB VRAM window is now data-cacheable WRITE-THROUGH

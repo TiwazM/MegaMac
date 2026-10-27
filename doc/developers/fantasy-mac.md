@@ -1537,7 +1537,9 @@ from the disk - the M5 path begins.
   6.6 MB bitstream: 3.9 s. Next levers after the measurement: a read line cache in
   front of the 24-clock HyperRAM miss (QuickDraw's destination reads), a 32-bit path
   into the adapter (two words a longword is the HyperRAM-side limit at 28 MB/s).
-- **The VRAM read cache (M5 `vcache`, 2026-10-27 night; build pending).** The write
+- **The VRAM read cache (M5 `vcache`, 2026-10-27 night; build M5-vcache-R6, +0.085 ns
+  from REF M5-vwq-R6, boots System 7 - the HDMI grab at 22:03 caught Steve's first
+  Speedometer run on it - and is the reference, has fw/).** The write
   queue alone (M5-vwq-R6, Steve, Speedometer Color Benchmarks): 1 bit 0.485, 2 bit
   0.433, 4 bit 0.360, 8 bit 0.617, 16 bit 0.535 - nine percent at 8 bit. The new
   counters during the suite (`memrate.py -i 0 -n 8`, M a second): 1 bit 0.20 writes /

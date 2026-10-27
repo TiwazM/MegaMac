@@ -1543,8 +1543,14 @@ from the disk - the M5 path begins.
   1 bit 0.534, 2 bit 0.492, 4 bit 0.428, 8 bit 0.716, 16 bit 0.658 - plus 16 percent at
   8 bit over the queue alone, plus 26 over vstrm; the island's own round trip per read
   (the CPU side's queue, the pointer's two-stage sync, the pop, the ack's sync back,
-  ~9 bus clocks) is what a hit still pays; CPU Info's VRAM loops are the next
-  measurement, then the adapter at one clock a word, then the blitter (M6).** The write
+  ~9 bus clocks) is what a hit still pays. CPU Info on it (22:15): VRAM write long 133
+  ns (was 366 in the morning: the adapter's four clocks), VRAM read long 466 (was 633):
+  the VRAM block's 4 clocks plus ~330 ns of island round trip for a serialized read.
+  The lever left for reads is no round trip at all: the 68040's own data cache in
+  write-through mode for the 2 MB VRAM window (DTT0 makes all of $F9 non-cacheable
+  for the DAFB registers' sake; a core override for e_mvram's range + a 128-bit line
+  answer from mac_vramfp through the island); writes still go straight through, other
+  writers (blitter, firmware) must flush. Proposed, not started.** The write
   queue alone (M5-vwq-R6, Steve, Speedometer Color Benchmarks): 1 bit 0.485, 2 bit
   0.433, 4 bit 0.360, 8 bit 0.617, 16 bit 0.535 - nine percent at 8 bit. The new
   counters during the suite (`memrate.py -i 0 -n 8`, M a second): 1 bit 0.20 writes /

@@ -1464,7 +1464,10 @@ from the disk - the M5 path begins.
   adapter, a 32-bit read-ahead hit.
 - **The streaming accept (M5 `vstream`, 2026-10-27; build M5-vstrm-R6, +0.085 ns from
   REF M5-vramfp2, boots System 7 - screen grab at 13:30 - and is the reference, has fw/;
-  the Speedometer numbers and the help-corner check are Steve's tonight).** `rtg_vram` took one 16-bit word per handshake: sel
+  the help-corner check is Steve's tonight). Measured (Steve, 2026-10-27 evening):
+  Speedometer Graphics 0.407 (was 0.370), CPU 1.580 - a tenth, the expander's row
+  divider and the shadow words still cost ~36 bus clocks a 1-bit screen word; the
+  256-colour run (expander off) and then the ascal 1-bit format are next.** `rtg_vram` took one 16-bit word per handshake: sel
   until a registered one-clock ready, then a forced gap clock (for TG68K), 3-4 bus
   clocks a word; the expander paid that for the packed word and its 8 shadow words, plus
   a 12-clock divider for the row - ~40 bus clocks a 1-bit screen word. Now a client that

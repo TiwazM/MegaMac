@@ -1499,6 +1499,41 @@ from the disk - the M5 path begins.
   The analog overlay keeps the centre pivot (its shift is 0 and its picture narrower
   than the canvas). Built with vstream (M5-vstrm-R6); the corner itself is unchecked
   until Steve opens the menu on the 640x480 screen.
+- **The VRAM write queue (M5 `vwq`, 2026-10-27 evening; build pending).** The colour
+  run that decided it (Steve, Speedometer 4.02 Color Benchmarks, Quadra 605 = 1.0, on
+  M5-vstrm-R6): 1 bit 0.470, 2 bit 0.425, 4 bit 0.352, 8 bit 0.567, 16 bit 0.491. The
+  expander is not the limit - at 8 bit nothing but the fast port is in the way and it
+  still reaches 0.57, so the ascal 1-bit framebuffer format (the planned step 2) would
+  have lifted 1 bit to about that and no further; it stays on the list, behind this.
+  Two trace dumps during the Eight bit test showed WHY the dumps could not show the
+  drawing: the ring and its counters sit on the island's 16-bit bus and its RAM port,
+  and the fast-port VRAM path passes neither, so the ring held only the VBL interrupt
+  handler (write $F980010C, read $F9800108, 60 Hz, RAM-resident at $ADEC6) and the RAM
+  port ran at 0.84 M transactions/s - idle. The island's bus side (ap040_island.v, the
+  28.4 MHz half) serves ONE fast-port transaction at a time and waited the whole VRAM
+  write: pop, toggle, the adapter's two words, the ack, ~7 bus clocks a longword, ~250
+  ns, ~16 MB/s. The CPU side already posts its writes (WRITE_BUF: `n_ans`) into the
+  8-entry queue, so the bus side was the bottleneck. Now `mac_vramfp.vhd` takes a write
+  into a 16-entry queue (distributed RAM, 56 bits an entry) and acknowledges it in the
+  clock it arrives; the island pops its next entry two clocks later (3 bus clocks a
+  write); the queue drains as one continuous stream into the expander / rtg_vram, a
+  word every two clocks and no idle clock between entries (4 clocks a longword, the
+  HyperRAM adapter's own pace), the registered-ready path (an expander-mirrored word,
+  a read) keeps its gap clock. A read waits behind every queued write (`rd_pend`, the
+  CPU's order) and is acknowledged with its data; the CPU's 16-bit VRAM port waits for
+  an empty queue; a full queue holds the island's request. New trace counters `vw` /
+  `vr` (mac_trace words 28..31, status 32 words; firmware's line 2 prints 8 counters,
+  `TRACE_LINE` 112; `memrate.py` keys) count the VRAM fast-port requests, so the next
+  measurement sees the mix. tb_vramfp: a write's ack 2 clocks after the request (was
+  5), a 16-longword burst 48 clocks to the last ack, 120 longwords 417 (the queue fills
+  and holds the island at the adapter's 4 clocks a longword), a read behind a burst
+  returns the last longword, the counters count; tb_vexp unchanged. Also this evening:
+  the HDMI capture card works for bench pictures - `CORE/tools/hdmigrab.sh` (MEGA65
+  Studio's `--selftest-live` through the UGREEN card, 1360x768 PNG, ~5 s, the overlay
+  included; ffmpeg under the Claude app never gets the camera grant). JTAG load of the
+  6.6 MB bitstream: 3.9 s. Next levers after the measurement: a read line cache in
+  front of the 24-clock HyperRAM miss (QuickDraw's destination reads), a 32-bit path
+  into the adapter (two words a longword is the HyperRAM-side limit at 28 MB/s).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

@@ -397,6 +397,7 @@ signal vfp_sel, vfp_we, vfp_lds_n, vfp_uds_n, vfp_wr : std_logic;
 signal vfp_addr               : std_logic_vector(21 downto 1);
 signal vfp_wrdata, vfp_rddata : std_logic_vector(15 downto 0);
 signal vfp_ready, vfp_strm, vfp_ready_c : std_logic;
+signal vfp_acc_wr, vfp_acc_rd : std_logic;              -- the VRAM fast-port requests taken (the trace's counters)
 signal vx_strm, vx_ready_c    : std_logic;
 
 -- IDE DMA into the SDRAM
@@ -868,6 +869,8 @@ begin
          fp_walk_i      => main_fp_walk,
          fp_line_i      => main_fp_line,
          l2_hits_i      => main_l2_hits,
+         vw_i           => vfp_acc_wr,
+         vr_i           => vfp_acc_rd,
          fp_addr_i      => main_fp_addr,
          fp_we_i        => main_fp_we,
          fp_wdata_i     => main_fp_wdata,
@@ -1273,7 +1276,9 @@ begin
          v_ready_i  => vfp_ready,
          v_strm_o   => vfp_strm,
          v_ready_c_i => vfp_ready_c,
-         wr_o       => vfp_wr
+         wr_o       => vfp_wr,
+         acc_wr_o   => vfp_acc_wr,
+         acc_rd_o   => vfp_acc_rd
       ); -- i_vramfp
 
    -- MegaMac: the pixel expander between the CPU and the VRAM (the 1/2/4-bit screens)

@@ -48,6 +48,8 @@ entity mac_trace is
       fp_walk_i      : in  std_logic := '0';              -- MegaMac 2026-10-26: the counters by kind
       fp_line_i      : in  std_logic := '0';
       l2_hits_i      : in  std_logic_vector(31 downto 0) := (others => '0');
+      vw_i           : in  std_logic := '0';              -- MegaMac 2026-10-27: a VRAM fast-port write / read taken (mac_vramfp)
+      vr_i           : in  std_logic := '0';
       fp_addr_i      : in  std_logic_vector(25 downto 2);
       fp_we_i        : in  std_logic;
       fp_wdata_i     : in  std_logic_vector(31 downto 0);
@@ -88,15 +90,16 @@ architecture synthesis of mac_trace is
    signal filt       : std_logic_vector(127 downto 0);
    signal inc_val, inc_mask, exc_val, exc_mask : std_logic_vector(31 downto 0);
    signal rec_ok     : std_logic;                                          -- the filters let this address through
-   signal status_q   : std_logic_vector(28 * 16 - 1 downto 0);
+   signal status_q   : std_logic_vector(32 * 16 - 1 downto 0);
    -- MegaMac 2026-10-26: the traffic by kind, snapshotted when the trace freezes (so the
    -- words cross stably): line fills, writes, table walks, other fast-port reads, 16-bit
-   -- bus RAM reads (uncached, misaligned), L2 hits - status words 16..27
-   signal c_fill, c_wr, c_walk, c_fpo, c_busrd : unsigned(31 downto 0) := (others => '0');
-   signal s_fp, s_fill, s_wr, s_walk, s_fpo, s_busrd, s_l2 : unsigned(31 downto 0) := (others => '0');
+   -- bus RAM reads (uncached, misaligned), L2 hits - status words 16..27; the VRAM fast-port
+   -- writes and reads (mac_vramfp, 2026-10-27) - words 28..31
+   signal c_fill, c_wr, c_walk, c_fpo, c_busrd, c_vw, c_vr : unsigned(31 downto 0) := (others => '0');
+   signal s_fp, s_fill, s_wr, s_walk, s_fpo, s_busrd, s_l2, s_vw, s_vr : unsigned(31 downto 0) := (others => '0');
    signal frozen_d   : std_logic := '0';
    signal dbg_q      : std_logic_vector(15 downto 0) := (others => '0');
-   signal status_c   : std_logic_vector(28 * 16 - 1 downto 0);
+   signal status_c   : std_logic_vector(32 * 16 - 1 downto 0);
    -- the PC fetch: core side
    signal req_t      : std_logic := '0';
    signal cap_busy   : std_logic := '0';
@@ -253,10 +256,13 @@ begin
          if stb_i = '1' and rd_i = '1' and addr_i(31 downto 26) = "000000" then
             c_busrd <= c_busrd + 1;                          -- a RAM read on the 16-bit bus
          end if;
+         if vw_i = '1' then c_vw <= c_vw + 1; end if;
+         if vr_i = '1' then c_vr <= c_vr + 1; end if;
          frozen_d <= frozen;
          if frozen = '1' and frozen_d = '0' then              -- the snapshot at the freeze
             s_fp <= fp_cnt; s_fill <= c_fill; s_wr <= c_wr; s_walk <= c_walk;
             s_fpo <= c_fpo; s_busrd <= c_busrd; s_l2 <= unsigned(l2_hits_i);
+            s_vw <= c_vw; s_vr <= c_vr;
          end if;
          if rst_i = '1' then
             wp       <= (others => '0');
@@ -265,11 +271,14 @@ begin
             berr_cnt <= (others => '0');
             c_fill <= (others => '0'); c_wr <= (others => '0'); c_walk <= (others => '0');
             c_fpo <= (others => '0'); c_busrd <= (others => '0');
+            c_vw <= (others => '0'); c_vr <= (others => '0');
          end if;
       end if;
    end process p_trace;
 
-   status_c <= std_logic_vector(s_l2(31 downto 16)) & std_logic_vector(s_l2(15 downto 0)) &        -- 27, 26
+   status_c <= std_logic_vector(s_vr(31 downto 16)) & std_logic_vector(s_vr(15 downto 0)) &        -- 31, 30
+               std_logic_vector(s_vw(31 downto 16)) & std_logic_vector(s_vw(15 downto 0)) &        -- 29, 28
+               std_logic_vector(s_l2(31 downto 16)) & std_logic_vector(s_l2(15 downto 0)) &        -- 27, 26
                std_logic_vector(s_busrd(31 downto 16)) & std_logic_vector(s_busrd(15 downto 0)) &  -- 25, 24
                std_logic_vector(s_fpo(31 downto 16)) & std_logic_vector(s_fpo(15 downto 0)) &      -- 23, 22
                std_logic_vector(s_walk(31 downto 16)) & std_logic_vector(s_walk(15 downto 0)) &    -- 21, 20
@@ -286,7 +295,7 @@ begin
                "000000" & std_logic_vector(wp);
 
    i_cdc_status : entity work.cdc_stable
-      generic map (G_DATA_SIZE => 28 * 16, G_REGISTER_SRC => true)
+      generic map (G_DATA_SIZE => 32 * 16, G_REGISTER_SRC => true)
       port map (src_clk_i => clk_i, src_data_i => status_c, dst_clk_i => qnice_clk_i, dst_data_o => status_q);
 
    i_ring : entity work.dualport_2clk_ram
@@ -334,7 +343,7 @@ begin
          v_w := to_integer(unsigned(qnice_addr_i(4 downto 0)));
          if qnice_addr_i(27 downto 12) = x"0001" then
             dbg_q <= dbg_i;                                   -- (a snapshot, not synchronised)
-            if v_w <= 10 or (v_w >= 16 and v_w <= 27) then
+            if v_w <= 10 or v_w >= 16 then
                q_win <= status_q(v_w * 16 + 15 downto v_w * 16);
             elsif v_w = 11 then
                q_win <= dbg_q;

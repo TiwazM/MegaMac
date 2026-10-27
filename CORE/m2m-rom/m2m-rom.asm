@@ -1925,7 +1925,7 @@ _TR_STATUS2     MOVE    MAC_DEV_TRACE, @R0
                 RSUB    _TR_STRCPY, 1
                 MOVE    M2M$RAMROM_DATA, R2
                 ADD     16, R2                  ; R2: the first counter word
-                MOVE    6, R6                   ; R6: counters
+                MOVE    8, R6                   ; R6: counters (words 16..31)
                 MOVE    TRACE_C1, R5            ; R5: the label of the next one
 _TRS2_L         MOVE    R2, R3
                 ADD     1, R3
@@ -2139,6 +2139,8 @@ TRACE_C1        .ASCII_W " fi="                 ; the counters' labels: 5 words 
                 .ASCII_W " or="
                 .ASCII_W " br="
                 .ASCII_W " l2="
+                .ASCII_W " vw="                 ; the VRAM fast-port writes and reads (2026-10-27)
+                .ASCII_W " vr="
 TRACE_UHDR      .ASCII_W "TRACE"
 SCREEN_H1       .ASCII_W "SCREEN1 640 480"
 SCREEN_H8       .ASCII_W "SCREEN8 640 480"
@@ -5068,7 +5070,7 @@ SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or t
 #endif
 
 ; the trace page's line buffer
-TRACE_LINE      .BLOCK 96
+TRACE_LINE      .BLOCK 112                     ; 8 counters x 13 + 1 (2026-10-27)
 
 ; the serial 'f'/'x' trace filter commands: the kind while digits are collected, their
 ; count, the four words (value hi, value lo, mask hi, mask lo)

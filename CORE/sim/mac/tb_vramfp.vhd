@@ -32,6 +32,8 @@ architecture sim of tb_vramfp is
    signal v_strm, v_ready_c, x_strm, x_ready_c : std_logic;
    signal depth      : std_logic_vector(1 downto 0) := "00";
    signal wr_count   : natural := 0;
+   signal acc_wr, acc_rd : std_logic;
+   signal acc_wr_n, acc_rd_n : natural := 0;
    signal v_addr, x_addr : std_logic_vector(21 downto 1);
    signal v_wdata, v_rdata, x_wdata, x_rdata : std_logic_vector(15 downto 0);
    -- Avalon
@@ -59,7 +61,8 @@ begin
          c_sel_i => c_sel, c_we_i => c_we, c_addr_i => c_addr, c_lds_n_i => c_lds_n, c_uds_n_i => c_uds_n,
          c_data_i => c_wdata, c_data_o => c_rdata, c_ready_o => c_ready,
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
-         v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => wr);
+         v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => wr,
+         acc_wr_o => acc_wr, acc_rd_o => acc_rd);
 
    vexp : entity work.mac_vexp
       generic map (G_SHADOW => to_unsigned(16#1000#, 22))
@@ -79,7 +82,13 @@ begin
          avm_byteenable_o => avm_be, avm_burstcount_o => avm_burst, avm_readdata_i => avm_rdata,
          avm_readdatavalid_i => avm_rdv, avm_waitrequest_i => avm_wait);
 
-   p_wr : process (clk) begin if rising_edge(clk) and wr = '1' then wr_count <= wr_count + 1; end if; end process;
+   p_wr : process (clk) begin
+      if rising_edge(clk) then
+         if wr = '1' then wr_count <= wr_count + 1; end if;
+         if acc_wr = '1' then acc_wr_n <= acc_wr_n + 1; end if;
+         if acc_rd = '1' then acc_rd_n <= acc_rd_n + 1; end if;
+      end if;
+   end process;
 
    -- the HyperRAM model: writes land at once; a read burst answers one word a clock from two clocks on
    p_mem : process (clk)
@@ -106,6 +115,7 @@ begin
    end process;
 
    p_test : process
+      variable clk_n : natural;
       procedure fast(we : std_logic; a : natural; be : std_logic_vector(3 downto 0); d : std_logic_vector(31 downto 0)) is
          variable t : natural := 0;
       begin
@@ -118,6 +128,24 @@ begin
             exit when fp_ack = fp_req or t > 200;
          end loop;
          check(t <= 200, "the request was acknowledged after " & integer'image(t) & " clocks", errors);
+      end procedure;
+      -- N longword writes from byte address a on, issued like the island does: the next request
+      -- in the second clock after the ack; returns the clocks from the first request to the last ack
+      procedure burst(a : natural; n : natural; variable clocks : out natural) is
+         variable t : natural := 0;
+      begin
+         wait until rising_edge(clk);
+         for i in 0 to n - 1 loop
+            fp_we <= '1'; fp_be <= "1111"; fp_wdata <= std_logic_vector(to_unsigned(16#A0# + i, 8)) & std_logic_vector(to_unsigned(i, 8)) & std_logic_vector(to_unsigned(i, 8)) & std_logic_vector(to_unsigned(i, 8));
+            fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(a + 4 * i, 22)(21 downto 2));
+            fp_req <= not fp_req;
+            loop
+               wait until rising_edge(clk); t := t + 1;
+               exit when fp_ack = fp_req or t > 2000;
+            end loop;
+            wait until rising_edge(clk); t := t + 1;
+         end loop;
+         clocks := t;
       end procedure;
       procedure cpu(we : std_logic; wa : natural; lds_n, uds_n : std_logic; d : std_logic_vector(15 downto 0)) is
          variable t : natural := 0;
@@ -165,11 +193,31 @@ begin
       fast('0', 16#204#, "1111", x"00000000");
       check(fp_rdata = x"01020304", "and the next pair too", errors);
 
+      -- 7b: a burst of 16 longwords at $400: the acks come at once, the words stream out
+      burst(16#400#, 16, clk_n);
+      report "a 16-longword burst: " & integer'image(clk_n) & " clocks to the last ack";
+      check(clk_n < 16 * 5, "the burst's acks took less than 5 clocks a longword (" & integer'image(clk_n) & ")", errors);
+      fast('0', 16#43C#, "1111", x"00000000");
+      check(fp_rdata = x"AF0F0F0F", "a read behind the burst waits for it: the last longword", errors);
+      fast('0', 16#400#, "1111", x"00000000");
+      check(fp_rdata = x"A0000000", "the first longword of the burst", errors);
+      -- 7c: 120 longwords: the queue fills (16 entries; the drain is a clock a longword slower
+      --     than the island's issue) and the island's requests wait for slots
+      burst(16#800#, 120, clk_n);
+      report "a 120-longword burst: " & integer'image(clk_n) & " clocks to the last ack";
+      wait for 5 us;                                       -- the queue drains after the last ack
+      for i in 0 to 119 loop                               -- byte $800 = VRAM word $400; a word = odd byte & even byte
+         if mem(16#400# + 2 * i) /= std_logic_vector(to_unsigned(i, 8)) & std_logic_vector(to_unsigned(16#A0# + i, 8)) then
+            check(false, "burst word " & integer'image(i) & " landed", errors);
+         end if;
+      end loop;
+      check(acc_wr_n = 1 + 1 + 1 + 2 + 16 + 120 and acc_rd_n = 1 + 2 + 2, "the counters saw the requests (" & integer'image(acc_wr_n) & " writes, " & integer'image(acc_rd_n) & " reads)", errors);
+
       -- 8: the 1-bit screen (the expander on): a fast write of the first screen word mirrors 16 shadow
       --    bytes at $1000 (word $800..): AA55 -> even byte AA = pixels 1010..., odd 55 = 0101...
       depth <= "01"; wait for 100 ns;
       fast('1', 16#0#, "1100", x"AA550000");
-      wait for 1 us;
+      wait for 3 us;
       check(mem(16#0#) = x"55AA", "the packed word itself", errors);
       check(mem(16#800#) = x"0001" and mem(16#801#) = x"0001" and mem(16#804#) = x"0100", "the shadow bytes of AA then 55 (palette indices)", errors);
       check(wr_count >= 8, "the write count saw the words (" & integer'image(wr_count) & ")", errors);

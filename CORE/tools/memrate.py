@@ -2,8 +2,8 @@
 """MegaMac: the CPU's memory traffic by kind, per second, from two 't' dumps of the trace
 device (CORE/tools/tracedump.py): the second status line of a dump carries the counters
 snapshotted at the freeze - line fills (fi), fast-port writes (wr), table walks (wk),
-other fast-port reads (or), RAM reads on the 16-bit bus (br: uncached, misaligned) and
-L2 hits (l2); the first line's fp= is the fast-port total.
+other fast-port reads (or), RAM reads on the 16-bit bus (br: uncached, misaligned), L2 hits
+(l2) and the VRAM fast-port writes and reads (vw, vr; 2026-10-27); the first line's fp= is the fast-port total.
 
     CORE/tools/memrate.py [-p /dev/cu.usbserial-101] [-i seconds] [-n samples]
 
@@ -19,7 +19,7 @@ ap.add_argument('-n', '--samples', type=int, default=6)
 a = ap.parse_args()
 here = os.path.dirname(os.path.abspath(__file__))
 tmp = '/tmp/memrate.txt'
-keys = ['fp', 'fi', 'wr', 'wk', 'or', 'br', 'l2']
+keys = ['fp', 'fi', 'wr', 'wk', 'or', 'br', 'l2', 'vw', 'vr']
 
 def sample():
     subprocess.run([sys.executable, os.path.join(here, 'tracedump.py'), '-p', a.port, '-o', tmp, '-t', '20'],

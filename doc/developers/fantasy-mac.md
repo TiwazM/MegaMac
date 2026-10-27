@@ -1619,7 +1619,16 @@ from the disk - the M5 path begins.
   +0.085 ns from REF M5-vramwt-R6 in 26 minutes, boots System 7 - the HDMI grab at 22:39
   caught Steve's Speedometer colour test drawing its rainbow right, the clock right too
   after the MEGA65 setup menu finally took 22:04 - and is the reference, has fw/; Steve's
-  order for the evening: this, then the low-depth formats).** With the reads in
+  order for the evening: this, then the low-depth formats). Measured (Steve, 22:45): CPU
+  Info VRAM write long 100 ns (was 133; read 100), Speedometer 1 bit 0.565, 2 bit 0.511,
+  4 bit 0.434, 8 bit 0.822, 16 bit 0.797. The expander depths gained the most this time
+  (+12 percent at 1 bit: the shadow words stream a clock each now), 8/16 bit two percent:
+  the write is no longer the adapter's but the island's - 100 ns = ~3 bus clocks, the
+  pop / toggle / ack cadence of its bus side per posted write - and the rest of the
+  distance to the Quadra 605 (0.82 at 8 bit with reads and writes both at 100 ns) is
+  QuickDraw's own instruction mix on this core (bit-field ops, misaligned accesses at
+  333 ns), which the trace's PC ring could profile during the test. THE DAY: 1 bit 0.470
+  -> 0.565, 4 bit 0.352 -> 0.434, 8 bit 0.567 -> 0.822, 16 bit 0.491 -> 0.797.** With the reads in
   the L1 the write stream is what is left at 8/16 bit: a longword cost the adapter's four
   clocks (133 ns), two a word, because `rtg_vram` went S_IDLE -> S_WRITE -> S_IDLE for
   every streamed word. Now a streamed write bypasses the FSM: while the port is idle and

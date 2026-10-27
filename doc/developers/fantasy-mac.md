@@ -1539,7 +1539,12 @@ from the disk - the M5 path begins.
   into the adapter (two words a longword is the HyperRAM-side limit at 28 MB/s).
 - **The VRAM read cache (M5 `vcache`, 2026-10-27 night; build M5-vcache-R6, +0.085 ns
   from REF M5-vwq-R6, boots System 7 - the HDMI grab at 22:03 caught Steve's first
-  Speedometer run on it - and is the reference, has fw/).** The write
+  Speedometer run on it - and is the reference, has fw/). Measured (Steve, 22:10):
+  1 bit 0.534, 2 bit 0.492, 4 bit 0.428, 8 bit 0.716, 16 bit 0.658 - plus 16 percent at
+  8 bit over the queue alone, plus 26 over vstrm; the island's own round trip per read
+  (the CPU side's queue, the pointer's two-stage sync, the pop, the ack's sync back,
+  ~9 bus clocks) is what a hit still pays; CPU Info's VRAM loops are the next
+  measurement, then the adapter at one clock a word, then the blitter (M6).** The write
   queue alone (M5-vwq-R6, Steve, Speedometer Color Benchmarks): 1 bit 0.485, 2 bit
   0.433, 4 bit 0.360, 8 bit 0.617, 16 bit 0.535 - nine percent at 8 bit. The new
   counters during the suite (`memrate.py -i 0 -n 8`, M a second): 1 bit 0.20 writes /

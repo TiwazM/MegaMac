@@ -71,6 +71,12 @@ entity mac_sdram is
       qnice_we_i     : in    std_logic;
       qnice_wait_o   : out   std_logic;
       rom_busy_o     : out   std_logic;                      -- core clock: words still in flight
+      -- MegaMac 2026-10-27 (ramrd): the firmware reads the SDRAM a word at a time through
+      -- the chipset port - window 0xFFFE of the ROM device: word 0 = the SDRAM byte address
+      -- bits 15..0 (a Macintosh address + 1 MB; bit 0 ignored), word 1 = bits 24..16, a
+      -- write to word 2 starts the read; read word 2 = 1 when done, word 3 = the word
+      qnice_rd_ce_i  : in    std_logic := '0';
+      qnice_rd_data_o : out  std_logic_vector(15 downto 0);
 
       -- SDRAM pins
       sdram_clk_o    : out   std_logic;
@@ -159,7 +165,7 @@ architecture synthesis of mac_sdram is
    signal c_dma     : std_logic;
 
    -- maintenance writer (core clock)
-   type t_mstate is (M_IDLE, M_WRITE, M_GAP);
+   type t_mstate is (M_IDLE, M_WRITE, M_GAP, M_READ, M_RDWAIT);
    signal m_state   : t_mstate := M_IDLE;
    signal m_cnt     : natural range 0 to C_HOLD - 1 := 0;
    signal m_active  : std_logic := '0';
@@ -184,7 +190,21 @@ architecture synthesis of mac_sdram is
    signal div        : unsigned(3 downto 0) := (others => '0');
    signal c7m_d      : std_logic := '0';
    signal chip48_unused : std_logic_vector(47 downto 0);
-   signal chiprd_unused : std_logic_vector(15 downto 0);
+   signal chiprd    : std_logic_vector(15 downto 0);
+   -- the read window (ramrd): QNICE side, the go toggle crossing to the core clock and the
+   -- done toggle back; the data is read only once done, so it holds still
+   signal rq_addr   : std_logic_vector(24 downto 1) := (others => '0');
+   signal rq_go     : std_logic := '0';                                   -- QNICE clock
+   signal rq_go_s   : std_logic_vector(2 downto 0) := (others => '0');    -- core clock
+   signal rd_done   : std_logic := '0';                                   -- core clock
+   signal rd_done_s : std_logic_vector(2 downto 0) := (others => '0');    -- QNICE clock
+   signal rd_data   : std_logic_vector(15 downto 0) := (others => '0');
+   signal rd_seen   : std_logic := '0';                                   -- core clock: rq_go as last served
+   signal rd_hold   : natural range 0 to 2 * C_HOLD := 0;
+   attribute async_reg : string;
+   attribute async_reg of rq_go_s : signal is "true";
+   attribute async_reg of rd_done_s : signal is "true";
+   signal rd_addr_c : std_logic_vector(24 downto 1) := (others => '0');   -- core clock copy (read after the go crossed)
    signal flprd_unused  : std_logic_vector(15 downto 0);
    signal flpack_unused : std_logic;
 
@@ -257,6 +277,26 @@ begin
                   m_active <= '1';
                   m_cnt    <= C_HOLD - 1;
                   m_state  <= M_WRITE;
+               elsif rq_go_s(2) /= rd_seen and f_empty = '1' then      -- ramrd: a read
+                  rd_seen   <= rq_go_s(2);
+                  rd_addr_c <= rq_addr;
+                  rd_hold   <= 2 * C_HOLD;
+                  m_state   <= M_READ;
+               end if;
+            when M_READ =>                                           -- the address on the port for two slots
+               if rd_hold = 0 then
+                  rd_hold <= 2 * C_HOLD;
+                  m_state <= M_RDWAIT;
+               else
+                  rd_hold <= rd_hold - 1;
+               end if;
+            when M_RDWAIT =>                                         -- chipRD settled: take it, answer
+               if rd_hold = 0 then
+                  rd_data <= chiprd;
+                  rd_done <= not rd_done;
+                  m_state <= M_IDLE;
+               else
+                  rd_hold <= rd_hold - 1;
                end if;
             when M_WRITE =>
                if m_cnt = 0 then
@@ -273,20 +313,45 @@ begin
                   m_cnt <= m_cnt - 1;
                end if;
          end case;
+         rq_go_s <= rq_go_s(1 downto 0) & rq_go;
          if rst_i = '1' then
             m_state  <= M_IDLE;
             m_active <= '0';
+            rd_seen  <= rq_go_s(2);
          end if;
       end if;
    end process p_maint;
 
-   -- the chipset port: the writer's word (bank 0, the first MB) or idle
-   c_addr <= "00000" & m_addr;
+   -- the chipset port: the writer's word (bank 0, the first MB), the read window's address
+   -- (a read: strobes on, the port's write enable off) or idle
+   c_addr <= rd_addr_c when m_state = M_READ or m_state = M_RDWAIT else "00000" & m_addr;
    c_data <= m_data;
-   c_u    <= '0' when m_active = '1' else '1';
-   c_l    <= '0' when m_active = '1' else '1';
+   c_u    <= '0' when m_active = '1' or m_state = M_READ or m_state = M_RDWAIT else '1';
+   c_l    <= '0' when m_active = '1' or m_state = M_READ or m_state = M_RDWAIT else '1';
    c_rw   <= '0' when m_active = '1' else '1';
    c_dma  <= '1';
+
+   -- the read window, QNICE side (ramrd)
+   p_qnice_rd : process (qnice_clk_i)
+   begin
+      if falling_edge(qnice_clk_i) then
+         rd_done_s <= rd_done_s(1 downto 0) & rd_done;
+         if qnice_rd_ce_i = '1' and qnice_we_i = '1' then
+            case qnice_addr_i(3 downto 0) is
+               when x"0"   => rq_addr(15 downto 1)  <= qnice_data_i(15 downto 1);   -- an SDRAM BYTE address, bit 0 ignored
+               when x"1"   => rq_addr(24 downto 16) <= qnice_data_i(8 downto 0);
+               when x"2"   => rq_go <= not rq_go;
+               when others => null;
+            end case;
+         end if;
+         if qnice_rst_i = '1' then
+            rq_go <= '0';
+         end if;
+      end if;
+   end process p_qnice_rd;
+   qnice_rd_data_o <= x"000" & "000" & (rd_done_s(2) xnor rq_go) when qnice_addr_i(3 downto 0) = x"2" else   -- done: the toggles agree
+                      rd_data when qnice_addr_i(3 downto 0) = x"3" else
+                      x"0000";
 
    -- the 16-bit CPU port's chip select, as for the TG68K/AP68040 in amiga_sdram: it drops for
    -- one fast clock after ready so the controller does not restart the access
@@ -333,7 +398,7 @@ begin
          chipRW         => c_rw,
          chipDMA        => c_dma,
          chipWR         => c_data,
-         chipRD         => chiprd_unused,
+         chipRD         => chiprd,
          chip48         => chip48_unused,
          cpuAddr        => fram_addr_i,
          cpuCS          => ram_cs,

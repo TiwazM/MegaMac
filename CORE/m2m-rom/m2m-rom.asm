@@ -997,6 +997,8 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_PP, Z
                 CMP     0x0068, R1              ; 'h': 256 samples of the PC (the profiler, 2026-10-27)
                 RBRA    _HCIO_H, Z
+                CMP     0x0052, R1              ; 'R': 8 hex digits, a Macintosh byte address: 128 words of RAM
+                RBRA    _HCIO_F, Z              ;      (collected like the filters, acted on in _HCIO_HEX)
                 RBRA    _HCIO_RET, 1
 
                 ; 'h': the PC sampled 256 times, 8 hex digits and a space each, one line -
@@ -1324,7 +1326,13 @@ _HX_DIG         MOVE    TRF_CNT, R3
                 RBRA    _HCIO_RET, !Z
                 MOVE    0, @R4                  ; the watch is set (address hi, lo, data);
                 RBRA    _HCIO_RET, 1            ; 'W' starts it
-_HX_NW          CMP     16, @R3
+_HX_NW          CMP     0x0052, @R4             ; 'R' takes 8 digits: a Macintosh byte address
+                RBRA    _HX_NR, !Z
+                CMP     8, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    0, @R4
+                RBRA    _HCIO_RDUMP, 1
+_HX_NR          CMP     16, @R3
                 RBRA    _HCIO_RET, !Z
                 MOVE    TRF_STATE, R3           ; all 16: write words 11.. ('f') / 15.. ('x')
                 MOVE    @R3, R2
@@ -1339,6 +1347,44 @@ _HX_BAD         MOVE    TRF_STATE, R3
                 MOVE    0, @R3
 _HCIO_RET       DECRB
                 RET
+
+                ; 'R' + 8 hex digits (TRF_BUF: address hi, lo): 128 words of the Macintosh's
+                ; memory from that byte address on, 4 hex digits and a space each, one line -
+                ; read one word at a time through mac_sdram's read window (the ROM device's
+                ; window 0xFFFE: SDRAM byte address = Macintosh address + 1 MB; the first MB
+                ; is the ROM). CORE/tools/ramdump.py wraps it (2026-10-27).
+_HCIO_RDUMP     MOVE    R8, @--SP
+                MOVE    TRF_BUF, R0
+                MOVE    @R0++, R5               ; address hi
+                MOVE    @R0, R4                 ; address lo
+                ADD     0x0010, R5              ; + 1 MB: the SDRAM byte address
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_ROM, @R0
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    0xFFFE, @R0
+                MOVE    M2M$RAMROM_DATA, R0     ; R0: window word 0
+                MOVE    128, R6
+_HCIO_RDL       MOVE    R4, @R0                 ; address lo
+                MOVE    R0, R1
+                ADD     1, R1
+                MOVE    R5, @R1                 ; address hi
+                ADD     1, R1
+                MOVE    1, @R1                  ; go (R1: word 2)
+_HCIO_RDW       MOVE    @R1, R2
+                AND     1, R2
+                RBRA    _HCIO_RDW, Z
+                ADD     1, R1
+                MOVE    @R1, R8                 ; the word
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                ADD     2, R4
+                ADDC    0, R5
+                SUB     1, R6
+                RBRA    _HCIO_RDL, !Z
+                SYSCALL(crlf, 1)
+                MOVE    @SP++, R8
+                RBRA    _HCIO_RET, 1
 
 ; TRACE_WATCH: while armed ('w' + address and data, in TRF_BUF), look at the
 ; newest ring entry every time slice and freeze the trace when it is that

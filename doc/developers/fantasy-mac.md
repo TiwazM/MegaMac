@@ -1679,6 +1679,20 @@ from the disk - the M5 path begins.
   `CORE/tools/pcprof.py -t 15` sends `h` for a while and prints the share by region (ROM
   $408xxxxx, RAM, other), the top PCs and the top 64-byte buckets. No new hardware beyond
   the snapshot register; the ring is untouched (frozen for microseconds per sample).
+- **A window into the Macintosh's RAM (M5 `ramrd`, 2026-10-27 23:50; build pending).**
+  The profile's hottest loop sits in RAM ($9E32..$9E56) and the firmware could only WRITE
+  the SDRAM (the ROM loader). Now `mac_sdram.vhd` reads a word for QNICE through the
+  chipset port the loader already drives: window 0xFFFE of the ROM device, word 0 / 1 =
+  the SDRAM byte address (a Macintosh address + 1 MB; bits 15..1 and 24..16), a write to
+  word 2 = go (a toggle crossing into the core clock), read word 2 = done (the done toggle
+  back agrees), word 3 = the word. The maintenance writer's state machine gained M_READ
+  (the address on the port with both strobes and the write enable off for two slots) and
+  M_RDWAIT (two more, then `chipRD` - the controller reads every chip slot anyway - is
+  taken); a read waits behind the ROM words in the FIFO. The firmware's `R` + 8 hex digits
+  (a Macintosh byte address, collected like the filter digits, `_HCIO_RDUMP`) prints 128
+  words; `CORE/tools/ramdump.py ADDR [-n blocks] [-d]` wraps it and disassembles with
+  capstone. Check on the board: Macintosh $0000 is the vector table (ROM addresses
+  $408xxxxx), then the loop at $9E00.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

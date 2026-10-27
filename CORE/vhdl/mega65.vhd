@@ -560,6 +560,8 @@ signal hr_vram_quiet               : std_logic;
 -- ROM loader device: byte stream into mac_sdram, the M2M CSR in window 0xFFFF
 signal qnice_rom_ce           : std_logic;
 signal qnice_rom_wait         : std_logic;
+signal qnice_ramrd_ce         : std_logic;                 -- the SDRAM read window (ramrd, window 0xFFFE of the ROM device)
+signal qnice_ramrd_data       : std_logic_vector(15 downto 0);
 signal qnice_rom_dev_ce       : std_logic;
 signal qnice_rom_csr          : std_logic;
 signal qnice_rom_csr_data     : std_logic_vector(15 downto 0);
@@ -1135,6 +1137,8 @@ begin
          qnice_we_i     => qnice_dev_we_i,
          qnice_wait_o   => qnice_rom_wait,
          rom_busy_o     => main_rom_busy,
+         qnice_rd_ce_i  => qnice_ramrd_ce,
+         qnice_rd_data_o => qnice_ramrd_data,
          sdram_clk_o    => sdram_clk_o,
          sdram_cke_o    => sdram_cke_o,
          sdram_ras_n_o  => sdram_ras_n_o,
@@ -1632,6 +1636,7 @@ begin
       qnice_dev_data_o <= x"EEEE";
       qnice_dev_wait_o <= '0';
       qnice_rom_ce     <= '0';
+      qnice_ramrd_ce   <= '0';
       qnice_ide_ce     <= '0';
       qnice_trace_ce   <= '0';
       qnice_pram_ce    <= '0';
@@ -1643,6 +1648,10 @@ begin
             if qnice_rom_csr = '1' then
                qnice_dev_data_o <= qnice_rom_csr_data;
                qnice_dev_wait_o <= qnice_rom_csr_wait;
+            elsif qnice_dev_addr_i(27 downto 12) = x"FFFE" then      -- the SDRAM read window (ramrd)
+               qnice_ramrd_ce   <= qnice_dev_ce_i;
+               qnice_dev_data_o <= qnice_ramrd_data;
+               qnice_dev_wait_o <= '0';
             else
                qnice_rom_ce     <= qnice_dev_ce_i;
                qnice_dev_data_o <= x"0000";

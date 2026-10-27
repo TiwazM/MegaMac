@@ -1575,8 +1575,12 @@ from the disk - the M5 path begins.
   line. Reads no longer touch the port or the expander at all. tb_vramfp: a hit in 4
   clocks, a miss 25, a read behind a write of the same longword 4 with the new data, a
   byte write updates one byte, the 16-bit port's write drops the lines; tb_vexp passes.
-- **The screen in the 68040's data cache (M5 `vramwt`, 2026-10-27 night; build pending;
-  Steve's go after the question whether the L1 can be kept coherent against a blitter).**
+- **The screen in the 68040's data cache (M5 `vramwt`, 2026-10-27 night; build M5-vramwt-R6,
+  +0.085 ns from REF M5-vcache-R6 in 45 minutes, boots System 7, is the reference, has fw/;
+  Steve's go after the question whether the L1 can be kept coherent against a blitter).
+  CPU Info on it (Steve, 21:53, in the HDMI grab): VRAM read long 100 ns (was 466 an hour
+  earlier, 633 in the morning) - the loop's longword lives in the L1 now; VRAM write 133
+  as before. Speedometer on it pending.**
   CPU Info on the read cache: VRAM write 133 ns, read 466, and only ~140 of the read is
   the VRAM block - the rest is the island's round trip for a serialized read, which no
   VRAM-side change removes. So the 2 MB VRAM window is now data-cacheable WRITE-THROUGH

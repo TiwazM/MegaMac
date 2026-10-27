@@ -51,6 +51,12 @@ entity rtg_vram is
       data_o                : out std_logic_vector(15 downto 0);
       ready_o               : out std_logic;
       inval_i               : in  std_logic := '0';   -- drop the read-ahead lines (blitter busy)
+      -- MegaMac 2026-10-27: a streaming client (the pixel expander's shadow words, the fast
+      -- port's two words) presents its next access in the clock after ready_c_o - the
+      -- combinational "taken" of a posted write - so the skipped clock is not needed: with
+      -- strm_i the write returns to S_IDLE at once, two clocks a word instead of three plus one
+      strm_i                : in  std_logic := '0';
+      ready_c_o             : out std_logic;
 
       -- Avalon master (core clock; the parent crosses it to the HyperRAM clock)
       avm_write_o           : out std_logic;
@@ -95,6 +101,7 @@ architecture synthesis of rtg_vram is
 begin
 
    ready_o          <= ready;
+   ready_c_o        <= '1' when state = S_WRITE and avm_waitrequest_i = '0' else '0';
    data_o           <= data;
    avm_write_o      <= avm_write;
    avm_read_o       <= avm_read;
@@ -165,7 +172,8 @@ begin
                if avm_waitrequest_i = '0' then
                   avm_write <= '0';
                   ready     <= '1';
-                  state     <= S_DONE;
+                  if strm_i = '1' then state <= S_IDLE;   -- the client saw ready_c_o: its next word is already there
+                  else state <= S_DONE; end if;
                end if;
 
             when S_READ | S_RDATA =>

@@ -396,7 +396,8 @@ signal main_fpv_rdata         : std_logic_vector(31 downto 0);
 signal vfp_sel, vfp_we, vfp_lds_n, vfp_uds_n, vfp_wr : std_logic;
 signal vfp_addr               : std_logic_vector(21 downto 1);
 signal vfp_wrdata, vfp_rddata : std_logic_vector(15 downto 0);
-signal vfp_ready              : std_logic;
+signal vfp_ready, vfp_strm, vfp_ready_c : std_logic;
+signal vx_strm, vx_ready_c    : std_logic;
 
 -- IDE DMA into the SDRAM
 signal ide_dm_req             : std_logic;
@@ -1270,6 +1271,8 @@ begin
          v_data_o   => vfp_wrdata,
          v_data_i   => vfp_rddata,
          v_ready_i  => vfp_ready,
+         v_strm_o   => vfp_strm,
+         v_ready_c_i => vfp_ready_c,
          wr_o       => vfp_wr
       ); -- i_vramfp
 
@@ -1291,6 +1294,8 @@ begin
          c_data_i  => vfp_wrdata,
          c_data_o  => vfp_rddata,
          c_ready_o => vfp_ready,
+         c_strm_i  => vfp_strm,
+         c_ready_c_o => vfp_ready_c,
          v_sel_o   => vx_sel,
          v_we_o    => vx_we,
          v_addr_o  => vx_addr,
@@ -1298,7 +1303,9 @@ begin
          v_uds_n_o => vx_uds_n,
          v_data_o  => vx_wrdata,
          v_data_i  => vx_rddata,
-         v_ready_i => vx_ready
+         v_ready_i => vx_ready,
+         v_strm_o  => vx_strm,
+         v_ready_c_i => vx_ready_c
       ); -- i_vexp
 
    i_rtg_vram : entity work.rtg_vram
@@ -1314,6 +1321,8 @@ begin
          data_o                => vx_rddata,
          ready_o               => vx_ready,
          inval_i               => main_blt_busy,
+         strm_i                => vx_strm,
+         ready_c_o             => vx_ready_c,
          avm_write_o           => main_vram_avm_write,
          avm_read_o            => main_vram_avm_read,
          avm_address_o         => main_vram_avm_address,

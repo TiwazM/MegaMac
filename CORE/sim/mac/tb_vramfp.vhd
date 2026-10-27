@@ -29,6 +29,9 @@ architecture sim of tb_vramfp is
    signal c_wdata, c_rdata : std_logic_vector(15 downto 0) := (others => '0');
    -- block -> expander -> adapter
    signal v_sel, v_we, v_lds_n, v_uds_n, v_ready, x_sel, x_we, x_lds_n, x_uds_n, x_ready, wr : std_logic;
+   signal v_strm, v_ready_c, x_strm, x_ready_c : std_logic;
+   signal depth      : std_logic_vector(1 downto 0) := "00";
+   signal wr_count   : natural := 0;
    signal v_addr, x_addr : std_logic_vector(21 downto 1);
    signal v_wdata, v_rdata, x_wdata, x_rdata : std_logic_vector(15 downto 0);
    -- Avalon
@@ -56,24 +59,27 @@ begin
          c_sel_i => c_sel, c_we_i => c_we, c_addr_i => c_addr, c_lds_n_i => c_lds_n, c_uds_n_i => c_uds_n,
          c_data_i => c_wdata, c_data_o => c_rdata, c_ready_o => c_ready,
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
-         v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, wr_o => wr);
+         v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => wr);
 
    vexp : entity work.mac_vexp
-      port map (clk_i => clk, rst_i => rst, depth_i => "00", base_i => (others => '0'), stride_i => (others => '0'),
-         size_i => (others => '0'), pitch_i => (others => '0'),
+      generic map (G_SHADOW => to_unsigned(16#1000#, 22))
+      port map (clk_i => clk, rst_i => rst, depth_i => depth, base_i => (others => '0'), stride_i => std_logic_vector(to_unsigned(64, 14)),
+         size_i => std_logic_vector(to_unsigned(64 * 8, 22)), pitch_i => std_logic_vector(to_unsigned(1024, 14)),
          c_sel_i => v_sel, c_we_i => v_we, c_addr_i => v_addr, c_lds_n_i => v_lds_n, c_uds_n_i => v_uds_n,
-         c_data_i => v_wdata, c_data_o => v_rdata, c_ready_o => v_ready,
+         c_data_i => v_wdata, c_data_o => v_rdata, c_ready_o => v_ready, c_strm_i => v_strm, c_ready_c_o => v_ready_c,
          v_sel_o => x_sel, v_we_o => x_we, v_addr_o => x_addr, v_lds_n_o => x_lds_n, v_uds_n_o => x_uds_n,
-         v_data_o => x_wdata, v_data_i => x_rdata, v_ready_i => x_ready);
+         v_data_o => x_wdata, v_data_i => x_rdata, v_ready_i => x_ready, v_strm_o => x_strm, v_ready_c_i => x_ready_c);
 
    vram : entity work.rtg_vram
       generic map (G_BASE_WORD => C_BASE)
       port map (clk_i => clk, rst_i => rst,
          sel_i => x_sel, we_i => x_we, addr_i => x_addr, lds_n_i => x_lds_n, uds_n_i => x_uds_n,
-         data_i => x_wdata, data_o => x_rdata, ready_o => x_ready, inval_i => '0',
+         data_i => x_wdata, data_o => x_rdata, ready_o => x_ready, inval_i => '0', strm_i => x_strm, ready_c_o => x_ready_c,
          avm_write_o => avm_write, avm_read_o => avm_read, avm_address_o => avm_addr, avm_writedata_o => avm_wdata,
          avm_byteenable_o => avm_be, avm_burstcount_o => avm_burst, avm_readdata_i => avm_rdata,
          avm_readdatavalid_i => avm_rdv, avm_waitrequest_i => avm_wait);
+
+   p_wr : process (clk) begin if rising_edge(clk) and wr = '1' then wr_count <= wr_count + 1; end if; end process;
 
    -- the HyperRAM model: writes land at once; a read burst answers one word a clock from two clocks on
    p_mem : process (clk)
@@ -111,7 +117,7 @@ begin
             wait until rising_edge(clk); t := t + 1;
             exit when fp_ack = fp_req or t > 200;
          end loop;
-         check(t <= 200, "the request was acknowledged", errors);
+         check(t <= 200, "the request was acknowledged after " & integer'image(t) & " clocks", errors);
       end procedure;
       procedure cpu(we : std_logic; wa : natural; lds_n, uds_n : std_logic; d : std_logic_vector(15 downto 0)) is
          variable t : natural := 0;
@@ -158,6 +164,16 @@ begin
       fast('1', 16#204#, "1111", x"01020304");
       fast('0', 16#204#, "1111", x"00000000");
       check(fp_rdata = x"01020304", "and the next pair too", errors);
+
+      -- 8: the 1-bit screen (the expander on): a fast write of the first screen word mirrors 16 shadow
+      --    bytes at $1000 (word $800..): AA55 -> even byte AA = pixels 1010..., odd 55 = 0101...
+      depth <= "01"; wait for 100 ns;
+      fast('1', 16#0#, "1100", x"AA550000");
+      wait for 1 us;
+      check(mem(16#0#) = x"55AA", "the packed word itself", errors);
+      check(mem(16#800#) = x"0001" and mem(16#801#) = x"0001" and mem(16#804#) = x"0100", "the shadow bytes of AA then 55 (palette indices)", errors);
+      check(wr_count >= 8, "the write count saw the words (" & integer'image(wr_count) & ")", errors);
+      depth <= "00";
 
       if errors = 0 then report "PASS: tb_vramfp"; else report "FAILED: tb_vramfp, " & integer'image(errors) & " errors"; end if;
       wait;

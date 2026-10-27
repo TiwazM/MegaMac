@@ -64,6 +64,8 @@ entity mac_vramfp is
       v_data_o       : out std_logic_vector(15 downto 0);
       v_data_i       : in  std_logic_vector(15 downto 0);
       v_ready_i      : in  std_logic;
+      v_strm_o       : out std_logic;                      -- this block streams (rtg_vram strm_i through the expander)
+      v_ready_c_i    : in  std_logic := '0';               -- a write taken this clock
 
       wr_o           : out std_logic                       -- a VRAM write word went out (mac_dafb counts them)
    );
@@ -82,6 +84,9 @@ architecture synthesis of mac_vramfp is
    signal rd0, rd1   : std_logic_vector(15 downto 0) := (others => '0');
    signal rd_long    : std_logic_vector(31 downto 0) := (others => '0');
    signal fast       : std_logic;                          -- this block owns the VRAM port
+   signal skip_rdy   : std_logic := '0';                   -- a streamed accept's registered ready follows a clock later: not an answer
+   signal wr_r       : std_logic := '0';
+   signal w_done     : std_logic;                          -- the word presented was taken: streamed, or by the expander's/adapter's ready
 
 begin
 
@@ -100,11 +105,15 @@ begin
                                               wd_r(7 downto 0) & wd_r(15 downto 8);
    c_data_o  <= v_data_i;
    c_ready_o <= v_ready_i and not fast;
-   wr_o      <= v_ready_i and v_we_o and v_sel_o;
+   v_strm_o  <= fast;
+   wr_o      <= wr_r;
+   w_done    <= v_ready_c_i or (v_ready_i and not skip_rdy);
 
    p_fast : process (clk_i)
    begin
       if rising_edge(clk_i) then
+         wr_r     <= '0';
+         skip_rdy <= v_ready_c_i;
          case state is
             when S_IDLE =>
                if fpv_req_i /= req_seen then
@@ -121,16 +130,28 @@ begin
                   end if;
                end if;
             when S_W0 =>
-               if v_ready_i = '1' then
-                  rd0 <= v_data_i;
+               -- a write streams (taken this clock: the next word in the next one); one the
+               -- expander mirrors, or a read, completes with the registered ready and the
+               -- adapter's / expander's gap clock (S_G0) follows
+               if we_r = '1' and v_ready_c_i = '1' then
+                  wr_r <= '1';
+                  if be_r(1 downto 0) = "00" then state <= S_DONE;
+                  else state <= S_W1; end if;
+               elsif v_ready_i = '1' and skip_rdy = '0' then
+                  rd0  <= v_data_i;
+                  wr_r <= we_r;
                   if we_r = '1' and be_r(1 downto 0) = "00" then state <= S_DONE;
                   else state <= S_G0; end if;
                end if;
-            when S_G0 =>                                    -- the clock the adapter skips
+            when S_G0 =>
                state <= S_W1;
             when S_W1 =>
-               if v_ready_i = '1' then
-                  rd1 <= v_data_i;
+               if we_r = '1' and v_ready_c_i = '1' then
+                  wr_r  <= '1';
+                  state <= S_DONE;
+               elsif v_ready_i = '1' and skip_rdy = '0' then
+                  rd1   <= v_data_i;
+                  wr_r  <= we_r;
                   state <= S_DONE;
                end if;
             when S_DONE =>                                  -- (also the adapter's skipped clock)

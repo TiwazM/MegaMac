@@ -51,6 +51,8 @@ entity mac_vexp is
       c_data_i       : in  std_logic_vector(15 downto 0);
       c_data_o       : out std_logic_vector(15 downto 0);
       c_ready_o      : out std_logic;
+      c_strm_i       : in  std_logic := '0';               -- the client streams (rtg_vram strm_i, passed through)
+      c_ready_c_o    : out std_logic;
 
       -- to rtg_vram
       v_sel_o        : out std_logic;
@@ -60,7 +62,9 @@ entity mac_vexp is
       v_uds_n_o      : out std_logic;
       v_data_o       : out std_logic_vector(15 downto 0);
       v_data_i       : in  std_logic_vector(15 downto 0);
-      v_ready_i      : in  std_logic
+      v_ready_i      : in  std_logic;
+      v_strm_o       : out std_logic;
+      v_ready_c_i    : in  std_logic := '0'
    );
 end entity mac_vexp;
 
@@ -80,6 +84,7 @@ architecture synthesis of mac_vexp is
    signal div_i      : natural range 0 to 12;
    signal div_busy   : std_logic := '0';
    signal v_seen     : std_logic := '0';
+   signal skip_rdy   : std_logic := '0';                   -- a streamed accept was taken in the previous clock
    signal n_last     : natural range 0 to 8;               -- the last shadow word to write
    signal n_idx      : natural range 0 to 8;
    signal sh_word    : unsigned(21 downto 1);              -- the first shadow word
@@ -119,6 +124,10 @@ architecture synthesis of mac_vexp is
 begin
    c_data_o  <= v_data_i;
    c_ready_o <= ready_r when state = S_DONE else (v_ready_i and not exp_on);
+   -- MegaMac 2026-10-27: the shadow words stream (two clocks a word instead of four); a
+   -- streaming client's own accesses pass through with their combinational "taken"
+   v_strm_o    <= '1' when state = S_EXP else c_strm_i when state = S_PASS else '0';
+   c_ready_c_o <= v_ready_c_i when state = S_PASS else '0';
 
    -- pass-through (also while the packed write waits for its ready - but not once it has
    -- it, while the divider still runs: the memory would take the write again), the shadow
@@ -139,6 +148,7 @@ begin
       variable v_n     : natural range 0 to 8;
    begin
       if rising_edge(clk_i) then
+         skip_rdy <= v_ready_c_i;
          ready_r <= '0';
 
          -- the divider: off = row * stride + col
@@ -203,7 +213,9 @@ begin
                end if;
 
             when S_EXP =>
-               if v_ready_i = '1' then
+               -- taken this clock (streaming), or the registered ready of an adapter that does
+               -- not stream (a streamed accept's registered ready follows a clock later: skipped)
+               if v_ready_c_i = '1' or (v_ready_i = '1' and skip_rdy = '0') then
                   if n_idx = n_last then
                      state   <= S_DONE;
                      ready_r <= '1';

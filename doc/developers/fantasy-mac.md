@@ -1462,6 +1462,22 @@ from the disk - the M5 path begins.
   less scan-out bandwidth) - an M2M exception. For 8-bit and up the fast path's own
   cost (15 / 27 clocks) is next: ack writes from a small FIFO instead of after the
   adapter, a 32-bit read-ahead hit.
+- **The streaming accept (M5 `vstream`, 2026-10-27, build pending; Steve at work, the
+  256-colour run comes tonight).** `rtg_vram` took one 16-bit word per handshake: sel
+  until a registered one-clock ready, then a forced gap clock (for TG68K), 3-4 bus
+  clocks a word; the expander paid that for the packed word and its 8 shadow words, plus
+  a 12-clock divider for the row - ~40 bus clocks a 1-bit screen word. Now a client that
+  promises its next word in the clock after the acceptance (`strm_i`) gets the adapter's
+  combinational "taken" (`ready_c_o` = S_WRITE and no waitrequest) and the adapter
+  returns to S_IDLE without the gap: two clocks a word. `mac_vexp` streams its shadow
+  words (and passes a streaming client through, `c_strm_i`/`c_ready_c_o`),
+  `mac_vramfp` streams its one or two words; both also take a registered ready from an
+  adapter that does not stream (the bench models), skipping the registered copy that
+  follows a streamed accept (`skip_rdy`). The DAFB's write count now comes from the
+  block's completed words either way (`wr_r`), so the 4096-write gate opens on expanded
+  writes too. `tb_vramfp` grew a 1-bit case and prints the clocks: a longword write is
+  acknowledged 5 bus clocks after the request (was ~8), a 1-bit screen word with its
+  shadow 36 (the divider 12 of them), a read-ahead miss 24. `tb_vexp` passes unchanged.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

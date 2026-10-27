@@ -1615,8 +1615,11 @@ from the disk - the M5 path begins.
   tb_vramfp: a line fill from the cache, a line fill that misses; tb_vexp unchanged;
   the upstream core suite run against the changed compat (MACBUS = 0 there: the
   override is inert, the run guards the edit).
-- **The adapter at one clock a word (M5 `vstrm1`, 2026-10-27 22:10; build pending;
-  Steve's order for the evening: this, then the low-depth formats).** With the reads in
+- **The adapter at one clock a word (M5 `vstrm1`, 2026-10-27 22:10; build M5-vstrm1-R6,
+  +0.085 ns from REF M5-vramwt-R6 in 26 minutes, boots System 7 - the HDMI grab at 22:39
+  caught Steve's Speedometer colour test drawing its rainbow right, the clock right too
+  after the MEGA65 setup menu finally took 22:04 - and is the reference, has fw/; Steve's
+  order for the evening: this, then the low-depth formats).** With the reads in
   the L1 the write stream is what is left at 8/16 bit: a longword cost the adapter's four
   clocks (133 ns), two a word, because `rtg_vram` went S_IDLE -> S_WRITE -> S_IDLE for
   every streamed word. Now a streamed write bypasses the FSM: while the port is idle and

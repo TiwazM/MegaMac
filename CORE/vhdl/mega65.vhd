@@ -398,6 +398,9 @@ signal vfp_addr               : std_logic_vector(21 downto 1);
 signal vfp_wrdata, vfp_rddata : std_logic_vector(15 downto 0);
 signal vfp_ready, vfp_strm, vfp_ready_c : std_logic;
 signal vfp_acc_wr, vfp_acc_rd : std_logic;              -- the VRAM fast-port requests taken (the trace's counters)
+signal vlf_req, vlf_valid, vlf_done : std_logic;         -- the read cache's line fetch (mac_vramfp -> rtg_vram)
+signal vlf_addr               : std_logic_vector(21 downto 5);
+signal vlf_data               : std_logic_vector(15 downto 0);
 signal vx_strm, vx_ready_c    : std_logic;
 
 -- IDE DMA into the SDRAM
@@ -1278,7 +1281,13 @@ begin
          v_ready_c_i => vfp_ready_c,
          wr_o       => vfp_wr,
          acc_wr_o   => vfp_acc_wr,
-         acc_rd_o   => vfp_acc_rd
+         acc_rd_o   => vfp_acc_rd,
+         inval_i    => main_blt_busy,
+         lf_req_o   => vlf_req,
+         lf_addr_o  => vlf_addr,
+         lf_data_i  => vlf_data,
+         lf_valid_i => vlf_valid,
+         lf_done_i  => vlf_done
       ); -- i_vramfp
 
    -- MegaMac: the pixel expander between the CPU and the VRAM (the 1/2/4-bit screens)
@@ -1328,6 +1337,11 @@ begin
          inval_i               => main_blt_busy,
          strm_i                => vx_strm,
          ready_c_o             => vx_ready_c,
+         lf_req_i              => vlf_req,
+         lf_addr_i             => vlf_addr,
+         lf_data_o             => vlf_data,
+         lf_valid_o            => vlf_valid,
+         lf_done_o             => vlf_done,
          avm_write_o           => main_vram_avm_write,
          avm_read_o            => main_vram_avm_read,
          avm_address_o         => main_vram_avm_address,

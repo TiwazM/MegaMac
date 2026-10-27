@@ -33,6 +33,9 @@ architecture sim of tb_vramfp is
    signal depth      : std_logic_vector(1 downto 0) := "00";
    signal wr_count   : natural := 0;
    signal acc_wr, acc_rd : std_logic;
+   signal lf_req, lf_valid, lf_done : std_logic;
+   signal lf_addr : std_logic_vector(21 downto 5);
+   signal lf_data : std_logic_vector(15 downto 0);
    signal acc_wr_n, acc_rd_n : natural := 0;
    signal v_addr, x_addr : std_logic_vector(21 downto 1);
    signal v_wdata, v_rdata, x_wdata, x_rdata : std_logic_vector(15 downto 0);
@@ -62,7 +65,8 @@ begin
          c_data_i => c_wdata, c_data_o => c_rdata, c_ready_o => c_ready,
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
          v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => wr,
-         acc_wr_o => acc_wr, acc_rd_o => acc_rd);
+         acc_wr_o => acc_wr, acc_rd_o => acc_rd, inval_i => '0',
+         lf_req_o => lf_req, lf_addr_o => lf_addr, lf_data_i => lf_data, lf_valid_i => lf_valid, lf_done_i => lf_done);
 
    vexp : entity work.mac_vexp
       generic map (G_SHADOW => to_unsigned(16#1000#, 22))
@@ -78,6 +82,7 @@ begin
       port map (clk_i => clk, rst_i => rst,
          sel_i => x_sel, we_i => x_we, addr_i => x_addr, lds_n_i => x_lds_n, uds_n_i => x_uds_n,
          data_i => x_wdata, data_o => x_rdata, ready_o => x_ready, inval_i => '0', strm_i => x_strm, ready_c_o => x_ready_c,
+         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
          avm_write_o => avm_write, avm_read_o => avm_read, avm_address_o => avm_addr, avm_writedata_o => avm_wdata,
          avm_byteenable_o => avm_be, avm_burstcount_o => avm_burst, avm_readdata_i => avm_rdata,
          avm_readdatavalid_i => avm_rdv, avm_waitrequest_i => avm_wait);
@@ -211,7 +216,23 @@ begin
             check(false, "burst word " & integer'image(i) & " landed", errors);
          end if;
       end loop;
-      check(acc_wr_n = 1 + 1 + 1 + 2 + 16 + 120 and acc_rd_n = 1 + 2 + 2, "the counters saw the requests (" & integer'image(acc_wr_n) & " writes, " & integer'image(acc_rd_n) & " reads)", errors);
+      -- 7d: the read cache: the first read of a block fetches it (a miss), the next in the
+      --     same block is answered from the line; a queued write updates the line
+      fast('0', 16#830#, "1111", x"00000000");             -- (the 120-burst's data: longword 12)
+      check(fp_rdata = x"AC0C0C0C", "a read that misses fetches its block", errors);
+      fast('0', 16#834#, "1111", x"00000000");
+      check(fp_rdata = x"AD0D0D0D", "a read in the same block hits", errors);
+      fast('1', 16#834#, "1111", x"CAFEBABE");
+      fast('0', 16#834#, "1111", x"00000000");
+      check(fp_rdata = x"CAFEBABE", "a write updates the line: the read behind it hits with the new data", errors);
+      fast('1', 16#834#, "0100", x"00EE0000");
+      fast('0', 16#834#, "1111", x"00000000");
+      check(fp_rdata = x"CAEEBABE", "a byte write updates one byte of the line", errors);
+      cpu('1', 16#41A#, '0', '0', x"5678");                -- the CPU's 16-bit port writes word 0 of $834: every line dropped
+      wait for 300 ns;
+      fast('0', 16#834#, "1111", x"00000000");
+      check(fp_rdata = x"7856BABE", "a write by the 16-bit port drops the lines: the read fetches again", errors);
+      check(acc_wr_n = 1 + 1 + 1 + 2 + 16 + 120 + 2 and acc_rd_n = 1 + 2 + 2 + 5, "the counters saw the requests (" & integer'image(acc_wr_n) & " writes, " & integer'image(acc_rd_n) & " reads)", errors);
 
       -- 8: the 1-bit screen (the expander on): a fast write of the first screen word mirrors 16 shadow
       --    bytes at $1000 (word $800..): AA55 -> even byte AA = pixels 1010..., odd 55 = 0101...

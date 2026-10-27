@@ -1537,6 +1537,31 @@ from the disk - the M5 path begins.
   6.6 MB bitstream: 3.9 s. Next levers after the measurement: a read line cache in
   front of the 24-clock HyperRAM miss (QuickDraw's destination reads), a 32-bit path
   into the adapter (two words a longword is the HyperRAM-side limit at 28 MB/s).
+- **The VRAM read cache (M5 `vcache`, 2026-10-27 night; build pending).** The write
+  queue alone (M5-vwq-R6, Steve, Speedometer Color Benchmarks): 1 bit 0.485, 2 bit
+  0.433, 4 bit 0.360, 8 bit 0.617, 16 bit 0.535 - nine percent at 8 bit. The new
+  counters during the suite (`memrate.py -i 0 -n 8`, M a second): 1 bit 0.20 writes /
+  0.14 reads, 4 bit 0.31 / 0.32, 8 bit 0.90 / 0.54, 16 bit 1.14 / 0.75, the RAM port
+  0.14-0.32 M (idle; 0.6 M with the Finder alone). So QuickDraw reads nearly every
+  destination longword before it writes it, and at 8 bit the machine managed 1.4 M VRAM
+  accesses a second - 700 ns each on average, while a streamed write costs 140: the
+  reads carry the time. The adapter's two read-ahead lines hit, but a read still went
+  the whole chain - the queue drained first, the expander, the adapter's two words with
+  a gap each, the ack, the island's hop back - about 20 bus clocks even on a hit. Now
+  `mac_vramfp` has its own read cache: 16 lines of 32 bytes, direct-mapped by
+  addr(8:5) xor addr(12:9) (the same column of neighbouring rows in different lines),
+  full-block tags, four 128-byte LUT RAMs (the even and the odd words of a line apart,
+  two byte lanes each: a longword is one entry of each). A write updates the line that
+  holds it AS IT IS PUSHED into the queue, so the cache is as new as the queue and a hit
+  never waits for the drain: taken, read, acknowledged - 4 bus clocks (was 25 in the
+  bench, ~20 on the board). A miss waits for the queue and the write stream to finish,
+  then fetches its block as one HyperRAM burst through a new line port of `rtg_vram`
+  (`lf_req_i` held until `lf_done_o`; `lf_data_o`/`lf_valid_o` a word a clock; the block
+  also lands in a read-ahead line; the watchdog ends a lost burst with a short fill that
+  stays invalid). A write by the CPU's 16-bit port or `inval_i` (the blitter) drops every
+  line. Reads no longer touch the port or the expander at all. tb_vramfp: a hit in 4
+  clocks, a miss 25, a read behind a write of the same longword 4 with the new data, a
+  byte write updates one byte, the 16-bit port's write drops the lines; tb_vexp passes.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

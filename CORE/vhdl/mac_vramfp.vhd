@@ -15,7 +15,7 @@
 -- 113 MHz clock - a glitch there was a phantom request, a corrupted RAM test and the
 -- chimes of death (2026-10-27, 01:00).
 --
--- A VRAM request is served as one or two 16-bit accesses of the pixel expander /
+-- A VRAM write is served as one or two 16-bit accesses of the pixel expander /
 -- rtg_vram (through the expander so the 1/2/4-bit shadow screens stay right), and
 -- the CPU's own 16-bit VRAM port (main.vhd's fram_* with fram_rtg) shares that path -
 -- never at the same time, the queue sees to it.
@@ -26,10 +26,24 @@
 -- ack - about seven bus clocks a longword. Now a write is taken into a 16-entry queue
 -- and acknowledged in the clock it arrives, so the island pops its next entry two
 -- clocks later; the queue drains into the expander / adapter as one continuous
--- stream, a word every two clocks, with no idle clocks between entries. A read waits
--- behind every queued write (the order the CPU wrote in) and is acknowledged with
--- its data; the CPU's 16-bit port waits for an empty queue too. The queue holds at
--- most 16 writes; a full queue holds the island's request until a slot frees.
+-- stream, a word every two clocks, with no idle clocks between entries. The queue
+-- holds at most 16 writes; a full queue holds the island's request until a slot
+-- frees. The CPU's 16-bit port waits for an empty queue.
+--
+-- The read cache (the same evening; the queue alone lifted 8 bit to 0.62: the trace's
+-- new counters showed 0.5-0.75 M reads a second next to 0.9-1.1 M writes, QuickDraw
+-- reading every destination longword before it writes it, and a read cost ~20 bus
+-- clocks even when the adapter's read-ahead hit - the queue drained first, then the
+-- expander, the adapter's two words with their gaps, the ack): 16 lines of 32 bytes,
+-- direct-mapped (line = addr(8:5) xor addr(12:9), so the same column of neighbouring
+-- rows lands in different lines), tags of the full block address. A queued write
+-- updates the line that holds its bytes as it is pushed, so the cache is as new as
+-- the queue; a read that hits is answered from the cache in the clock after it is
+-- taken, without the port and without waiting for the queue. A read that misses
+-- waits for the queue to drain and the port to go idle, then fetches its block as
+-- one HyperRAM burst through the adapter's line port (lf_*), and is answered from
+-- the line. A write by the CPU's 16-bit port or inval_i (the blitter) drops every
+-- line.
 --
 -- Byte order: fp_wdata(31 downto 24) is the byte at the longword's address, fp_be(3)
 -- its strobe; the VRAM port carries the even Macintosh byte in bits 7..0 (lane 0, the
@@ -77,6 +91,14 @@ entity mac_vramfp is
       v_strm_o       : out std_logic;                      -- this block streams (rtg_vram strm_i through the expander)
       v_ready_c_i    : in  std_logic := '0';               -- a write taken this clock
 
+      -- the read cache's line fetch (rtg_vram lf_*), the blitter's invalidation
+      inval_i        : in  std_logic := '0';
+      lf_req_o       : out std_logic;
+      lf_addr_o      : out std_logic_vector(21 downto 5);
+      lf_data_i      : in  std_logic_vector(15 downto 0) := (others => '0');
+      lf_valid_i     : in  std_logic := '0';
+      lf_done_i      : in  std_logic := '0';
+
       wr_o           : out std_logic;                      -- a VRAM write word went out (mac_dafb counts them)
       acc_wr_o       : out std_logic;                      -- a fast-port write request taken (the trace's counters)
       acc_rd_o       : out std_logic                       -- a fast-port read request taken
@@ -93,7 +115,6 @@ architecture synthesis of mac_vramfp is
    signal be_r       : std_logic_vector(3 downto 0) := (others => '0');
    signal wd_r       : std_logic_vector(31 downto 0) := (others => '0');
    signal addr_r     : std_logic_vector(21 downto 2) := (others => '0');
-   signal rd0, rd1   : std_logic_vector(15 downto 0) := (others => '0');
    signal rd_long    : std_logic_vector(31 downto 0) := (others => '0');
    signal fast       : std_logic;                          -- this block owns the VRAM port
    signal skip_rdy   : std_logic := '0';                   -- a streamed accept's registered ready follows a clock later: not an answer
@@ -110,10 +131,36 @@ architecture synthesis of mac_vramfp is
    signal q_empty    : std_logic;
    signal q_full     : std_logic;
    signal q_head     : std_logic_vector(C_QW - 1 downto 0);
-   signal rd_pend    : std_logic := '0';                   -- a read taken, waiting for the queue to drain
-   signal rd_addr    : std_logic_vector(21 downto 2) := (others => '0');
    signal acc_wr_r   : std_logic := '0';
    signal acc_rd_r   : std_logic := '0';
+
+   -- the read cache: 16 lines x 16 words, the even and the odd words of a line apart (a
+   -- longword touches one of each), each as two byte lanes: four LUT RAMs of 128 bytes
+   type t_bytes is array (0 to 127) of std_logic_vector(7 downto 0);
+   signal ce_lo, ce_hi, co_lo, co_hi : t_bytes := (others => (others => '0'));
+   attribute ram_style of ce_lo : signal is "distributed";
+   attribute ram_style of ce_hi : signal is "distributed";
+   attribute ram_style of co_lo : signal is "distributed";
+   attribute ram_style of co_hi : signal is "distributed";
+   type t_tags is array (0 to 15) of std_logic_vector(21 downto 5);
+   signal tags       : t_tags := (others => (others => '0'));
+   signal valid      : std_logic_vector(15 downto 0) := (others => '0');
+   type t_rstate is (R_IDLE, R_WAIT, R_FILL, R_HIT);
+   signal rstate     : t_rstate := R_IDLE;
+   signal rd_pend    : std_logic := '0';                   -- a read taken, not yet answered
+   signal rd_addr    : std_logic_vector(21 downto 2) := (others => '0');
+   signal rd_line    : natural range 0 to 15 := 0;
+   signal rd_hit     : std_logic;
+   signal f_idx      : unsigned(4 downto 0) := (others => '0');   -- words of the fill received
+   signal f_spoil    : std_logic := '0';
+   signal lf_req     : std_logic := '0';
+   signal w_hit      : std_logic;                          -- the write being pushed hits a line
+   signal w_line     : natural range 0 to 15;
+
+   function line_of(a : std_logic_vector(21 downto 2)) return natural is
+   begin
+      return to_integer(unsigned(a(8 downto 5) xor a(12 downto 9)));
+   end function;
 
 begin
 
@@ -121,14 +168,21 @@ begin
    fpv_rdata_o <= rd_long;
    acc_wr_o    <= acc_wr_r;
    acc_rd_o    <= acc_rd_r;
+   lf_req_o    <= lf_req;
+   lf_addr_o   <= rd_addr(21 downto 5);
 
    q_empty <= '1' when q_wp = q_rp else '0';
    q_full  <= '1' when q_wp(3 downto 0) = q_rp(3 downto 0) and q_wp(4) /= q_rp(4) else '0';
    q_head  <= q_mem(to_integer(q_rp(3 downto 0)));
 
+   rd_line <= line_of(rd_addr);
+   rd_hit  <= '1' when valid(rd_line) = '1' and tags(rd_line) = rd_addr(21 downto 5) else '0';
+   w_line  <= line_of(fp_addr_i(21 downto 2));
+   w_hit   <= '1' when valid(w_line) = '1' and tags(w_line) = fp_addr_i(21 downto 5) else '0';
+
    fast <= '1' when state /= S_IDLE or q_empty = '0' or rd_pend = '1' else '0';
 
-   -- the VRAM port: this block's access while one runs, else the CPU's
+   -- the VRAM port: this block's write while one runs, else the CPU's access
    v_sel_o   <= c_sel_i when fast = '0' else '1' when state = S_W0 or state = S_W1 else '0';
    v_we_o    <= c_we_i  when fast = '0' else we_r;
    v_addr_o  <= c_addr_i when fast = '0' else addr_r & '0' when state = S_W0 or state = S_G0 else addr_r & '1';
@@ -143,8 +197,10 @@ begin
    w_done    <= v_ready_c_i or (v_ready_i and not skip_rdy);
 
    p_fast : process (clk_i)
-      variable v_take : boolean;                           -- start the next queued write / the pending read now
+      variable v_take : boolean;                           -- start the next queued write now
       variable v_be   : std_logic_vector(3 downto 0);
+      variable v_ci   : natural range 0 to 127;            -- the cache index of a write / a fill word
+      variable v_cnt  : unsigned(4 downto 0);
    begin
       if rising_edge(clk_i) then
          wr_r     <= '0';
@@ -154,7 +210,8 @@ begin
          v_take   := false;
 
          -- the island's request: a write is queued and acknowledged at once (unless the
-         -- queue is full), a read is noted and acknowledged with its data
+         -- queue is full) and updates the cache line that holds it; a read is noted and
+         -- acknowledged with its data
          if fpv_req_i /= req_seen then
             if fp_we_i = '1' then
                if q_full = '0' then
@@ -163,6 +220,13 @@ begin
                   req_seen <= fpv_req_i;
                   ack      <= fpv_req_i;
                   acc_wr_r <= '1';
+                  if w_hit = '1' then
+                     v_ci := w_line * 8 + to_integer(unsigned(fp_addr_i(4 downto 2)));
+                     if fp_be_i(3) = '1' then ce_lo(v_ci) <= fp_wdata_i(31 downto 24); end if;
+                     if fp_be_i(2) = '1' then ce_hi(v_ci) <= fp_wdata_i(23 downto 16); end if;
+                     if fp_be_i(1) = '1' then co_lo(v_ci) <= fp_wdata_i(15 downto 8);  end if;
+                     if fp_be_i(0) = '1' then co_hi(v_ci) <= fp_wdata_i(7 downto 0);   end if;
+                  end if;
                end if;
             elsif rd_pend = '0' then
                rd_pend  <= '1';
@@ -172,42 +236,38 @@ begin
             end if;
          end if;
 
+         -- the write stream
          case state is
             when S_IDLE =>
                v_take := true;
             when S_W0 =>
                -- a write streams (taken this clock: the next word in the next one); one the
-               -- expander mirrors, or a read, completes with the registered ready and the
-               -- adapter's / expander's gap clock (S_G0) follows
-               if we_r = '1' and v_ready_c_i = '1' then
+               -- expander mirrors completes with the registered ready and the adapter's /
+               -- expander's gap clock (S_G0) follows
+               if v_ready_c_i = '1' then
                   wr_r <= '1';
                   if be_r(1 downto 0) = "00" then v_take := true;
                   else state <= S_W1; end if;
                elsif v_ready_i = '1' and skip_rdy = '0' then
-                  rd0  <= v_data_i;
-                  wr_r <= we_r;
-                  if we_r = '1' and be_r(1 downto 0) = "00" then state <= S_DONE;
+                  wr_r <= '1';
+                  if be_r(1 downto 0) = "00" then state <= S_DONE;
                   else state <= S_G0; end if;
                end if;
             when S_G0 =>
                state <= S_W1;
             when S_W1 =>
-               if we_r = '1' and v_ready_c_i = '1' then
+               if v_ready_c_i = '1' then
                   wr_r   <= '1';
                   v_take := true;
                elsif v_ready_i = '1' and skip_rdy = '0' then
-                  rd1   <= v_data_i;
-                  wr_r  <= we_r;
+                  wr_r  <= '1';
                   state <= S_DONE;
                end if;
-            when S_DONE =>                                  -- (also the adapter's / expander's gap clock)
-               rd_long <= rd0(7 downto 0) & rd0(15 downto 8) & rd1(7 downto 0) & rd1(15 downto 8);
-               if we_r = '0' then ack <= req_seen; end if;  -- a read: its answer
-               state   <= S_IDLE;
+            when S_DONE =>                                  -- the adapter's / expander's gap clock
+               state <= S_IDLE;
          end case;
 
-         -- the next access: the queue's head (a write with no strobes is dropped), else
-         -- the pending read, else nothing
+         -- the next queued write (one with no strobes is dropped)
          if v_take then
             state <= S_IDLE;
             if q_empty = '0' then
@@ -219,18 +279,62 @@ begin
                q_rp   <= q_rp + 1;
                if v_be(3 downto 2) /= "00" then state <= S_W0;
                elsif v_be(1 downto 0) /= "00" then state <= S_W1; end if;
-            elsif rd_pend = '1' then
-               we_r    <= '0';
-               addr_r  <= rd_addr;
-               be_r    <= "1111";
-               rd_pend <= '0';
-               state   <= S_W0;
             end if;
+         end if;
+
+         -- the read: from the cache when it hits, else a line fetch once the queue has
+         -- drained and the port is idle (no write of this block can be anywhere else then:
+         -- the island issues nothing while a read is open, the CPU's port waits)
+         case rstate is
+            when R_IDLE =>
+               if rd_pend = '1' then
+                  if rd_hit = '1' then rstate <= R_HIT;
+                  else rstate <= R_WAIT; end if;
+               end if;
+            when R_WAIT =>
+               if q_empty = '1' and state = S_IDLE then
+                  lf_req        <= '1';
+                  valid(rd_line) <= '0';
+                  tags(rd_line)  <= rd_addr(21 downto 5);
+                  f_idx         <= (others => '0');
+                  f_spoil       <= '0';
+                  rstate        <= R_FILL;
+               end if;
+            when R_FILL =>
+               v_cnt := f_idx;
+               if lf_valid_i = '1' then
+                  v_ci := rd_line * 8 + to_integer(f_idx(3 downto 1));
+                  if f_idx(0) = '0' then
+                     ce_lo(v_ci) <= lf_data_i(7 downto 0);  ce_hi(v_ci) <= lf_data_i(15 downto 8);
+                  else
+                     co_lo(v_ci) <= lf_data_i(7 downto 0);  co_hi(v_ci) <= lf_data_i(15 downto 8);
+                  end if;
+                  v_cnt := f_idx + 1;
+               end if;
+               f_idx <= v_cnt;
+               if lf_done_i = '1' then                      -- (with the last word, or the watchdog)
+                  lf_req <= '0';
+                  if v_cnt = 16 and f_spoil = '0' then valid(rd_line) <= '1'; end if;
+                  rstate <= R_HIT;                          -- (a short fill answers from what came: invalid afterwards)
+               end if;
+            when R_HIT =>
+               v_ci    := rd_line * 8 + to_integer(unsigned(rd_addr(4 downto 2)));
+               rd_long <= ce_lo(v_ci) & ce_hi(v_ci) & co_lo(v_ci) & co_hi(v_ci);
+               ack     <= req_seen;
+               rd_pend <= '0';
+               rstate  <= R_IDLE;
+         end case;
+
+         -- another writer: the CPU's 16-bit port, the blitter
+         if (c_sel_i = '1' and c_we_i = '1' and fast = '0') or inval_i = '1' then
+            valid   <= (others => '0');
+            f_spoil <= '1';
          end if;
 
          if rst_i = '1' then
             state <= S_IDLE; req_seen <= '0'; ack <= '0';
             q_wp <= (others => '0'); q_rp <= (others => '0'); rd_pend <= '0';
+            rstate <= R_IDLE; lf_req <= '0'; valid <= (others => '0');
          end if;
       end if;
    end process p_fast;

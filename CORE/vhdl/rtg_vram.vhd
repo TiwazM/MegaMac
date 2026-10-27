@@ -57,6 +57,16 @@ entity rtg_vram is
       -- strm_i the write returns to S_IDLE at once, two clocks a word instead of three plus one
       strm_i                : in  std_logic := '0';
       ready_c_o             : out std_logic;
+      -- MegaMac 2026-10-27 (M5 vcache): a line fetch for the fast port's read cache - lf_req_i
+      -- held high (when the port is idle) fetches the aligned 16-word block lf_addr_i as one
+      -- burst, each word on lf_data_o with lf_valid_o as it arrives, lf_done_o after the last
+      -- (or the watchdog); the block also lands in a read-ahead line. lf_req_i is ignored in
+      -- the clock lf_done_o is high (the client drops it then).
+      lf_req_i              : in  std_logic := '0';
+      lf_addr_i             : in  std_logic_vector(21 downto 5) := (others => '0');
+      lf_data_o             : out std_logic_vector(15 downto 0);
+      lf_valid_o            : out std_logic;
+      lf_done_o             : out std_logic;
 
       -- Avalon master (core clock; the parent crosses it to the HyperRAM clock)
       avm_write_o           : out std_logic;
@@ -97,6 +107,10 @@ architecture synthesis of rtg_vram is
 
    signal hit0      : std_logic;
    signal hit1      : std_logic;
+   signal f_lf      : std_logic := '0';                          -- the fill is a line fetch (lf_*)
+   signal lf_valid  : std_logic := '0';
+   signal lf_done   : std_logic := '0';
+   signal lf_data   : std_logic_vector(15 downto 0) := (others => '0');
 
 begin
 
@@ -105,6 +119,9 @@ begin
    data_o           <= data;
    avm_write_o      <= avm_write;
    avm_read_o       <= avm_read;
+   lf_data_o        <= lf_data;
+   lf_valid_o       <= lf_valid;
+   lf_done_o        <= lf_done;
 
    hit0 <= '1' when valid(0) = '1' and tags(0) = addr_i(21 downto 5) else '0';
    hit1 <= '1' when valid(1) = '1' and tags(1) = addr_i(21 downto 5) else '0';
@@ -118,6 +135,8 @@ begin
    begin
       if rising_edge(clk_i) then
          ready <= '0';
+         lf_valid <= '0';
+         lf_done  <= '0';
          v_rdy := '0';
          v_we  := "00";
          v_widx := 0;
@@ -164,8 +183,24 @@ begin
                      f_want           <= unsigned(addr_i(4 downto 1));
                      f_given          <= '0';
                      f_spoil          <= '0';
+                     f_lf             <= '0';
                      state            <= S_READ;
                   end if;
+               elsif lf_req_i = '1' and lf_done = '0' then   -- a line fetch (MegaMac vcache)
+                  avm_address_o    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
+                                      unsigned(std_logic_vector'(lf_addr_i & "0000")));
+                  avm_burstcount_o <= x"10";
+                  avm_read         <= '1';
+                  watchdog         <= (others => '0');
+                  valid(victim)    <= '0';
+                  tags(victim)     <= lf_addr_i;
+                  f_line           <= victim;
+                  victim           <= 1 - victim;
+                  f_idx            <= (others => '0');
+                  f_given          <= '1';                   -- no ready for the port
+                  f_spoil          <= '0';
+                  f_lf             <= '1';
+                  state            <= S_READ;
                end if;
 
             when S_WRITE =>                              -- posted: done once accepted
@@ -189,6 +224,10 @@ begin
                   v_widx := f_line * 16 + to_integer(f_idx);
                   v_wd   := avm_readdata_i;
                   f_idx <= f_idx + 1;
+                  if f_lf = '1' then                           -- the line fetch's word
+                     lf_data  <= avm_readdata_i;
+                     lf_valid <= '1';
+                  end if;
                   if f_idx = f_want and f_given = '0' then   -- the CPU's word: answer at once
                      data    <= avm_readdata_i;
                      ready   <= '1';
@@ -198,6 +237,7 @@ begin
                   if f_idx = 15 then                         -- block complete
                      avm_read      <= '0';
                      valid(f_line) <= not (f_spoil or inval_i);
+                     if f_lf = '1' then lf_done <= '1'; end if;
                      if v_rdy = '1' then
                         state <= S_DONE;                     -- the skipped clock after ready
                      else
@@ -205,6 +245,7 @@ begin
                      end if;
                   end if;
                elsif state = S_RDATA and watchdog = (watchdog'range => '1') then
+                  if f_lf = '1' then lf_done <= '1'; end if;  -- (the client got fewer than 16 words: its line stays invalid)
                   if f_given = '0' then                      -- lost response: do not hang
                      data  <= (others => '1');
                      ready <= '1';

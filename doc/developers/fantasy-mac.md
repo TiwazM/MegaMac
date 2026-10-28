@@ -1808,7 +1808,11 @@ from the disk - the M5 path begins.
   SONIC in the trace's status words 12..15 (frames sent & received, ISR, CR, the PHY's
   link; the `t` dump prints them as `eth=/isr=/scr=/lnk=`, TRACE_LINE 160 words), so the
   board can show from the serial port whether the ROM's driver initialises the chip and
-  whether frames move. Field: pending.
+  whether frames move. Build note: the first build (incremental from M5-vramff-R6) routed at
+  +0.085 but `write_bitstream` failed with "Site type pointers for element PAD and routed
+  site do not match" on three IOB sites - the Ethernet pins turned from tie-offs into real
+  buffers (the MDIO inout above all), which an incremental implementation from the old
+  checkpoint cannot re-site; the second build is a fresh placement. Field: pending.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

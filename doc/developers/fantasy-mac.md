@@ -1971,8 +1971,19 @@ from the disk - the M5 path begins.
   (the host may have cleared EOL behind the first read); at the end CTDA = the link's target
   (QEMU) so the next TXP starts at the appended slot instead of re-sending the last frame.
   tb_sonic: TXP twice while the list runs = one frame and CR.TXP clear; a descriptor at the
-  EOL link's target then TXP = it goes alone. The toggle build (M5-ethmenu) is restarted
-  with this in: M5-sonic5-R6.
+  EOL link's target then TXP = it goes alone. Checked against the datasheet (3.5.4): on the
+  real chip a TXP during a transmission "has no effect" - nothing queued, nothing kept; the
+  appended packet is reached through the link the host cleared EOL on, or by the next TXP
+  from CTDA = that link (3.5.3.1: "CTDA <- TXpktlink, loaded after all fragments have been
+  read and successfully transmitted", not when HTX halted it - 76fe8b1); the chip's gap
+  between the final link read and the TXP reset is a few clocks, the model's is a DMA
+  through the coherency handshake, hence the one re-read. BUILD M5-sonic5-R6 (the TX fix,
+  the Ethernet toggle - config item 29, OPTM_SIZE 33, MENU_HEAP_SIZE 736, mac_eth enable_i
+  = the PHY in reset and no frames - and the Disk/CD lines with the auto-mounted names;
+  incremental from M5-sonic4-R6 after Vivado's incremental SYNTHESIS segfaulted in "Cross
+  Boundary and Area Optimization" - always NO_REF_SYNTH=1): WNS +0.175 / WHS +0.033, saved
+  with fw/, THE REFERENCE; without the HTX/CTDA corner (76fe8b1, the next build). Not
+  loaded yet (01:40): the ping retest, the toggle and the menu lines on the board next.
 - **What a MOVE16 costs (M5 `move16bench`, 2026-10-28 evening):** after vramff the
   Speedometer gains were +2/+3 percent at 8/16 bit only (the copy loop is half reads), so
   before another lever: a bench of the whole island. NEW `CORE/sim/mac/tb_move16.sv` +

@@ -414,6 +414,20 @@ signal ide_dm_addr            : std_logic_vector(25 downto 2);
 signal ide_dm_be              : std_logic_vector(3 downto 0);
 signal ide_dm_wdata           : std_logic_vector(31 downto 0);
 signal ide_dm_ack             : std_logic;
+-- M5 (2026-10-28): the SONIC's DMA (the dm port, which the IDE board never used) and the PHY side
+signal sn_dm_req, sn_dm_we, sn_dm_ack : std_logic;
+signal sn_dm_addr             : std_logic_vector(25 downto 2);
+signal sn_dm_be               : std_logic_vector(3 downto 0);
+signal sn_dm_wdata            : std_logic_vector(31 downto 0);
+signal eth_clk50, eth_rst50   : std_logic;
+signal eth_rx_start, eth_rx_valid, eth_rx_end, eth_rx_ok : std_logic;
+signal eth_rx_byte            : std_logic_vector(7 downto 0);
+signal eth_tx_start, eth_tx_busy : std_logic;
+signal eth_tx_len, eth_tx_addr : unsigned(10 downto 0);
+signal eth_tx_data            : std_logic_vector(7 downto 0);
+signal eth_mac                : std_logic_vector(47 downto 0);
+signal eth_mdio_out, eth_mdio_oe, eth_phy_rst_n : std_logic;
+signal eth_dbg                : std_logic_vector(15 downto 0);
 
 -- IDE board on the Macintosh bus
 signal main_ide_sel           : std_logic;
@@ -664,20 +678,48 @@ begin
    f_step_o             <= '1';
    f_density_o          <= '1';
 
-   -- PMOD headers unpowered and high-Z, Ethernet PHY idle
+   -- PMOD headers unpowered and high-Z
    p1lo_io              <= (others => 'Z');
    p1hi_io              <= (others => 'Z');
    p2lo_io              <= (others => 'Z');
    p2hi_io              <= (others => 'Z');
    pmod1_en_o           <= '0';
    pmod2_en_o           <= '0';
-   eth_clock_o          <= '0';
+
+   -- M5 (2026-10-28): the Ethernet PHY behind the SONIC (mac_eth.vhd: Megamiga's RMII MAC,
+   -- its 50/200 MHz MMCM, the PHY management, the address from the DNA)
+   i_eth : entity work.mac_eth
+      port map (
+         sys_clk_i     => clk_i,
+         clk50_o       => eth_clk50,
+         rst50_o       => eth_rst50,
+         phy_rxd_i     => eth_rxd_i,
+         phy_crsdv_i   => eth_rxdv_i,
+         phy_txd_o     => eth_txd_o,
+         phy_txen_o    => eth_txen_o,
+         phy_mdc_o     => eth_mdc_o,
+         phy_mdio_i    => eth_mdio_io,
+         phy_mdio_o    => eth_mdio_out,
+         phy_mdio_oe_o => eth_mdio_oe,
+         phy_reset_n_o => eth_phy_rst_n,
+         mac_o         => eth_mac,
+         mac_valid_o   => open,
+         link_o        => open,
+         rx_start_o    => eth_rx_start,
+         rx_valid_o    => eth_rx_valid,
+         rx_byte_o     => eth_rx_byte,
+         rx_end_o      => eth_rx_end,
+         rx_ok_o       => eth_rx_ok,
+         tx_start_i    => eth_tx_start,
+         tx_len_i      => eth_tx_len,
+         tx_addr_o     => eth_tx_addr,
+         tx_data_i     => eth_tx_data,
+         tx_busy_o     => eth_tx_busy
+      ); -- i_eth
+   eth_clock_o          <= eth_clk50;
    eth_led2_o           <= '0';
-   eth_mdc_o            <= '0';
-   eth_mdio_io          <= 'Z';
-   eth_reset_o          <= '0';
-   eth_txd_o            <= (others => '0');
-   eth_txen_o           <= '0';
+   eth_mdio_io          <= eth_mdio_out when eth_mdio_oe = '1' else 'Z';
+   eth_reset_o          <= eth_phy_rst_n;
 
    osm_block_o          <= '0';
 
@@ -762,6 +804,27 @@ begin
          fpv_rline_i          => main_fpv_rline,
          fpv_wr_o             => main_fpv_wr,
          fpv_wfull_i          => main_fpv_wfull,
+         dm_req_o             => sn_dm_req,
+         dm_we_o              => sn_dm_we,
+         dm_addr_o            => sn_dm_addr,
+         dm_be_o              => sn_dm_be,
+         dm_data_o            => sn_dm_wdata,
+         dm_rdata_i           => main_fp_rdata,
+         dm_ack_i             => sn_dm_ack,
+         eth_clk50_i          => eth_clk50,
+         eth_rst50_i          => eth_rst50,
+         eth_rx_start_i       => eth_rx_start,
+         eth_rx_valid_i       => eth_rx_valid,
+         eth_rx_byte_i        => eth_rx_byte,
+         eth_rx_end_i         => eth_rx_end,
+         eth_rx_ok_i          => eth_rx_ok,
+         eth_tx_start_o       => eth_tx_start,
+         eth_tx_len_o         => eth_tx_len,
+         eth_tx_addr_i        => eth_tx_addr,
+         eth_tx_data_o        => eth_tx_data,
+         eth_tx_busy_i        => eth_tx_busy,
+         eth_mac_i            => eth_mac,
+         eth_dbg_o            => eth_dbg,
          vram_fastwr_i        => vfp_wr,
          ide_sel_o            => main_ide_sel,
          ide_rw_o             => main_ide_rw,
@@ -1126,13 +1189,13 @@ begin
          fp_data_i      => main_fp_wdata,
          fp_data_o      => main_fp_rdata,
          fp_ack_o       => main_fp_ack,
-         dm_req_i       => ide_dm_req,
-         dm_we_i        => ide_dm_we,
-         dm_line_i      => ide_dm_line,
-         dm_addr_i      => ide_dm_addr,
-         dm_be_i        => ide_dm_be,
-         dm_data_i      => ide_dm_wdata,
-         dm_ack_o       => ide_dm_ack,
+         dm_req_i       => sn_dm_req,                  -- M5: the SONIC's DMA (the IDE board's engine never used the port)
+         dm_we_i        => sn_dm_we,
+         dm_line_i      => '0',
+         dm_addr_i      => sn_dm_addr,
+         dm_be_i        => sn_dm_be,
+         dm_data_i      => sn_dm_wdata,
+         dm_ack_o       => sn_dm_ack,
          qnice_clk_i    => qnice_clk_i,
          qnice_rst_i    => qnice_rst_i,
          qnice_addr_i   => qnice_dev_addr_i,
@@ -1208,7 +1271,7 @@ begin
          dm_be_o                 => ide_dm_be,
          dm_data_o               => ide_dm_wdata,
          dm_rdata_i              => main_fp_rdata,
-         dm_ack_i                => ide_dm_ack,
+         dm_ack_i                => ide_dm_req,              -- M5: the port went to the SONIC; the engine takes no transfer anyway
          rom_avm_read_o          => main_iderom_read,
          rom_avm_address_o       => open,
          rom_avm_waitrequest_i   => '0',

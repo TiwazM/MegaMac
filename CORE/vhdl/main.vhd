@@ -59,6 +59,29 @@ entity main is
       fpv_rline_i             : in  std_logic_vector(127 downto 0) := (others => '0');   -- a VRAM line fill's answer (vramwt)
       fpv_wr_o                : out std_logic;                     -- a fire-and-forget VRAM write (vramff)
       fpv_wfull_i             : in  std_logic := '0';
+      -- M5 (2026-10-28): the SONIC Ethernet controller (mac_sonic.vhd): the SDRAM's DMA port
+      -- (mac_sdram dm_*) and the RMII MAC's streams (mac_eth.vhd in the parent, on its clock)
+      dm_req_o                : out std_logic;
+      dm_we_o                 : out std_logic;
+      dm_addr_o               : out std_logic_vector(25 downto 2);
+      dm_be_o                 : out std_logic_vector(3 downto 0);
+      dm_data_o               : out std_logic_vector(31 downto 0);
+      dm_rdata_i              : in  std_logic_vector(127 downto 0) := (others => '0');
+      dm_ack_i                : in  std_logic := '0';
+      eth_clk50_i             : in  std_logic := '0';
+      eth_rst50_i             : in  std_logic := '1';
+      eth_rx_start_i          : in  std_logic := '0';
+      eth_rx_valid_i          : in  std_logic := '0';
+      eth_rx_byte_i           : in  std_logic_vector(7 downto 0) := (others => '0');
+      eth_rx_end_i            : in  std_logic := '0';
+      eth_rx_ok_i             : in  std_logic := '0';
+      eth_tx_start_o          : out std_logic;
+      eth_tx_len_o            : out unsigned(10 downto 0);
+      eth_tx_addr_i           : in  unsigned(10 downto 0) := (others => '0');
+      eth_tx_data_o           : out std_logic_vector(7 downto 0);
+      eth_tx_busy_i           : in  std_logic := '0';
+      eth_mac_i               : in  std_logic_vector(47 downto 0) := x"0800074D3635";
+      eth_dbg_o               : out std_logic_vector(15 downto 0);
 
       -- IDE board (ide_board.vhd in the parent)
       ide_sel_o               : out std_logic;
@@ -225,6 +248,8 @@ architecture synthesis of main is
          fpv_rline    : in  std_logic_vector(127 downto 0);
          fpv_wr       : out std_logic;
          fpv_wfull    : in  std_logic;
+         snoop_stb    : in  std_logic;
+         snoop_addr   : in  std_logic_vector(31 downto 0);
          rtg_aen      : out std_logic;
          rtg_rd       : out std_logic;
          rtg_wr       : out std_logic;
@@ -298,6 +323,10 @@ architecture synthesis of main is
 
    signal ipl_n            : std_logic_vector(2 downto 0);
    signal io_sel, io_rw, io_uds_n, io_lds_n, io_ack : std_logic;
+   signal sn_wr, sonic_irq : std_logic;                       -- M5: the SONIC
+   signal sn_rdata         : std_logic_vector(15 downto 0);
+   signal sn_snoop_stb     : std_logic;
+   signal sn_snoop_addr    : std_logic_vector(31 downto 0);
    signal io_addr          : std_logic_vector(17 downto 1);
    signal io_din, io_dout  : std_logic_vector(15 downto 0);
    signal mac_io_rst       : std_logic;
@@ -374,6 +403,8 @@ begin
          fpv_rline    => fpv_rline_i,
          fpv_wr       => fpv_wr_o,
          fpv_wfull    => fpv_wfull_i,
+         snoop_stb    => sn_snoop_stb,
+         snoop_addr   => sn_snoop_addr,
          rtg_aen      => rtg_aen,
          rtg_rd       => rtg_rd,
          rtg_wr       => rtg_wr,
@@ -426,6 +457,43 @@ begin
    ---------------------------------------------------------------------------
    mac_io_rst <= not (cpu_reset_n and cpu_reset_out_n);
 
+   -- M5 (2026-10-28): the SONIC Ethernet controller at slice offset $08000 (PROM) / $0A000
+   -- (registers), the DMA into the SDRAM, the MAC's streams from the parent
+   i_sonic : entity work.mac_sonic
+      port map (
+         clk_i          => clk_main_i,
+         rst_i          => mac_io_rst,
+         reg_addr_i     => io_addr(13 downto 1),
+         reg_wr_i       => sn_wr,
+         reg_data_i     => io_din,
+         reg_data_o     => sn_rdata,
+         irq_o          => sonic_irq,
+         mac_i          => eth_mac_i,
+         djmemc_bases_i => djmemc_bases,
+         dm_req_o       => dm_req_o,
+         dm_we_o        => dm_we_o,
+         dm_addr_o      => dm_addr_o,
+         dm_be_o        => dm_be_o,
+         dm_data_o      => dm_data_o,
+         dm_rdata_i     => dm_rdata_i,
+         dm_ack_i       => dm_ack_i,
+         snoop_stb_o    => sn_snoop_stb,
+         snoop_addr_o   => sn_snoop_addr,
+         clk50_i        => eth_clk50_i,
+         rst50_i        => eth_rst50_i,
+         rx_start_i     => eth_rx_start_i,
+         rx_valid_i     => eth_rx_valid_i,
+         rx_byte_i      => eth_rx_byte_i,
+         rx_end_i       => eth_rx_end_i,
+         rx_ok_i        => eth_rx_ok_i,
+         tx_start_o     => eth_tx_start_o,
+         tx_len_o       => eth_tx_len_o,
+         tx_addr_i      => eth_tx_addr_i,
+         tx_data_o      => eth_tx_data_o,
+         tx_busy_i      => eth_tx_busy_i,
+         dbg_o          => eth_dbg_o
+      ); -- i_sonic
+
    i_mac_io : entity work.mac_io
       port map (
          clk_i      => clk_main_i,
@@ -440,6 +508,9 @@ begin
          ack_o      => io_ack,
          ipl_n_o    => ipl_n,
          slot_irq_i => dafb_irq,
+         sn_rdata_i => sn_rdata,
+         sn_wr_o    => sn_wr,
+         sonic_irq_i => sonic_irq,
          kbd_valid_i  => kbd_valid,
          kbd_up_i     => kbd_up,
          kbd_code_i   => kbd_code,

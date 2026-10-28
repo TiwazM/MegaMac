@@ -1740,6 +1740,68 @@ from the disk - the M5 path begins.
   unchanged. ELAB R6 OK. Build M5-vramff-R6 (incremental from M5-ramrd2-R6, WNS +0.085
   as the reference) boots System 7.5.3 to the Finder (HDMI grab 08:53, trace alive);
   CPU Info and Speedometer: pending (Steve).
+- **Ethernet: the SONIC (M5 `sonic`, started 2026-10-28; build pending):** Apple's
+  developer note for the Quadra 800 (read that morning for other reasons) lists the SONIC
+  Ethernet controller at $5000A000 with its address PROM at $50008000, and the Quadra 800
+  ROM carries Apple's own driver for it ("Quadra Ethernet Driver v1.0.4f1", sRsrc
+  "Network_Ethernet_Apple_Sonic"), so a working chip model gives the Mac a network with
+  nothing to install - Steve: "could you start that?". The model is `CORE/vhdl/mac_sonic.vhd`
+  (replacing the register stub in mac_io.vhd): the 64 registers (16 bit, in the low word of
+  4-byte slots - the driver reads base + 2 + 4 * reg; the high word reads 0 as QEMU's 32-bit
+  read of a 16-bit register), the CAM, the PROM (the address bit-reversed per byte, IEEE
+  802.5 order as Apple's PROMs; byte 7 = $FF - the XOR of bytes 0..5: QEMU q800's layout,
+  which the ROM accepts; the address = Apple's OUI 08:00:07 + the FPGA DNA's low three bytes,
+  `mac_eth.vhd`), and the DMA engine that walks the driver's lists in the Macintosh RAM
+  through the SDRAM's second DMA port (mac_sdram `dm_*`, which the IDE board owned but never
+  used - its engine refuses every transfer; the port now belongs to the SONIC, ide_board's
+  ack is tied to its own request). Behaviour = QEMU hw/net/dp8393x.c, which boots Mac OS's
+  ROM driver on QEMU's q800: the CR side effects (RST/leave-reset, RXEN/RXDIS, ST/STP, the
+  TXP/RRRA/LCAM jobs clearing their bits when done), DCR/DCR2 writable in reset only, TCR
+  and RCR keeping their config nibbles, ISR write-1-to-clear (clearing a SET RBE re-reads the
+  RRA), the receive sequence (RRA entry at RRP with REA/RSA wrap and RBE at RWP, the EOBC
+  last-packet test with LPKT and the RBA-full state, the EOL retry on LLFA, RBAE for a
+  packet larger than the buffer, the RDA fields status/count/pointer/seq, in_use cleared and
+  CRDA moved when the link goes on, RDE at EOL, RSC's low byte), the transmit sequence (TTDA,
+  fields 1..6, fragments at 4+3i read byte-granular from any alignment into a 2 KB TX RAM,
+  CRCI strips the data's own FCS, status written with PTX, the link at 4+3*TFC, TXDN at the
+  list's end, PINT from the descriptor's config), LCAM (entries at CDP, CE read from behind
+  them, LCD), the watchdog (WT1:WT0 at 5 MHz, TC). Two deliberate departures: PKTRX is
+  raised with every packet when its descriptor is complete (the datasheet; QEMU raises it
+  only when it moves on), and the padding bytes are not written (only the padded length
+  counts). Memory format: DCR.DW picks 4- or 2-byte field spacing (the Quadra driver uses
+  32-bit mode); the 16-bit field in the low half of a big-endian longword; packet buffers
+  byte-exact from any even address through byte enables; Mac addresses through the djMEMC
+  bank map (`f_map`, a copy of mac_rammap.v) + 1 MB; an address outside the RAM reads 0 and
+  is not written. Frames come from Megamiga's RMII MAC (`eth_mac.vhd`, with `eth_clk.vhd`
+  and `eth_dna.vhd`, plus the PHY management of the old eth_card.vhd: 10 ms reset, advertise
+  100BASE-TX, autonegotiate, poll the link; all in `mac_eth.vhd` in mega65.vhd, `i_eth`)
+  on its 50 MHz clock into an 8 x 2 KB ring in block RAM (bad FCS, runts and giants
+  dropped, the length in the slot's first two bytes); the engine reads the ring a byte at a
+  time (presented, read, placed: 3 clocks a byte, a DMA write per longword - ~5 MB/s, four
+  times a real SONIC's wire) and the TX RAM is read by the MAC. **Coherency:** every DMA
+  write is announced on mac_bus's `snoop_stb/addr` (tied off until now): the island drops
+  the line from the 68040's data cache (the compat's existing snoop) and - new - from the
+  L2 (`ap040_l2.v` `i_we/i_addr`: the tag at the index cleared blind through port B between
+  stores, `s_rdy` low while one waits; a fill on its way to that line is poisoned). The ROM
+  keeps DMA buffers on uncacheable pages (the developer note: Apple never used snooping, bus
+  masters drive SC0/SC1 = no snoop), so the L1 should never hold them; the L2 is ours and
+  would. Interrupt: `irq_o` = (ISR and IMR) /= 0, routed in mac_io.vhd as QEMU's glue does:
+  classic mode = the NuBus slot 9 line (VIA2 port A bit 0 low + CA1, serviced as a level like
+  the video's), A/UX mode = level 3 (new in `p_ipl`). Benches: `CORE/sim/mac/tb_sonic.vhd`
+  (a RAM model on the DMA port with one driver and a poke port, a MAC model: PROM, reset
+  state, LCAM + CAP readback, RRRA, a unicast frame into descriptor 0 with every field and
+  the buffer bytes checked, a foreign frame dropped, a broadcast with BRD into the EOL
+  descriptor -> RDE, the host extending the list -> in_use cleared and CRDA moving on, a
+  two-fragment transmit with an odd-aligned fragment, the watchdog: PASS), `tb_l2.v` grew the
+  invalidation (next to a store too: PASS), run_upstream 86/86. Bench findings worth noting:
+  the bench's own frame was a byte short (a 64-byte frame as a 63-byte runt, dropped by the
+  ring), the ring's read port is a 2-stage pipeline (address, RAM, register) which the
+  first header reader got wrong by one, and clearing RBE must re-read the RRA only when RBE
+  was set (QEMU masks the write with the ISR first) - the unconditional version fetched the
+  second buffer under the second frame. Not done yet: a menu toggle (the PHY is always
+  powered now, `eth_reset_o` follows the PHY reset), the PHASE register (fixed 0101, the
+  MEGA65 default), loopback modes, the ISR's error bits (RFO/CRC/FAE), the ring at 100 Mbit
+  bursts (8 slots; the Mac's driver cannot drain faster anyway). Field: pending.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

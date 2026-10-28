@@ -60,6 +60,13 @@ entity mac_io is
 
       ipl_n_o        : out std_logic_vector(2 downto 0);  -- to the CPU (active low level)
       slot_irq_i     : in  std_logic := '0';              -- the built-in video's interrupt, high
+      -- M5 (2026-10-28): the SONIC (mac_sonic.vhd in the parent): its registers answer the
+      -- slice offsets $08000-$0BFFF (a read from sn_rdata_i, a write strobed on sn_wr_o with
+      -- addr_i/data_i still valid), its interrupt is the NuBus slot 9 line (VIA2 port A bit 0
+      -- + CA1) in classic mode and level 3 in A/UX mode (QEMU's q800-glue.c)
+      sn_rdata_i     : in  std_logic_vector(15 downto 0) := (others => '0');
+      sn_wr_o        : out std_logic;
+      sonic_irq_i    : in  std_logic := '0';
       -- the ADB devices' sources
       kbd_valid_i    : in  std_logic := '0';
       kbd_up_i       : in  std_logic := '0';
@@ -196,12 +203,8 @@ architecture synthesis of mac_io is
    signal asc_rdata  : std_logic_vector(15 downto 0);
    signal asc_busy, asc_irq : std_logic;
 
-   -- SONIC: CR (0) resets to RST|STP|RXDIS, SR (40) = 4, EOBC (19) = $02F8
-   type t_regs16_64 is array (0 to 63) of std_logic_vector(15 downto 0);
-   constant C_SONIC_INIT : t_regs16_64 := (0 => x"0094", 19 => x"02F8", 40 => x"0004", others => (others => '0'));
-   signal sonic      : t_regs16_64 := C_SONIC_INIT;
-   constant C_SONIC_PROM : t_regs8 := (0 => x"10", 1 => x"00", 2 => x"E0", 3 => x"B2", 4 => x"6C", 5 => x"AC",
-                                       6 => x"00", 7 => x"7D", others => (others => '0'));
+   signal sn_wr      : std_logic := '0';
+   signal sonic_slot : std_logic;                          -- the SONIC's interrupt as the slot 9 line (classic mode)
 
    signal auxmode    : std_logic;
    signal ipl        : unsigned(2 downto 0);
@@ -479,7 +482,7 @@ begin
          port_b_o => via2_pb_o,
          port_b_t => via2_pb_t,
          port_b_i => via2_pb_i,
-         ca1_i    => not slot_irq_i,  -- the slot interrupt line (the built-in video, port A bit 6)
+         ca1_i    => not (slot_irq_i or sonic_slot),  -- the slot interrupt line (the built-in video, port A bit 6; the SONIC, bit 0)
          ca2_o    => open,
          ca2_i    => '1',             -- (SCSI DRQ: IFR bit 0 follows the level, see p_via2_scsi)
          ca2_t    => open,
@@ -497,10 +500,12 @@ begin
    -- the built-in video's interrupt is port A bit 6 (QEMU VIA2_NUBUS_IRQ_INTVIDEO = 6; bits
    -- 0..5 are the NuBus slots 9..E, bit 7 = 0): on bit 0 the ROM took it for slot 9, found
    -- no handler and died with system error 51, "unserviceable slot interrupt" (2026-10-22)
-   via2_pa_i <= '0' & not slot_irq_i & "111111";
+   sonic_slot <= sonic_irq_i and auxmode;
+   via2_pa_i  <= '0' & not slot_irq_i & "11111" & not sonic_slot;
    via2_pb_i <= x"40";
 
    via1_irq_o <= via1_irq;
+   sn_wr_o    <= sn_wr;
    -- M4 (2026-10-22, on the board): the ROM never clears VIA2's SCSI flags. Its
    -- SCSISelect takes the DRQ flag as "selected", its data loop as "16 bytes there",
    -- and a flag left over from the last command made the next selection of an empty
@@ -531,7 +536,7 @@ begin
    -- the line asserted with no edge to come). The ROM's handler polls the slot lines until
    -- none is asserted, so a pending level is serviced correctly.
    via2_scsi_irq <= (esp_drq and via2_ier(0)) or (esp_irq and via2_ier(3)) or (asc_irq and via2_ier(4))
-                    or (slot_irq_i and via2_ier(1));
+                    or ((slot_irq_i or sonic_slot) and via2_ier(1));
    dbg_o <= via2_irq & via2_ier(1) & slot_irq_i & via2_irq_all;
    g_bases : for n in 0 to 3 generate
       djmemc_bases_o(8 * n + 7 downto 8 * n) <= djmemc(1 + n)(7 downto 0);
@@ -540,8 +545,9 @@ begin
    via2_irq_o    <= via2_irq_all;
 
    ---------------------------------------------------------------------------
-   -- Interrupt glue (QEMU q800-glue.c): classic mode VIA1 -> 1, VIA2 -> 2, SCC -> 4;
-   -- A/UX mode (auxmode = 0) VIA1 -> 6, VIA2 -> 2, SCC -> 4. Highest wins.
+   -- Interrupt glue (QEMU q800-glue.c): classic mode VIA1 -> 1, VIA2 -> 2, SCC -> 4 (the
+   -- SONIC through VIA2's slot line); A/UX mode (auxmode = 0) VIA1 -> 6, VIA2 -> 2,
+   -- SONIC -> 3, SCC -> 4. Highest wins.
    ---------------------------------------------------------------------------
    p_ipl : process (clk_i)
    begin
@@ -550,6 +556,8 @@ begin
             ipl <= "110";
          elsif scc_irq = '1' then
             ipl <= "100";
+         elsif sonic_irq_i = '1' and auxmode = '0' then
+            ipl <= "011";
          elsif via2_irq_all = '1' then
             ipl <= "010";
          elsif via1_irq = '1' then
@@ -573,10 +581,6 @@ begin
       variable v_asc  : natural range 0 to 31;
       variable v_ae   : natural range 0 to 62;
       variable v_hi   : std_logic;
-      variable v_sn   : natural range 0 to 63;
-      variable v_pr   : natural range 0 to 7;
-      variable v_cr   : std_logic_vector(15 downto 0);
-      variable v_isr  : std_logic_vector(15 downto 0);
       variable v_b    : std_logic_vector(7 downto 0);
    begin
       if rising_edge(clk_i) then
@@ -584,12 +588,11 @@ begin
          esp_stb <= '0';
          scc_stb <= '0';
          asc_stb <= '0';
+         sn_wr   <= '0';
          v_dj  := to_integer(unsigned(addr_i(7 downto 2)));
          v_io  := to_integer(unsigned(addr_i(10 downto 8)));
          v_asc := to_integer(unsigned(addr_i(5 downto 1)));
          v_hi  := not addr_i(1);                                     -- the high word of a long
-         v_sn  := to_integer(unsigned(addr_i(7 downto 2)));
-         v_pr  := to_integer(unsigned(addr_i(3 downto 1)));
 
          case state is
             when S_IDLE =>
@@ -648,42 +651,10 @@ begin
                            scc_stb <= '1';
                         end if;
                      elsif sel_sonic = '1' then
-                        if addr_i(13) = '0' then
-                           -- $08000: the address PROM, 8 bytes, then zeros
-                           if addr_i(12 downto 4) = "000000000" then
-                              dout <= C_SONIC_PROM(2 * v_pr) & C_SONIC_PROM(2 * v_pr + 1);
-                           end if;
-                        elsif rw_i = '1' then
-                           dout <= sonic(v_sn);
-                        else
-                           case v_sn is
-                              when 0 =>
-                                 -- the command register
-                                 v_cr  := sonic(0);
-                                 v_isr := sonic(5);
-                                 if v_cr(7) = '1' and data_i(7) = '0' then
-                                    v_cr(7) := '0';                                  -- leaving reset
-                                 end if;
-                                 v_cr := v_cr or (data_i and x"03BF");
-                                 if data_i(0) = '1' then v_cr(0) := '0'; end if;      -- HTX: done
-                                 if data_i(1) = '1' then v_cr(1) := '0'; v_isr(9) := '1'; end if;   -- TXP: "sent"
-                                 if data_i(2) = '1' then v_cr(3) := '0'; end if;      -- RXDIS clears RXEN
-                                 if data_i(3) = '1' then v_cr(2) := '0'; end if;      -- RXEN clears RXDIS
-                                 if data_i(4) = '1' then v_cr(5) := '0'; end if;      -- STP clears ST
-                                 if data_i(5) = '1' then v_cr(4) := '0'; end if;      -- ST clears STP
-                                 if data_i(7) = '1' then                              -- RST
-                                    v_cr := v_cr and not x"0303";                     -- LCAM, RRRA, TXP, HTX
-                                    v_cr(7) := '1';
-                                    v_cr(2) := '1';
-                                 end if;
-                                 if data_i(8) = '1' then v_cr(8) := '0'; end if;      -- RRRA: done
-                                 if data_i(9) = '1' then v_cr(9) := '0'; v_isr(12) := '1'; end if; -- LCAM: done, LCD
-                                 sonic(0) <= v_cr;
-                                 sonic(5) <= v_isr;
-                              when 5      => sonic(5) <= sonic(5) and not data_i;    -- ISR: write 1 to clear
-                              when 40     => null;                                   -- SR: read only
-                              when others => sonic(v_sn) <= data_i;
-                           end case;
+                        -- the SONIC (mac_sonic.vhd): its registers and PROM
+                        dout <= sn_rdata_i;
+                        if rw_i = '0' then
+                           sn_wr <= '1';
                         end if;
                      else
                         dout <= (others => '0');                           -- ESP, SWIM, unused
@@ -745,7 +716,6 @@ begin
             ack    <= '0';
             djmemc <= f_djmemc_reset;
             iosb   <= (0 => x"00000001", others => (others => '0'));
-            sonic  <= C_SONIC_INIT;
          end if;
       end if;
    end process p_bus;

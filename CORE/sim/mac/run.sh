@@ -4,10 +4,10 @@ set -e
 cd "$(dirname "$0")"
 R=../../
 W=$(mktemp -d)
-nvc --std=2008 --work=work:"$W"/work -a $R/../M2M/vhdl/tdp_ram.vhd $R/rtl_mac/via6522.vhd $R/vhdl/mac_rtc.vhd $R/vhdl/mac_adb.vhd $R/vhdl/mac_esp.vhd $R/vhdl/mac_scsi.vhd $R/vhdl/mac_dafb.vhd $R/vhdl/mac_mouse.vhd $R/vhdl/mac_keyboard.vhd $R/vhdl/mac_vexp.vhd $R/vhdl/mac_scc.vhd $R/vhdl/mac_asc.vhd $R/vhdl/mac_pram_bridge.vhd $R/vhdl/rtg_vram.vhd $R/vhdl/mac_vramfp.vhd tb_rtc.vhd tb_pram.vhd tb_adb.vhd tb_esp.vhd tb_scsi.vhd tb_dafb.vhd tb_vexp.vhd tb_scc.vhd tb_asc.vhd tb_vramfp.vhd
-for tb in tb_rtc tb_adb tb_esp tb_scsi tb_dafb tb_vexp tb_scc tb_asc tb_pram tb_vramfp; do
+nvc --std=2008 --work=work:"$W"/work -a $R/../M2M/vhdl/tdp_ram.vhd $R/rtl_mac/via6522.vhd $R/vhdl/mac_rtc.vhd $R/vhdl/mac_adb.vhd $R/vhdl/mac_esp.vhd $R/vhdl/mac_scsi.vhd $R/vhdl/mac_dafb.vhd $R/vhdl/mac_mouse.vhd $R/vhdl/mac_keyboard.vhd $R/vhdl/mac_vexp.vhd $R/vhdl/mac_scc.vhd $R/vhdl/mac_asc.vhd $R/vhdl/mac_pram_bridge.vhd $R/vhdl/rtg_vram.vhd $R/vhdl/mac_vramfp.vhd $R/vhdl/mac_sonic.vhd tb_rtc.vhd tb_pram.vhd tb_adb.vhd tb_esp.vhd tb_scsi.vhd tb_dafb.vhd tb_vexp.vhd tb_scc.vhd tb_asc.vhd tb_vramfp.vhd tb_sonic.vhd
+for tb in tb_rtc tb_adb tb_esp tb_scsi tb_dafb tb_vexp tb_scc tb_asc tb_pram tb_vramfp tb_sonic; do
     nvc --std=2008 --work=work:"$W"/work -e $tb
-    nvc --std=2008 --work=work:"$W"/work -r --stop-time=5ms $tb 2>&1 | grep -E 'PASS|FAIL' | sed 's/^.*Report //'
+    nvc --std=2008 --work=work:"$W"/work -r --stop-time=20ms $tb 2>&1 | grep -E 'PASS|FAIL' | sed 's/^.*Report //'
 done
 iverilog -g2012 -o "$W"/tb_rammap.vvp $R/vhdl/mac_rammap.v tb_rammap.v && vvp "$W"/tb_rammap.vvp | grep -E "PASS|FAIL"
 iverilog -g2012 -o "$W"/tb_l2.vvp -I $R/rtl_mac/ap040 $R/rtl_mac/ap040/ap040_l2.v $R/rtl_mac/ap040/ap040_dpram.v tb_l2.v && vvp "$W"/tb_l2.vvp | grep -E "PASS|FAIL"

@@ -230,6 +230,8 @@ reg          l2_alloc;
 reg  [31:4]  l2_aaddr;
 reg [127:0]  l2_adata;
 reg          l2_swe;
+reg          l2_inv;                      // MegaMac 2026-10-28 (sonic): a DMA write - drop its line
+reg  [31:4]  l2_iaddr;
 reg  [31:0]  l2_saddr, l2_sdata;
 reg   [1:0]  l2_ssize;
 (* ASYNC_REG = "TRUE" *) reg [1:0] c_ovl_s;  // mac_overlay into the CPU clock
@@ -370,6 +372,7 @@ always @(posedge clk_cpu) begin
 		l2_poison <= 0;
 		l2_alloc  <= 0;
 		l2_swe    <= 0;
+		l2_inv    <= 0;
 	end
 	else begin
 		m_ack     <= 0;
@@ -378,6 +381,7 @@ always @(posedge clk_cpu) begin
 		c_snp_stb <= 0;
 		l2_alloc  <= 0;
 		l2_swe    <= 0;
+		l2_inv    <= 0;
 		// MegaMac: the L2 lookup of a fill
 		if (L2 != 0) begin
 			if (l2_go) l2_look <= 1;
@@ -404,6 +408,10 @@ always @(posedge clk_cpu) begin
 		if (c_snp_s[1] != c_snp_p) begin
 			c_snp_stb  <= 1;
 			c_snp_addr <= b_snp_addr;    // held by the bus side since its toggle
+			// MegaMac (sonic): the L2 line too, and a fill on its way to that line is poisoned
+			l2_inv     <= 1;
+			l2_iaddr   <= b_snp_addr[31:4];
+			if (l2_pend && b_snp_addr[31:4] == l2_paddr) l2_poison <= 1;
 		end
 		if (c_busy) begin
 			if (c_ack_s[1] != c_ack_p) begin
@@ -481,6 +489,7 @@ generate if (L2 != 0) begin : g_l2
 		.l_req(l2_go), .l_addr(f_addr), .l_done(l2_done), .l_hit(l2_hit), .l_data(l2_rdata),
 		.a_we(l2_alloc), .a_addr(l2_aaddr), .a_data(l2_adata),
 		.s_we(l2_swe), .s_addr(l2_saddr), .s_size(l2_ssize), .s_wdata(l2_sdata), .s_rdy(l2_srdy),
+		.i_we(l2_inv), .i_addr(l2_iaddr),
 		.ready(l2_ready)
 	);
 end else begin : g_nol2

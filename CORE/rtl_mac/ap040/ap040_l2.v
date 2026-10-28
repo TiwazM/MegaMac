@@ -15,7 +15,8 @@
 // updates the line's bytes, so the SDRAM stays the truth and the cache     //
 // never holds data the memory does not. Nothing but the CPU writes the     //
 // Macintosh's RAM (the SCSI model is PIO, the VRAM is elsewhere), so no   //
-// snooping is needed; the ROM is loaded while the core is in reset, and    //
+// snooping is needed (the SONIC DMA since 2026-10-28: the island drops its  //
+// lines here, i_we/i_addr); the ROM is loaded while the core is in reset, and //
 // the reset sweeps every tag (2^IDX clocks, ready = 0 meanwhile).          //
 //                                                                          //
 // The island keeps the two races out of the cache: a store to the line of  //
@@ -57,6 +58,11 @@ module ap040_l2 #(
 	input       [1:0]  s_size,                  // AP040_SZ_B/W/L
 	input      [31:0]  s_wdata,                 // right-aligned by size
 	output             s_rdy,
+	// MegaMac 2026-10-28 (sonic): an invalidation - a DMA write hit this line (the tag at
+	// its index is cleared, no compare); taken through port B between stores, s_rdy is
+	// low while one waits, so no lookup starts on a line about to go
+	input              i_we,
+	input      [31:4]  i_addr,
 	// the tags are swept after a reset: no hits, no allocations until then
 	output             ready
 );
@@ -125,7 +131,10 @@ reg  [31:0]  sd;
 reg   [2:0]  sn;                                // bytes
 wire  [2:0]  s_bytes = (s_size == `AP040_SZ_B) ? 3'd1 : (s_size == `AP040_SZ_W) ? 3'd2 : 3'd4;
 wire         s_cross = ({1'b0, sa[3:0]} + {2'b0, sn}) > 5'd16;
-assign s_rdy = (s_st == 3'd0) && sweep_done;
+reg          i_pend;                            // an invalidation waits for port B
+reg  [IDX-1:0] i_idx;
+wire         i_go = i_pend && (s_st == 3'd0) && !sw_run;
+assign s_rdy = (s_st == 3'd0) && sweep_done && !i_pend;
 
 // the lanes a store writes, and their bytes: byte j (0 = the first) of the operand to
 // lane sa[3:0] + j; the lanes past 15 belong to the next line (second = 1)
@@ -162,6 +171,10 @@ always @(*) begin
 		tb_addr = sw_cnt[IDX-1:0];
 		tb_we   = 1'b1;
 		tb_d    = {(TW+1){1'b0}};
+	end else if (i_go) begin
+		tb_addr = i_idx;
+		tb_we   = 1'b1;
+		tb_d    = {(TW+1){1'b0}};
 	end else begin
 		tb_addr = (s_st == 3'd3 || s_st == 3'd4) ? s_idx2 : sa[4+IDX-1:4];
 		tb_we   = 1'b0;
@@ -175,7 +188,12 @@ always @(posedge clk) begin
 		sw_cnt     <= {(IDX+1){1'b0}};
 		sweep_done <= 1'b0;
 		s_st       <= 3'd0;
+		i_pend     <= 1'b0;
 	end else begin
+		if (i_we) begin                         // (at most one in flight: the island spaces them)
+			i_pend <= 1'b1;
+			i_idx  <= i_addr[4+IDX-1:4];
+		end else if (i_go) i_pend <= 1'b0;
 		if (sw_run) begin
 			sw_cnt <= sw_cnt + 1'b1;
 			if (sw_cnt[IDX]) begin                  // 2^IDX lines done

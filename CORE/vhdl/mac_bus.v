@@ -71,6 +71,10 @@ module mac_bus
 	input     [127:0] fpv_rline,    // MegaMac 2026-10-27 (vramwt): a VRAM line fill's answer
 	output            fpv_wr,       // MegaMac 2026-10-28 (vramff): a fire-and-forget VRAM write (one-clock strobe)
 	input             fpv_wfull,    // ... held while the adapter's queue is nearly full
+	// MegaMac 2026-10-28 (sonic): a DMA write into the RAM, one clock with its Macintosh
+	// address - the island drops the line from its L1 data cache and the L2
+	input             snoop_stb,
+	input      [31:0] snoop_addr,
 
 	// RTG registers and blitter
 	output            rtg_aen,
@@ -170,8 +174,8 @@ ap040_island #(
 	.busstate(f_state),
 	.longword(f_lw),
 	.ipl(ipl_s1),
-	.snoop_stb(1'b0),
-	.snoop_addr(32'd0),
+	.snoop_stb(snoop_stb),
+	.snoop_addr(snoop_addr),
 	.cache_z2_ena(1'b0),
 	.cache_z3_base0(8'd0),
 	.cache_z3_ena0(1'b0),

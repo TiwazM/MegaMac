@@ -1956,6 +1956,23 @@ from the disk - the M5 path begins.
   Also seen: the SONIC's slot interrupt line in main.vhd's dbg word read 0 while ISR had only
   LCD (not in IMR) - consistent; and the island's fast-port counter stood still during the
   poll (the loop and the VBL run from the caches).
+  MACTCP PING ON SONIC4 (Steve, 2026-10-29 00:40): replies, but with holes - seq 1-3 lost,
+  seq 6-13 answered in one burst 8.7 .. 0.7 s late (a second apart: queued), then 7-200 ms.
+  The ring over a ping run (the value halves of all registers): every received packet is
+  serviced at once (ISR 1400 -> clear PKTRX -> URDA read -> watchdog re-armed -> ISR 1000
+  twice = the dispatcher's loop), but in 88 services NOT ONE CR access: no TXP, no TXDN -
+  the driver had a transmission it believed in flight and queued the replies; the burst is
+  AppleTalk's next periodic packet issuing a fresh TXP that sent the whole chain. THE BUG:
+  the datasheet's dynamic append (3.5.4: the host appends to a list in transmission, clears
+  the last link's EOL and re-sends TXP; the SONIC re-reads the link when it reaches the end)
+  - the model's ES_TX_DONE cleared j_tx, so a TXP written while the engine was between its
+  link read and the end was lost, and the appended descriptors waited for the next command.
+  FIX: a TXP during a transmission sets j_txr; at EOL with j_txr the link is read once more
+  (the host may have cleared EOL behind the first read); at the end CTDA = the link's target
+  (QEMU) so the next TXP starts at the appended slot instead of re-sending the last frame.
+  tb_sonic: TXP twice while the list runs = one frame and CR.TXP clear; a descriptor at the
+  EOL link's target then TXP = it goes alone. The toggle build (M5-ethmenu) is restarted
+  with this in: M5-sonic5-R6.
 - **What a MOVE16 costs (M5 `move16bench`, 2026-10-28 evening):** after vramff the
   Speedometer gains were +2/+3 percent at 8/16 bit only (the copy loop is half reads), so
   before another lever: a bench of the whole island. NEW `CORE/sim/mac/tb_move16.sv` +

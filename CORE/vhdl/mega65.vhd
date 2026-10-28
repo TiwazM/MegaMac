@@ -344,6 +344,7 @@ constant C_MENU_MON_19IN      : natural := 22;
 constant C_MENU_MON_21IN      : natural := 23;
 constant C_MENU_MON_12IN      : natural := 24;
 constant C_MENU_MON_HIRES     : natural := 25;
+constant C_MENU_ETHERNET      : natural := 29;   -- M5 sonic: the PHY on/off (a static level into mac_eth)
 
 ---------------------------------------------------------------------------------------------
 -- Core clock domain
@@ -703,6 +704,7 @@ begin
          phy_mdio_o    => eth_mdio_out,
          phy_mdio_oe_o => eth_mdio_oe,
          phy_reset_n_o => eth_phy_rst_n,
+         enable_i      => main_osm_control_i(C_MENU_ETHERNET),
          mac_o         => eth_mac,
          mac_valid_o   => open,
          link_o        => eth_link,

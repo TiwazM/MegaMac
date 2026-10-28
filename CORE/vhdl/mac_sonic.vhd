@@ -181,6 +181,7 @@ architecture synthesis of mac_sonic is
 
    -- the jobs
    signal j_tx, j_rra, j_lcam : std_logic := '0';
+   signal j_txr     : std_logic := '0';                   -- TXP written again while a transmission runs (the host appended)
    signal rba_full  : std_logic := '0';                   -- QEMU's last_rba_is_full: the last buffer is used up, no RRA entry left
 
    -- the DMA access (one longword; p_dma)
@@ -515,7 +516,14 @@ begin
                      -- driver writes RXDIS, then HTX, and polls the CR until it reads HTX back
                      -- (sonic-coh, 2026-10-28: the EtherTalk switch hung in that poll while
                      -- the bit was cleared at once here)
-                     if reg_data_i(B_TXP)   = '1' then j_tx <= '1'; v_cr(B_HTX) := '0'; end if;
+                     -- TXP: the host may append descriptors to a list in transmission and re-send
+                     -- TXP (datasheet 3.5.4); the engine then re-reads the last link when it reaches
+                     -- the end (j_txr) instead of losing the command (sonic-coh 2026-10-29: Mac OS's
+                     -- ping replies queued for seconds until AppleTalk's next packet issued a TXP)
+                     if reg_data_i(B_TXP)   = '1' then
+                        if j_tx = '1' then j_txr <= '1'; else j_tx <= '1'; end if;
+                        v_cr(B_HTX) := '0';
+                     end if;
                      if reg_data_i(B_RXDIS) = '1' then v_cr(B_RXEN) := '0'; end if;
                      if reg_data_i(B_RXEN)  = '1' then v_cr(B_RXDIS) := '0'; end if;
                      if reg_data_i(B_STP)   = '1' then v_cr(B_ST) := '0'; end if;
@@ -700,11 +708,16 @@ begin
                es   <= ES_TX_LINKRD;
             when ES_TX_LINKRD => field_rdn(f_n, ES_TX_DONE);
             when ES_TX_DONE =>
-               if f_val(0) = '1' or v_cr(B_HTX) = '1' then       -- EOL (or halted): the list is done
+               if f_val(0) = '1' and j_txr = '1' and v_cr(B_HTX) = '0' then
+                  j_txr <= '0';                                    -- TXP came again: the host may have
+                  es    <= ES_TX_LINKRD;                           -- cleared EOL behind our read - look again
+               elsif f_val(0) = '1' or v_cr(B_HTX) = '1' then    -- EOL (or halted): the list is done
                   v_cr(B_TXP)   := '0';
                   v_isr(I_TXDN) := '1';
-                  j_tx <= '0';
-                  es   <= ES_IDLE;
+                  j_tx  <= '0';
+                  j_txr <= '0';
+                  r(R_CTDA) <= f_val and x"FFFE";                 -- the link's target (QEMU): the next TXP starts there
+                  es    <= ES_IDLE;
                else
                   r(R_CTDA) <= f_val and x"FFFE";
                   es <= ES_TX_START;

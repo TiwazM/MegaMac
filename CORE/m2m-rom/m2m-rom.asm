@@ -619,14 +619,87 @@ DISK_AUTO       INCRB
                 MOVE    R1, R9
                 RSUB    DISK_PREP, 1
                 CMP     0, R8
-                RBRA    _DA_RET, Z
+                RBRA    _DA_NAME, Z
                 MOVE    R9, R8                  ; the error on the serial log
                 SYSCALL(puts, 1)
+                RBRA    _DA_RET, 1
+_DA_NAME        MOVE    R0, R8                  ; mounted: the menu line shows the name
+                MOVE    R1, R9
+                ADD     1, R9                   ; manual load 1 = Disk, 2 = CD
+                RSUB    DISK_AUTO_NAME, 1
 _DA_RET         MOVE    R0, R8
                 MOVE    R1, R9
                 MOVE    R2, R10
                 MOVE    R3, R11
                 MOVE    R4, R12
+                DECRB
+                RET
+
+; DISK_AUTO_NAME: the "Disk:"/"CD:" line shows an auto-mounted image like a manual
+; load (2026-10-29; before, the lines read "<Load>" after every start although the
+; images were mounted): CRTROM_MAN_LDF[R9] = 1 and the file name (after the last
+; '/') in the item's OPTM_HEAP buffer, the way shell.asm's HANDLE_MOUNTING does it
+; (_HM_SDMOUNTED3..5: (vdrives + submenus + id) * @SCR$OSM_O_DX, at most the width
+; - 2 characters, one more triggers the ellipsis, the "%s is replaced" flag in the
+; buffer's last word = 0). R8 = the path, R9 = the manual load id (1 Disk, 2 CD).
+; Registers preserved.
+DISK_AUTO_NAME  INCRB
+                MOVE    R8, R0                  ; R0: the path
+                MOVE    R9, R1                  ; R1: the id
+                MOVE    R10, R2
+                MOVE    R11, R3
+                MOVE    OPTM_HEAP, R4
+                MOVE    @R4, R4                 ; R4: the heap (0: no menu yet)
+                RBRA    _DAN_RET, Z
+                MOVE    CRTROM_MAN_LDF, R5
+                ADD     R1, R5
+                MOVE    1, @R5                  ; loaded
+                MOVE    R0, R5                  ; R5: the name = after the last '/'
+                MOVE    R0, R6
+_DAN_BN         CMP     0, @R6
+                RBRA    _DAN_BN1, Z
+                CMP     0x002F, @R6             ; '/'
+                RBRA    _DAN_BN2, !Z
+                MOVE    R6, R5
+                ADD     1, R5
+_DAN_BN2        ADD     1, R6
+                RBRA    _DAN_BN, 1
+_DAN_BN1        MOVE    VDRIVES_NUM, R8
+                MOVE    @R8, R8
+                MOVE    OPTM_SCOUNT, R9
+                ADD     @R9, R8
+                ADD     R1, R8                  ; vdrives + submenus + id
+                MOVE    SCR$OSM_O_DX, R9
+                MOVE    @R9, R9                 ; R9: the line's width
+                SYSCALL(mulu, 1)                ; R10: the buffer's offset
+                ADD     R10, R4                 ; R4: the item's buffer
+                MOVE    R9, R6
+                SUB     2, R6                   ; R6: the longest name
+                MOVE    R5, R8
+                SYSCALL(strlen, 1)              ; R9: the name's length
+                MOVE    R9, R7
+                CMP     R7, R6                  ; longer than the frame?
+                RBRA    _DAN_LONG, N            ; yes
+                MOVE    R5, R8
+                MOVE    R4, R9
+                SYSCALL(strcpy, 1)
+                RBRA    _DAN_FLAG, 1
+_DAN_LONG       MOVE    R5, R8                  ; the longest + 1: the ellipsis
+                MOVE    R4, R9
+                MOVE    R6, R10
+                ADD     1, R10
+                SYSCALL(memcpy, 1)
+                ADD     R10, R9
+                MOVE    0, @R9
+_DAN_FLAG       MOVE    SCR$OSM_O_DX, R8        ; "%s is replaced" = 0
+                MOVE    @R8, R8
+                SUB     1, R8
+                ADD     R4, R8
+                MOVE    0, @R8
+_DAN_RET        MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R10
+                MOVE    R3, R11
                 DECRB
                 RET
 
@@ -5267,10 +5340,10 @@ SHR_RNOBJ       .BLOCK 8                        ; RENAME: the object
 ; + 1 = 503, plus (vdrives 0 + submenus 2 + manual ROMs 3 + 1) x (OPTM_DX + 2 =
 ; 25) = 150: 653, rounded up to the next 32 = 672 (M5: the Monitor submenu;
 ; M4: 491 -> 512 with the Disk:/CD: lines).
-MENU_HEAP_SIZE  .EQU 704
+MENU_HEAP_SIZE  .EQU 736                        ; 33 items (Ethernet toggle, 2026-10-29): demand 716
 
 #ifndef RELEASE
-HEAP_SIZE       .EQU 5312                       ; 7168 - 704 - 1152 (M5: the shared folder's variables, ~960 words)
+HEAP_SIZE       .EQU 5280                       ; 7168 - 736 - 1152 (M5: the shared folder's variables, ~960 words)
 HEAP            .BLOCK 1
 #else
 ; The combined total (MENU_HEAP_SIZE + HEAP_SIZE) must leave STACK_SIZE words
@@ -5278,7 +5351,7 @@ HEAP            .BLOCK 1
 ; variables end around 0xA5xx, so 0xFED0 - 0x600 (stack) - 0xA600 = 0x58D0 =
 ; 22736 words would fit; 20480 keeps 2000 words of margin. Recheck HEAP in
 ; m2m-rom.lis whenever variables are added.
-HEAP_SIZE       .EQU 18624                      ; 20480 - 704 - 1152 (M5: the shared folder's variables, ~960 words: HEAP 0xAAF8 + 19328 = 0xF678, 2136 words to VAR$STACK_START)
+HEAP_SIZE       .EQU 18592                      ; 20480 - 736 - 1152 (M5: the shared folder's variables, ~960 words: HEAP 0xAAF8 + 19328 = 0xF678, 2136 words to VAR$STACK_START)
 HEAP            .BLOCK 1
 
 ; Megamiga: 0xFED0 since the FAT32 write layer grew the device handle

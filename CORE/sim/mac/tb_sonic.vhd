@@ -342,12 +342,34 @@ begin
       check(tx_cap(0) = x"A0" and tx_cap(29) = x"BD" and tx_cap(30) = x"40" and tx_cap(69) = x"67", "the fragments' bytes in order", errors);
       check(getf(16#6000#, 0)(0) = '1', "the descriptor's status: PTX", errors);
       rdreg(3, v); check(v(0) = '1', "TCR.PTX", errors);
+      rdreg(16#07#, v); check(v = x"6000", "CTDA = the EOL link's target (" & to_hstring(v) & ")", errors);
+      wr(5, x"7FFF");
+
+      -- (sonic-coh) TXP twice while the list runs: one frame, the second command is not lost
+      -- and not doubled; then a descriptor at the EOL link's target and TXP: it goes alone
+      putf(16#6000#, 10, x"6201");                                                            -- A's link: $6200, EOL
+      wr(0, x"0002");
+      wait for 300 ns;
+      wr(0, x"0002");
+      waitbit(5, 9, '1', "ISR.TXDN after TXP twice", errors);
+      check(tx_frames = 2, "one frame for the two commands (" & integer'image(tx_frames) & ")", errors);
+      rdreg(0, v); check(v(1) = '0', "CR.TXP clear after it", errors);
+      rdreg(16#07#, v); check(v = x"6200", "CTDA at the appended slot (" & to_hstring(v) & ")", errors);
+      wr(5, x"7FFF");
+      putf(16#6200#, 1, x"0000"); putf(16#6200#, 2, x"0040"); putf(16#6200#, 3, x"0001");
+      putf(16#6200#, 4, x"7300"); putf(16#6200#, 5, x"0000"); putf(16#6200#, 6, x"0040");   -- 64 bytes at $7300
+      putf(16#6200#, 7, x"6201");                                                            -- link: itself, EOL
+      for i in 0 to 63 loop putb(16#7300# + i, std_logic_vector(to_unsigned(16#C0# + i, 8))); end loop;
+      wr(0, x"0002");
+      waitbit(5, 9, '1', "ISR.TXDN for the appended descriptor", errors);
+      check(tx_frames = 3 and tx_cap_n = 64 and tx_cap(0) = x"C0", "the appended frame went alone (" & integer'image(tx_frames) & ", " & integer'image(tx_cap_n) & ")", errors);
       wr(5, x"7FFF");
 
       -- loopback (RCR LB0): the same descriptor again; the frame comes back through the ring into
       -- descriptor 2's successor (link it first), with LBK in its status, nothing on the wire
       putf(16#2060#, 5, x"2061"); putf(16#2060#, 6, x"FFFF");
       putf(16#2040#, 5, x"2060");
+      putf(16#6000#, 10, x"6001"); wr(16#07#, x"6000");            -- (the list of $6000 alone again, CTDA back on it)
       putf(16#6000#, 0, x"0000");
       putb(16#7000#, x"08"); putb(16#7001#, x"00"); putb(16#7002#, x"07");  -- the frame's destination = our address
       putb(16#7003#, x"4D"); putb(16#7004#, x"36"); putb(16#7005#, x"35");
@@ -355,7 +377,7 @@ begin
       wr(0, x"0002");
       waitbit(5, 9, '1', "ISR.TXDN in loopback", errors);
       waitbit(5, 10, '1', "ISR.PKTRX: the frame came back", errors);
-      check(tx_frames = 1, "nothing went to the wire", errors);
+      check(tx_frames = 3, "nothing went to the wire", errors);                       -- (3 frames before this test)
       check(getf(16#2060#, 0)(1) = '1' and getf(16#2060#, 0)(0) = '1', "descriptor 3: PRX and LBK", errors);
       check(getf(16#2060#, 1) = x"004A", "descriptor 3: 70 + 4 bytes", errors);
       rdreg(3, v); check(v(7) = '1', "TCR.CRSL in loopback", errors);

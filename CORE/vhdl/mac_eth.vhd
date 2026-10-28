@@ -37,6 +37,9 @@ entity mac_eth is
       phy_reset_n_o : out std_logic;
 
       phase_i     : in  std_logic_vector(3 downto 0) := "0101";   -- RX sample phase (1:0), TX delay phase (3:2)
+      enable_i    : in  std_logic := '1';       -- the menu's Ethernet toggle (sys clock, quasi-static): 0 = the PHY
+                                                -- held in reset, no link, no frames in or out; the SONIC itself
+                                                -- keeps working, so the ROM driver never waits for it
       mac_o       : out std_logic_vector(47 downto 0);
       mac_valid_o : out std_logic;
       link_o      : out std_logic_vector(2 downto 0);              -- link up, 100M, full duplex (clk50)
@@ -78,6 +81,8 @@ architecture synthesis of mac_eth is
    signal m_mdio_i   : std_logic := '1';
    signal m_link     : std_logic := '0';
    signal e_link     : std_logic_vector(2 downto 0) := "000";
+   signal en_s       : std_logic_vector(1 downto 0) := "00";     -- enable_i into clk50
+   signal mac_rx_start, mac_rx_valid, mac_rx_end, mac_rx_ok : std_logic;
 begin
 
    i_clk : entity work.eth_clk
@@ -110,11 +115,11 @@ begin
          phy_txen_o  => phy_txen_o,
          rx_phase_i  => phase_i(1 downto 0),
          tx_phase_i  => phase_i(3 downto 2),
-         rx_start_o  => rx_start_o,
-         rx_valid_o  => rx_valid_o,
+         rx_start_o  => mac_rx_start,
+         rx_valid_o  => mac_rx_valid,
          rx_byte_o   => rx_byte_o,
-         rx_end_o    => rx_end_o,
-         rx_ok_o     => rx_ok_o,
+         rx_end_o    => mac_rx_end,
+         rx_ok_o     => mac_rx_ok,
          tx_start_i  => tx_start_i,
          tx_len_i    => tx_len_i,
          tx_addr_o   => tx_addr_o,
@@ -125,11 +130,15 @@ begin
    ---------------------------------------------------------------------------------------------
    -- PHY reset and management (MDC/MDIO), as eth_card.vhd
    ---------------------------------------------------------------------------------------------
-   phy_reset_n_o <= phy_up;
+   phy_reset_n_o <= phy_up and en_s(1);
    phy_mdc_o     <= m_mdc;
    phy_mdio_o    <= m_mdio_o;
    phy_mdio_oe_o <= m_mdio_oe;
-   link_o        <= e_link;
+   link_o        <= e_link when en_s(1) = '1' else "000";
+   rx_start_o    <= mac_rx_start and en_s(1);                -- off: no frames reach the SONIC
+   rx_valid_o    <= mac_rx_valid and en_s(1);
+   rx_end_o      <= mac_rx_end and en_s(1);
+   rx_ok_o       <= mac_rx_ok and en_s(1);
 
    p_mii : process (clk50)
       variable v_reg  : std_logic_vector(4 downto 0);
@@ -138,6 +147,7 @@ begin
    begin
       if rising_edge(clk50) then
          m_mdio_i <= phy_mdio_i;
+         en_s     <= en_s(0) & enable_i;
 
          if rst_cnt /= G_RESET_CYCLES then
             rst_cnt <= rst_cnt + 1;

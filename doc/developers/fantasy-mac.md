@@ -1914,7 +1914,13 @@ from the disk - the M5 path begins.
   LEARNED: `ramdump.py` ('R') resets the whole core before it reads, so the Mac reboots and
   the ROM's RAM test overwrites memory during the dump - every SDRAM dump above (the "junk"
   at the RRA, the descriptor "shift") is void; the ring and the Mac-side app are the
-  observers (memory file).
+  observers (memory file). THE PROOF (the fixed app, 2026-10-28 ~21:50): on sonic2 run 1
+  "chip read ptr = X (SDRAM copy) - DMA does NOT see the data cache" (and the chip received
+  a 558-byte LAN broadcast into X, wrote the descriptor back: both DMA directions work; run
+  2 read Z, a sequencing effect of run 1's packet having moved the RRA on); on sonic3 both
+  runs "the chip read the cache's copy - DMA coherent with the data cache", run 2 "frame in
+  X (120 bytes match)" with the four zero FCS bytes: the looped frame went TX DMA -> MAC
+  loopback -> RX DMA into the buffer the CPU's cache named. EtherTalk: next.
 - **What a MOVE16 costs (M5 `move16bench`, 2026-10-28 evening):** after vramff the
   Speedometer gains were +2/+3 percent at 8/16 bit only (the copy loop is half reads), so
   before another lever: a bench of the whole island. NEW `CORE/sim/mac/tb_move16.sv` +

@@ -1815,7 +1815,12 @@ from the disk - the M5 path begins.
   checkpoint cannot re-site; the second build is a fresh placement: M5-sonic-R6 (+0.375,
   WHS +0.033, 30 minutes, saved with fw/) boots System 7 to the Finder (HDMI grab 11:42).
   Its trace words 12..15 read zero: mac_trace's QNICE read side returned zeros for words
-  11..15 from before they existed (word 11 is dbg_q); fixed, third build. Field: pending.
+  11..15 from before they existed (word 11 is dbg_q); fixed, third build: M5-sonic2-R6
+  (+0.313, saved with fw/, THE CURRENT REFERENCE) boots to the Finder and its trace reads
+  `eth=0000 isr=0000 scr=0094 lnk=0007`: the PHY's link up at 100 Mbit full duplex on the
+  MEGA65's port (Steve's cable), the SONIC in its reset state (RST STP RXDIS) because
+  nothing has opened the ROM driver yet, no frames. Next: Steve switches the Network
+  control panel to EtherTalk; the trace then shows the driver's CR/ISR and the counters.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

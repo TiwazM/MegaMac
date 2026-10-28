@@ -238,15 +238,15 @@ static void StepLayout(Run *r)
     SetField(rra1, 2, BUF_WORDS); SetField(rra1, 3, 0);
     /* RDA: status, count, ptr0, ptr1, seq, link, in_use; 0 -> 1 -> EOL */
     for (i = 0; i < 5; i++) { SetField(rda0, i, 0); SetField(rda1, i, 0); }
-    SetField(rda0, 5, (unsigned short)(rda1 - desc));            /* no EOL: the chip moves on to 1 */
+    SetField(rda0, 5, (unsigned short)rda1);                     /* the low 16 bits of the address (URDA holds the upper); no EOL: the chip moves on to 1 */
     SetField(rda0, 6, 1);
-    SetField(rda1, 5, (unsigned short)(rda0 - desc) | 1);        /* EOL */
+    SetField(rda1, 5, (unsigned short)rda0 | 1);                 /* EOL */
     SetField(rda1, 6, 1);
     /* TDA: status, config, pkt_size, frag_count, ptr0, ptr1, size, link */
     SetField(tda, 0, 0); SetField(tda, 1, 0); SetField(tda, 2, FRAME_LEN); SetField(tda, 3, 1);
     SetField(tda, 4, (unsigned short)txFrame); SetField(tda, 5, (unsigned short)(txFrame >> 16));
     SetField(tda, 6, FRAME_LEN);
-    SetField(tda, 7, (unsigned short)(tda - desc) | 1);          /* EOL */
+    SetField(tda, 7, (unsigned short)tda | 1);                   /* EOL */
     /* CAM: entry 0 = our address (CAP0 = bytes 1:0 of the wire order), then the CE word */
     SetField(camd, 0, 0);
     SetField(camd, 1, (unsigned short)((mac[1] << 8) | mac[0]));
@@ -265,16 +265,16 @@ static void StepRegisters(Run *r)
     RegWr(R_CR, 0);                                              /* leaves reset, nothing else */
     RegWr(R_ISR, 0xFFFF);
     RegWr(R_URRA, (unsigned short)(desc >> 16));
-    RegWr(R_RSA, (unsigned short)(rra0 - desc));
-    RegWr(R_REA, (unsigned short)(rra0 - desc + 2 * 4 * FW));
-    RegWr(R_RRP, (unsigned short)(rra0 - desc));
-    RegWr(R_RWP, (unsigned short)(rra0 - desc + 2 * 4 * FW));
+    RegWr(R_RSA, (unsigned short)rra0);                         /* the chip's address = URRA:RSA, so the low 16 bits of the address, not an offset */
+    RegWr(R_REA, (unsigned short)(rra0 + 2 * 4 * FW));
+    RegWr(R_RRP, (unsigned short)rra0);
+    RegWr(R_RWP, (unsigned short)(rra0 + 2 * 4 * FW));
     RegWr(R_EOBC, 0x02F8);
     RegWr(R_URDA, (unsigned short)(desc >> 16));
-    RegWr(R_CRDA, (unsigned short)(rda0 - desc));
+    RegWr(R_CRDA, (unsigned short)rda0);
     RegWr(R_UTDA, (unsigned short)(desc >> 16));
-    RegWr(R_CTDA, (unsigned short)(tda - desc));
-    RegWr(R_CDP, (unsigned short)(camd - desc));
+    RegWr(R_CTDA, (unsigned short)tda);
+    RegWr(R_CDP, (unsigned short)camd);
     RegWr(R_CDC, 1);
     RegWr(R_TCR, 0);
     RegWr(R_IMR, 0);

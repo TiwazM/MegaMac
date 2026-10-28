@@ -940,7 +940,7 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   V  record only $F980xxxx (the DAFB registers, no VRAM)
 ;   f VVVVVVVVMMMMMMMM  include filter: record only (address and mask) = (value and mask)
 ;   x VVVVVVVVMMMMMMMM  exclude filter: never record where it matches (mask 0 = off)
-;   w AAAAAAAADDDD      freeze the trace when the newest entry is address A with data D
+;   w AAAAAAAADDDD      freeze the trace when the newest 8 entries are address A with data D (a loop)
 ;   D  announce a SCSI disk of 4096 sectors without an image (M4 bench)  d  print the SCSI words
 ;   s  dump the packed 1-bit screen (VRAM + $1000, 480 rows x 80 bytes, stride 1024) as hex
 ;   S  dump the expander's 8-bit shadow screen (VRAM + $200000, 480 rows x 640 bytes)
@@ -1106,6 +1106,8 @@ _HCIO_WSPIN     RSUB    MAC_RESET, 1
                 MOVE    M2M$RAMROM_DATA, R0
                 MOVE    WATCH_WP, R1
                 MOVE    @R0, @R1
+                MOVE    WATCH_N, R0             ; one entry is enough here
+                MOVE    1, @R0
                 MOVE    WATCH_ON, R0
                 MOVE    1, @R0
                 MOVE    0x0000, R1              ; R2:R1 iterations
@@ -1324,8 +1326,12 @@ _HX_DIG         MOVE    TRF_CNT, R3
                 RBRA    _HX_NW, !Z
                 CMP     12, @R3
                 RBRA    _HCIO_RET, !Z
-                MOVE    0, @R4                  ; the watch is set (address hi, lo, data);
-                RBRA    _HCIO_RET, 1            ; 'W' starts it
+                MOVE    0, @R4                  ; the watch is set (address hi, lo, data) and
+                MOVE    WATCH_N, R0             ; armed at once (sonic-coh, 2026-10-28; before: 'W'
+                MOVE    8, @R0                  ; started it): the newest 8 entries must all be
+                MOVE    WATCH_ON, R0            ; the access - a loop detector, so that one poll
+                MOVE    1, @R0                  ; of the value during an init does not freeze it
+                RBRA    _HCIO_RET, 1
 _HX_NW          CMP     0x0052, @R4             ; 'R' takes 8 digits: a Macintosh byte address
                 RBRA    _HX_NR, !Z
                 CMP     8, @R3
@@ -1406,12 +1412,16 @@ TRACE_WATCH     INCRB
                 CMP     @R3, R2
                 RBRA    _TW_NO, Z
                 MOVE    R2, @R3
-                SUB     1, R2                   ; the newest entry
-                AND     0x03FF, R2
+                MOVE    WATCH_N, R4             ; the newest WATCH_N entries must all be the
+                MOVE    @R4, R4                 ; access (1: 'W', 8: 'w' - a loop)
+                MOVE    R2, R5                  ; the write pointer
+                MOVE    0, @R1                  ; the ring
+_TW_L           SUB     1, R5                   ; the next newest entry
+                AND     0x03FF, R5
+                MOVE    R5, R2
                 AND     0xFFFD, SR
                 SHL     2, R2                   ; 4 words per entry
                 ADD     M2M$RAMROM_DATA, R2
-                MOVE    0, @R1                  ; the ring
                 MOVE    TRF_BUF, R3
                 CMP     @R2++, @R3++            ; address hi
                 RBRA    _TW_NO, !Z
@@ -1419,6 +1429,8 @@ TRACE_WATCH     INCRB
                 RBRA    _TW_NO, !Z
                 CMP     @R2, @R3                ; data
                 RBRA    _TW_NO, !Z
+                SUB     1, R4
+                RBRA    _TW_L, !Z
                 MOVE    1, @R1                  ; freeze
                 MOVE    M2M$RAMROM_DATA, R2
                 ADD     7, R2
@@ -5178,6 +5190,7 @@ FILT_INC        .BLOCK 5                        ; set flag + the include filter 
 FILT_EXC        .BLOCK 5                        ; the same for the exclude filter
 WATCH_ON        .BLOCK 1                        ; 'w': the trace freezes at the access in TRF_BUF
 WATCH_WP        .BLOCK 1                        ; the write pointer at the last look
+WATCH_N         .BLOCK 1                        ; entries that must match (1 for 'W', 8 for 'w')
 
 ; M4: the mounted SCSI units (bit 0 the disk, bit 1 the CD-ROM)
 DISK_UNITS      .BLOCK 1

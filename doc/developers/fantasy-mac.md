@@ -1738,8 +1738,13 @@ from the disk - the M5 path begins.
   toggled in the clock after a strobe sees the write, a strobe updates a cached line,
   the counters see the strobes; PASS, the other benches and the upstream suite (86/86)
   unchanged. ELAB R6 OK. Build M5-vramff-R6 (incremental from M5-ramrd2-R6, WNS +0.085
-  as the reference) boots System 7.5.3 to the Finder (HDMI grab 08:53, trace alive);
-  CPU Info and Speedometer: pending (Steve).
+  as the reference) boots System 7.5.3 to the Finder (HDMI grab 08:53, trace alive).
+  MEASURED (Steve, 2026-10-28 evening, on M5-sonic2-R6, which carries it): CPU Info VRAM
+  write long 66 ns (was 100 on vstrm1; the bench's forecast was ~70), VRAM read long 100
+  (unchanged: the reads keep the toggles). 66 ns is two bus clocks an iteration, less
+  than the plain ALU loop's 91: the posted store costs nothing any more, the loop runs
+  at the pipeline's issue rate (move.l + subq + bne). The 8/16-bit Speedometer numbers,
+  where the MOVE16 copy loop is the hot spot: pending (Steve).
 - **Ethernet: the SONIC (M5 `sonic`, started 2026-10-28; build pending):** Apple's
   developer note for the Quadra 800 (read that morning for other reasons) lists the SONIC
   Ethernet controller at $5000A000 with its address PROM at $50008000, and the Quadra 800

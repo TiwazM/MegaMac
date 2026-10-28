@@ -1945,7 +1945,14 @@ from the disk - the M5 path begins.
   usage" patch), ST/STP reset each other, TXP cleared at the end of the list / after a halt
   / on abort, the watchdog "rolls over from 0000 0000h to FFFF FFFFh" and continues (clocked
   at TXC). FIX (mac_sonic.vhd): HTX stays set in the CR until the next TXP (MAME) or a
-  reset; tb_sonic checks it. Build M5-sonic4-R6 from REF M5-sonic3-R6: running.
+  reset; tb_sonic checks it. Build M5-sonic4-R6 (incremental from M5-sonic3-R6, WNS +0.175 /
+  WHS +0.033, saved with fw/, THE REFERENCE). **ETHERTALK SWITCHES (2026-10-28 23:35):** the
+  Network control panel shows "EtherTalk Built In", EtherTalk version 2.5.7, "Current Zone:
+  < No zones available >" (no AppleTalk router on the LAN - right), and the chip's
+  counters right after: 37 frames sent, 149 received, CR 0028 (receiver on, timer
+  running), ISR 1000. The ROM's own Ethernet driver runs on the SONIC model end to end:
+  init, CAM, loopback self-test, AARP/NBP on the wire. Next: an AppleShare server
+  (netatalk 4 on a Pi/VM with the TrueNAS share) to see in the Chooser.
   Also seen: the SONIC's slot interrupt line in main.vhd's dbg word read 0 while ISR had only
   LCD (not in IMR) - consistent; and the island's fast-port counter stood still during the
   poll (the loop and the VBL run from the caches).

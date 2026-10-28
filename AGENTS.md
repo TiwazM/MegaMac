@@ -97,7 +97,10 @@ verbatim so upstream merges stay easy:
   cache pushes the line if dirty (the walker's wk_* port, a second client), a write's
   line is invalidated (L1 + L2), the queue drains, then the SDRAM access. Also an L2
   store-vs-invalidate race fixed. Benches `tb_dmacoh.sv` (the island, `move16_asm/`),
-  tb_l2, tb_sonic; the Mac-side `CORE/sonictest/` app proves it on the board.
+  tb_l2, tb_sonic; the Mac-side `CORE/sonictest/` app proves it on the board. Then
+  HTX had to stay set in the CR until the next TXP (the driver polls for it after
+  RXDIS+HTX). **EtherTalk switches on M5-sonic4-R6 (2026-10-28):** the ROM driver runs
+  end to end, frames on the wire; "no zones" without an AppleTalk router.
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

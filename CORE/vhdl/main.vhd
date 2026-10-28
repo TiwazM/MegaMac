@@ -57,6 +57,8 @@ entity main is
       fpv_ack_i               : in  std_logic := '0';
       fpv_rdata_i             : in  std_logic_vector(31 downto 0) := (others => '0');
       fpv_rline_i             : in  std_logic_vector(127 downto 0) := (others => '0');   -- a VRAM line fill's answer (vramwt)
+      fpv_wr_o                : out std_logic;                     -- a fire-and-forget VRAM write (vramff)
+      fpv_wfull_i             : in  std_logic := '0';
 
       -- IDE board (ide_board.vhd in the parent)
       ide_sel_o               : out std_logic;
@@ -221,6 +223,8 @@ architecture synthesis of main is
          fpv_ack      : in  std_logic;
          fpv_rdata    : in  std_logic_vector(31 downto 0);
          fpv_rline    : in  std_logic_vector(127 downto 0);
+         fpv_wr       : out std_logic;
+         fpv_wfull    : in  std_logic;
          rtg_aen      : out std_logic;
          rtg_rd       : out std_logic;
          rtg_wr       : out std_logic;
@@ -368,6 +372,8 @@ begin
          fpv_ack      => fpv_ack_i,
          fpv_rdata    => fpv_rdata_i,
          fpv_rline    => fpv_rline_i,
+         fpv_wr       => fpv_wr_o,
+         fpv_wfull    => fpv_wfull_i,
          rtg_aen      => rtg_aen,
          rtg_rd       => rtg_rd,
          rtg_wr       => rtg_wr,

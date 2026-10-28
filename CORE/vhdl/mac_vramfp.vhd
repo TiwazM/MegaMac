@@ -45,6 +45,19 @@
 -- the line. A write by the CPU's 16-bit port or inval_i (the blitter) drops every
 -- line.
 --
+-- Fire-and-forget writes (2026-10-28, vramff; the PC profile of Speedometer's 8-bit test
+-- found the System's MOVE16 copy loop, four posted stores a line, and each store cost the
+-- island's bus side its toggle, the ack and the pop: three bus clocks): the island now
+-- pops a VRAM write with a one-clock strobe (fpv_wr_i, the data lines valid in that
+-- clock) and nothing to wait for, so it pops the next entry in the next clock; the
+-- strobe pushes the write here without an acknowledgement. The backpressure is
+-- fpv_wfull_o, registered from the queue's count: the island holds a VRAM write while
+-- it is set, and may still send the two strobes that are in flight when it rises
+-- (one popped in the clock the flag was computed, one in the clock it reaches the
+-- island), so it rises at 14 of the 16 entries. Reads keep the toggles. The toggle
+-- path for writes stays (the island no longer uses it); a strobe has priority over a
+-- toggle in the same clock, the toggle is taken in the next one (a read's lines hold).
+--
 -- Byte order: fp_wdata(31 downto 24) is the byte at the longword's address, fp_be(3)
 -- its strobe; the VRAM port carries the even Macintosh byte in bits 7..0 (lane 0, the
 -- lds strobe) and the odd one in 15..8 (mac_bus.v swaps the CPU's 16-bit cycles the
@@ -70,6 +83,8 @@ entity mac_vramfp is
       fpv_rdata_o    : out std_logic_vector(31 downto 0);
       fpv_rline_o    : out std_logic_vector(127 downto 0); -- the line, its first byte in bits 127..120 (the island's fp_rdata order)
       fpv_ack_o      : out std_logic;
+      fpv_wr_i       : in  std_logic := '0';               -- a fire-and-forget write (vramff): pushed, never acknowledged
+      fpv_wfull_o    : out std_logic;                      -- 14 or more of the 16 entries used: the island holds its VRAM writes
 
       -- the CPU's 16-bit VRAM access (main.vhd's fram_* when fram_rtg)
       c_sel_i        : in  std_logic;
@@ -135,6 +150,8 @@ architecture synthesis of mac_vramfp is
    signal q_wp, q_rp : unsigned(4 downto 0) := (others => '0');   -- one bit more than the index: full / empty
    signal q_empty    : std_logic;
    signal q_full     : std_logic;
+   signal q_cnt      : unsigned(4 downto 0);
+   signal wfull_r    : std_logic := '0';
    signal q_head     : std_logic_vector(C_QW - 1 downto 0);
    signal acc_wr_r   : std_logic := '0';
    signal acc_rd_r   : std_logic := '0';
@@ -177,7 +194,10 @@ begin
    lf_req_o    <= lf_req;
    lf_addr_o   <= rd_addr(21 downto 5);
 
+   fpv_wfull_o <= wfull_r;
+
    q_empty <= '1' when q_wp = q_rp else '0';
+   q_cnt   <= q_wp - q_rp;
    q_full  <= '1' when q_wp(3 downto 0) = q_rp(3 downto 0) and q_wp(4) /= q_rp(4) else '0';
    q_head  <= q_mem(to_integer(q_rp(3 downto 0)));
 
@@ -207,6 +227,7 @@ begin
       variable v_be   : std_logic_vector(3 downto 0);
       variable v_ci   : natural range 0 to 127;            -- the cache index of a write / a fill word
       variable v_cnt  : unsigned(4 downto 0);
+      variable v_push : boolean;                           -- queue the write on the data lines
    begin
       if rising_edge(clk_i) then
          wr_r     <= '0';
@@ -214,25 +235,22 @@ begin
          acc_rd_r <= '0';
          skip_rdy <= v_ready_c_i;
          v_take   := false;
+         v_push   := false;
+         if q_cnt >= 14 then wfull_r <= '1'; else wfull_r <= '0'; end if;
 
-         -- the island's request: a write is queued and acknowledged at once (unless the
-         -- queue is full) and updates the cache line that holds it; a read is noted and
-         -- acknowledged with its data
-         if fpv_req_i /= req_seen then
+         -- the island's request: a fire-and-forget write (the strobe) is queued; a toggled
+         -- write is queued and acknowledged at once (unless the queue is full); a queued
+         -- write updates the cache line that holds it; a read is noted and acknowledged
+         -- with its data
+         if fpv_wr_i = '1' then
+            assert q_full = '0' report "mac_vramfp: a fire-and-forget write into a full queue" severity failure;
+            v_push := true;
+         elsif fpv_req_i /= req_seen then
             if fp_we_i = '1' then
                if q_full = '0' then
-                  q_mem(to_integer(q_wp(3 downto 0))) <= fp_addr_i(21 downto 2) & fp_be_i & fp_wdata_i;
-                  q_wp     <= q_wp + 1;
+                  v_push   := true;
                   req_seen <= fpv_req_i;
                   ack      <= fpv_req_i;
-                  acc_wr_r <= '1';
-                  if w_hit = '1' then
-                     v_ci := w_line * 8 + to_integer(unsigned(fp_addr_i(4 downto 2)));
-                     if fp_be_i(3) = '1' then ce_lo(v_ci) <= fp_wdata_i(31 downto 24); end if;
-                     if fp_be_i(2) = '1' then ce_hi(v_ci) <= fp_wdata_i(23 downto 16); end if;
-                     if fp_be_i(1) = '1' then co_lo(v_ci) <= fp_wdata_i(15 downto 8);  end if;
-                     if fp_be_i(0) = '1' then co_hi(v_ci) <= fp_wdata_i(7 downto 0);   end if;
-                  end if;
                end if;
             elsif rd_pend = '0' then
                rd_pend   <= '1';
@@ -241,6 +259,18 @@ begin
                h_k       <= (others => '0');
                req_seen  <= fpv_req_i;
                acc_rd_r  <= '1';
+            end if;
+         end if;
+         if v_push then
+            q_mem(to_integer(q_wp(3 downto 0))) <= fp_addr_i(21 downto 2) & fp_be_i & fp_wdata_i;
+            q_wp     <= q_wp + 1;
+            acc_wr_r <= '1';
+            if w_hit = '1' then
+               v_ci := w_line * 8 + to_integer(unsigned(fp_addr_i(4 downto 2)));
+               if fp_be_i(3) = '1' then ce_lo(v_ci) <= fp_wdata_i(31 downto 24); end if;
+               if fp_be_i(2) = '1' then ce_hi(v_ci) <= fp_wdata_i(23 downto 16); end if;
+               if fp_be_i(1) = '1' then co_lo(v_ci) <= fp_wdata_i(15 downto 8);  end if;
+               if fp_be_i(0) = '1' then co_hi(v_ci) <= fp_wdata_i(7 downto 0);   end if;
             end if;
          end if;
 
@@ -352,7 +382,7 @@ begin
          if rst_i = '1' then
             state <= S_IDLE; req_seen <= '0'; ack <= '0';
             q_wp <= (others => '0'); q_rp <= (others => '0'); rd_pend <= '0';
-            rstate <= R_IDLE; lf_req <= '0'; valid <= (others => '0');
+            rstate <= R_IDLE; lf_req <= '0'; valid <= (others => '0'); wfull_r <= '0';
          end if;
       end if;
    end process p_fast;

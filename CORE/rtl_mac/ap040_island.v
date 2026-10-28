@@ -141,6 +141,12 @@ module ap040_island
 	input             fpv_ack,
 	input      [31:0] fpv_rdata,
 	input     [127:0] fpv_rline,    // MegaMac 2026-10-27 (vramwt): a VRAM line fill's answer
+	// MegaMac 2026-10-28 (vramff): a VRAM write is fire-and-forget - popped with this
+	// one-clock strobe (the data lines valid in the same clock, nothing to wait for),
+	// so the next entry pops in the next clock; fpv_wfull holds such a pop while the
+	// adapter's queue is nearly full (it may take two more strobes after raising it)
+	output reg        fpv_wr,
+	input             fpv_wfull,
 	input     [127:0] fp_rdata,
 	input             fp_ack,
 
@@ -659,6 +665,7 @@ wire        e_mrom = MACBUS != 0 && ((e_addr[31:28] == 4'h4) || e_movl);
 // too, as single reads and writes (never fills: DTT0 keeps it uncached, the compat posts its
 // writes). fp_addr[25] marks such an access; mac_vramfp.vhd serves it (mac_sdram never sees it)
 wire        e_mvram = MACBUS != 0 && (e_addr[31:22] == 10'h3E4) && !e_addr[21];
+wire        e_mvwr  = e_mvram && b_ent[QE-4];                  // MegaMac (vramff): ... a write
 wire        e_fit  = (e_size == `AP040_SZ_B) ||
                      (e_size == `AP040_SZ_W && e_addr[1:0] != 2'b11) ||
                      (e_size == `AP040_SZ_L && e_addr[1:0] == 2'b00);
@@ -706,6 +713,7 @@ always @(posedge clk) begin
 		b_fp     <= 0;
 		b_fpv    <= 0;
 		fpv_req  <= 0;
+		fpv_wr   <= 0;
 		b_rp     <= 0;
 		b_rpg    <= 0;
 		b_ack_tr <= 0;
@@ -724,7 +732,8 @@ always @(posedge clk) begin
 			b_snp_addr_r <= snoop_addr;
 		end
 		// (a Fast RAM access still in the controller after a reset is let finish)
-		if (!b_req && !b_fp && fp_ack == fp_req && fpv_ack == fpv_req && !b_empty) begin
+		fpv_wr <= 0;
+		if (!b_req && !b_fp && fp_ack == fp_req && fpv_ack == fpv_req && !b_empty && !(e_fp && e_mvwr && fpv_wfull)) begin
 			// the next entry; it was written before the pointer that shows it
 			{b_ans, b_walk, b_fill, r_write, r_instr, r_size, r_fc, r_addr, r_wdata} <= b_ent[QE-1:0];
 			if (MACBUS != 0 && e_addr[31:28] == 4'h4) mac_overlay <= 1'b0;   // MegaMac: first ROM access
@@ -737,9 +746,18 @@ always @(posedge clk) begin
 			if (e_cons)                          // words the CPU took from the stream
 				ids_cons <= (e_size == `AP040_SZ_L) ? 2'd2 : 2'd1;
 			else if (e_fp) begin
-				b_fp     <= 1;
-				if (e_mvram) begin b_fpv <= 1; fpv_req <= ~fpv_req; end   // MegaMac: the VRAM's own toggle
-				else fp_req <= ~fp_req;
+				// MegaMac (vramff): a VRAM write is done with its strobe - no b_fp, no toggle;
+				// one that wanted an answer (none under WRITE_BUF) is answered now
+				if (e_mvwr) begin
+					fpv_wr  <= 1;
+					b_err_r <= 0;
+					if (b_ent[QE-1]) b_ack_tr <= ~b_ack_tr;
+				end
+				else begin
+					b_fp <= 1;
+					if (e_mvram) begin b_fpv <= 1; fpv_req <= ~fpv_req; end   // MegaMac: the VRAM's own toggle
+					else fp_req <= ~fp_req;
+				end
 				fp_we    <= b_ent[QE-4];
 				fp_line  <= e_fill;
 				fp_walk  <= b_ent[QE-2];

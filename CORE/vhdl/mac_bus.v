@@ -69,6 +69,8 @@ module mac_bus
 	input             fpv_ack,
 	input      [31:0] fpv_rdata,
 	input     [127:0] fpv_rline,    // MegaMac 2026-10-27 (vramwt): a VRAM line fill's answer
+	output            fpv_wr,       // MegaMac 2026-10-28 (vramff): a fire-and-forget VRAM write (one-clock strobe)
+	input             fpv_wfull,    // ... held while the adapter's queue is nearly full
 
 	// RTG registers and blitter
 	output            rtg_aen,
@@ -189,6 +191,7 @@ ap040_island #(
 	.fp_rdata(fp_rdata),
 	.fp_ack(fp_ack),
 	.fpv_req(fpv_req), .fpv_ack(fpv_ack), .fpv_rdata(fpv_rdata), .fpv_rline(fpv_rline),
+	.fpv_wr(fpv_wr), .fpv_wfull(fpv_wfull),
 	.ide_win(9'd0),                 // no read-ahead stream (the board's ids_rdy_i is tied 0)
 	.ids_rdy(ids_rdy),
 	.ids_we(1'b0),

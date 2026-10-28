@@ -25,6 +25,7 @@ architecture sim of tb_vramfp is
    signal fp_rdata   : std_logic_vector(31 downto 0);
    signal fp_rline   : std_logic_vector(127 downto 0);
    signal fp_line    : std_logic := '0';
+   signal fp_wr, fp_wfull : std_logic := '0';          -- the fire-and-forget strobe and its backpressure (vramff)
    -- the CPU's port
    signal c_sel, c_we, c_lds_n, c_uds_n, c_ready : std_logic := '0';
    signal c_addr     : std_logic_vector(21 downto 1) := (others => '0');
@@ -63,6 +64,7 @@ begin
       port map (clk_i => clk, rst_i => rst,
          fpv_req_i => fp_req, fp_we_i => fp_we, fp_addr_i => fp_addr, fp_be_i => fp_be, fp_wdata_i => fp_wdata,
          fpv_rdata_o => fp_rdata, fpv_rline_o => fp_rline, fpv_ack_o => fp_ack, fp_line_i => fp_line,
+         fpv_wr_i => fp_wr, fpv_wfull_o => fp_wfull,
          c_sel_i => c_sel, c_we_i => c_we, c_addr_i => c_addr, c_lds_n_i => c_lds_n, c_uds_n_i => c_uds_n,
          c_data_i => c_wdata, c_data_o => c_rdata, c_ready_o => c_ready,
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
@@ -154,6 +156,29 @@ begin
          end loop;
          clocks := t;
       end procedure;
+      -- N longword writes from byte address a on as fire-and-forget strobes, issued like the
+      -- island does: one a clock, none in a clock that starts with the flag up (the strobe is
+      -- registered: it reaches the block a clock after the decision); returns the clocks from
+      -- the first strobe to the last
+      procedure ffburst(a : natural; n : natural; variable clocks : out natural) is
+         variable t : natural := 0;
+         variable i : natural := 0;
+      begin
+         wait until rising_edge(clk);
+         while i < n loop
+            if fp_wfull = '0' then
+               fp_we <= '1'; fp_be <= "1111"; fp_wdata <= std_logic_vector(to_unsigned(16#A0# + i, 8)) & std_logic_vector(to_unsigned(i, 8)) & std_logic_vector(to_unsigned(i, 8)) & std_logic_vector(to_unsigned(i, 8));
+               fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(a + 4 * i, 22)(21 downto 2));
+               fp_wr <= '1';
+               i := i + 1;
+            else
+               fp_wr <= '0';
+            end if;
+            wait until rising_edge(clk); t := t + 1;
+         end loop;
+         fp_wr <= '0';
+         clocks := t;
+      end procedure;
       procedure cpu(we : std_logic; wa : natural; lds_n, uds_n : std_logic; d : std_logic_vector(15 downto 0)) is
          variable t : natural := 0;
       begin
@@ -243,6 +268,46 @@ begin
       check(fp_rline = x"C8282828" & x"C9292929" & x"CA2A2A2A" & x"CB2B2B2B", "a line fill that misses fetches its block", errors);
       fp_line <= '0';
       check(acc_wr_n = 1 + 1 + 1 + 2 + 16 + 120 + 2 and acc_rd_n = 1 + 2 + 2 + 5 + 2, "the counters saw the requests (" & integer'image(acc_wr_n) & " writes, " & integer'image(acc_rd_n) & " reads)", errors);
+
+      -- 7f: fire-and-forget writes (vramff): 16 strobes go in at one a clock, nothing acknowledged;
+      --     a read behind them waits for the drain; 120 strobes: the flag holds the issue while the
+      --     queue is nearly full, nothing is lost (the block's assertion would stop the run)
+      ffburst(16#C00#, 16, clk_n);
+      report "16 fire-and-forget writes: " & integer'image(clk_n) & " clocks";
+      check(clk_n <= 18, "16 strobes went in at one a clock (" & integer'image(clk_n) & ")", errors);
+      fast('0', 16#C3C#, "1111", x"00000000");
+      check(fp_rdata = x"AF0F0F0F", "a read behind the strobes waits for them: the last longword", errors);
+      ffburst(16#1000#, 120, clk_n);
+      report "120 fire-and-forget writes: " & integer'image(clk_n) & " clocks";
+      check(clk_n < 120 * 3, "120 strobes took less than 3 clocks a longword (" & integer'image(clk_n) & ")", errors);
+      wait for 5 us;
+      for i in 0 to 119 loop
+         if mem(16#800# + 2 * i) /= std_logic_vector(to_unsigned(i, 8)) & std_logic_vector(to_unsigned(16#A0# + i, 8)) then
+            check(false, "fire-and-forget word " & integer'image(i) & " landed", errors);
+         end if;
+      end loop;
+      -- a strobe with a read toggled in the next clock (the island pops the read right behind the
+      -- write): the read sees the write
+      wait until rising_edge(clk);
+      fp_we <= '1'; fp_be <= "1111"; fp_wdata <= x"13579BDF"; fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(16#1200#, 22)(21 downto 2)); fp_wr <= '1';
+      wait until rising_edge(clk);
+      fp_wr <= '0'; fp_we <= '0'; fp_req <= not fp_req;
+      clk_n := 0;
+      loop
+         wait until rising_edge(clk); clk_n := clk_n + 1;
+         exit when fp_ack = fp_req or clk_n > 200;
+      end loop;
+      check(fp_rdata = x"13579BDF", "a read toggled the clock after a strobe sees the write", errors);
+      -- a strobe into a line the cache holds updates the line: the read hits with the new data
+      fast('0', 16#1204#, "1111", x"00000000");            -- (the block of $1200 is in the cache now; $1204 was never written)
+      check(fp_rdata = x"00000000", "the longword behind it is still blank", errors);
+      wait until rising_edge(clk);
+      fp_we <= '1'; fp_be <= "0011"; fp_wdata <= x"0000EEFF"; fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(16#1204#, 22)(21 downto 2)); fp_wr <= '1';
+      wait until rising_edge(clk);
+      fp_wr <= '0'; fp_we <= '0';
+      fast('0', 16#1204#, "1111", x"00000000");
+      check(fp_rdata = x"0000EEFF", "a strobe updates the cached line: the read hits with the new bytes (" & to_hstring(fp_rdata) & ")", errors);
+      check(acc_wr_n = 1 + 1 + 1 + 2 + 16 + 120 + 2 + 16 + 120 + 2 and acc_rd_n = 1 + 2 + 2 + 5 + 2 + 1 + 1 + 2, "the counters saw the strobes too (" & integer'image(acc_wr_n) & " writes, " & integer'image(acc_rd_n) & " reads)", errors);
 
       -- 8: the 1-bit screen (the expander on): a fast write of the first screen word mirrors 16 shadow
       --    bytes at $1000 (word $800..): AA55 -> even byte AA = pixels 1010..., odd 55 = 0101...

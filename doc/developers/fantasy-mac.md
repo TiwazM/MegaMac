@@ -1713,6 +1713,33 @@ from the disk - the M5 path begins.
   words; `CORE/tools/ramdump.py ADDR [-n blocks] [-d]` wraps it and disassembles with
   capstone. Check on the board: Macintosh $0000 is the vector table (ROM addresses
   $408xxxxx), then the loop at $9E00.
+- **Fire-and-forget VRAM writes (M5 `vramff`, 2026-10-28; build M5-vramff-R6 from
+  M5-ramrd2-R6):** lever (1) of the profile. The island's bus side used to run a VRAM
+  write like any fast-port transaction: pop, toggle `fpv_req`, wait for `fpv_ack` (the
+  adapter answered it in the same clock), see the ack, pop the next - three bus clocks a
+  posted store, and a MOVE16 is four of them. Now `ap040_island.v` pops a VRAM write
+  (`e_mvwr` = `e_mvram` and the entry's write bit) with a registered one-clock strobe
+  `fpv_wr` next to the data lines, sets neither `b_fp` nor a toggle, and pops the next
+  entry in the next clock (a write that wanted an answer - none under WRITE_BUF - gets
+  `b_ack_tr` at the pop). `mac_vramfp.vhd` pushes the strobe into its queue without an
+  acknowledgement (one push a clock: the strobe has priority over a toggled write in the
+  same clock, which the island no longer sends anyway, and a toggled read is noted in the
+  next clock - its lines hold). The backpressure is the registered `fpv_wfull_o` (14 or
+  more of the 16 entries): the island holds a VRAM write while it is up, and may still
+  deliver the two strobes in flight when it rises (one popped in the clock the flag was
+  computed, one in the clock it reached the island), so the queue tops out at exactly 16;
+  an `assert` in the adapter catches a push into a full queue in simulation. Reads keep
+  the toggles, so a read behind strobed writes still waits for the queue to drain, and
+  the cache-line update on a push is the same code (`v_push`). Plumbed through
+  mac_bus.v, main.vhd (`fpv_wr_o`/`fpv_wfull_i`) and mega65.vhd. Bench
+  (`CORE/sim/mac/tb_vramfp.vhd`, `ffburst` issues strobes as the island does, one a
+  clock unless the flag was up at the edge): 16 strobes in 16 clocks (the toggled burst:
+  48), 120 in 215 (was 360; the drain, ~1.8 clocks a longword, is the limit now), a read
+  toggled in the clock after a strobe sees the write, a strobe updates a cached line,
+  the counters see the strobes; PASS, the other benches and the upstream suite (86/86)
+  unchanged. ELAB R6 OK. Build M5-vramff-R6 (incremental from M5-ramrd2-R6, WNS +0.085
+  as the reference) boots System 7.5.3 to the Finder (HDMI grab 08:53, trace alive);
+  CPU Info and Speedometer: pending (Steve).
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

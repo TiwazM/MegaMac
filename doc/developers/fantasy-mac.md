@@ -1905,7 +1905,16 @@ from the disk - the M5 path begins.
   the app's buffers; two runs with the roles swapped; prints PTEST of its block, the TDA/
   RDA fields and ISR. On M5-sonic2-R6 it should say X; on the sonic-coh build Y, and the
   frame must land in the buffer. Needs a card trip for the ISO.
-  BUILD: M5-sonic3-R6 (incremental from M5-sonic2-R6: no I/O change) - running.
+  BUILD: M5-sonic3-R6 (incremental from M5-sonic2-R6: no I/O change), WNS +0.088 / WHS
+  +0.033, saved with fw/, the reference. FIRST FIELD RESULT of the SONIC Test app, still on
+  sonic2: "the chip read neither pointer" with every DMA read returning 0x33333333 - an app
+  bug, not the hardware: it programmed RSA/RRP/REA/RWP/CRDA/CTDA/CDP and the descriptor
+  links as offsets from the descriptor area instead of the low 16 bits of the address (the
+  chip's address is URRA:RRP), so the chip read from $00150000 on (fixed, 034cb98). ALSO
+  LEARNED: `ramdump.py` ('R') resets the whole core before it reads, so the Mac reboots and
+  the ROM's RAM test overwrites memory during the dump - every SDRAM dump above (the "junk"
+  at the RRA, the descriptor "shift") is void; the ring and the Mac-side app are the
+  observers (memory file).
 - **What a MOVE16 costs (M5 `move16bench`, 2026-10-28 evening):** after vramff the
   Speedometer gains were +2/+3 percent at 8/16 bit only (the copy loop is half reads), so
   before another lever: a bench of the whole island. NEW `CORE/sim/mac/tb_move16.sv` +

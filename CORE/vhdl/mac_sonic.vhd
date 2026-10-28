@@ -517,9 +517,14 @@ begin
                      -- (sonic-coh, 2026-10-28: the EtherTalk switch hung in that poll while
                      -- the bit was cleared at once here)
                      -- TXP: the host may append descriptors to a list in transmission and re-send
-                     -- TXP (datasheet 3.5.4); the engine then re-reads the last link when it reaches
-                     -- the end (j_txr) instead of losing the command (sonic-coh 2026-10-29: Mac OS's
-                     -- ping replies queued for seconds until AppleTalk's next packet issued a TXP)
+                     -- TXP (datasheet 3.5.4: "if the SONIC is currently transmitting the Transmit
+                     -- command has no effect"; the appended packet is reached through the link the
+                     -- host cleared EOL on, or by the next TXP from CTDA = that link). The real
+                     -- chip's gap between its final link read and the TXP reset is a few clocks;
+                     -- here the link read is a DMA through the island's coherency handshake, tens
+                     -- of bus clocks, so a TXP in that gap re-reads the link once at the end
+                     -- (j_txr) - the datasheet's "assures that the SONIC will transmit all the
+                     -- packets" kept (2026-10-29: Mac OS's ping replies queued for seconds)
                      if reg_data_i(B_TXP)   = '1' then
                         if j_tx = '1' then j_txr <= '1'; else j_tx <= '1'; end if;
                         v_cr(B_HTX) := '0';
@@ -716,7 +721,11 @@ begin
                   v_isr(I_TXDN) := '1';
                   j_tx  <= '0';
                   j_txr <= '0';
-                  r(R_CTDA) <= f_val and x"FFFE";                 -- the link's target (QEMU): the next TXP starts there
+                  -- "CTDA <- TXpktlink, loaded after all fragments have been read and successfully
+                  -- transmitted; if the halt transmit command is issued the CTDA register is not
+                  -- loaded" (3.5.3.1): the next TXP starts at the link's target - the slot the host
+                  -- appends to (3.5.4)
+                  if v_cr(B_HTX) = '0' then r(R_CTDA) <= f_val and x"FFFE"; end if;
                   es    <= ES_IDLE;
                else
                   r(R_CTDA) <= f_val and x"FFFE";

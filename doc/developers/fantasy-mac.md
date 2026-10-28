@@ -1743,8 +1743,15 @@ from the disk - the M5 path begins.
   write long 66 ns (was 100 on vstrm1; the bench's forecast was ~70), VRAM read long 100
   (unchanged: the reads keep the toggles). 66 ns is two bus clocks an iteration, less
   than the plain ALU loop's 91: the posted store costs nothing any more, the loop runs
-  at the pipeline's issue rate (move.l + subq + bne). The 8/16-bit Speedometer numbers,
-  where the MOVE16 copy loop is the hot spot: pending (Steve).
+  at the pipeline's issue rate (move.l + subq + bne). Speedometer colour (same evening):
+  1 bit 0.566 (vstrm1: 0.565), 2 bit 0.509 (0.511), 4 bit 0.434 (0.434), 8 bit 0.838
+  (0.822), 16 bit 0.824 (0.797), average 0.634. The expander depths unchanged as
+  expected; 8/16 bit +2/+3 percent only: the MOVE16 copy loop is half reads, and a VRAM
+  read still pays its toggled round trip through the island's bus side, so the stores
+  this removed were the smaller half of that loop's clocks. Next lever on this path: the
+  reads (MOVE16's four longword reads of one line; a 128-bit line read is one fast-port
+  transaction already on a cache miss, so the question is why the hot loop's source reads
+  miss or wait), before any more write work.
 - **Ethernet: the SONIC (M5 `sonic`, started 2026-10-28; build pending):** Apple's
   developer note for the Quadra 800 (read that morning for other reasons) lists the SONIC
   Ethernet controller at $5000A000 with its address PROM at $50008000, and the Quadra 800

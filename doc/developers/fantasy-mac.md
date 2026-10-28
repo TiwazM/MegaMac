@@ -1982,8 +1982,18 @@ from the disk - the M5 path begins.
   = the PHY in reset and no frames - and the Disk/CD lines with the auto-mounted names;
   incremental from M5-sonic4-R6 after Vivado's incremental SYNTHESIS segfaulted in "Cross
   Boundary and Area Optimization" - always NO_REF_SYNTH=1): WNS +0.175 / WHS +0.033, saved
-  with fw/, THE REFERENCE; without the HTX/CTDA corner (76fe8b1, the next build). Not
-  loaded yet (01:40): the ping retest, the toggle and the menu lines on the board next.
+  with fw/, THE REFERENCE; without the HTX/CTDA corner (76fe8b1, the next build). ON THE
+  BOARD (00:10-01:30): the Ethernet toggle works (ticked: link 0007 and the frame counters
+  moving; unticked: link 0000 and the counters frozen across dumps). The Disk/CD lines still
+  say "<Load>": HELP_MENU_INIT zeroes OPTM_HEAP ("calculated and activated inside
+  HELP_MENU"), so the heap exists only after the menu was opened once - DISK_AUTO_NAME at
+  PREP_START finds 0 and skips; needs a hook when the heap is ready (a small M2M exception
+  in HELP_MENU, or a deferred fill from HANDLE_CORE_IO). MacTCP's control panel now opens
+  with error -39 (eofErr reading the cdev) - its file was probably damaged by the reset I
+  gave the Mac while Steve was configuring it (the earlier EtherTalk-trace 'r's); Disk
+  First Aid from the CD boot refused the startup volume, a reinstall of MacTCP from the CD's
+  Installer is the next step, and if a fresh one also fails the disk path is suspect. The
+  ping retest on sonic5 is therefore still open (01:30, Steve to bed).
 - **What a MOVE16 costs (M5 `move16bench`, 2026-10-28 evening):** after vramff the
   Speedometer gains were +2/+3 percent at 8/16 bit only (the copy loop is half reads), so
   before another lever: a bench of the whole island. NEW `CORE/sim/mac/tb_move16.sv` +

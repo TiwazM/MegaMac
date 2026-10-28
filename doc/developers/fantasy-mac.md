@@ -1812,7 +1812,10 @@ from the disk - the M5 path begins.
   +0.085 but `write_bitstream` failed with "Site type pointers for element PAD and routed
   site do not match" on three IOB sites - the Ethernet pins turned from tie-offs into real
   buffers (the MDIO inout above all), which an incremental implementation from the old
-  checkpoint cannot re-site; the second build is a fresh placement. Field: pending.
+  checkpoint cannot re-site; the second build is a fresh placement: M5-sonic-R6 (+0.375,
+  WHS +0.033, 30 minutes, saved with fw/) boots System 7 to the Finder (HDMI grab 11:42).
+  Its trace words 12..15 read zero: mac_trace's QNICE read side returned zeros for words
+  11..15 from before they existed (word 11 is dbg_q); fixed, third build. Field: pending.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

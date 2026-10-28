@@ -510,8 +510,12 @@ begin
                      v_cr(B_RST) := '0';                                  -- leaving reset: nothing else
                   else
                      v_cr := v_cr or (reg_data_i and x"03BF");
-                     if reg_data_i(B_HTX)   = '1' then v_cr(B_HTX) := '0'; end if;
-                     if reg_data_i(B_TXP)   = '1' then j_tx <= '1'; end if;
+                     -- HTX stays set in the CR (QEMU, MAME: until the next TXP command or a
+                     -- reset; the datasheet samples it after a transmission) - Mac OS's ROM
+                     -- driver writes RXDIS, then HTX, and polls the CR until it reads HTX back
+                     -- (sonic-coh, 2026-10-28: the EtherTalk switch hung in that poll while
+                     -- the bit was cleared at once here)
+                     if reg_data_i(B_TXP)   = '1' then j_tx <= '1'; v_cr(B_HTX) := '0'; end if;
                      if reg_data_i(B_RXDIS) = '1' then v_cr(B_RXEN) := '0'; end if;
                      if reg_data_i(B_RXEN)  = '1' then v_cr(B_RXDIS) := '0'; end if;
                      if reg_data_i(B_STP)   = '1' then v_cr(B_ST) := '0'; end if;

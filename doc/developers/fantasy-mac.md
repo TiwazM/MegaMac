@@ -1920,7 +1920,35 @@ from the disk - the M5 path begins.
   2 read Z, a sequencing effect of run 1's packet having moved the RRA on); on sonic3 both
   runs "the chip read the cache's copy - DMA coherent with the data cache", run 2 "frame in
   X (120 bytes match)" with the four zero FCS bytes: the looped frame went TX DMA -> MAC
-  loopback -> RX DMA into the buffer the CPU's cache named. EtherTalk: next.
+  loopback -> RX DMA into the buffer the CPU's cache named.
+  ETHERTALK ON SONIC3 (22:00-23:00): no crash any more, but "Switching your AppleTalk
+  connection. One moment, please." for ever. The ring, filtered to the SONIC's registers
+  (the value halves: include `f50F0A000FFFFF000`, exclude the CR's first half
+  `x50F0A000FFFFFFFF` - a longword access is logged as ONE entry with its first half's
+  address and data unless that half is excluded, then the second half is logged with the
+  real value), the loop watch on the poll (`w50F0A0020024`, armed AFTER the reset: `r`
+  rebuilds the filters through the watch's own buffer and wipes the pattern; the firmware's
+  'w' now arms at once as a loop detector - the newest 8 entries must match, 83bf01a - the
+  old 'W' spin gave up after 10 s): the ROM driver's whole sequence with values - DCR 8023,
+  RCR E000, one RRA entry at $00159334, RDA $00159344, TDA $00158FE8, CAM $00159320, IMR
+  66F1, a 10 s watchdog re-armed on every tick (WT 02FA F080), LCAM polled 178 times
+  (CR 0228 -> 0028), timer ticks with PKTRX from the LAN, RCR rewritten to 0281 (MAC
+  loopback), a transmit (CR 0028 read, TXP written, TXDN), the looped packets received,
+  RCR back, then `CR = 0004` (RXDIS), CR read 0024, `CR = 0001` (HTX), CR read 0024, and
+  the poll of the CR at $00148E00 for ever with ISR's TC pending and the handler never
+  running. THE BUG: the model cleared HTX the moment it was written; the datasheet samples
+  HTX "after writing to the TXpktstatus field" (so it stays set while nothing transmits),
+  QEMU never clears it but by reset, MAME clears it at the next TXP command - and the
+  driver polls the CR until it reads HTX back. The DP83932C datasheet (TL/F/10492, fetched
+  as `dp83932c.pdf`): RXDIS "The RXEN bit is reset when the receiver is disabled" (RXDIS
+  stays; Linux's sonic_init saw CR 0024 on real hardware, the 2020 "Fix command register
+  usage" patch), ST/STP reset each other, TXP cleared at the end of the list / after a halt
+  / on abort, the watchdog "rolls over from 0000 0000h to FFFF FFFFh" and continues (clocked
+  at TXC). FIX (mac_sonic.vhd): HTX stays set in the CR until the next TXP (MAME) or a
+  reset; tb_sonic checks it. Build M5-sonic4-R6 from REF M5-sonic3-R6: running.
+  Also seen: the SONIC's slot interrupt line in main.vhd's dbg word read 0 while ISR had only
+  LCD (not in IMR) - consistent; and the island's fast-port counter stood still during the
+  poll (the loop and the VBL run from the caches).
 - **What a MOVE16 costs (M5 `move16bench`, 2026-10-28 evening):** after vramff the
   Speedometer gains were +2/+3 percent at 8/16 bit only (the copy loop is half reads), so
   before another lever: a bench of the whole island. NEW `CORE/sim/mac/tb_move16.sv` +

@@ -368,6 +368,23 @@ begin
       waitbit(5, 7, '1', "ISR.TC after the timer ran down", errors);
       wr(0, x"0010");                                         -- STP
 
+      -- HTX reads back set until the next TXP (the ROM driver polls for it), sonic-coh
+
+      wr(0, x"0001");
+
+      rdreg(0, v); check(v(0) = '1', "HTX stays set in the CR", errors);
+
+      wr(0, x"0002");
+
+      wait for 2 us;
+
+      rdreg(0, v); check(v(0) = '0', "... until a TXP command", errors);
+
+      wait for 40 us;
+
+      wr(5, x"7FFF");
+
+
       if errors = 0 then report "PASS: tb_sonic"; else report "FAILED: tb_sonic, " & integer'image(errors) & " errors"; end if;
       wait;
    end process;

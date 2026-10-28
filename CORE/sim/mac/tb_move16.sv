@@ -14,13 +14,15 @@
 // parameter block (SRC, DST, N iterations of 128 bytes, PASSES). A word write to $50F3DFF0
 // opens and closes the measured window; one PERF line per pass.
 module tb_move16;
+// SRC_ADDR / DST_ADDR in decimal ($00020000 = 131072, $F9000000 = 4177526784: iverilog -P
+// refuses values above 2^31 and -D a quote; no comment on a define line - iverilog keeps it)
 `ifndef SRC_ADDR
-`define SRC_ADDR 32'h00020000
+`define SRC_ADDR 131072
 `endif
 `ifndef DST_ADDR
-`define DST_ADDR 32'hF9000000
+`define DST_ADDR 4177526784
 `endif
-	parameter [31:0] SRC    = `SRC_ADDR;    // (-DSRC_ADDR=32\'h... : iverilog -P refuses values above 2^31)
+	parameter [31:0] SRC    = `SRC_ADDR;
 	parameter [31:0] DST    = `DST_ADDR;
 	parameter        N      = 256;
 	parameter        PASSES = 3;

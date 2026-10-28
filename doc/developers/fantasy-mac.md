@@ -1928,7 +1928,17 @@ from the disk - the M5 path begins.
   core's MOVE16 (a line read as one 128-bit fill into the buffer instead of four loads,
   the stores as one line store), then prefetching the next line on a sequential fill
   (the L2 or the island: the fill round trip is 25 clocks, of which the SDRAM's own two
-  slots are ~8). The VRAM -> VRAM and RAM -> RAM numbers: below when run.
+  slots are ~8). THE OTHER CASES (same bench): VRAM -> VRAM 77.4 CPU clocks a MOVE16 in
+  every pass (8 MB/s) - the source lines are VRAM line fills through mac_vramfp (49 CPU
+  clocks each, 60 percent of the clocks waiting; the adapter's read cache serves every
+  second line, the other fetches a 32-byte block: 1024 hits + 1024 misses, 25.9 bus
+  clocks toggle-to-ack on average; VRAM lines never enter the L2, l2_ok). RAM -> RAM 66.3
+  cold / 36.3 warm: the destination stores miss the copyback L1 (no write-allocate in
+  this core) and go to the SDRAM one longword each (8193 writes at 2.3 bus clocks: the
+  queue absorbs them, four extra CPU clocks a MOVE16 over the VRAM strobes). So a
+  CopyBits from an offscreen RAM buffer onto the screen (Speedometer's case) sits at
+  55 clocks a MOVE16, a screen-to-screen scroll at 77, both memory-bound on the SOURCE
+  fills; with the source warm the core's 32 remain.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

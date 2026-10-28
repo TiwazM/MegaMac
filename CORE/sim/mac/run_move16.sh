@@ -32,7 +32,8 @@ if [ -n "$1" ]; then
 	build "$1" "$2" "$3"; timeout 600 vvp work/tb_move16.vvp | grep -E "PERF|fills|SDRAM|VRAM|PASS|FAIL|bus:"
 	exit
 fi
-for c in "RAM-VRAM 32'h00020000 32'hF9000000" "VRAM-VRAM 32'hF9000000 32'hF9010000" "RAM-RAM 32'h00020000 32'h00030000"; do
+# (decimal: 131072 = $00020000, 196608 = $00030000, 4177526784 = $F9000000, 4177592320 = $F9010000)
+for c in "RAM-VRAM 131072 4177526784" "VRAM-VRAM 4177526784 4177592320" "RAM-RAM 131072 196608"; do
 	set -- $c
 	echo "== $1 (source $2, destination $3)"
 	build $2 $3

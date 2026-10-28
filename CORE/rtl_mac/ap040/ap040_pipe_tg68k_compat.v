@@ -95,6 +95,16 @@ module ap040_pipe_tg68k_compat
 	// chipset/DMA write snoop, already in this clock domain
 	input         cache_snoop_stb,
 	input  [31:0] cache_snoop_addr,
+	// MegaMac 2026-10-28 (sonic-coh): a DMA agent is about to read or write the line at
+	// cache_dma_addr (physical): while cache_dma_pend is held, the data cache pushes that
+	// line if it holds it dirty (the walker's wk_pend/wk_wait mechanism, M68040UM 3.2.5:
+	// a table search sees the cache's copy), and cache_dma_wait falls once the line is in
+	// memory (or was never dirty here). The caller then invalidates the line with
+	// cache_snoop_stb for a write. A real 68040 snoops the alternate master's cycles
+	// (supply dirty data / sink); this is the same coherency one line at a time.
+	input         cache_dma_pend,
+	input  [31:0] cache_dma_addr,
+	output        cache_dma_wait,
 	input         cache_z2_ena,
 	// Megamiga, October 2026: A31..A24 of a 16 MB Zorro III board (was
 	// A31..A27, a 128 MB window: the RTG board next to the RAM board fell into
@@ -276,6 +286,30 @@ wire  [2:0] mm_fc;
 wire        mm_ack, mm_nocache, mm_postok, mm_cb, mm_walk;
 wire        wk_pend, wk_wait;   // (copyback) the walker waits for a push of its set
 wire        sweep_busy;         // (copyback) a CINV/CPUSH sweep holds new walks off
+// MegaMac (sonic-coh): the DMA agent shares the cache's wk_* port with the walker. The
+// walker has priority; the agent takes the port while no walk is pending (dma_hold),
+// leaves it the clock after the cache has looked its line up (wk_wait low with the
+// port held: pushed, or no dirty way), and keeps wk_pend low for one clock (dma_gap) so
+// the cache's wk_chk clears before the walker's own request is seen again.
+reg         dma_hold, dma_gap;
+wire        wk_pend_c = dma_hold ? 1'b1 : (dma_gap ? 1'b0 : wk_pend);
+wire [31:0] wk_addr_c = dma_hold ? cache_dma_addr : walker_addr;
+wire        wk_wait_mmu = wk_wait | dma_hold | dma_gap;
+assign      cache_dma_wait = cache_dma_pend && !(dma_hold && !wk_wait);
+always @(posedge clk) begin
+	if (!nreset) begin
+		dma_hold <= 1'b0;
+		dma_gap  <= 1'b0;
+	end
+	else begin
+		if (dma_gap) dma_gap <= 1'b0;
+		if (!dma_hold && !dma_gap && cache_dma_pend && !wk_pend) dma_hold <= 1'b1;
+		else if (dma_hold && !wk_wait) begin
+			dma_hold <= 1'b0;
+			dma_gap  <= 1'b1;
+		end
+	end
+end
 wire [31:0] mm_rdata;
 
 // cache to bus adapter
@@ -542,7 +576,7 @@ ap040_mmu #(.IFP(IFP_ON ? 1 : 0)) mmu (
 	.walker_wdat(walker_wdat), .walker_ack(walker_ack), .walker_data(walker_data),
 	.walker_berr(walker_berr),
 	.phys_addr(mmu_addr_phys), .cache_inhibit(mmu_cache_inhibit), .m_nocache(mm_nocache), .m_postok(mm_postok), .m_cb(mm_cb), .walk_busy(mm_walk),
-	.walk_pend(wk_pend), .walk_wait(wk_wait),
+	.walk_pend(wk_pend), .walk_wait(wk_wait_mmu),   // MegaMac (sonic-coh): the DMA agent's turn waits too
 	.ifp_en(ifp_req), .ifp_addr(ifp_addr), .ifp_s(ifp_s),
 	.ifp_ok(ifp_tok), .ifp_pa(ifp_pa), .ifp_ci(ifp_tci),
 	.dfp_en(dfp_req), .dfp_addr(dfp_addr), .dfp_fc(dfp_fc),
@@ -854,8 +888,8 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		           (mm_instr & cache_chip & ~cache_allow_all)),
 		.c_cb((AP040_COPYBACK != 0) && mm_cb && cb_win),
 		.walk_busy(mm_walk),
-		.wk_pend(wk_pend),
-		.wk_addr(walker_addr),
+		.wk_pend(wk_pend_c),            // MegaMac (sonic-coh): the walker or the DMA agent
+		.wk_addr(wk_addr_c),
 		.wk_wait(wk_wait),
 		.sweep_busy(sweep_busy),
 		.s_stb(snp_stb),

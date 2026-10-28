@@ -1,0 +1,285 @@
+`timescale 1ps/1ps
+// MegaMac 2026-10-28 (CORE/sim/mac/run_move16.sh): what a MOVE16 costs on the island.
+// The real island (ap040_island.v with MegaMac's parameters: mac_bus.v's CPU040_OPTS 311,
+// MISPLIT, WRITE_BUF, FASTRAM, MACBUS, the L2) on its two clocks (42.037 MHz CPU, 28.375 MHz
+// bus), with models of the two fast-port servers: the SDRAM controller (sdram_ctrl.v's
+// 16-state slots at 113.5 MHz: a line read is two consecutive slots acknowledged at the
+// second's state 15, a write one slot acknowledged at state 2 or 4, a refresh slot every
+// 16th) and the VRAM adapter (mac_vramfp.vhd: the 16-entry write queue drained two clocks
+// a longword, the 16 x 32-byte read cache, a hit answered in a clock, a line hit in four,
+// a miss after the queue has drained plus a block fetch of LF_LAT clocks to the first word
+// and a word a clock after). The program (move16_asm/move16.s) runs Speedometer's copy
+// loop - 8 x MOVE16 (a4)+,(a5)+ an iteration - as Mac OS runs it (MMU on, 8 KB pages, RAM
+// copyback, DTT0 for the VRAM) over the source and destination the bench puts in the
+// parameter block (SRC, DST, N iterations of 128 bytes, PASSES). A word write to $50F3DFF0
+// opens and closes the measured window; one PERF line per pass.
+module tb_move16;
+`ifndef SRC_ADDR
+`define SRC_ADDR 32'h00020000
+`endif
+`ifndef DST_ADDR
+`define DST_ADDR 32'hF9000000
+`endif
+	parameter [31:0] SRC    = `SRC_ADDR;    // (-DSRC_ADDR=32\'h... : iverilog -P refuses values above 2^31)
+	parameter [31:0] DST    = `DST_ADDR;
+	parameter        N      = 256;
+	parameter        PASSES = 3;
+	parameter        LF_LAT = 24;          // VRAM block fetch: bus clocks to the first word
+	parameter        TRACE  = 0;           // 1: every fast-port event of pass 2's first iterations
+
+	// clocks: 113.5 MHz (SDRAM), 28.375 MHz (bus) = 1/4 of it, 42.037 MHz (CPU), all from 0
+	reg sysclk = 0, clk = 0, clk_cpu = 0;
+	always #4405  sysclk  = ~sysclk;
+	always #17620 clk     = ~clk;
+	always #11894 clk_cpu = ~clk_cpu;
+	reg nreset = 0;
+
+	// the island
+	wire [31:0] addr_out; wire [15:0] data_write; wire nwr, nuds, nlds, longword; wire [1:0] busstate;
+	wire        fp_req, fp_we, fp_line, fp_walk; wire [25:2] fp_addr; wire [3:0] fp_be; wire [31:0] fp_wdata;
+	wire [127:0] fp_rdata; wire fp_ack;
+	wire        fpv_req, fpv_ack, fpv_wr, fpv_wfull; wire [31:0] fpv_rdata; wire [127:0] fpv_rline;
+	wire [31:0] l2_hits, cacr_out, vbr_out, dbg_pc;
+	wire        nresetout, dbg_halted, cache_maint, ids_rdy, mac_overlay; wire [1:0] ids_cons;
+
+	ap040_island #(
+		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(0), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(0),
+		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(14)
+	) dut (
+		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(1'b1), .berr(1'b0),
+		.data_in(16'd0), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),
+		.busstate(busstate), .longword(longword), .ipl(3'b111),
+		.snoop_stb(1'b0), .snoop_addr(32'd0),
+		.dc_req(1'b0), .dc_we(1'b0), .dc_addr(32'd0), .dc_ack(),
+		.cache_z2_ena(1'b0), .cache_z3_base0(8'd0), .cache_z3_ena0(1'b0), .cache_z3_base1(7'd0), .cache_z3_ena1(1'b0),
+		.mac_bases(32'h0E0C0800), .cache_rom_ena(1'b0), .cache_slow_ena(1'b0), .mac_overlay(mac_overlay),
+		.fp_req(fp_req), .fp_we(fp_we), .fp_line(fp_line), .fp_walk(fp_walk), .l2_hits(l2_hits),
+		.fp_addr(fp_addr), .fp_be(fp_be), .fp_wdata(fp_wdata),
+		.fpv_req(fpv_req), .fpv_ack(fpv_ack), .fpv_rdata(fpv_rdata), .fpv_rline(fpv_rline),
+		.fpv_wr(fpv_wr), .fpv_wfull(fpv_wfull),
+		.fp_rdata(fp_rdata), .fp_ack(fp_ack),
+		.ide_win(9'd0), .ids_rdy(ids_rdy), .ids_we(1'b0), .ids_data(16'd0), .ids_last(1'b0), .ids_cons(ids_cons),
+		.nresetout(nresetout), .cacr_out(cacr_out), .vbr_out(vbr_out), .dbg_pc(dbg_pc), .dbg_halted(dbg_halted),
+		.cache_maint(cache_maint)
+	);
+
+	// ---------------------------------------------------------------------------------
+	// the SDRAM (sdram_ctrl.v's fast port): 4 MB of longwords - the ROM's MB at fp 0, RAM
+	// from fp byte 1 MB (the island adds it) - as sdram_ctrl's slots time them
+	// ---------------------------------------------------------------------------------
+	reg [31:0] mem [0:(1 << 20) - 1];
+	reg  [3:0] st = 0;                     // sdram_state
+	reg  [3:0] rcnt = 0;                   // slots since the last refresh
+	reg        p_req = 0, p_we, p_line; reg [25:2] p_addr; reg [3:0] p_be; reg [31:0] p_wr;
+	reg        ack_r = 0; assign fp_ack = ack_r;
+	reg        slot = 0, slot_we, slot_two, second;
+	reg [127:0] rd_r; assign fp_rdata = rd_r;
+	wire       p_pend = p_req ^ ack_r;
+	integer    sd_reads = 0, sd_lines = 0, sd_writes = 0, sd_wait = 0;   // slots waited for (sysclk)
+	integer    sd_req_t;
+	always @(posedge sysclk) begin
+		st <= st + 1'd1;
+		p_req <= fp_req; p_we <= fp_we; p_line <= fp_line; p_addr <= fp_addr; p_be <= fp_be; p_wr <= fp_wdata;
+		if (st == 0) begin
+			if (!slot) begin
+				if (&rcnt) rcnt <= 0;                                   // the refresh slot
+				else begin
+					if (!(~&rcnt)) ; else rcnt <= rcnt + 1'd1;
+					if (p_pend) begin
+						slot <= 1; slot_we <= p_we;
+						slot_two <= p_we && (|p_be[3:2]) && (|p_be[1:0]);
+					end
+				end
+			end
+			else if (second) begin slot <= 1; end                    // the line's second half
+		end
+		if (slot && slot_we && st == 2 && !slot_two) begin
+			slot <= 0; ack_r <= ~ack_r; sd_writes <= sd_writes + 1;
+			if (p_be[3]) mem[p_addr][31:24] <= p_wr[31:24];
+			if (p_be[2]) mem[p_addr][23:16] <= p_wr[23:16];
+			if (p_be[1]) mem[p_addr][15:8]  <= p_wr[15:8];
+			if (p_be[0]) mem[p_addr][7:0]   <= p_wr[7:0];
+		end
+		if (slot && slot_we && st == 4 && slot_two) begin
+			slot <= 0; ack_r <= ~ack_r; sd_writes <= sd_writes + 1;
+			mem[p_addr] <= p_wr;
+		end
+		if (slot && !slot_we && st == 15) begin
+			if (p_line && !second) second <= 1;
+			else begin
+				second <= 0; slot <= 0; ack_r <= ~ack_r;
+				if (p_line) sd_lines <= sd_lines + 1; else sd_reads <= sd_reads + 1;
+				rd_r <= {mem[{p_addr[25:4], 2'b00}], mem[{p_addr[25:4], 2'b01}], mem[{p_addr[25:4], 2'b10}], mem[{p_addr[25:4], 2'b11}]};
+			end
+		end
+	end
+
+	// ---------------------------------------------------------------------------------
+	// the VRAM adapter (mac_vramfp.vhd): 256 KB of the 2 MB window
+	// ---------------------------------------------------------------------------------
+	reg [31:0] vram [0:65535];
+	reg [55:0] q [0:15]; reg [4:0] q_wp = 0, q_rp = 0;
+	wire [4:0] q_cnt = q_wp - q_rp; wire q_empty = (q_cnt == 0); wire q_full = (q_cnt == 16);
+	reg        wfull_r = 0; assign fpv_wfull = wfull_r;
+	reg        req_seen = 0, vack = 0; assign fpv_ack = vack;
+	reg  [1:0] wst = 0;                    // 0 idle, 1 W0, 2 W1
+	reg  [3:0] w_be;
+	reg        rd_pend = 0, rd_isline; reg [21:2] rd_addr; reg [1:0] h_k; reg [2:0] rst = 0;  // 0 idle 1 wait 2 fill 3 hit
+	reg [16:0] tags [0:15]; reg [15:0] valid = 0; integer f_cnt;
+	wire [3:0] rd_line = rd_addr[8:5] ^ rd_addr[12:9];
+	wire       rd_hit  = valid[rd_line] && (tags[rd_line] == rd_addr[21:5]);
+	wire [3:0] w_line  = fp_addr[8:5] ^ fp_addr[12:9];
+	reg [31:0] vrd; reg [127:0] vrl; assign fpv_rdata = vrd; assign fpv_rline = vrl;
+	integer v_hits = 0, v_miss = 0, v_strobes = 0, v_toggled_wr = 0, v_lines = 0;
+	reg v_push;
+	always @(posedge clk) begin
+		v_push = 0;
+		wfull_r <= (q_cnt >= 14);
+		if (fpv_wr) begin
+			if (q_full) begin $display("FAIL: a fire-and-forget write into a full VRAM queue at %0t", $time); $finish; end
+			v_push = 1; v_strobes <= v_strobes + 1;
+		end
+		else if (fpv_req != req_seen) begin
+			if (fp_we) begin
+				if (!q_full) begin v_push = 1; req_seen <= fpv_req; vack <= fpv_req; v_toggled_wr <= v_toggled_wr + 1; end
+			end
+			else if (!rd_pend) begin
+				rd_pend <= 1; rd_addr <= fp_addr[21:2]; rd_isline <= fp_line; h_k <= 0; req_seen <= fpv_req;
+			end
+		end
+		if (v_push) begin
+			q[q_wp[3:0]] <= {fp_addr[21:2], fp_be, fp_wdata};
+			q_wp <= q_wp + 1'd1;
+		end
+		// the drain: a longword two clocks (W0, W1), the next taken in W1's clock
+		case (wst)
+			0: if (!q_empty) begin
+				q_rp <= q_rp + 1'd1; w_be = q[q_rp[3:0]][35:32];
+				if (w_be[3]) vram[q[q_rp[3:0]][51:36]][31:24] <= q[q_rp[3:0]][31:24];
+				if (w_be[2]) vram[q[q_rp[3:0]][51:36]][23:16] <= q[q_rp[3:0]][23:16];
+				if (w_be[1]) vram[q[q_rp[3:0]][51:36]][15:8]  <= q[q_rp[3:0]][15:8];
+				if (w_be[0]) vram[q[q_rp[3:0]][51:36]][7:0]   <= q[q_rp[3:0]][7:0];
+				wst <= (w_be[3:2] != 0) ? 2'd1 : 2'd2;
+			end
+			1: wst <= (w_be[1:0] != 0) ? 2'd2 : 2'd0;    // (a word write: one clock, then the gap)
+			2: begin                                       // W1: take the next
+				if (!q_empty) begin
+					q_rp <= q_rp + 1'd1; w_be = q[q_rp[3:0]][35:32];
+					if (w_be[3]) vram[q[q_rp[3:0]][51:36]][31:24] <= q[q_rp[3:0]][31:24];
+					if (w_be[2]) vram[q[q_rp[3:0]][51:36]][23:16] <= q[q_rp[3:0]][23:16];
+					if (w_be[1]) vram[q[q_rp[3:0]][51:36]][15:8]  <= q[q_rp[3:0]][15:8];
+					if (w_be[0]) vram[q[q_rp[3:0]][51:36]][7:0]   <= q[q_rp[3:0]][7:0];
+					wst <= (w_be[3:2] != 0) ? 2'd1 : 2'd2;
+				end
+				else wst <= 0;
+			end
+		endcase
+		// the read
+		case (rst)
+			0: if (rd_pend) begin
+				if (rd_hit) begin rst <= 3; v_hits <= v_hits + 1; end
+				else begin rst <= 1; v_miss <= v_miss + 1; end
+			end
+			1: if (q_empty && wst == 0) begin
+				valid[rd_line] <= 0; tags[rd_line] <= rd_addr[21:5]; f_cnt <= 0; rst <= 2;
+			end
+			2: begin
+				f_cnt <= f_cnt + 1;
+				if (f_cnt == LF_LAT + 15) begin valid[rd_line] <= 1; rst <= 3; end
+			end
+			3: begin
+				if (rd_isline) begin
+					vrl[127 - 32 * h_k -: 32] <= vram[{rd_addr[17:4], h_k}];
+					h_k <= h_k + 1'd1;
+					if (h_k == 3) begin vack <= req_seen; rd_pend <= 0; rst <= 0; v_lines <= v_lines + 1; end
+				end
+				else begin
+					vrd <= vram[rd_addr[17:2]];
+					vack <= req_seen; rd_pend <= 0; rst <= 0;
+				end
+			end
+		endcase
+	end
+
+	// ---------------------------------------------------------------------------------
+	// the measured window: the program's word writes to $50F3DFF0 on the 16-bit bus
+	// ---------------------------------------------------------------------------------
+	integer pass = 0;
+	reg     win = 0;
+	integer t_open, c_bus, c_cpu;
+	integer fills, fill_clk, fill_t, l2h0, sdl0, sdr0, sdw0, vh0, vm0, vs0, vl0, fpr, fpr_clk, fpr_t, busy_clk, fpvr, fpvr_clk, fpvr_t;
+	reg     f_req_q = 0, f_ack_q = 0, fp_req_q = 0, fpv_req_q = 0, b_fp_q = 0;
+	always @(posedge clk) begin
+		if (busstate == 2'b11 && addr_out == 32'h50F3DFF0) begin
+			if (data_write[15:0] != 0 && !win) begin
+				win <= 1; t_open = $time; c_bus = 0; c_cpu = 0; fills = 0; fill_clk = 0; busy_clk = 0;
+				l2h0 = l2_hits; sdl0 = sd_lines; sdr0 = sd_reads; sdw0 = sd_writes;
+				vh0 = v_hits; vm0 = v_miss; vs0 = v_strobes; vl0 = v_lines; fpr = 0; fpr_clk = 0; fpvr = 0; fpvr_clk = 0;
+			end
+			else if (data_write[15:0] == 0 && win) begin
+				win <= 0; pass = pass + 1;
+				$display("PERF pass %0d: %0d iterations x 8 MOVE16 in %0d bus clocks (%0d CPU clocks, %0d ns): %0d.%02d bus / %0d.%02d CPU clocks a MOVE16, %0d MB/s",
+				         pass, N, c_bus, c_cpu, ($time - t_open) / 1000,
+				         c_bus / (N * 8), (c_bus * 100 / (N * 8)) % 100, c_cpu / (N * 8), (c_cpu * 100 / (N * 8)) % 100,
+				         (N * 128 * 1000) / (($time - t_open) / 1000) );
+				$display("     fills %0d (L1 line reads at the core), avg %0d.%0d CPU clocks request to answer; L2 hits %0d; CPU side waiting for an answer %0d%% of the clocks",
+				         fills, fills ? fill_clk / fills : 0, fills ? (fill_clk * 10 / fills) % 10 : 0, l2_hits - l2h0, c_cpu ? busy_clk * 100 / c_cpu : 0);
+				$display("     SDRAM: %0d line reads, %0d single reads, %0d writes; fp toggle->ack avg %0d.%0d bus clocks (%0d transactions)",
+				         sd_lines - sdl0, sd_reads - sdr0, sd_writes - sdw0, fpr ? fpr_clk / fpr : 0, fpr ? (fpr_clk * 10 / fpr) % 10 : 0, fpr);
+				$display("     VRAM: %0d strobed writes, %0d reads (%0d hits, %0d misses, %0d lines), fpv toggle->ack avg %0d.%0d bus clocks",
+				         v_strobes - vs0, (v_hits - vh0) + (v_miss - vm0), v_hits - vh0, v_miss - vm0, v_lines - vl0, fpvr ? fpvr_clk / fpvr : 0, fpvr ? (fpvr_clk * 10 / fpvr) % 10 : 0);
+			end
+		end
+		if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:0] == 16'h600D) begin
+			$display("PASS: %0d passes", pass);
+			$finish;
+		end
+		if (win) begin
+			c_bus = c_bus + 1;
+			fp_req_q <= fp_req;
+			if (fp_req != fp_req_q) begin fpr_t = c_bus; end
+			if (fp_req == fp_req_q && fp_ack != fp_req_q && b_fp_q) begin end
+			fpv_req_q <= fpv_req;
+			if (fpv_req != fpv_req_q) fpvr_t = c_bus;
+		end
+	end
+	// toggle-to-ack latencies at the bus side
+	reg fp_ack_q = 0, fpv_ack_q = 0;
+	always @(posedge clk) begin
+		fp_ack_q <= fp_ack; fpv_ack_q <= fpv_ack;
+		if (win && fp_ack != fp_ack_q) begin fpr = fpr + 1; fpr_clk = fpr_clk + (c_bus - fpr_t); end
+		if (win && fpv_ack != fpv_ack_q) begin fpvr = fpvr + 1; fpvr_clk = fpvr_clk + (c_bus - fpvr_t); end
+	end
+	// the core's fill requests (CPU clock)
+	always @(posedge clk_cpu) begin
+		f_req_q <= dut.f_req; f_ack_q <= dut.f_ack;
+		if (win) begin
+			c_cpu = c_cpu + 1;
+			if (dut.c_busy) busy_clk = busy_clk + 1;
+			if (dut.f_req && !f_req_q) begin fills = fills + 1; fill_t = c_cpu; end
+			if (dut.f_ack && !f_ack_q) fill_clk = fill_clk + (c_cpu - fill_t);
+		end
+	end
+	// a trace of the fast-port events
+	always @(posedge clk) if (TRACE && win && pass == 1 && c_bus < 400) begin
+		if (fp_req != fp_req_q) $display("  %5d bus: fp %s %s addr %h", c_bus, fp_we ? "WR" : "RD", fp_line ? "line" : "long", {fp_addr, 2'b00});
+		if (fp_ack != fp_ack_q) $display("  %5d bus: fp ack", c_bus);
+		if (fpv_wr) $display("  %5d bus: vram strobe addr %h", c_bus, {fp_addr[21:2], 2'b00});
+		if (fpv_req != fpv_req_q) $display("  %5d bus: fpv %s %s addr %h", c_bus, fp_we ? "WR" : "RD", fp_line ? "line" : "long", {fp_addr[21:2], 2'b00});
+		if (fpv_ack != fpv_ack_q) $display("  %5d bus: fpv ack", c_bus);
+	end
+
+	integer i;
+	initial begin
+		for (i = 0; i < (1 << 20); i = i + 1) mem[i] = 32'h00000000;
+		for (i = 0; i < 65536; i = i + 1) vram[i] = i;
+		$readmemh("move16_asm/move16.hex", mem);
+		mem[32'h200] = SRC; mem[32'h201] = DST; mem[32'h202] = N; mem[32'h203] = PASSES;
+		// the source: distinct longwords (RAM: fp byte 1 MB + address)
+		for (i = 0; i < 16384; i = i + 1) mem[(32'h40000) + (SRC[21:2]) + i] = 32'hA5000000 + i;
+		#200000 nreset = 1;
+		#60000000000;
+		$display("FAIL: timeout, pass %0d, pc %h", pass, dbg_pc);
+		$finish;
+	end
+endmodule

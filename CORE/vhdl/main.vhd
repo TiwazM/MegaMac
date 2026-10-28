@@ -250,6 +250,10 @@ architecture synthesis of main is
          fpv_wfull    : in  std_logic;
          snoop_stb    : in  std_logic;
          snoop_addr   : in  std_logic_vector(31 downto 0);
+         dc_req       : in  std_logic;                      -- sonic-coh
+         dc_we        : in  std_logic;
+         dc_addr      : in  std_logic_vector(31 downto 0);
+         dc_ack       : out std_logic;
          rtg_aen      : out std_logic;
          rtg_rd       : out std_logic;
          rtg_wr       : out std_logic;
@@ -327,6 +331,8 @@ architecture synthesis of main is
    signal sn_rdata         : std_logic_vector(15 downto 0);
    signal sn_snoop_stb     : std_logic;
    signal sn_snoop_addr    : std_logic_vector(31 downto 0);
+   signal sn_dc_req, sn_dc_we, sn_dc_ack : std_logic;        -- sonic-coh
+   signal sn_dc_addr       : std_logic_vector(31 downto 0);
    signal io_addr          : std_logic_vector(17 downto 1);
    signal io_din, io_dout  : std_logic_vector(15 downto 0);
    signal mac_io_rst       : std_logic;
@@ -405,6 +411,10 @@ begin
          fpv_wfull    => fpv_wfull_i,
          snoop_stb    => sn_snoop_stb,
          snoop_addr   => sn_snoop_addr,
+         dc_req       => sn_dc_req,
+         dc_we        => sn_dc_we,
+         dc_addr      => sn_dc_addr,
+         dc_ack       => sn_dc_ack,
          rtg_aen      => rtg_aen,
          rtg_rd       => rtg_rd,
          rtg_wr       => rtg_wr,
@@ -479,6 +489,10 @@ begin
          dm_ack_i       => dm_ack_i,
          snoop_stb_o    => sn_snoop_stb,
          snoop_addr_o   => sn_snoop_addr,
+         dc_req_o       => sn_dc_req,
+         dc_we_o        => sn_dc_we,
+         dc_addr_o      => sn_dc_addr,
+         dc_ack_i       => sn_dc_ack,
          clk50_i        => eth_clk50_i,
          rst50_i        => eth_rst50_i,
          rx_start_i     => eth_rx_start_i,

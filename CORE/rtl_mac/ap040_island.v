@@ -112,6 +112,18 @@ module ap040_island
 	input       [2:0] ipl,
 	input             snoop_stb,    // a chipset write to Chip RAM, this clock
 	input      [31:0] snoop_addr,
+	// MegaMac 2026-10-28 (sonic-coh): a DMA agent's coherency request, bus clock: dc_req
+	// toggles with dc_we/dc_addr (the Macintosh address of the longword it is about to
+	// access) held; dc_ack toggles back once the core's data cache has pushed the line
+	// if it held it dirty, every store the push queued has reached the fast port, and
+	// (for a write) the line is invalidated in the L1 and the L2. The agent then runs its
+	// SDRAM access. The CPU may dirty the line again in between - the window a real
+	// 68040's snoop (sink) does not have; the SONIC's descriptor fields are disjoint
+	// from the driver's, so the race is theoretical there.
+	input             dc_req,
+	input             dc_we,
+	input      [31:0] dc_addr,
+	output reg        dc_ack,
 	input             cache_z2_ena,
 	input       [7:0] cache_z3_base0,
 	input             cache_z3_ena0,
@@ -252,6 +264,15 @@ wire    [3:0] c_wp1  = c_wp + 4'd1;
 wire          c_full = (bin2gray(c_wp) == {~c_rpg_s1[3:2], c_rpg_s1[1:0]});
 
 reg         c_busy, c_walk, c_fill;       // waiting for a read's answer
+// MegaMac (sonic-coh): the coherency request in the CPU clock
+(* ASYNC_REG = "TRUE" *) reg [1:0] c_dc_s;
+reg         c_dc_p;
+reg   [1:0] c_dc_st;                      // 0 idle, 1 the cache looks the line up, 2 done (snoop for a write)
+reg         c_dc_we;
+reg  [31:0] c_dc_addr;
+reg         c_dc_pend;                    // to the compat: cache_dma_pend
+wire        c_dc_wait;                    // from the compat
+reg         c_dc_done_t;                  // toggles to the bus side
 wire        b_ack_t;                      // bus side: toggles once per answer
 wire [127:0] b_rdata;                     // a line for a fill, else bits 31:0
 wire        b_err;
@@ -344,6 +365,7 @@ wire         l2_go    = L2 != 0 && !l2_look && !l2_miss && !l2_alloc && f_req &&
 always @(posedge clk_cpu) begin
 	c_ack_s  <= {c_ack_s[0], b_ack_t};
 	c_snp_s  <= {c_snp_s[0], b_snp_t};
+	c_dc_s   <= {c_dc_s[0], dc_req};
 	c_ovl_s  <= {c_ovl_s[0], mac_overlay};
 	c_rpg_s0 <= b_rpg;
 	c_rpg_s1 <= c_rpg_s0;
@@ -373,6 +395,10 @@ always @(posedge clk_cpu) begin
 		l2_alloc  <= 0;
 		l2_swe    <= 0;
 		l2_inv    <= 0;
+		c_dc_p    <= c_dc_s[1];
+		c_dc_st   <= 0;
+		c_dc_pend <= 0;
+		c_dc_done_t <= 0;
 	end
 	else begin
 		m_ack     <= 0;
@@ -413,6 +439,33 @@ always @(posedge clk_cpu) begin
 			l2_iaddr   <= b_snp_addr[31:4];
 			if (l2_pend && b_snp_addr[31:4] == l2_paddr) l2_poison <= 1;
 		end
+		// MegaMac (sonic-coh): a DMA agent's coherency request - the cache pushes the line
+		// if dirty (the compat's wk_* port), then a write's line is invalidated like a
+		// chipset write, then the bus side is told (it waits for the queue to drain)
+		c_dc_p <= c_dc_s[1];
+		case (c_dc_st)
+			2'd0: if (c_dc_s[1] != c_dc_p) begin
+				c_dc_we   <= dc_we;          // held by the agent while its request is open
+				c_dc_addr <= dc_addr;
+				c_dc_pend <= 1;
+				c_dc_st   <= 2'd1;
+			end
+			2'd1: if (c_dc_pend && !c_dc_wait) begin
+				c_dc_pend <= 0;
+				c_dc_st   <= 2'd2;
+			end
+			default: if (!(c_snp_s[1] != c_snp_p)) begin   // (the chipset snoop above has the port this clock)
+				if (c_dc_we) begin
+					c_snp_stb  <= 1;
+					c_snp_addr <= c_dc_addr;
+					l2_inv     <= 1;
+					l2_iaddr   <= c_dc_addr[31:4];
+					if (l2_pend && c_dc_addr[31:4] == l2_paddr) l2_poison <= 1;
+				end
+				c_dc_done_t <= ~c_dc_done_t;
+				c_dc_st     <= 2'd0;
+			end
+		endcase
 		if (c_busy) begin
 			if (c_ack_s[1] != c_ack_p) begin
 				c_busy <= 0;
@@ -525,6 +578,9 @@ ap040_pipe_tg68k_compat #(
 	.cache_allow_all(1'b0),
 	.cache_snoop_stb(c_snp_stb),
 	.cache_snoop_addr(c_snp_addr),
+	.cache_dma_pend(c_dc_pend),      // MegaMac (sonic-coh)
+	.cache_dma_addr(c_dc_addr),
+	.cache_dma_wait(c_dc_wait),
 	.cache_z2_ena(c_win_s1[9]),
 	.cache_z3_base0(c_win_s1[7:0]),
 	.cache_z3_ena0(c_win_s1[8]),
@@ -630,6 +686,9 @@ reg         b_err_r;
 reg         b_snp_tr;
 reg         b_snp_p;
 reg  [31:0] b_snp_addr_r;
+// MegaMac (sonic-coh): the CPU side's "done" toggle, and the wait for the queue to drain
+(* ASYNC_REG = "TRUE" *) reg [2:0] b_dc_s;
+reg         b_dc_p, b_dc_wait;
 reg         b_brd;                        // a board entry runs (ids_rdy off)
 reg   [7:0] b_kn, b_kn_d;                 // board entries started; its value a clock ago
 (* ASYNC_REG = "TRUE" *) reg [SL:0] s_rpg_s0, s_rpg_s1;   // the CPU side's read pointer (Gray)
@@ -702,6 +761,7 @@ end
 always @(posedge clk) begin
 	b_wpg_s0 <= c_wpg;
 	b_wpg_s1 <= b_wpg_s0;
+	b_dc_s   <= {b_dc_s[1:0], c_dc_done_t};
 	s_rpg_s0 <= s_rpg;
 	s_rpg_s1 <= s_rpg_s0;
 	b_kn_d   <= b_kn;
@@ -729,8 +789,19 @@ always @(posedge clk) begin
 		b_err_r  <= 0;
 		b_snp_tr <= 0;
 		b_snp_p  <= 0;
+		dc_ack    <= 0;
+		b_dc_p    <= b_dc_s[2];
+		b_dc_wait <= 0;
 	end
 	else begin
+		// MegaMac (sonic-coh): the core is done with the agent's line; once every queued
+		// store (its push among them) has reached the fast port, the agent may go
+		b_dc_p <= b_dc_s[2];
+		if (b_dc_s[2] != b_dc_p) b_dc_wait <= 1;
+		if (b_dc_wait && b_empty && !b_req && !b_fp && fp_ack == fp_req) begin
+			b_dc_wait <= 0;
+			dc_ack    <= ~dc_ack;
+		end
 		// once per chipset write: the strobe is a level for the length of the
 		// write (several bus clocks), and an even number of toggles would look
 		// like none to the CPU side. Writes are at least one 7 MHz cycle (4 bus

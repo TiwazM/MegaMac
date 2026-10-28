@@ -133,8 +133,14 @@ wire  [2:0]  s_bytes = (s_size == `AP040_SZ_B) ? 3'd1 : (s_size == `AP040_SZ_W) 
 wire         s_cross = ({1'b0, sa[3:0]} + {2'b0, sn}) > 5'd16;
 reg          i_pend;                            // an invalidation waits for port B
 reg  [IDX-1:0] i_idx;
-wire         i_go = i_pend && (s_st == 3'd0) && !sw_run;
-assign s_rdy = (s_st == 3'd0) && sweep_done && !i_pend;
+// (sonic-coh, 2026-10-28) The island decides on a store with s_rdy of one clock and
+// presents it (s_we) in the next, so a store on s_we is always taken, and an invalidation
+// that arrived in between (i_we the clock before, i_pend now) waits for it: before the
+// fix s_rdy fell with i_pend only, and a store decided in the i_we clock was dropped
+// here while the island believed it taken - a stale line, seen as a wrong return
+// address popped from a stack line the L2 held (tb_dmacoh).
+wire         i_go = i_pend && (s_st == 3'd0) && !sw_run && !s_we;
+assign s_rdy = (s_st == 3'd0) && sweep_done && !i_pend && !i_we;
 
 // the lanes a store writes, and their bytes: byte j (0 = the first) of the operand to
 // lane sa[3:0] + j; the lanes past 15 belong to the next line (second = 1)
@@ -202,7 +208,7 @@ always @(posedge clk) begin
 			end
 		end
 		case (s_st)
-			3'd0: if (s_we && s_rdy) begin
+			3'd0: if (s_we) begin                  // (decided on s_rdy a clock ago: always taken)
 				sa   <= s_addr;
 				sd   <= s_wdata;
 				sn   <= s_bytes;

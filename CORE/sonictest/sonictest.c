@@ -1,0 +1,556 @@
+/*
+ * MegaMac: SONIC Test (M5, 2026-10-28). A System 7 application that drives the core's
+ * SONIC Ethernet controller model (mac_sonic.vhd, the Quadra 800's DP83932 after QEMU's
+ * hw/net/dp8393x.c) in MAC loopback and tells whether the chip's DMA sees the 68040's
+ * data cache: a 120-byte frame is sent to the station's own address and comes back
+ * through the receive path into the buffer the chip finds in the RRA.
+ *
+ * The probe: RRA entry 0 is written to point at buffer X, the data cache is pushed
+ * (CPUSHA DC pushes and invalidates, so the SDRAM holds X), the entry is read back (the
+ * line is filled into the cache again - the core does not allocate on a store miss), then
+ * it is overwritten to point at buffer Y, a store hit, with no push - the SDRAM says X,
+ * the cache says Y; a second read shows what the CPU sees. CR=RRRA makes the chip read the
+ * entry; CRBA1:CRBA0 then show which copy it got, and after TXP the frame lands in that
+ * buffer. The second run swaps the roles (SDRAM says Y, cache says X). Every wait has a
+ * timeout, the chip is left in reset (the ROM's driver finds it idle), and before each
+ * step its number goes to the shared memory word at $50F3DFF0 for the serial trace.
+ *
+ * Register r is the 16-bit word at $50F0A000 + 2 + 4r (the high half of the longword
+ * reads 0 and ignores writes); the PROM is 8 bytes at $50F08000 (the address bit-reversed
+ * per byte, byte 6 = 0, byte 7 the checksum). Descriptor fields are longwords (DCR.DW,
+ * the value in the low word) when FIELD_LONG is 1, 16-bit words when it is 0. Mac OS runs
+ * applications in supervisor mode, so CPUSHA, MOVEC and PTEST work from here.
+ *
+ * Built with Retro68 (build.sh) like the SD card tool; no resources: one window, a click
+ * or a key quits.
+ */
+#include <Multiverse.h>
+#include <string.h>
+
+/* ---------------------------------------------------------------- what to change */
+#define FIELD_LONG   1                  /* 1: DCR.DW set, every field a longword; 0: 16-bit fields */
+#define BLOCK_SIZE   16384UL            /* the locked system heap block the layout lives in */
+#define DESC_OFF     0UL                /* the descriptors: a 1 KB area, kept inside one 64 KB segment */
+#define BUF_X_OFF    2048UL             /* the receive buffers, 2 KB each, filled with 0xAA / 0x55 / 0x33 */
+#define BUF_Y_OFF    4096UL
+#define BUF_Z_OFF    6144UL             /* RRA entry 1 (never reached: one frame only) */
+#define BUF_WORDS    1024               /* their size in 16-bit words (RRA word counts) */
+#define FRAME_LEN    120                /* the test frame: dst, src, type $0800, payload 0..105 */
+#define WAIT_TICKS   60                 /* one second */
+
+#define SONIC_BASE   0x50F0A000UL
+#define SONIC_PROM   0x50F08000UL
+#define PROGRESS     ((volatile unsigned short *)(0x50F3C000UL + 0xFF0))
+
+#if FIELD_LONG
+#define FW 4
+#else
+#define FW 2
+#endif
+/* inside the descriptor area (offsets from its base; all 16-byte aligned) */
+#define RRA_OFF      0x000              /* 2 entries x 4 fields */
+#define RDA0_OFF     0x040              /* 7 fields each */
+#define RDA1_OFF     0x060
+#define TDA_OFF      0x080              /* 4 + 3 + 1 fields */
+#define CAM_OFF      0x0C0              /* 1 entry x 4 fields, then the CE field */
+#define FRAME_OFF    0x100              /* the frame to send */
+#define DESC_AREA    0x400
+
+/* the registers */
+enum { R_CR = 0, R_DCR = 1, R_RCR = 2, R_TCR = 3, R_IMR = 4, R_ISR = 5, R_UTDA = 6, R_CTDA = 7,
+       R_URDA = 0x0D, R_CRDA = 0x0E, R_CRBA0 = 0x0F, R_CRBA1 = 0x10, R_RBWC0 = 0x11, R_RBWC1 = 0x12,
+       R_EOBC = 0x13, R_URRA = 0x14, R_RSA = 0x15, R_REA = 0x16, R_RRP = 0x17, R_RWP = 0x18,
+       R_TTDA = 0x20, R_CEP = 0x21, R_CAP2 = 0x22, R_CAP1 = 0x23, R_CAP0 = 0x24, R_CE = 0x25,
+       R_CDP = 0x26, R_CDC = 0x27, R_SR = 0x28, R_RSC = 0x2B, R_DCR2 = 0x3F };
+/* CR */
+#define CR_HTX    0x0001
+#define CR_TXP    0x0002
+#define CR_RXDIS  0x0004
+#define CR_RXEN   0x0008
+#define CR_STP    0x0010
+#define CR_ST     0x0020
+#define CR_RST    0x0080
+#define CR_RRRA   0x0100
+#define CR_LCAM   0x0200
+/* ISR */
+#define ISR_RBE   0x0020
+#define ISR_RDE   0x0040
+#define ISR_TXDN  0x0200
+#define ISR_PKTRX 0x0400
+#define ISR_LCD   0x1000
+/* RCR (mac_sonic.vhd: LB0 = bit 9, LB1 = bit 10, AMC 11, PRO 12, BRD 13) */
+#define RCR_LB0   0x0200
+#define RCR_LB1   0x0400
+#define RCR_BRD   0x2000
+#define RCR_VALUE (RCR_LB0 | RCR_BRD)
+/* DCR: DW = bit 5 (the model uses nothing else); RFT/TFT thresholds as a Quadra driver might */
+#define DCR_DW    0x0020
+#define DCR_VALUE ((FIELD_LONG ? DCR_DW : 0) | 0x00C0 | 0x0007)
+
+#define CPUSHA_DC() __asm__ volatile(".word 0xF478" : : : "memory")   /* cpusha dc */
+#define CR(code) ({ register unsigned long v__ __asm__("d0"); \
+                    __asm__ volatile(".word 0x4E7A\n\t.word " code : "=d"(v__)); v__; })
+
+typedef struct {
+    int step;                               /* steps finished: 0 .. 6 */
+    unsigned long flushed, cached;          /* the buffer the SDRAM says / the cache says */
+    unsigned short dcr;
+    Boolean lcdOk;
+    unsigned short cap0, cap1, cap2, ce;
+    Boolean rrraOk;
+    unsigned long cpuAfterPush, cpuSees;    /* the entry read back after the push / after the overwrite */
+    unsigned long chipPtr, chipWc;
+    int chipWhich;                          /* 0 neither, 1 flushed, 2 cached, 3 Z */
+    Boolean txRun;
+    unsigned short isr, rsc, cr, tcr, rcr;
+    unsigned long ticks;
+    unsigned short tdaStat, rdStat, rdCount, rdSeq, rdInUse, rdLink;
+    unsigned long rdPtr;
+    int frameIn;                            /* 0 neither, 1 flushed, 2 cached, 3 Z */
+    unsigned char fcs[4], head1[8], head2[8];
+} Run;
+
+static WindowPtr win;
+static Boolean quitting, is32;
+static unsigned char prom[8], mac[6];
+static unsigned short srReg, crStart;
+static unsigned long cacr, mmusr;
+static Ptr block;
+static unsigned long desc, bufX, bufY, bufZ, txFrame;
+static unsigned long rra0, rra1, rda0, rda1, tda, camd;
+static Run runs[2];
+static int runsDone;                        /* runs started so far (the current one is runs[runsDone - 1]) */
+static const char *bufName[2][4] = { { "neither", "X", "Y", "Z" }, { "neither", "Y", "X", "Z" } };   /* [run][which] */
+
+/* ---------------------------------------------------------------- the chip */
+static unsigned short RegRd(int r)
+{
+    return *(volatile unsigned short *)(SONIC_BASE + 2 + 4 * r);
+}
+
+static void RegWr(int r, unsigned short v)
+{
+    *(volatile unsigned short *)(SONIC_BASE + 2 + 4 * r) = v;
+}
+
+static void SetField(unsigned long base, int n, unsigned short v)
+{
+#if FIELD_LONG
+    *(volatile unsigned long *)(base + 4 * n) = v;
+#else
+    *(volatile unsigned short *)(base + 2 * n) = v;
+#endif
+}
+
+static unsigned short GetField(unsigned long base, int n)
+{
+#if FIELD_LONG
+    return (unsigned short)*(volatile unsigned long *)(base + 4 * n);
+#else
+    return *(volatile unsigned short *)(base + 2 * n);
+#endif
+}
+
+static void Progress(int v)
+{
+    if (is32) *PROGRESS = (unsigned short)v;
+}
+
+static Boolean WaitIsr(unsigned short mask, unsigned long *ticks)
+{
+    unsigned long t0 = TickCount();
+    for (;;) {
+        if ((RegRd(R_ISR) & mask) == mask) { *ticks = TickCount() - t0; return true; }
+        if (TickCount() - t0 > WAIT_TICKS) { *ticks = TickCount() - t0; return false; }
+    }
+}
+
+static unsigned char BitRev(unsigned char b)
+{
+    unsigned char v = 0;
+    int i;
+    for (i = 0; i < 8; i++) if (b & (1 << i)) v |= 0x80 >> i;
+    return v;
+}
+
+static void ReadChip(void)
+{
+    int i;
+    for (i = 0; i < 4; i++) {
+        unsigned short w = *(volatile unsigned short *)(SONIC_PROM + 2 * i);
+        prom[2 * i] = (unsigned char)(w >> 8);
+        prom[2 * i + 1] = (unsigned char)w;
+    }
+    for (i = 0; i < 6; i++) mac[i] = BitRev(prom[i]);
+    srReg = RegRd(R_SR);
+    crStart = RegRd(R_CR);
+}
+
+static void ReadCpu(void)
+{
+    register unsigned long *a0 __asm__("a0") = (unsigned long *)block;
+    register unsigned long d0 __asm__("d0");
+    cacr = CR("0x0002");
+    d0 = 5;                                                     /* DFC = supervisor data */
+    __asm__ volatile(".word 0x4E7B\n\t.word 0x0001" : : "d"(d0));
+    __asm__ volatile(".word 0xF568" : : "a"(a0) : "memory");    /* PTESTR (A0) */
+    __asm__ volatile(".word 0x4E7A\n\t.word 0x0805" : "=d"(d0));
+    mmusr = d0;
+}
+
+static int Which(Run *r, unsigned long p)
+{
+    if (p == r->flushed) return 1;
+    if (p == r->cached) return 2;
+    if (p == bufZ) return 3;
+    return 0;
+}
+
+static void Fill(unsigned long p, unsigned char v)
+{
+    unsigned long i;
+    for (i = 0; i < 2 * BUF_WORDS; i++) *(volatile unsigned char *)(p + i) = v;
+}
+
+static Boolean FrameMatches(unsigned long p)
+{
+    int i;
+    for (i = 0; i < FRAME_LEN; i++)
+        if (*(volatile unsigned char *)(p + i) != *(volatile unsigned char *)(txFrame + i)) return false;
+    return true;
+}
+
+/* step 1: the layout - buffers, the frame, the descriptors; everything pushed to the SDRAM */
+static void StepLayout(Run *r)
+{
+    int i;
+    Fill(bufX, 0xAA); Fill(bufY, 0x55); Fill(bufZ, 0x33);
+    for (i = 0; i < 6; i++) {
+        *(volatile unsigned char *)(txFrame + i) = mac[i];
+        *(volatile unsigned char *)(txFrame + 6 + i) = mac[i];
+    }
+    *(volatile unsigned char *)(txFrame + 12) = 0x08;
+    *(volatile unsigned char *)(txFrame + 13) = 0x00;
+    for (i = 14; i < FRAME_LEN; i++) *(volatile unsigned char *)(txFrame + i) = (unsigned char)(i - 14);
+    /* RRA: entry 0 gets its pointer in the probe; entry 1 = Z */
+    SetField(rra0, 0, 0); SetField(rra0, 1, 0); SetField(rra0, 2, BUF_WORDS); SetField(rra0, 3, 0);
+    SetField(rra1, 0, (unsigned short)bufZ); SetField(rra1, 1, (unsigned short)(bufZ >> 16));
+    SetField(rra1, 2, BUF_WORDS); SetField(rra1, 3, 0);
+    /* RDA: status, count, ptr0, ptr1, seq, link, in_use; 0 -> 1 -> EOL */
+    for (i = 0; i < 5; i++) { SetField(rda0, i, 0); SetField(rda1, i, 0); }
+    SetField(rda0, 5, (unsigned short)(rda1 - desc));            /* no EOL: the chip moves on to 1 */
+    SetField(rda0, 6, 1);
+    SetField(rda1, 5, (unsigned short)(rda0 - desc) | 1);        /* EOL */
+    SetField(rda1, 6, 1);
+    /* TDA: status, config, pkt_size, frag_count, ptr0, ptr1, size, link */
+    SetField(tda, 0, 0); SetField(tda, 1, 0); SetField(tda, 2, FRAME_LEN); SetField(tda, 3, 1);
+    SetField(tda, 4, (unsigned short)txFrame); SetField(tda, 5, (unsigned short)(txFrame >> 16));
+    SetField(tda, 6, FRAME_LEN);
+    SetField(tda, 7, (unsigned short)(tda - desc) | 1);          /* EOL */
+    /* CAM: entry 0 = our address (CAP0 = bytes 1:0 of the wire order), then the CE word */
+    SetField(camd, 0, 0);
+    SetField(camd, 1, (unsigned short)((mac[1] << 8) | mac[0]));
+    SetField(camd, 2, (unsigned short)((mac[3] << 8) | mac[2]));
+    SetField(camd, 3, (unsigned short)((mac[5] << 8) | mac[4]));
+    SetField(camd, 4, 1);
+    CPUSHA_DC();
+}
+
+/* step 2: reset, DCR (only writable in reset), the address registers, loopback */
+static void StepRegisters(Run *r)
+{
+    RegWr(R_CR, CR_RST);
+    RegWr(R_DCR, DCR_VALUE);
+    r->dcr = RegRd(R_DCR);
+    RegWr(R_CR, 0);                                              /* leaves reset, nothing else */
+    RegWr(R_ISR, 0xFFFF);
+    RegWr(R_URRA, (unsigned short)(desc >> 16));
+    RegWr(R_RSA, (unsigned short)(rra0 - desc));
+    RegWr(R_REA, (unsigned short)(rra0 - desc + 2 * 4 * FW));
+    RegWr(R_RRP, (unsigned short)(rra0 - desc));
+    RegWr(R_RWP, (unsigned short)(rra0 - desc + 2 * 4 * FW));
+    RegWr(R_EOBC, 0x02F8);
+    RegWr(R_URDA, (unsigned short)(desc >> 16));
+    RegWr(R_CRDA, (unsigned short)(rda0 - desc));
+    RegWr(R_UTDA, (unsigned short)(desc >> 16));
+    RegWr(R_CTDA, (unsigned short)(tda - desc));
+    RegWr(R_CDP, (unsigned short)(camd - desc));
+    RegWr(R_CDC, 1);
+    RegWr(R_TCR, 0);
+    RegWr(R_IMR, 0);
+    RegWr(R_RCR, RCR_VALUE);
+}
+
+/* step 3: load the CAM, read it back */
+static void StepCam(Run *r)
+{
+    unsigned long t;
+    RegWr(R_CR, CR_LCAM);
+    r->lcdOk = WaitIsr(ISR_LCD, &t);
+    RegWr(R_CEP, 0);
+    r->cap0 = RegRd(R_CAP0); r->cap1 = RegRd(R_CAP1); r->cap2 = RegRd(R_CAP2);
+    r->ce = RegRd(R_CE);
+    RegWr(R_ISR, ISR_LCD);
+    RegWr(R_CE, 1);
+}
+
+/* step 4: the probe - the SDRAM says flushed, the cache says cached; the chip reads the entry */
+static void StepProbe(Run *r)
+{
+    unsigned long guard;
+    SetField(rra0, 0, (unsigned short)r->flushed);
+    SetField(rra0, 1, (unsigned short)(r->flushed >> 16));
+    CPUSHA_DC();                                                 /* pushed AND invalidated: the SDRAM holds it */
+    r->cpuAfterPush = ((unsigned long)GetField(rra0, 1) << 16) | GetField(rra0, 0);   /* the line back into the cache */
+    SetField(rra0, 0, (unsigned short)r->cached);               /* a store HIT: dirty in the cache, not in the SDRAM */
+    SetField(rra0, 1, (unsigned short)(r->cached >> 16));
+    r->cpuSees = ((unsigned long)GetField(rra0, 1) << 16) | GetField(rra0, 0);
+    RegWr(R_CR, CR_RRRA);
+    for (guard = 0; guard < 200000UL && (RegRd(R_CR) & CR_RRRA); guard++)   /* no trap calls here */
+        ;
+    r->rrraOk = (RegRd(R_CR) & CR_RRRA) == 0;
+    r->chipPtr = ((unsigned long)RegRd(R_CRBA1) << 16) | RegRd(R_CRBA0);
+    r->chipWc  = ((unsigned long)RegRd(R_RBWC1) << 16) | RegRd(R_RBWC0);
+    r->chipWhich = Which(r, r->chipPtr);
+}
+
+/* step 5: send - only when the chip holds one of our buffers (a stray pointer would be written to) */
+static void StepSend(Run *r)
+{
+    r->txRun = r->rrraOk && r->chipWhich != 0;
+    r->ticks = 0;
+    if (r->txRun) {
+        RegWr(R_CR, CR_RXEN);
+        RegWr(R_CR, CR_TXP);
+        WaitIsr(ISR_TXDN | ISR_PKTRX, &r->ticks);
+    }
+    r->isr = RegRd(R_ISR); r->rsc = RegRd(R_RSC); r->cr = RegRd(R_CR);
+    r->tcr = RegRd(R_TCR); r->rcr = RegRd(R_RCR);
+}
+
+/* step 6: what the CPU sees now; the chip back into reset */
+static void StepEvaluate(Run *r)
+{
+    int i;
+    unsigned long p;
+    CPUSHA_DC();
+    r->frameIn = 0;
+    if (FrameMatches(r->flushed)) r->frameIn = 1;
+    else if (FrameMatches(r->cached)) r->frameIn = 2;
+    else if (FrameMatches(bufZ)) r->frameIn = 3;
+    p = r->frameIn == 1 ? r->flushed : r->frameIn == 2 ? r->cached : bufZ;
+    for (i = 0; i < 4; i++) r->fcs[i] = *(volatile unsigned char *)(p + FRAME_LEN + i);
+    for (i = 0; i < 8; i++) {
+        r->head1[i] = *(volatile unsigned char *)(r->flushed + i);
+        r->head2[i] = *(volatile unsigned char *)(r->cached + i);
+    }
+    r->tdaStat = GetField(tda, 0);
+    r->rdStat  = GetField(rda0, 0);
+    r->rdCount = GetField(rda0, 1);
+    r->rdPtr   = ((unsigned long)GetField(rda0, 3) << 16) | GetField(rda0, 2);
+    r->rdSeq   = GetField(rda0, 4);
+    r->rdLink  = GetField(rda0, 5);
+    r->rdInUse = GetField(rda0, 6);
+    RegWr(R_ISR, 0xFFFF);
+    RegWr(R_CR, CR_RST);
+}
+
+static void RunStep(Run *r, int step)
+{
+    switch (step) {
+        case 1: StepLayout(r); break;
+        case 2: StepRegisters(r); break;
+        case 3: StepCam(r); break;
+        case 4: StepProbe(r); break;
+        case 5: StepSend(r); break;
+        case 6: StepEvaluate(r); break;
+    }
+}
+
+/* ---------------------------------------------------------------- the window */
+static void P(const char *s)
+{
+    DrawText((Ptr)s, 0, (short)strlen(s));
+}
+
+static void PH(unsigned long v, int digits)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    char s[9];
+    int i;
+    for (i = 0; i < digits; i++) s[digits - 1 - i] = hex[(v >> (4 * i)) & 15];
+    s[digits] = 0;
+    DrawText((Ptr)s, 0, (short)digits);
+}
+
+static void PN(long v)
+{
+    Str255 s;
+    NumToString(v, s);
+    DrawString(s);
+}
+
+static void PBytes(const unsigned char *b, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) { PH(b[i], 2); if (i < n - 1) P(" "); }
+}
+
+static void DrawRun(int n, short y)
+{
+    Run *r = &runs[n];
+    const char **nm = bufName[n];
+    const char *fl = n == 0 ? "X" : "Y", *ca = n == 0 ? "Y" : "X";
+    MoveTo(16, y); P("Run "); PN(n + 1); P(": SDRAM copy says "); P(fl); P(", cache says "); P(ca);
+    if (r->step == 0) { P(" ..."); return; }
+    if (r->step >= 2) {
+        MoveTo(24, y + 14); P("DCR $"); PH(r->dcr, 4);
+        if (r->step >= 3) {
+            P("  LCAM "); P(r->lcdOk ? "LCD ok" : "LCD TIMEOUT");
+            P("  CAM0 "); PH(r->cap0, 4); P(" "); PH(r->cap1, 4); P(" "); PH(r->cap2, 4);
+            P("  CE $"); PH(r->ce, 4);
+        }
+    }
+    if (r->step >= 4) {
+        MoveTo(24, y + 28); P("CPU reads entry: after push $"); PH(r->cpuAfterPush, 8); P(" = "); P(nm[Which(r, r->cpuAfterPush)]);
+        P(", after overwrite $"); PH(r->cpuSees, 8); P(" = "); P(nm[Which(r, r->cpuSees)]);
+        MoveTo(24, y + 42); P("RRRA "); P(r->rrraOk ? "ok" : "TIMEOUT");
+        P("  chip read ptr $"); PH(r->chipPtr, 8); P(" wc $"); PH(r->chipWc, 8);
+        P(" = "); P(nm[r->chipWhich]);
+        if (r->chipWhich == 1) P(" (SDRAM copy)"); else if (r->chipWhich == 2) P(" (cache copy)");
+    }
+    if (r->step >= 5) {
+        MoveTo(24, y + 56);
+        if (!r->txRun) P("TXP skipped (no buffer of ours)  ISR $");
+        else { P("TXP: TXDN "); P((r->isr & ISR_TXDN) ? "ok" : "NO"); P(" PKTRX "); P((r->isr & ISR_PKTRX) ? "ok" : "NO");
+               P(" "); PN((long)r->ticks); P(" ticks  ISR $"); }
+        PH(r->isr, 4); P("  RSC $"); PH(r->rsc, 4); P("  CR $"); PH(r->cr, 4);
+        P(" TCR $"); PH(r->tcr, 4); P(" RCR $"); PH(r->rcr, 4);
+    }
+    if (r->step >= 6) {
+        MoveTo(24, y + 70); P("TDA status $"); PH(r->tdaStat, 4); P("  RDA0 status $"); PH(r->rdStat, 4);
+        P(" count "); PN(r->rdCount); P(" ptr $"); PH(r->rdPtr, 8); P(" seq $"); PH(r->rdSeq, 4);
+        P(" in_use $"); PH(r->rdInUse, 4);
+        MoveTo(24, y + 84); P(fl); P(": "); PBytes(r->head1, 8); P("   "); P(ca); P(": "); PBytes(r->head2, 8);
+        if (r->frameIn) { P("   FCS "); PBytes(r->fcs, 4); }
+        MoveTo(24, y + 98); P("frame in "); P(nm[r->frameIn]);
+        if (r->frameIn) P(" (120 bytes match)");
+        MoveTo(24, y + 112); P("verdict: ");
+        if (r->chipWhich == 1) P("the chip read the SDRAM copy - DMA does NOT see the data cache");
+        else if (r->chipWhich == 2) P("the chip read the cache's copy - DMA coherent with the data cache");
+        else P("the chip read neither pointer - no verdict");
+    }
+}
+
+static void DrawWindow(void)
+{
+    static const char *modes[] = { "write-through", "copyback", "not cached (serialized)", "not cached" };
+    SetPort(win);
+    EraseRect(&win->portRect);
+    TextFont(0); TextSize(12);
+    MoveTo(16, 20); P("MegaMac SONIC Test - loopback and DMA cache coherency");
+    TextFont(4); TextSize(9);    /* Monaco */
+    if (!is32) {
+        MoveTo(16, 38); P("32-Bit Addressing is off (Memory control panel) - the chip is out of reach, nothing run.");
+    } else if (block == NULL) {
+        MoveTo(16, 38); P("NewPtrSysClear failed - nothing run.");
+    } else {
+        int i;
+        MoveTo(16, 38); P("MAC ");
+        for (i = 0; i < 6; i++) { PH(mac[i], 2); if (i < 5) P(":"); }
+        P("  PROM "); PBytes(prom, 8); P("  SR $"); PH(srReg, 4); P("  CR at start $"); PH(crStart, 4);
+        if (!(crStart & CR_RST)) P(" (driver active!)");
+        MoveTo(16, 52); P("CACR $"); PH(cacr, 8); P(" (data cache "); P((cacr & 0x80000000UL) ? "on" : "OFF");
+        P(")  block page: ");
+        P((mmusr & 2) ? "transparent" : (mmusr & 1) ? modes[(mmusr >> 5) & 3] : "not resident");
+        P(" (MMUSR $"); PH(mmusr, 8); P(")");
+        MoveTo(16, 66); P("X $"); PH(bufX, 8); P("  Y $"); PH(bufY, 8); P("  Z $"); PH(bufZ, 8);
+        P("  desc $"); PH(desc, 8); P("  frame $"); PH(txFrame, 8); P("  fields "); P(FIELD_LONG ? "32-bit" : "16-bit");
+        for (i = 0; i < runsDone; i++) DrawRun(i, 94 + 140 * i);
+    }
+    TextFont(0); TextSize(12);
+    MoveTo(16, 386); P("Click or press a key to quit.");
+}
+
+static void Layout(void)
+{
+    unsigned long p = ((unsigned long)block + 15) & ~15UL;
+    desc = p + DESC_OFF;
+    if (((desc + DESC_AREA - 1) & 0xFFFF0000UL) != (desc & 0xFFFF0000UL))
+        desc += DESC_AREA;                                     /* the area would cross a 64 KB segment: the next one */
+    rra0 = desc + RRA_OFF; rra1 = rra0 + 4 * FW;
+    rda0 = desc + RDA0_OFF; rda1 = desc + RDA1_OFF;
+    tda  = desc + TDA_OFF;
+    camd = desc + CAM_OFF;
+    txFrame = desc + FRAME_OFF;
+    bufX = p + BUF_X_OFF; bufY = p + BUF_Y_OFF; bufZ = p + BUF_Z_OFF;
+}
+
+int main(void)
+{
+    EventRecord ev;
+    Rect r;
+    long resp;
+    int n, step;
+
+    InitGraf(&qd.thePort);
+    InitFonts();
+    InitWindows();
+    InitMenus();
+    TEInit();
+    InitDialogs(NULL);
+    InitCursor();
+
+    is32 = (Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)) != 0;
+    if (is32) {
+        block = NewPtrSysClear(BLOCK_SIZE + 2 * DESC_AREA + 16);
+        if (block != NULL) {
+            Layout();
+            ReadChip();
+            ReadCpu();
+        }
+    }
+    SetRect(&r, 30, 40, 30 + 620, 40 + 400);
+    win = NewWindow(NULL, &r, "\pSONIC Test", true, documentProc, (WindowPtr)-1L, true, 0);
+    SetPort(win);
+    DrawWindow();
+
+    if (is32 && block != NULL) {
+        for (n = 0; n < 2; n++) {
+            Run *run = &runs[n];
+            run->flushed = n == 0 ? bufX : bufY;
+            run->cached  = n == 0 ? bufY : bufX;
+            runsDone = n + 1;
+            DrawWindow();
+            for (step = 1; step <= 6; step++) {
+                Progress(0x10 * (n + 1) + step);
+                RunStep(run, step);
+                run->step = step;
+                DrawWindow();
+            }
+        }
+        RegWr(R_CR, CR_RST);
+        Progress(0xFF);
+    }
+
+    while (!quitting) {
+        if (WaitNextEvent(everyEvent, &ev, 10, NULL)) {
+            switch (ev.what) {
+                case mouseDown:
+                case keyDown:
+                    quitting = true;
+                    break;
+                case updateEvt:
+                    if ((WindowPtr)ev.message == win) {
+                        BeginUpdate(win);
+                        DrawWindow();
+                        EndUpdate(win);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+    return 0;
+}

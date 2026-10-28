@@ -1833,6 +1833,102 @@ from the disk - the M5 path begins.
   MEGA65's port (Steve's cable), the SONIC in its reset state (RST STP RXDIS) because
   nothing has opened the ROM driver yet, no frames. Next: Steve switches the Network
   control panel to EtherTalk; the trace then shows the driver's CR/ISR and the counters.
+- **EtherTalk crashes the Finder - DMA against the copyback cache (M5 `sonic-coh`,
+  2026-10-28 evening):** Steve picked EtherTalk in the Network control panel on M5-sonic2-R6
+  and got "Sorry, a system error occurred. Finder, error type 10" (twice, the same way).
+  The trace ring at the crash: the CPU EXECUTING DATA - the PC walking in 84-byte steps
+  from $03A1E116 to $03A220A6 (the Finder's region near the top of RAM), every step a word
+  write of 9A9A to $FFDD7AF0 and reads of $FFDD6AE0 (FFFF), then exception frames pushed
+  at an SSP of $FFFFFFF0, then the halt (a double fault). The chip's status words: CR 0028
+  (started, receiver on), ISR 1480 (CAM loaded, a packet received, the timer), 148 frames
+  received, none sent. The second run, with the ring filtered to the SONIC's registers
+  (`f50F0A000FFFFF000x50F0A016FFFFFFFF` - include the registers, exclude the ISR), holds
+  the ROM driver's whole setup by register name (one ring entry per transaction, the
+  first data word only: the driver writes longwords whose low word is the value, and the
+  high word in the ring is the other half of the 32-bit address it swaps through - so TDA
+  $00158FE8, RRA $00159320, RDA $00159344, CAM descriptor at $0015xxxx, the driver's code
+  at $00148E2A-$00149722): IMR, CR, DCR, DCR2, SR, RCR, CTDA/UTDA, URRA/RRP/RSA/REA/RWP,
+  ISR, WT0/WT1, CR (RRRA, polled), CRDA/URDA, CR, WT, ISR, CR, IMR, CR, CE, CDP/CDC, CR
+  (LCAM, polled ~80 times), then ~45 identical interrupt services (ISR read, ISR clear,
+  URDA read, WT0/WT1 re-armed, ISR clear: the chip's watchdog as the driver's tick) and no
+  RWP write ever - no buffer refill. The RRA area in the SDRAM afterwards (`ramdump.py
+  00159300`) holds no descriptors at all. THE GAP: Mac OS keeps RAM in copyback mode
+  (CPU Info's PTEST), the driver writes its RRA/RDA/TDA through the data cache, and the
+  SONIC model's DMA reads the SDRAM behind it - a real Quadra snoops the 68040 (an
+  alternate master's read gets the dirty line, a write sinks into it). This core had no
+  snoop read at all and spared dirty lines on a snoop write ("nothing but the CPU writes
+  that memory" - ap040_cache.v's premise), so the chip read stale receive-buffer pointers
+  and DMA'd 148 frames over live memory (the 84-byte pattern is frame-sized). Whether the
+  stale RRA was the first domino or a DMA path bug is what the SONIC Test app settles
+  (below); the gap is real either way.
+  THE FIX - a coherency handshake before every DMA access: `mac_sonic.vhd` p_dma asks the
+  island first (`dc_req_o` toggle with `dc_we_o`/`dc_addr_o` held, through mac_bus.v's new
+  `dc_*` ports, main.vhd wires them) and issues the SDRAM access only after `dc_ack_i`.
+  `ap040_island.v`: the request crosses into the CPU clock (2 FF), the CPU side raises the
+  compat's new `cache_dma_pend/addr` and waits for `cache_dma_wait` to fall, then (a write)
+  invalidates the line like a chipset write (the existing snoop path: L1 row clear + the L2
+  `i_we`), then toggles `c_dc_done_t`; the bus side (3 FF) waits until the queue has
+  drained to the fast port (`b_empty`, no transaction open) and toggles `dc_ack`. The
+  compat (`ap040_pipe_tg68k_compat.v`): the DMA agent is a second client of the cache's
+  walker port `wk_pend/wk_addr/wk_wait` (M68040UM 3.2.5: a table search pushes the dirty
+  line first - C_WLOOK/C_PUSH, exactly the mechanism needed): `dma_hold` takes the port
+  while no walk is pending, `dma_gap` keeps wk_pend low one clock afterwards so `wk_chk`
+  clears before the walker's own request, the MMU sees `wk_wait | dma_hold | dma_gap`.
+  Cost: 12-16 bus clocks per DMA access when nothing is dirty, 43-55 with a push; the
+  window a real 68040's sink does not have (the CPU re-dirties the line between the push
+  and the DMA write) stays - the SONIC's descriptor fields are disjoint from the driver's,
+  so it is theoretical there. The old `snoop_stb` pulse of mac_sonic is gone (the handshake
+  invalidates); the ports stay for a future agent (the blitter, M6, has the same need).
+  FOUND ON THE WAY (the L2, `ap040_l2.v`): a store the island decided on in the clock of
+  an L2 invalidation (`i_we`, the DMA write's) and presented in the next was DROPPED by
+  the L2 (its s_rdy fell with i_pend one clock later than the island's decision) while the
+  island believed it taken - a stale line in the L2, seen in the bench as a stale return
+  address popped from a stack line (the CPU re-ran a test's prologue). Fix: a presented
+  store is always taken, the invalidation yields to it (`i_go` needs !s_we), `s_rdy` falls
+  in the i_we clock; tb_l2 has the case. This bug was live since the SONIC's L2
+  invalidate (sonic) - every DMA write next to a CPU store could stale the L2.
+  BENCHES: `tb_sonic.vhd` answers the handshake (3 clocks) and checks the address and
+  that every DMA write asked first (PASS); NEW `CORE/sim/mac/tb_dmacoh.sv` +
+  `move16_asm/dmacoh.s`: the real island (as tb_move16.sv builds it, below), the program
+  under Mac OS's MMU setup dirties lines in copyback RAM and the bench plays the DMA agent
+  through dc_req/dc_ack: a dirty line read by DMA sees the CPU's words (the push, 43
+  clocks), a dirty line overwritten by DMA is read back by the CPU as the DMA's words (55
+  clocks; the L2 bug's red leg), a line in the L2 dirtied then read by DMA, a clean line in
+  L1 and L2 overwritten by DMA (16 clocks; the CPU reads the DMA's, not the L2's): PASS;
+  in `run.sh` (needs vasmm68k_mot). ELAB R6 OK (before the L2 fix; the build checks it).
+  THE SONIC TEST APP (`CORE/sonictest/`, Retro68 in Docker like sdtool, on the tools ISO
+  as "SONIC Test"; written by a subagent to the register semantics of mac_sonic.vhd):
+  the chip in MAC loopback with its own frame; the probe: RRA entry 0 -> buffer X, CPUSHA
+  DC, the entry read back (the line into the cache), entry -> buffer Y (a store hit, dirty
+  only), CR=RRRA, then CRBA0/1 say which pointer the chip read - X = the SDRAM copy (no
+  coherency), Y = the cache's (coherent); the frame is sent only if the pointer is one of
+  the app's buffers; two runs with the roles swapped; prints PTEST of its block, the TDA/
+  RDA fields and ISR. On M5-sonic2-R6 it should say X; on the sonic-coh build Y, and the
+  frame must land in the buffer. Needs a card trip for the ISO.
+  BUILD: M5-sonic3-R6 (incremental from M5-sonic2-R6: no I/O change) - running.
+- **What a MOVE16 costs (M5 `move16bench`, 2026-10-28 evening):** after vramff the
+  Speedometer gains were +2/+3 percent at 8/16 bit only (the copy loop is half reads), so
+  before another lever: a bench of the whole island. NEW `CORE/sim/mac/tb_move16.sv` +
+  `run_move16.sh` + `move16_asm/move16.s` (vasm): the real `ap040_island` with MegaMac's
+  parameters (CPU040_OPTS 311, MISPLIT, WRITE_BUF, FASTRAM, MACBUS, L2 IDX 14) on its two
+  clocks (42.037 / 28.375 MHz, 1 ps units), a model of sdram_ctrl's fast port (the 16-state
+  slots at 113.5 MHz, a line read = two consecutive slots, a write one, a refresh every
+  16th) and of mac_vramfp (the 16-entry queue drained two clocks a longword, the 16-line
+  read cache, a block fetch of LF_LAT=24 + 16 clocks); the program sets the machine up as
+  Mac OS does (caches on, DTT0 $F900C060 / DTT1 $807FC040, the MMU on with 8 KB pages, RAM
+  copyback, the ROM write-through, I/O serialized), copies Speedometer's loop (8 x MOVE16
+  (a4)+,(a5)+ an iteration) to RAM at $9D00 and runs 256 iterations (32 KB) three times;
+  the window is a word write to $50F3DFF0. RAM -> VRAM, source cold (pass 1): 55.1 CPU /
+  37.2 bus clocks a MOVE16 (12 MB/s), 2052 fills at 25.5 CPU clocks each, 39 percent of
+  the clocks waiting for an answer, SDRAM toggle-to-ack 8.2 bus clocks; source warm in the
+  L2 (passes 2/3): 32.3 CPU / 21.8 bus clocks a MOVE16 (20 MB/s), every fill an L2 hit at
+  3 clocks, 0 percent waiting. SO: with no memory wait at all a MOVE16 still costs 32 CPU
+  clocks in the core - the MOVEM sequencer that runs it (four reads through the load path
+  one a clock, four stores) is the floor, the SDRAM fill adds 23. The levers, in order: the
+  core's MOVE16 (a line read as one 128-bit fill into the buffer instead of four loads,
+  the stores as one line store), then prefetching the next line on a sequential fill
+  (the L2 or the island: the fill round trip is 25 clocks, of which the SDRAM's own two
+  slots are ~8). The VRAM -> VRAM and RAM -> RAM numbers: below when run.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

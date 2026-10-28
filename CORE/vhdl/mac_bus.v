@@ -75,6 +75,11 @@ module mac_bus
 	// address - the island drops the line from its L1 data cache and the L2
 	input             snoop_stb,
 	input      [31:0] snoop_addr,
+	// MegaMac 2026-10-28 (sonic-coh): the DMA agent's coherency handshake (ap040_island.v dc_*)
+	input             dc_req,
+	input             dc_we,
+	input      [31:0] dc_addr,
+	output            dc_ack,
 
 	// RTG registers and blitter
 	output            rtg_aen,
@@ -176,6 +181,7 @@ ap040_island #(
 	.ipl(ipl_s1),
 	.snoop_stb(snoop_stb),
 	.snoop_addr(snoop_addr),
+	.dc_req(dc_req), .dc_we(dc_we), .dc_addr(dc_addr), .dc_ack(dc_ack),   // MegaMac (sonic-coh)
 	.cache_z2_ena(1'b0),
 	.cache_z3_base0(8'd0),
 	.cache_z3_ena0(1'b0),

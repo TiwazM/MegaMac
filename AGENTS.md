@@ -91,6 +91,13 @@ verbatim so upstream merges stay easy:
   NuBus slot 9 (VIA2 PA0 + CA1) in classic mode, level 3 in A/UX mode. Bench
   `CORE/sim/mac/tb_sonic.vhd`; trace status words 12..15 (`eth=/isr=/scr=/lnk=`
   in the `t` dump). No menu toggle yet. History: `fantasy-mac.md` "Ethernet".
+  **sonic-coh** (2026-10-28 evening): EtherTalk crashed the Finder - the driver's
+  descriptors sat dirty in the 68040's copyback cache, the DMA read the SDRAM. Now every
+  DMA access first asks the island (`dc_req/dc_ack` through mac_bus.v): the compat's
+  cache pushes the line if dirty (the walker's wk_* port, a second client), a write's
+  line is invalidated (L1 + L2), the queue drains, then the SDRAM access. Also an L2
+  store-vs-invalidate race fixed. Benches `tb_dmacoh.sv` (the island, `move16_asm/`),
+  tb_l2, tb_sonic; the Mac-side `CORE/sonictest/` app proves it on the board.
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

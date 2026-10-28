@@ -23,6 +23,10 @@ architecture sim of tb_sonic is
    signal dm_rdata   : std_logic_vector(127 downto 0) := (others => '0');
    signal snoop_stb  : std_logic;
    signal snoop_addr : std_logic_vector(31 downto 0);
+   signal dc_req, dc_we, dc_ack : std_logic := '0';       -- sonic-coh: the island's coherency handshake
+   signal dc_addr    : std_logic_vector(31 downto 0);
+   signal dc_wr      : natural := 0;                      -- coherency requests for writes
+   signal dc_cnt     : natural := 0;                      -- the model's wait for an answer (clocks)
    signal rx_start, rx_valid, rx_end, rx_ok : std_logic := '0';
    signal rx_byte    : std_logic_vector(7 downto 0) := (others => '0');
    signal tx_start, tx_busy : std_logic := '0';
@@ -61,6 +65,7 @@ begin
          mac_i => C_MAC, djmemc_bases_i => x"00000000",
          dm_req_o => dm_req, dm_we_o => dm_we, dm_addr_o => dm_addr, dm_be_o => dm_be, dm_data_o => dm_data,
          dm_rdata_i => dm_rdata, dm_ack_i => dm_ack, snoop_stb_o => snoop_stb, snoop_addr_o => snoop_addr,
+         dc_req_o => dc_req, dc_we_o => dc_we, dc_addr_o => dc_addr, dc_ack_i => dc_ack,
          clk50_i => clk50, rst50_i => rst,
          rx_start_i => rx_start, rx_valid_i => rx_valid, rx_byte_i => rx_byte, rx_end_i => rx_end, rx_ok_i => rx_ok,
          tx_start_o => tx_start, tx_len_o => tx_len, tx_addr_i => tx_addr, tx_data_o => tx_data, tx_busy_i => tx_busy,
@@ -95,6 +100,18 @@ begin
             end if;
          end if;
          if snoop_stb = '1' then snoops <= snoops + 1; end if;
+         -- the island's coherency answer, three clocks after the request (the address must
+         -- be the Macintosh address of the access about to go out)
+         if dc_req /= dc_ack then
+            if dc_cnt < 3 then dc_cnt <= dc_cnt + 1;
+            else
+               dc_cnt <= 0;
+               dc_ack <= dc_req;
+               if dc_we = '1' then dc_wr <= dc_wr + 1; end if;
+               assert unsigned(dc_addr(25 downto 2)) = unsigned(dm_addr) - 16#40000#
+                  report "sonic-coh: the request's address is not the access's" severity failure;
+            end if;
+         end if;
          if pk_we = '1' then
             v_w := mem(pk_addr / 4);
             for b in 0 to 3 loop
@@ -277,8 +294,8 @@ begin
       rdreg(16#0F#, v); check(v = x"4040", "CRBA0 advanced by the padded length", errors);
       rdreg(16#11#, v); check(v = x"03E0", "RBWC0 down by 32 words", errors);
       rdreg(16#2B#, v); check(v = x"0001", "RSC counted", errors);
-      t := snoops;
-      check(t >= 16 + 6, "every DMA write announced on the snoop line (" & integer'image(t) & ")", errors);
+      t := dc_wr;
+      check(t >= 16 + 6, "every DMA write asked the island for coherency first (" & integer'image(t) & ")", errors);
       wr(5, x"7FFF");
 
       -- a frame for someone else: dropped

@@ -10,6 +10,9 @@ hformat -l "MegaMac Tools" "$IMG" > /dev/null
 hmount "$IMG" > /dev/null
 hcopy -m build/SDTool.bin ":SD Card Tool"                       # MacBinary: both forks, type and creator
 hcopy -m build/CPUInfo.bin ":CPU Info"                         # the 68040 control registers (cpuinfo.c)
+if [ -f ../sonictest/build/SONICTest.bin ]; then             # the SONIC loopback / DMA coherency test (CORE/sonictest)
+    hcopy -m ../sonictest/build/SONICTest.bin ":SONIC Test"
+fi
 hcopy -t ReadMe.txt ":Read Me"
 hattrib -t TEXT -c ttxt ":Read Me"                             # a SimpleText document
 hls -l

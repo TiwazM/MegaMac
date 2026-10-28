@@ -61,6 +61,17 @@ module tb_l2;
 		while (!s_rdy) @(negedge clk);
 		lookup(28'h0001000, hit, d); check(!hit, "the invalidation next to a store: the line is gone");
 		lookup(28'h0001001, hit, d); check(hit && d[127:96] == 32'h99aabbcc, "and the store landed");
+		// (sonic-coh) a store decided in the invalidation's clock and presented in the next
+		// (the island reads s_rdy one clock before it presents): it must land, the
+		// invalidation waits for it
+		alloc(28'h0001000, line_a); alloc(28'h0001001, line_b);
+		while (!s_rdy) @(negedge clk);
+		@(negedge clk); i_we = 1; i_addr = 28'h0001000;
+		@(negedge clk); i_we = 0; s_we = 1; s_addr = 32'h00010014; s_size = `AP040_SZ_L; s_wdata = 32'h0badf00d;
+		@(negedge clk); s_we = 0;
+		while (!s_rdy) @(negedge clk);
+		lookup(28'h0001001, hit, d); check(hit && d[95:64] == 32'h0badf00d, "a store presented the clock after an invalidation lands");
+		lookup(28'h0001000, hit, d); check(!hit, "and the invalidation went through");
 		@(negedge clk); nreset = 0; repeat (2) @(negedge clk); nreset = 1;
 		lookup(28'h0001400, hit, d); check(!hit, "after a reset nothing hits (the sweep)");
 		while (!ready) @(negedge clk);

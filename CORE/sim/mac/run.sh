@@ -11,4 +11,8 @@ for tb in tb_rtc tb_adb tb_esp tb_scsi tb_dafb tb_vexp tb_scc tb_asc tb_pram tb_
 done
 iverilog -g2012 -o "$W"/tb_rammap.vvp $R/vhdl/mac_rammap.v tb_rammap.v && vvp "$W"/tb_rammap.vvp | grep -E "PASS|FAIL"
 iverilog -g2012 -o "$W"/tb_l2.vvp -I $R/rtl_mac/ap040 $R/rtl_mac/ap040/ap040_l2.v $R/rtl_mac/ap040/ap040_dpram.v tb_l2.v && vvp "$W"/tb_l2.vvp | grep -E "PASS|FAIL"
+# the DMA coherency handshake on the whole island (sonic-coh): the program needs vasmm68k_mot
+if command -v vasmm68k_mot > /dev/null; then
+	./run_move16.sh prep > /dev/null && iverilog -g2012 -I $R/rtl_mac/ap040 -o "$W"/tb_dmacoh.vvp tb_dmacoh.sv $R/rtl_mac/ap040/ap040_pipe_pkg.sv $(ls work/rtl/*.v) 2> /dev/null && timeout 600 vvp "$W"/tb_dmacoh.vvp | grep -E "^PASS|^FAIL"
+fi
 rm -rf "$W"

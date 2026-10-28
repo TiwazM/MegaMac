@@ -60,8 +60,16 @@ entity mac_sonic is
       dm_data_o      : out std_logic_vector(31 downto 0);
       dm_rdata_i     : in  std_logic_vector(127 downto 0);
       dm_ack_i       : in  std_logic;
-      snoop_stb_o    : out std_logic;                     -- a DMA write: its Macintosh address
+      snoop_stb_o    : out std_logic;                     -- (sonic-coh: no longer pulsed - the dc_* handshake invalidates; kept for a future agent)
       snoop_addr_o   : out std_logic_vector(31 downto 0);
+      -- sonic-coh (2026-10-28): before every DMA access the island is asked to make the line
+      -- coherent (ap040_island.v dc_*): dc_req_o toggles with the address and the direction
+      -- held, dc_ack_i toggles back when the CPU's cache has pushed the line (and, for a
+      -- write, dropped it); only then the SDRAM access goes out
+      dc_req_o       : out std_logic;
+      dc_we_o        : out std_logic;
+      dc_addr_o      : out std_logic_vector(31 downto 0);
+      dc_ack_i       : in  std_logic := '0';
 
       -- the MAC (eth_mac.vhd), on its clock
       clk50_i        : in  std_logic;
@@ -190,6 +198,8 @@ architecture synthesis of mac_sonic is
    signal dm_data   : std_logic_vector(31 downto 0) := (others => '0');
    signal snoop_stb : std_logic := '0';
    signal snoop_addr : std_logic_vector(31 downto 0) := (others => '0');
+   signal dc_req    : std_logic := '0';
+   signal d_coh     : std_logic := '0';                   -- the coherency handshake is open
 
    -- the engine
    type t_es is (ES_IDLE, ES_DWAIT,
@@ -372,6 +382,9 @@ begin
    dm_be_o      <= dm_be;
    dm_data_o    <= dm_data;
    snoop_stb_o  <= snoop_stb;
+   dc_req_o     <= dc_req;
+   dc_we_o      <= d_we;
+   dc_addr_o    <= d_addr(31 downto 2) & "00";
    snoop_addr_o <= snoop_addr;
 
    ---------------------------------------------------------------------------
@@ -389,17 +402,19 @@ begin
             v_map := f_map(d_addr(31 downto 22), djmemc_bases_i);
             if v_map(4) = '1' then
                d_busy  <= '1';
+               d_coh   <= '1';                             -- sonic-coh: the island first
+               dc_req  <= not dc_req;
                dm_we   <= d_we;
                dm_addr <= std_logic_vector(unsigned(std_logic_vector'(v_map(3 downto 0) & d_addr(21 downto 2))) + to_unsigned(16#040000#, 24));
                dm_be   <= d_be;
                dm_data <= d_wdata;
-               dm_req  <= not dm_req;
-               if d_we = '1' then
-                  snoop_stb  <= '1';
-                  snoop_addr <= d_addr(31 downto 2) & "00";
-               end if;
             else
                d_rdata <= (others => '0');                 -- not RAM: nothing written, zeros read
+            end if;
+         elsif d_busy = '1' and d_coh = '1' then
+            if dc_ack_i = dc_req then                      -- the line is in memory (and dropped by the cache for a write)
+               d_coh  <= '0';
+               dm_req <= not dm_req;
             end if;
          elsif d_busy = '1' and dm_ack_i = dm_req then
             d_busy <= '0';
@@ -408,6 +423,7 @@ begin
          end if;
          if rst_i = '1' then
             d_busy <= '0';
+            d_coh  <= '0';
          end if;
       end if;
    end process p_dma;

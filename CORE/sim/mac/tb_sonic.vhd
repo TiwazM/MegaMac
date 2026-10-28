@@ -327,6 +327,24 @@ begin
       rdreg(3, v); check(v(0) = '1', "TCR.PTX", errors);
       wr(5, x"7FFF");
 
+      -- loopback (RCR LB0): the same descriptor again; the frame comes back through the ring into
+      -- descriptor 2's successor (link it first), with LBK in its status, nothing on the wire
+      putf(16#2060#, 5, x"2061"); putf(16#2060#, 6, x"FFFF");
+      putf(16#2040#, 5, x"2060");
+      putf(16#6000#, 0, x"0000");
+      putb(16#7000#, x"08"); putb(16#7001#, x"00"); putb(16#7002#, x"07");  -- the frame's destination = our address
+      putb(16#7003#, x"4D"); putb(16#7004#, x"36"); putb(16#7005#, x"35");
+      wr(2, x"2200");                                                        -- BRD, LB0
+      wr(0, x"0002");
+      waitbit(5, 9, '1', "ISR.TXDN in loopback", errors);
+      waitbit(5, 10, '1', "ISR.PKTRX: the frame came back", errors);
+      check(tx_frames = 1, "nothing went to the wire", errors);
+      check(getf(16#2060#, 0)(1) = '1' and getf(16#2060#, 0)(0) = '1', "descriptor 3: PRX and LBK", errors);
+      check(getf(16#2060#, 1) = x"004A", "descriptor 3: 70 + 4 bytes", errors);
+      rdreg(3, v); check(v(7) = '1', "TCR.CRSL in loopback", errors);
+      check(getb(16#40FC#) = x"08" and getb(16#40FC# + 6) = x"A6", "the looped bytes landed behind the third frame's ($40FC)", errors);
+      wr(2, x"2000"); wr(5, x"7FFF");
+
       -- the watchdog: 10 ticks of 200 ns
       wr(16#29#, x"000A"); wr(16#2A#, x"0000");
       wr(0, x"0020");                                         -- ST

@@ -159,6 +159,7 @@ architecture synthesis of mac_sonic is
    constant C_BRD   : natural := 13;
    -- TCR bits
    constant T_PTX   : natural := 0;
+   constant T_CRSL  : natural := 7;
    constant T_CRCI  : natural := 13;
    constant T_PINT  : natural := 15;
 
@@ -254,15 +255,24 @@ architecture synthesis of mac_sonic is
    signal t_data    : std_logic_vector(7 downto 0) := (others => '0');
    signal t_len     : unsigned(10 downto 0) := (others => '0');
    signal t_req     : std_logic := '0';                   -- toggles: send
+   signal t_loop    : std_logic := '0';                   -- ... into the ring instead of the wire (RCR LB0/LB1)
+   signal lbk_pend  : std_logic := '0';                   -- a looped frame is in the ring: its status gets LBK
    signal t_ack     : std_logic := '0';                   -- clk50: toggles when sent
    signal t_ack1, t_ack2 : std_logic := '0';
    signal e_req1, e_req2, e_req3 : std_logic := '0';
    signal e_len1, e_len : unsigned(10 downto 0) := (others => '0');
+   signal e_loop1, e_loop : std_logic := '0';
    signal e_run     : std_logic := '0';
    signal m_tx_start : std_logic := '0';
+   type t_ls is (L_IDLE, L_COPY, L_FCS, L_LEN0, L_LEN1, L_COMMIT);   -- the loopback copy (clk50)
+   signal ls        : t_ls := L_IDLE;
+   signal l_n       : unsigned(11 downto 0) := (others => '0');
+   signal l_raddr   : unsigned(10 downto 0) := (others => '0');
+   signal l_q       : std_logic_vector(7 downto 0);
+   signal t_raddr   : unsigned(10 downto 0);
 
    attribute ASYNC_REG : string;
-   attribute ASYNC_REG of w_tail1, w_tail2, r_head1, r_head2, t_ack1, t_ack2, e_req1, e_req2, e_len1, e_len : signal is "TRUE";
+   attribute ASYNC_REG of w_tail1, w_tail2, r_head1, r_head2, t_ack1, t_ack2, e_req1, e_req2, e_len1, e_len, e_loop1, e_loop : signal is "TRUE";
 
    function to_gray(b : unsigned(2 downto 0)) return std_logic_vector is
    begin
@@ -643,6 +653,15 @@ begin
                if tx_cnt = 0 then
                   es <= ES_TX_STAT;                              -- nothing to send
                else
+                  -- loopback (RCR LB0/LB1): the frame goes into the ring instead of the wire,
+                  -- the status says the carrier was lost (QEMU), the received copy gets LBK
+                  if r(R_RCR)(10 downto 9) /= "00" then
+                     t_loop   <= '1';
+                     lbk_pend <= '1';
+                     r(R_TCR)(T_CRSL) <= '1';
+                  else
+                     t_loop <= '0';
+                  end if;
                   t_req <= not t_req;
                   es <= ES_TX_SENT;
                end if;
@@ -789,6 +808,7 @@ begin
                r(R_RBWC1) <= std_logic_vector(v_rbwc(31 downto 16));
                v_st := rx_stat or rx_type;
                v_st(C_PRX) := '1';
+               if lbk_pend = '1' then v_st(C_LBK) := '1'; lbk_pend <= '0'; end if;
                if v_rbwc < resize(unsigned(r(R_EOBC)), 32) then v_st(C_LPKT) := '1'; end if;
                rx_stat <= v_st;
                r(R_RCR) <= v_st;
@@ -844,6 +864,7 @@ begin
             irq <= '0';
             r_tail <= (others => '0');
             wt_acc <= (others => '0');
+            lbk_pend <= '0';
          end if;
       end if;
    end process p_main;
@@ -851,12 +872,15 @@ begin
    ---------------------------------------------------------------------------
    -- the MAC side (clk50): frames into the ring, the TX RAM out
    ---------------------------------------------------------------------------
+   -- the TX RAM's read port: the MAC's address, or the loopback copy's
+   t_raddr <= tx_addr_i when ls = L_IDLE else l_raddr;
    p_txram : process (clk50_i)
    begin
       if rising_edge(clk50_i) then
-         tx_data_o <= txram(to_integer(tx_addr_i));
+         l_q <= txram(to_integer(t_raddr));
       end if;
    end process p_txram;
+   tx_data_o <= l_q;
    tx_start_o <= m_tx_start;
    tx_len_o   <= e_len;
 
@@ -867,21 +891,63 @@ begin
          w_tail1 <= r_tail_g; w_tail2 <= w_tail1;
          e_req1  <= t_req;    e_req2  <= e_req1;    e_req3 <= e_req2;
          e_len1  <= t_len;    e_len   <= e_len1;
+         e_loop1 <= t_loop;   e_loop  <= e_loop1;
          v_tail  := from_gray(w_tail2);
          w_head_g <= to_gray(w_head);
+         w_we    <= '0';
 
-         -- TX: the request toggle starts the MAC; the end of the frame (and its gap) toggles the ack
+         -- TX: the request toggle starts the MAC; the end of the frame (and its gap) toggles the
+         -- ack. In loopback the frame is copied into the ring instead (no size limits: a test
+         -- frame may be short), with four bytes in place of the FCS
          m_tx_start <= '0';
          if e_req3 /= e_req2 then
-            m_tx_start <= '1';
-            e_run      <= '1';
+            if e_loop = '1' then
+               ls       <= L_COPY;
+               l_n      <= (others => '0');
+               l_raddr  <= (others => '0');
+            else
+               m_tx_start <= '1';
+               e_run      <= '1';
+            end if;
          elsif e_run = '1' and m_tx_start = '0' and tx_busy_i = '0' then
             e_run <= '0';
             t_ack <= not t_ack;
          end if;
+         case ls is
+            when L_IDLE => null;
+            when L_COPY =>
+               -- l_q holds the byte of l_raddr - 1 from the second clock on
+               l_raddr <= l_raddr + 1;
+               if l_raddr /= 0 then
+                  w_we   <= '1';
+                  w_addr <= (w_head & "00000000000") + resize(l_n, 14) + 2;
+                  w_data <= l_q;
+                  l_n    <= l_n + 1;
+                  if l_n + 1 = resize(e_len, 12) then ls <= L_FCS; end if;
+               end if;
+            when L_FCS =>
+               w_we   <= '1';
+               w_addr <= (w_head & "00000000000") + resize(l_n, 14) + 2;
+               w_data <= x"00";
+               l_n    <= l_n + 1;
+               if l_n + 1 = resize(e_len, 12) + 4 then ls <= L_LEN0; end if;
+            when L_LEN0 =>
+               w_we   <= '1';
+               w_addr <= w_head & "00000000000";
+               w_data <= "0000" & std_logic_vector(l_n(11 downto 8));
+               ls     <= L_LEN1;
+            when L_LEN1 =>
+               w_we   <= '1';
+               w_addr <= (w_head & "00000000000") + 1;
+               w_data <= std_logic_vector(l_n(7 downto 0));
+               ls     <= L_COMMIT;
+            when L_COMMIT =>
+               if w_head + 1 /= v_tail then w_head <= w_head + 1; end if;   -- (no room: the frame is lost)
+               t_ack  <= not t_ack;
+               ls     <= L_IDLE;
+         end case;
 
          -- RX: every byte of a frame into the slot at the head (from byte 2), the length first
-         w_we <= '0';
          case ws is
             when W_IDLE =>
                if rx_start_i = '1' then
@@ -928,6 +994,7 @@ begin
 
          if rst50_i = '1' then
             ws     <= W_IDLE;
+            ls     <= L_IDLE;
             w_head <= (others => '0');
             e_run  <= '0';
          end if;

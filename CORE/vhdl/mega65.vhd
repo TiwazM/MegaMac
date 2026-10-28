@@ -427,7 +427,8 @@ signal eth_tx_len, eth_tx_addr : unsigned(10 downto 0);
 signal eth_tx_data            : std_logic_vector(7 downto 0);
 signal eth_mac                : std_logic_vector(47 downto 0);
 signal eth_mdio_out, eth_mdio_oe, eth_phy_rst_n : std_logic;
-signal eth_dbg                : std_logic_vector(15 downto 0);
+signal eth_dbg                : std_logic_vector(47 downto 0);
+signal eth_link               : std_logic_vector(2 downto 0);
 
 -- IDE board on the Macintosh bus
 signal main_ide_sel           : std_logic;
@@ -704,7 +705,7 @@ begin
          phy_reset_n_o => eth_phy_rst_n,
          mac_o         => eth_mac,
          mac_valid_o   => open,
-         link_o        => open,
+         link_o        => eth_link,
          rx_start_o    => eth_rx_start,
          rx_valid_o    => eth_rx_valid,
          rx_byte_o     => eth_rx_byte,
@@ -945,6 +946,7 @@ begin
          l2_hits_i      => main_l2_hits,
          vw_i           => vfp_acc_wr,
          vr_i           => vfp_acc_rd,
+         eth_i          => "0000000000000" & eth_link & eth_dbg,
          fp_addr_i      => main_fp_addr,
          fp_we_i        => main_fp_we,
          fp_wdata_i     => main_fp_wdata,

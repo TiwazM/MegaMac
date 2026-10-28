@@ -1801,7 +1801,14 @@ from the disk - the M5 path begins.
   second buffer under the second frame. Not done yet: a menu toggle (the PHY is always
   powered now, `eth_reset_o` follows the PHY reset), the PHASE register (fixed 0101, the
   MEGA65 default), loopback modes, the ISR's error bits (RFO/CRC/FAE), the ring at 100 Mbit
-  bursts (8 slots; the Mac's driver cannot drain faster anyway). Field: pending.
+  bursts (8 slots; the Mac's driver cannot drain faster anyway). Same morning, for the
+  second build: the loopback modes (RCR LB0/LB1: the frame goes into the ring instead of
+  the wire - a copy on the MAC's clock with four bytes in place of the FCS, no size limit -
+  TCR.CRSL set, the received copy's status gets LBK, as QEMU; bench case PASS) and the
+  SONIC in the trace's status words 12..15 (frames sent & received, ISR, CR, the PHY's
+  link; the `t` dump prints them as `eth=/isr=/scr=/lnk=`, TRACE_LINE 160 words), so the
+  board can show from the serial port whether the ROM's driver initialises the chip and
+  whether frames move. Field: pending.
 - **The boot picture (M5 `splash`, 2026-10-26, build pending):** the start used to be a
   black screen for the ROM load (1 MB through M2M's byte-wise `f32_fread` loader, seconds)
   and the mounts; Steve asked for the MegaMac logo there. `/megamac/splash.bin` (256-byte

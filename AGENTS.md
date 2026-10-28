@@ -80,6 +80,17 @@ verbatim so upstream merges stay easy:
   -1152). The Mac half is `CORE/sdtool` (Retro68 in Docker, `build.sh`),
   shipped as the HFS CD image `megamac-tools.iso`. Firmware-only changes
   there still need `patch_firmware.sh`; the app needs no core build.
+- **M5 Ethernet** (2026-10-28): the Quadra 800's SONIC (DP83932) as
+  `CORE/vhdl/mac_sonic.vhd` at the I/O slice's $08000 (PROM) / $0A000
+  (registers), behaviour = QEMU's `hw/net/dp8393x.c` (which runs the ROM's own
+  "Quadra Ethernet Driver"), DMA through mac_sdram's `dm_*` port (the IDE
+  board never used it; every DMA write snoops the island: L1-D via the compat,
+  the L2 via `ap040_l2.v i_we/i_addr`), Megamiga's RMII MAC + the PHY management
+  in `CORE/vhdl/mac_eth.vhd` (mega65.vhd `i_eth`, the 50/200 MHz MMCM, XDC
+  `eth_clk50/200`), the address = 08:00:07 + the DNA's low 3 bytes; interrupt =
+  NuBus slot 9 (VIA2 PA0 + CA1) in classic mode, level 3 in A/UX mode. Bench
+  `CORE/sim/mac/tb_sonic.vhd`; trace status words 12..15 (`eth=/isr=/scr=/lnk=`
+  in the `t` dump). No menu toggle yet. History: `fantasy-mac.md` "Ethernet".
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

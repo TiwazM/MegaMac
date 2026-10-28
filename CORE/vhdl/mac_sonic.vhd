@@ -77,7 +77,7 @@ entity mac_sonic is
       tx_data_o      : out std_logic_vector(7 downto 0);
       tx_busy_i      : in  std_logic;
 
-      dbg_o          : out std_logic_vector(15 downto 0)  -- frames received / sent (the firmware's trace)
+      dbg_o          : out std_logic_vector(47 downto 0)  -- the trace's status words: CR, ISR, frames sent & received
    );
 end entity mac_sonic;
 
@@ -364,7 +364,7 @@ begin
    reg_data_o <= rd_sel;
    irq_o      <= irq;
    dw         <= r(R_DCR)(5);
-   dbg_o      <= std_logic_vector(n_tx) & std_logic_vector(n_rx);
+   dbg_o      <= r(R_CR) & r(R_ISR) & std_logic_vector(n_tx) & std_logic_vector(n_rx);
 
    dm_req_o     <= dm_req;
    dm_we_o      <= dm_we;

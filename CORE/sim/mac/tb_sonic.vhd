@@ -29,7 +29,7 @@ architecture sim of tb_sonic is
    signal tx_len     : unsigned(10 downto 0);
    signal tx_addr    : unsigned(10 downto 0) := (others => '0');
    signal tx_data    : std_logic_vector(7 downto 0);
-   signal dbg        : std_logic_vector(15 downto 0);
+   signal dbg        : std_logic_vector(47 downto 0);
    constant C_MAC    : std_logic_vector(47 downto 0) := x"0800074D3635";
 
    type t_mem is array (0 to 16383) of std_logic_vector(31 downto 0);   -- 64 KB of Macintosh RAM from 0

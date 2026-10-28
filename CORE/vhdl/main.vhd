@@ -81,7 +81,7 @@ entity main is
       eth_tx_data_o           : out std_logic_vector(7 downto 0);
       eth_tx_busy_i           : in  std_logic := '0';
       eth_mac_i               : in  std_logic_vector(47 downto 0) := x"0800074D3635";
-      eth_dbg_o               : out std_logic_vector(15 downto 0);
+      eth_dbg_o               : out std_logic_vector(47 downto 0);  -- CR, ISR, frames sent & received (the trace)
 
       -- IDE board (ide_board.vhd in the parent)
       ide_sel_o               : out std_logic;

@@ -50,6 +50,8 @@ entity mac_trace is
       l2_hits_i      : in  std_logic_vector(31 downto 0) := (others => '0');
       vw_i           : in  std_logic := '0';              -- MegaMac 2026-10-27: a VRAM fast-port write / read taken (mac_vramfp)
       vr_i           : in  std_logic := '0';
+      eth_i          : in  std_logic_vector(63 downto 0) := (others => '0');   -- MegaMac 2026-10-28: the SONIC - status words 12 (frames
+                                                                                -- sent & received), 13 (ISR), 14 (CR), 15 (the PHY's link)
       fp_addr_i      : in  std_logic_vector(25 downto 2);
       fp_we_i        : in  std_logic;
       fp_wdata_i     : in  std_logic_vector(31 downto 0);
@@ -286,7 +288,8 @@ begin
                std_logic_vector(s_walk(31 downto 16)) & std_logic_vector(s_walk(15 downto 0)) &    -- 21, 20
                std_logic_vector(s_wr(31 downto 16)) & std_logic_vector(s_wr(15 downto 0)) &        -- 19, 18
                std_logic_vector(s_fill(31 downto 16)) & std_logic_vector(s_fill(15 downto 0)) &    -- 17, 16
-               x"0000" & x"0000" & x"0000" & x"0000" & x"0000" &                                    -- 15..11 (unused; 11 is dbg_i)
+               eth_i(63 downto 48) & eth_i(47 downto 32) & eth_i(31 downto 16) & eth_i(15 downto 0) & -- 15..12: the SONIC (sonic)
+               x"0000" &                                                                            -- 11 (unused)
                "000000000000000" & halt_last &
                s_pc(15 downto 0) & s_pc(31 downto 16) &                                              -- 9, 8: the PC at the freeze
                x"0000" &

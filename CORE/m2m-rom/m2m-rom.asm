@@ -2021,7 +2021,19 @@ _TRS2_L         MOVE    R2, R3
                 MOVE    R5, R8
                 RSUB    _TR_STRCPY, 1
                 RBRA    _TRS2_L, 1
-_TRS2_E         MOVE    0, @R9
+_TRS2_E         MOVE    M2M$RAMROM_DATA, R2     ; the SONIC's words 12..15 (2026-10-28): frames, ISR, CR, link
+                ADD     12, R2
+                MOVE    4, R6
+                MOVE    TRACE_C2, R5
+_TRS2_L2        MOVE    R5, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    @R2, R8
+                RSUB    _TR_HEX4, 1
+                ADD     1, R2
+                ADD     6, R5                   ; the labels: 6 words each (" xxx=" + 0)
+                SUB     1, R6
+                RBRA    _TRS2_L2, !Z
+                MOVE    0, @R9
                 RET
 
 _TR_STATUS      MOVE    MAC_DEV_TRACE, @R0
@@ -2222,6 +2234,10 @@ TRACE_C1        .ASCII_W " fi="                 ; the counters' labels: 5 words 
                 .ASCII_W " l2="
                 .ASCII_W " vw="                 ; the VRAM fast-port writes and reads (2026-10-27)
                 .ASCII_W " vr="
+TRACE_C2        .ASCII_W " eth="                ; the SONIC (2026-10-28): frames sent & received, ISR, CR, the link
+                .ASCII_W " isr="
+                .ASCII_W " scr="
+                .ASCII_W " lnk="
 TRACE_UHDR      .ASCII_W "TRACE"
 SCREEN_H1       .ASCII_W "SCREEN1 640 480"
 SCREEN_H8       .ASCII_W "SCREEN8 640 480"
@@ -5151,7 +5167,7 @@ SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or t
 #endif
 
 ; the trace page's line buffer
-TRACE_LINE      .BLOCK 112                     ; 8 counters x 13 + 1 (2026-10-27)
+TRACE_LINE      .BLOCK 160                     ; 8 counters x 13 + 1 (2026-10-27)
 
 ; the serial 'f'/'x' trace filter commands: the kind while digits are collected, their
 ; count, the four words (value hi, value lo, mask hi, mask lo)

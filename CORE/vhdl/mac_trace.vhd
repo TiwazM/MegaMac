@@ -348,7 +348,7 @@ begin
          v_w := to_integer(unsigned(qnice_addr_i(4 downto 0)));
          if qnice_addr_i(27 downto 12) = x"0001" then
             dbg_q <= dbg_i;                                   -- (a snapshot, not synchronised)
-            if v_w <= 10 or v_w >= 16 then
+            if v_w <= 10 or v_w >= 12 then                   -- (12..15: the SONIC's words since 2026-10-28)
                q_win <= status_q(v_w * 16 + 15 downto v_w * 16);
             elsif v_w = 11 then
                q_win <= dbg_q;

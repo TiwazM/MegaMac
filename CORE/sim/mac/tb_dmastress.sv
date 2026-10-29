@@ -1,0 +1,223 @@
+`timescale 1ps/1ps
+// MegaMac 2026-10-28 (sonic-coh): the DMA coherency handshake (ap040_island.v dc_*) on the
+// real island, as tb_move16.sv builds it (both clocks, the SDRAM slot model). The program
+// (move16_asm/dmastress.s) dirties lines in its copyback RAM and announces four tests on
+// $50F3DFF0; the bench is the DMA agent: it asks the island through dc_req/dc_ack before it
+// reads or writes the SDRAM model, drives the mailbox $50F3DFF4 the program polls, and
+// checks what each side sees. PASS when all four agree.
+module tb_dmastress;
+	reg sysclk = 0, clk = 0, clk_cpu = 0;
+	always #4405  sysclk  = ~sysclk;
+	always #17620 clk     = ~clk;
+	always #11894 clk_cpu = ~clk_cpu;
+	reg nreset = 0;
+
+	wire [31:0] addr_out; wire [15:0] data_write; wire nwr, nuds, nlds, longword; wire [1:0] busstate;
+	wire        fp_req, fp_we, fp_line, fp_walk; wire [25:2] fp_addr; wire [3:0] fp_be; wire [31:0] fp_wdata;
+	wire [127:0] fp_rdata; wire fp_ack;
+	wire        fpv_req, fpv_wr; wire [31:0] l2_hits, cacr_out, vbr_out, dbg_pc;
+	wire        nresetout, dbg_halted, cache_maint, ids_rdy, mac_overlay; wire [1:0] ids_cons;
+	reg         dc_req = 0, dc_we = 0; reg [31:0] dc_addr = 0; wire dc_ack;
+	reg  [15:0] mailbox = 0; reg [2:0] ipl = 3'b111; integer n_irq = 0; reg irq_ack = 0; reg [31:0] rep2 = 0;
+	reg [15:0] marker = 0; reg marker_v = 0; reg dc_req_q = 0, dc_ack_q = 0;
+	wire [15:0] data_in = (busstate == 2'b10 && addr_out == 32'h50F3DFF4) ? mailbox : 16'd0;
+
+	ap040_island #(
+		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(0), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(0),
+		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(14)
+	) dut (
+		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(1'b1), .berr(1'b0),
+		.data_in(data_in), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),
+		.busstate(busstate), .longword(longword), .ipl(ipl),
+		.snoop_stb(1'b0), .snoop_addr(32'd0),
+		.dc_req(dc_req), .dc_we(dc_we), .dc_addr(dc_addr), .dc_ack(dc_ack),
+		.cache_z2_ena(1'b0), .cache_z3_base0(8'd0), .cache_z3_ena0(1'b0), .cache_z3_base1(7'd0), .cache_z3_ena1(1'b0),
+		.mac_bases(32'h0E0C0800), .cache_rom_ena(1'b0), .cache_slow_ena(1'b0), .mac_overlay(mac_overlay),
+		.fp_req(fp_req), .fp_we(fp_we), .fp_line(fp_line), .fp_walk(fp_walk), .l2_hits(l2_hits),
+		.fp_addr(fp_addr), .fp_be(fp_be), .fp_wdata(fp_wdata),
+		.fpv_req(fpv_req), .fpv_ack(fpv_req), .fpv_rdata(32'd0), .fpv_rline(128'd0),
+		.fpv_wr(fpv_wr), .fpv_wfull(1'b0),
+		.fp_rdata(fp_rdata), .fp_ack(fp_ack),
+		.ide_win(9'd0), .ids_rdy(ids_rdy), .ids_we(1'b0), .ids_data(16'd0), .ids_last(1'b0), .ids_cons(ids_cons),
+		.nresetout(nresetout), .cacr_out(cacr_out), .vbr_out(vbr_out), .dbg_pc(dbg_pc), .dbg_halted(dbg_halted),
+		.cache_maint(cache_maint)
+	);
+
+	// the SDRAM (as tb_move16.sv)
+	reg [31:0] mem [0:(1 << 20) - 1];
+	reg  [3:0] st = 0, rcnt = 0;
+	reg        p_req = 0, p_we, p_line; reg [25:2] p_addr; reg [3:0] p_be; reg [31:0] p_wr;
+	reg        ack_r = 0; assign fp_ack = ack_r;
+	reg        slot = 0, slot_we, slot_two, second = 0;
+	reg [127:0] rd_r; assign fp_rdata = rd_r;
+	wire       p_pend = p_req ^ ack_r;
+	always @(posedge sysclk) begin
+		st <= st + 1'd1;
+		p_req <= fp_req; p_we <= fp_we; p_line <= fp_line; p_addr <= fp_addr; p_be <= fp_be; p_wr <= fp_wdata;
+		if (st == 0) begin
+			if (!slot) begin
+				if (&rcnt) rcnt <= 0;
+				else begin
+					rcnt <= rcnt + 1'd1;
+					if (p_pend) begin slot <= 1; slot_we <= p_we; slot_two <= p_we && (|p_be[3:2]) && (|p_be[1:0]); end
+				end
+			end
+			else if (second) slot <= 1;
+		end
+		if (slot && slot_we && st == 2 && !slot_two) begin
+			slot <= 0; ack_r <= ~ack_r;
+			if (p_be[3]) mem[p_addr][31:24] <= p_wr[31:24];
+			if (p_be[2]) mem[p_addr][23:16] <= p_wr[23:16];
+			if (p_be[1]) mem[p_addr][15:8]  <= p_wr[15:8];
+			if (p_be[0]) mem[p_addr][7:0]   <= p_wr[7:0];
+		end
+		if (slot && slot_we && st == 4 && slot_two) begin slot <= 0; ack_r <= ~ack_r; mem[p_addr] <= p_wr; end
+		if (slot && !slot_we && st == 15) begin
+			if (p_line && !second) second <= 1;
+			else begin
+				second <= 0; slot <= 0; ack_r <= ~ack_r;
+				rd_r <= {mem[{p_addr[25:4], 2'b00}], mem[{p_addr[25:4], 2'b01}], mem[{p_addr[25:4], 2'b10}], mem[{p_addr[25:4], 2'b11}]};
+			end
+		end
+	end
+
+	// the DMA agent: the bench's view of the handshake (bus clock)
+	integer errors = 0, t_req, lat, max_lat = 0, n_wr = 0, n_rd = 0;
+	reg [15:0] rep_hi, rep_lo; reg rep_v = 0;
+	function [19:0] fpi(input [31:0] a); fpi = (a >> 2) + 20'h40000; endfunction
+	task coh(input we, input [31:0] a);
+		begin
+			@(posedge clk); dc_we <= we; dc_addr <= a; dc_req <= ~dc_req; t_req = $time;
+			@(posedge clk); while (dc_ack != dc_req) @(posedge clk);
+			lat = ($time - t_req) / 35240;
+			if (lat > max_lat) max_lat = lat;
+		end
+	endtask
+	task expect32(input [31:0] got, input [31:0] exp, input [255:0] what);
+		begin
+			if (got !== exp) begin errors = errors + 1; $display("FAIL: %0s: got %h, expected %h", what, got, exp); end
+			else $display("  ok: %0s = %h", what, got);
+		end
+	endtask
+	// the program's longword reports at $50F3DFF8 / DFFC: two word cycles
+	always @(posedge clk) if (busstate == 2'b11 && addr_out[31:2] == 30'h143CF7FE) begin   // DFF8..DFFB
+		if (!addr_out[1]) rep_hi <= data_write;
+		else begin rep_lo <= data_write; rep_v <= 1; end
+	end
+	always @(posedge clk) if (busstate == 2'b11 && addr_out[31:2] == 30'h143CF7FF) begin   // DFFC..DFFF
+		if (!addr_out[1]) rep_hi <= data_write;
+		else begin rep_lo <= data_write; rep_v <= 1; end
+	end
+	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF6) irq_ack <= 1;
+	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:8] == 8'hFA) begin
+		$display("FAIL: tb_dmastress - the program took exception vector %h (08 bus error, 0C address error, 10 illegal, 2C F-line) at PC %h, fault address %h, iteration marker %0d; last PCs:",
+		         data_write[7:0], {rep_hi, rep_lo}, rep2, marker); pchist; evlog; $finish;
+	end
+	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF0) begin marker <= data_write; marker_v <= 1; end
+	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write == 16'h600D) begin
+		if (errors == 0) $display("PASS: tb_dmastress (%0d DMA writes, %0d reads, max latency %0d)", n_wr, n_rd, max_lat);
+		else $display("FAIL: tb_dmastress, %0d errors", errors);
+		$finish;
+	end
+	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:4] == 12'hBAD) begin
+		$display("FAIL: tb_dmastress - the program found corrupted data: check %0d (1 table checksum, 2 work region, 3 stack), iteration marker %0d, report %h %h; last PCs:",
+		         data_write[3:0], marker, {rep_hi, rep_lo}, rep2); pchist; evlog;
+		$finish;
+	end
+	always @(posedge clk) if (busstate == 2'b11 && addr_out[31:2] == 30'h143CF7FF) begin
+		if (!addr_out[1]) rep2[31:16] <= data_write; else rep2[15:0] <= data_write;
+	end
+	always @(posedge clk) if (dbg_halted) begin
+		$display("FAIL: tb_dmastress - the CPU halted (double fault), pc %h; last PCs:", dbg_pc); pchist;
+		$finish;
+	end
+
+	integer i, gap, sd; reg [31:0] a; reg [31:0] seed = 32'h1234567; reg [1023:0] hexfile; reg nodma = 0, noirq = 0; integer nirq_max, logirq;
+	// the last 16 PCs, for the post-mortem
+	reg [31:0] pch [0:63]; integer pcn = 0; reg [31:0] pc_q = 0;
+	integer logpc = 0, logfp = 0; reg fpq = 0;
+	reg [1023:0] ev [0:511]; integer evn = 0;
+	task evput(input [1023:0] e); begin ev[evn % 512] = e; evn = evn + 1; end endtask
+	task evlog; integer k; begin $display("  the last %0d events (time, what):", evn < 512 ? evn : 512);
+		for (k = (evn < 512 ? 0 : evn - 512); k < evn; k = k + 1) $display("    %0s", ev[k % 512]); end endtask
+	reg [1023:0] evs;
+	always @(posedge sysclk) begin
+		if (fp_req != fpq) begin
+			$sformat(evs, "%0t fp %s %s Mac %h be %b data %h pc %h", $time, fp_we ? "WR" : "rd", fp_line ? "line" : "", {fp_addr, 2'b00} - 32'h00100000, fp_be, fp_wdata, dbg_pc);
+			evput(evs);
+		end
+	end
+	always @(posedge clk) if (dc_req != dc_req_q) begin $sformat(evs, "%0t dc %s %h", $time, dc_we ? "write" : "read", dc_addr); evput(evs); end
+	always @(posedge clk) if (dc_ack != dc_ack_q) begin $sformat(evs, "%0t dc ack", $time); evput(evs); end
+	always @(posedge clk) begin dc_req_q <= dc_req; dc_ack_q <= dc_ack; end
+	reg [2:0] ipl_q = 3'b111; always @(posedge clk) if (ipl != ipl_q) begin ipl_q <= ipl; $sformat(evs, "%0t ipl %b pc %h", $time, ipl, dbg_pc); evput(evs); end
+	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF6) begin $sformat(evs, "%0t handler ack", $time); evput(evs); end
+	always @(posedge sysclk) begin
+		if (fp_req != fpq && logfp > 0) begin logfp <= logfp - 1;
+			$display("    fp %s %s addr %h (Mac %h) be %b data %h  pc %h", fp_we ? "WR" : "rd", fp_line ? "line" : "    ", fp_addr, {fp_addr, 2'b00} - 32'h00100000, fp_be, fp_wdata, dbg_pc); end
+		fpq <= fp_req;
+	end
+	always @(posedge clk_cpu) if (dbg_pc != pc_q) begin pc_q <= dbg_pc; pch[pcn % 64] <= dbg_pc; pcn <= pcn + 1;
+		if (logpc > 0) begin logpc <= logpc - 1; $display("    pc %h  sp? busstate %b addr %h data %h %s", dbg_pc, busstate, addr_out, data_write, nwr ? "rd" : "WR"); end
+	end
+	task pchist; integer k; begin for (k = 0; k < 64; k = k + 1) begin $write(" %h", pch[(pcn + k) % 64]); if (k % 16 == 15) $write("\n"); end end endtask
+	initial begin
+		for (i = 0; i < (1 << 20); i = i + 1) mem[i] = 32'h00000000;
+		if (!$value$plusargs("hex=%s", hexfile)) hexfile = "move16_asm/dmastress.hex";
+		$readmemh(hexfile, mem);
+		nodma = $test$plusargs("nodma"); noirq = $test$plusargs("noirq");
+		$display("  program %0s, DMA %0s, interrupts %0s", hexfile, nodma ? "off" : "on", noirq ? "off" : "on");
+		#200000 nreset = 1;
+		wait (marker_v && marker == 1); marker_v = 0;
+		if ($value$plusargs("seed=%d", sd)) seed = seed ^ (sd * 32'h9E3779B9);
+		$display("  the storm starts at %0t (seed %0d)", $time, sd);
+		if (nodma) wait (0);
+		forever begin
+			seed = seed * 32'h41C64E6D + 32'h3039;
+			a = 32'h00020000 | {seed[15:2], 2'b00};
+			gap = 2 + (seed[23:19]);                   // 2..33 bus clocks between DMA accesses
+			repeat (gap) @(posedge clk);
+			if (seed[27:26] != 0) begin
+				coh(1, a); mem[fpi(a)] = seed; n_wr = n_wr + 1;
+			end else begin
+				coh(0, a); n_rd = n_rd + 1;
+			end
+		end
+	end
+	// level 2 interrupts at random intervals (held 8 bus clocks: level, autovectored)
+	reg [31:0] iseed = 32'h0BADF00D;
+	initial begin
+		wait (nreset); wait (marker == 1);
+		if ($value$plusargs("seed=%d", sd)) iseed = iseed ^ (sd * 32'h7F4A7C15);
+		if (noirq) wait (0);
+		if (!$value$plusargs("nirq=%d", nirq_max)) nirq_max = 1000000;
+		if (!$value$plusargs("logirq=%d", logirq)) logirq = 0;
+		forever begin
+			iseed = iseed * 32'h41C64E6D + 32'h3039;
+			repeat (20 + iseed[23:16]) @(posedge clk);
+			if (n_irq >= nirq_max) wait (0);
+			ipl = 3'b101; n_irq = n_irq + 1; irq_ack = 0;
+			if (n_irq == logirq) begin logpc = 40; logfp = 40; $display("  irq %0d raised at %0t, pc %h", n_irq, $time, dbg_pc); end
+			i = 0;
+			while (!irq_ack && i < 200000) begin @(posedge clk); i = i + 1; end     // the device holds the line until served
+			if (!irq_ack) begin errors = errors + 1; $display("FAIL: interrupt %0d not taken within 200000 bus clocks, pc %h", n_irq, dbg_pc); $finish; end
+			ipl = 3'b111;
+		end
+	end
+	always @(posedge clk) if (rep_v) begin
+		rep_v <= 0;
+		$display("  interrupts: %0d raised, %0d taken by the handler", n_irq, {rep_hi, rep_lo});
+		if ({rep_hi, rep_lo} < n_irq / 2) begin errors = errors + 1; $display("FAIL: most interrupts were lost"); end
+	end
+	reg started = 0;
+	always @(posedge clk_cpu) if (dbg_pc[31:20] == 12'h408) started <= 1;
+	always @(posedge clk_cpu) if (started && !(dbg_pc[31:20] == 12'h408 || dbg_pc < 32'h00040000)) begin
+		$display("FAIL: tb_dmastress - PC %h outside the code (marker %0d); last PCs:", dbg_pc, marker); pchist;
+		$finish;
+	end
+	initial begin
+		#60000000000;
+		$display("FAIL: tb_dmastress - timeout, marker %0d, pc %h; last PCs:", marker, dbg_pc); pchist;
+		$finish;
+	end
+endmodule

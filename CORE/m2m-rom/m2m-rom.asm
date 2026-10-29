@@ -1038,6 +1038,8 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_F, Z
                 CMP     0x0077, R1              ; 'w': watch, 12 hex digits (address, data)
                 RBRA    _HCIO_F, Z
+                CMP     0x0067, R1              ; 'g': single-shot watch, 12 hex digits, then the spin (2026-10-29)
+                RBRA    _HCIO_F, Z
                 CMP     0x0057, R1              ; 'W': reset the Macintosh and spin on the watch
                 RBRA    _HCIO_WSPIN, Z
                 CMP     0x0074, R1              ; 't': the trace over the UART
@@ -1168,6 +1170,35 @@ _HCIO_P1        MOVE    @R0++, R8
                 ; 'W': the armed watch, but polled in a tight loop for up to ~10 s right
                 ; after a reset of the Macintosh (the main loop is too slow for a loop of
                 ; a few microseconds); the shell stands still meanwhile
+                ; 'g' (2026-10-29): the single-shot watch - no reset, no limit: the ring is
+                ; scanned (its newest 256 entries, any match) in a tight loop until it freezes
+                ; or a byte arrives on the serial port; reports 'G' + WATCH_ON (0 = frozen)
+_HCIO_GSPIN     MOVE    WATCH_ANY, R0
+                MOVE    1, @R0
+                MOVE    WATCH_N, R0
+                MOVE    1, @R0
+                MOVE    WATCH_ON, R0
+                MOVE    1, @R0
+_HGS_L          RSUB    ATA_STEP, 1
+                RSUB    TRACE_WATCH, 1
+                CMP     0, @R0
+                RBRA    _HGS_D, Z               ; frozen
+                MOVE    IO$UART_SRA, R1
+                MOVE    @R1, R1
+                AND     0x0001, R1
+                RBRA    _HGS_L, Z
+                MOVE    0, @R0                  ; a byte: give up (it stays for the main loop)
+_HGS_D          MOVE    WATCH_ANY, R1
+                MOVE    0, @R1
+                MOVE    R8, @--SP
+                MOVE    0x0047, R8
+                SYSCALL(putc, 1)
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+                MOVE    @SP++, R8
+                RBRA    _HCIO_RET, 1
+
 _HCIO_WSPIN     RSUB    MAC_RESET, 1
                 MOVE    M2M$RAMROM_DEV, R0      ; the ring unfrozen; it keeps its old entries,
                 MOVE    MAC_DEV_TRACE, @R0      ; so only entries from now on are looked at
@@ -1224,6 +1255,52 @@ _HCIO_DD1       MOVE    @R0++, R8
                 SYSCALL(puthex, 1)
                 MOVE    0x0020, R8
                 SYSCALL(putc, 1)
+                ; 2026-10-29 (fragmented images): the engine's unit 0 registers (mode, sectors
+                ; lo/hi, base lo/hi, shift), ready/busy + its statistics (taken, forwarded,
+                ; failed), then window 1: the extent map's word 0 (n) and its first 8 extents
+                ; (first lo/hi, length lo/hi) - to compare with the card's FAT
+                MOVE    IDE_ENG_U0, R0
+                MOVE    6, R1
+                RSUB    _HCIO_DDW, 1
+                MOVE    0x8130, R0
+                MOVE    4, R1
+                RSUB    _HCIO_DDW, 1
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    1, @R0
+                MOVE    M2M$RAMROM_DATA, R0
+                MOVE    33, R1
+                RSUB    _HCIO_DDW, 1
+                MOVE    M2M$RAMROM_4KWIN, R0
+                MOVE    0, @R0
+                ; the SD host controllers' register 6 (slot 0, then slot 1): bits 15..8
+                ; the transfers retried (mode fallbacks), 4 high speed, 3 SPI only,
+                ; 2 ready, 1 slow (SPI 12.5 MHz), 0 native 4-bit bus; the selected slot
+                ; (CSR bit 8) is restored
+                MOVE    M2M$CSR, R0
+                MOVE    @R0, R1
+                AND     0x0100, R1
+                AND     0xFFFB, SR
+                SHR     8, R1
+                MOVE    M2M$SD_SLOT, R0
+                MOVE    0, @R0
+                MOVE    0xFF26, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    M2M$SD_SLOT, R0
+                MOVE    1, @R0
+                MOVE    0xFF26, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    M2M$SD_SLOT, R0
+                MOVE    R1, @R0
+                ; the mounted images' first clusters (DISK_CLUS: unit 0 lo/hi, unit 1 lo/hi)
+                MOVE    DISK_CLUS, R0
+                MOVE    4, R1
+                RSUB    _HCIO_DDW, 1
                 MOVE    M2M$RAMROM_DEV, R0      ; the trace: write pointer, flags, the watch
                 MOVE    MAC_DEV_TRACE, @R0
                 MOVE    M2M$RAMROM_4KWIN, R0
@@ -1262,6 +1339,15 @@ _HCIO_DD1       MOVE    @R0++, R8
                 MOVE    @SP++, R9
                 MOVE    @SP++, R8
                 RBRA    _HCIO_RET, 1
+
+                ; R1 words from R0 as hex, a space after each (R0, R1, R8 clobbered)
+_HCIO_DDW       MOVE    @R0++, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                SUB     1, R1
+                RBRA    _HCIO_DDW, !Z
+                RET
 
                 ; 'D': unit 0 announced present with 4096 sectors but no image behind it: the
                 ; ROM's selection, INQUIRY, READ CAPACITY ... can be traced; ATA_STEP serves
@@ -1395,7 +1481,13 @@ _HX_DIG         MOVE    TRF_CNT, R3
                 MOVE    R7, @R6
                 ADD     1, @R3
                 MOVE    TRF_STATE, R4
-                CMP     0x0077, @R4             ; 'w' takes 12 digits
+                CMP     0x0067, @R4             ; 'g' takes 12 digits: then the single-shot spin
+                RBRA    _HX_NG, !Z
+                CMP     12, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    0, @R4
+                RBRA    _HCIO_GSPIN, 1
+_HX_NG          CMP     0x0077, @R4             ; 'w' takes 12 digits
                 RBRA    _HX_NW, !Z
                 CMP     12, @R3
                 RBRA    _HCIO_RET, !Z
@@ -1489,6 +1581,26 @@ TRACE_WATCH     INCRB
                 MOVE    @R4, R4                 ; access (1: 'W', 8: 'w' - a loop)
                 MOVE    R2, R5                  ; the write pointer
                 MOVE    0, @R1                  ; the ring
+                MOVE    WATCH_ANY, R3           ; 'g': any of the newest 256 entries
+                CMP     0, @R3
+                RBRA    _TW_L, Z
+                MOVE    256, R4
+_TW_A           SUB     1, R5
+                AND     0x03FF, R5
+                MOVE    R5, R2
+                AND     0xFFFD, SR
+                SHL     2, R2
+                ADD     M2M$RAMROM_DATA, R2
+                MOVE    TRF_BUF, R3
+                CMP     @R2++, @R3++
+                RBRA    _TW_AN, !Z
+                CMP     @R2++, @R3++
+                RBRA    _TW_AN, !Z
+                CMP     @R2, @R3
+                RBRA    _TW_FRZ, Z
+_TW_AN          SUB     1, R4
+                RBRA    _TW_A, !Z
+                RBRA    _TW_NO, 1
 _TW_L           SUB     1, R5                   ; the next newest entry
                 AND     0x03FF, R5
                 MOVE    R5, R2
@@ -1504,7 +1616,7 @@ _TW_L           SUB     1, R5                   ; the next newest entry
                 RBRA    _TW_NO, !Z
                 SUB     1, R4
                 RBRA    _TW_L, !Z
-                MOVE    1, @R1                  ; freeze
+_TW_FRZ         MOVE    1, @R1                  ; freeze
                 MOVE    M2M$RAMROM_DATA, R2
                 ADD     7, R2
                 MOVE    1, @R2
@@ -5264,6 +5376,7 @@ FILT_EXC        .BLOCK 5                        ; the same for the exclude filte
 WATCH_ON        .BLOCK 1                        ; 'w': the trace freezes at the access in TRF_BUF
 WATCH_WP        .BLOCK 1                        ; the write pointer at the last look
 WATCH_N         .BLOCK 1                        ; entries that must match (1 for 'W', 8 for 'w')
+WATCH_ANY       .BLOCK 1                        ; 'g': any of the newest 256 entries (single-shot)
 
 ; M4: the mounted SCSI units (bit 0 the disk, bit 1 the CD-ROM)
 DISK_UNITS      .BLOCK 1

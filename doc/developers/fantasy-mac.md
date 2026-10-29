@@ -2101,3 +2101,85 @@ as `/core`, the same setup as mega65-core's `m65build/run-build.sh`.
 and runs `CORE/build_all.sh`. A mega65-core R6 bitstream took about 2 h 15 min
 there (2026-10-20), so expect 2-4 h per MegaMac build. The `.xpr` files are
 Vivado 2022.2 projects; 2026.1 opens them in batch mode (first proof: M0).
+
+### 2026-10-29: the "fragmented image" that was a cache hole - LAN frames crash the Mac
+
+The day started with a damaged volume (MacTCP's control panel -39, the Installer refusing
+the disk) and boots that misbehaved only when disk.img sat in pieces on the card. The pieces
+were a red herring, cleared by three benches and the board's own counters; the cause is in the
+island's data cache and needs received Ethernet frames to bite.
+
+**What was checked and cleared.**
+- `disk.img` on the card was in 33 pieces (31 of them the first 2.4 MB: HFS's boot blocks,
+  bitmap, extents and catalog trees). `scratchpad/fatext.py /dev/rdisk4s1` parses the card's
+  FAT on the Mac (`sudo chmod o+r /dev/rdisk4s1` first; the raw device is root-only even
+  outside the sandbox). A one-piece copy: fill the holes with a dummy file first, macOS's
+  allocator takes them (`disk.old` on the card keeps the 33-piece original for benches).
+- `CORE/sim/mac/tb_ideng.vhd`: ide_engine alone with that extent list, 567 random READ/WRITE
+  SECTORS incl. preempted transfers: PASS. `tb_fragdisk.vhd`: the whole chain mac_esp ->
+  mac_scsi -> ide_board (engine, rings, map) -> an SD engine-port model, 911 transfers: PASS
+  (needs `qnice_csr_sim.vhd`, the framework's CSR with `char_index_v` allowed to be 0, and a
+  firmware stand-in that answers the RIPPLE board's first, forwarded command: the board maps
+  its registers in at the first write, so that command goes to the firmware - on the board
+  too, `forwarded` = 1..2 per boot). The firmware's `FAT32$FILE_MAP` run in the QNICE emulator
+  on a synthetic FAT32 image with the card's exact chain (`scratchpad/fmap`): the 33 extents
+  exact. `run_frag.sh` runs the three nvc benches.
+- The `d` serial command now prints the engine's unit-0 registers, its statistics (taken /
+  forwarded / failed), both SD host controllers' register 6 (retries, native/slow) and the
+  mounted images' first clusters: through a boot of the 33-piece image, 0 failed, 0 retries,
+  no mode fallback. The card sits in the back slot in SPI mode (the boot firmware's).
+- Automated boots (`scratchpad/bootcycles.py`, reset + 150 s + DSErrCode $AF0 + the ring's
+  PCs) of sonic4 and sonic5 never crashed: every boot stops at System 7.5.3's "This computer
+  may not have been shut down properly" alert, which waits for Return (every unclean stop
+  brings it); the ROM self-test after a cold reset is 20..57 s (the 128 MB RAM test), a warm
+  restart skips it. The one boot that reached the desktop idled fine for 10 min.
+- The MacTCP file itself: its resource map ends 12 bytes past the catalog's length (`hcopy -m`
+  + a header check) - the data written, the catalog's length not: an unflushed catalog node at
+  a hard reset (my JTAG reload of a running Mac) explains it as well as a lost write would.
+
+**The trigger: received frames.** A UDP broadcast flood from this Mac (`scratchpad/rxstress.py`,
+200 frames/s to the subnet broadcast; the SONIC's `eth=` counter in the trace status confirms
+they arrive) kills the Mac within ~30 s of EtherTalk coming up - bus error, F-line, PCs made
+of stack words (27002704) - and it restarts by itself (the driver closes the SONIC, PRAM
+saved, DSErrCode FFFF in the POST), five times in five minutes. Without the flood: nothing.
+The SONIC model under the same overload (`tb_sonicflood.vhd`: the ROM driver's setup, small
+buffers, 48 frames with and without host service, every DMA write checked against the host's
+structures): PASS. The trace watch cannot catch the crash on the board: the handler's
+DSErrCode write and the vector fetch are cache hits, not bus cycles (a new single-shot watch
+'g' + 12 digits, any of the newest 256 entries in a tight spin, exists now for uncached targets).
+
+**The reproduction: `tb_dmastress.sv` + `move16_asm/dmastress.s` (`run_dmastress.sh`).** The
+island with the MMU on and the data cache copyback runs a self-checking loop (ATC flushed
+every iteration, lines filled from a region the bench's DMA agent writes at random through
+the coherency handshake, a table checksummed, a work region dirtied and verified, calls with
+a pea'd value under a movem frame) while level-2 interrupts, held until the handler
+acknowledges, arrive at random. Results: stack aligned, DMA + 2,800 interrupts: clean. Stack
+at 2 mod 4 (Mac OS's): interrupts alone clean through 4,000, DMA alone clean, DMA +
+interrupts: corrupted within 16..80 iterations - the pea'd value under the frame, or a fault
+exception. Bench lessons on the way: a level interrupt withdrawn before it is served is
+dropped, as on a real 68040 (and a withdrawal during the acknowledge is a spurious
+interrupt), so the device must hold the line; handler addresses must be taken PC-relative
+(the program is linked at $400, runs at $40800400); a `$finish` monitor must wait for the
+program to start.
+
+**The mechanism, from the event log of seed 1.** The stack line $3DFF0 is written to memory
+twice: the misaligned pushes (`pea`, `bsr`, `movem` on the 2-mod-4 stack, split by MISPLIT 1
+into aligned word stores) go out as individual word writes with the right values; then a
+full-line push of the same line comes out with the OLD content - the two interrupt frames
+pushed there before - and overwrites them. The frames (aligned stores by the exception
+entry) had merged into the copyback line and dirtied it; the pieces' row invalidate was
+displaced by a DMA snoop to the same set (`store_inv_lost`), the stale line stayed valid,
+the next piece merged into it, dirty again, pushed later. Every ingredient is a Mac fact:
+the supervisor stack at 2 mod 4, interrupts at the SONIC's frame rate, DMA invalidations
+through the coherency handshake. Production has MISPLIT 1 since 2026-10-26 (`mac_bus.v`); the
+hole is in every build since, the SONIC's interrupt rate made it visible. Also measured: a
+coherency request can wait 365,672 bus clocks (13 ms) behind a busy table walker -
+starvation of the DMA, not corruption, to look at with the fix.
+
+**Next.** The structural fix is the open core item: a longword at 2 mod 4 inside one line
+served as ONE cache access (only a line crossing split), as a real 68040 does - no split
+pieces, and the 383 ns push/pop gone. MISPLIT 2 (stores whole and uncached, the setting
+before 2026-10-26) fails in this bench at once with an illegal instruction in the DMA region
+(marker 1, all seeds): either the bench's SDRAM model does not take a whole misaligned
+longword, or that path is not clean either - to be understood before it is proposed as a
+band-aid. `tb_dmastress` is the regression bench for both.

@@ -101,6 +101,12 @@ verbatim so upstream merges stay easy:
   HTX had to stay set in the CR until the next TXP (the driver polls for it after
   RXDIS+HTX). **EtherTalk switches on M5-sonic4-R6 (2026-10-28):** the ROM driver runs
   end to end, frames on the wire; "no zones" without an AppleTalk router.
+  **2026-10-29: received frames crash the Mac** (a LAN broadcast flood kills it in ~30 s): a hole
+  in the island's data cache - Mac OS's 2-mod-4 stack + MISPLIT 1 split stores + DMA snoops +
+  interrupts leave a stale dirty line whose push overwrites memory. Reproduced in
+  `CORE/sim/mac/run_dmastress.sh`; the fix is the in-line misaligned access (one cache access
+  for a longword at 2 mod 4). Fragmented images, the SD controller, the engine and the firmware's
+  map are CLEARED (`run_frag.sh`). History: `fantasy-mac.md` "2026-10-29".
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

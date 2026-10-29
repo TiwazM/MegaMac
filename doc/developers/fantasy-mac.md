@@ -2205,3 +2205,17 @@ incremental from sonic5 (NO_REF_SYNTH), WNS +0.098, saved with its `fw/`. Loaded
 the acceptance test. `run.sh` compiles tb_dmacoh through the hoisting wrapper now (it had
 been failing silently). Next: the in-line misaligned access (one cache access for a longword
 at 2 mod 4), the performance item, as its own change and build.
+
+**sonic6 on the board under the flood (2026-10-30 01:00).** Three runs of the 200-frames/s
+flood: the first (started right after the JTAG load, during the boot) showed the restart
+cadence of sonic5; the second crashed once at 33 s and its restart hung in the ROM's startup
+with Ticks ($16A) frozen - the VBL interrupt (VIA1 CA1 from the DAFB) did not come back after
+the runaway code had scribbled the video registers, so the ROM's 15-tick waits never end (a
+separate item: the restart path must reset the DAFB, or the ROM re-enables it only on a hard
+reset); the third and fourth, after a plain `r`: 15 minutes, 150,000 frames, DSErrCode never
+left 0000/0028 - no crash, but the boot crawls: 10 minutes to get four extensions in,
+"Starting up..." the whole time. The flood swamps the machine (an interrupt per frame, and
+the coherency handshake's 13..39 ms waits behind a busy walker starve the SONIC: RX
+overruns, RBE/RBAE re-arming). Without the flood sonic6 boots and runs as before. Open:
+the one unexplained restart between runs, the VBL after a crash-restart, the DMA starvation
+(give the handshake a bound or priority), the in-line misaligned access.

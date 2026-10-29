@@ -106,7 +106,11 @@ verbatim so upstream merges stay easy:
   interrupts leave a stale dirty line whose push overwrites memory. Reproduced in
   `CORE/sim/mac/run_dmastress.sh`; the fix is the in-line misaligned access (one cache access
   for a longword at 2 mod 4). Fragmented images, the SD controller, the engine and the firmware's
-  map are CLEARED (`run_frag.sh`). History: `fantasy-mac.md` "2026-10-29".
+  map are CLEARED (`run_frag.sh`). History: `fantasy-mac.md` "2026-10-29". Fixed 2026-10-30:
+  the merge yields to a same-cycle snoop (sonic6, +0.098); and **MISLINE**: a misaligned access
+  inside one line is ONE cache access (`ap040_cache.v` C_LOOK2/C_MERGE2, the bus unit splits only
+  a line crossing; sonic7, +0.050). Regression: `run_dmastress.sh` (2-mod-4 stack, DMA +
+  interrupts), `run_frag.sh`, `run.sh`; `tb_dmastress` has a RAM on the Macintosh bus.
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

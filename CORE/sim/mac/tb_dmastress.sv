@@ -184,6 +184,24 @@ module tb_dmastress;
 			end
 		end
 	end
+
+	// probes into the data cache for the stack line (row 63 = addr[9:4] of $3DFF0), in a time window
+	`define CA tb_dmastress.dut.core.g_cache.cache
+	reg [63:0] t_lo = 64'd9346500000, t_hi = 64'd9350500000;
+	reg [3:0] cst_q = 0; reg [3:0] vb_q = 0, db_q = 0;
+	always @(posedge clk_cpu) if ($time > t_lo && $time < t_hi) begin
+		if (`CA.cst != cst_q) begin cst_q <= `CA.cst; $display("%0t   cst %0d r_row %0d r_addr %h", $time, `CA.cst, `CA.r_row, `CA.r_addr); end
+		if (`CA.vb[63] != vb_q) begin vb_q <= `CA.vb[63]; $display("%0t   row63 valid %b", $time, `CA.vb[63]); end
+		if (`CA.db[63] != db_q) begin db_q <= `CA.db[63]; $display("%0t   row63 dirty %b", $time, `CA.db[63]); end
+		if (`CA.c_req && `CA.c_addr[9:4] == 6'd63) $display("%0t   core req %s %h size %0d wdata %h ack %b", $time, `CA.c_write ? "WR" : "rd", `CA.c_addr, `CA.c_size, `CA.c_wdata, `CA.c_ack);
+		if (`CA.s_stb && `CA.s_addr[9:4] == 6'd63) $display("%0t   SNOOP %h", $time, `CA.s_addr);
+		if (`CA.inv_wren && `CA.inv_idx[5:0] == 6'd63) $display("%0t   row clear idx %0d keep %b (snoop_wr %b store_inv %b lost %b)", $time, `CA.inv_idx, `CA.vb_keep, `CA.snoop_wr, `CA.store_inv, `CA.store_inv_lost);
+		if (`CA.ce && `CA.tag_we && `CA.tag_widx == 7'd63) $display("%0t   tag write row 63: valid %b", $time, `CA.tag_wdat[91:88]);
+		if (`CA.st_merge && `CA.r_row[5:0] == 6'd63) $display("%0t   MERGE %h wdata %h way %0d posted %b cb %b snooped %b hit_dirty %b", $time, `CA.r_addr, `CA.r_wdata, `CA.hit_way, `CA.st_posted, `CA.r_cb, `CA.st_snooped, `CA.hit_dirty);
+		if (`CA.ce && `CA.cd_we != 0 && `CA.cd_widx[7:2] == 6'd63 && !`CA.cd_widx[8]) $display("%0t   data write ways %b idx %0d word %0d = %h", $time, `CA.cd_we, `CA.cd_widx, `CA.cd_widx[1:0], `CA.cd_wdat);
+		if (`CA.cst == 4'd10 && `CA.p_set == 6'd63 && `CA.p_req) $display("%0t   PUSH row 63 way %0d word %0d = %h", $time, `CA.p_way, `CA.p_wb, `CA.pbuf_w);
+		if (`CA.store_inv_lost) $display("%0t   store_inv_lost set %0d", $time, `CA.store_inv_set);
+	end
 	// level 2 interrupts at random intervals (held 8 bus clocks: level, autovectored)
 	reg [31:0] iseed = 32'h0BADF00D;
 	initial begin

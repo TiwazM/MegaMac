@@ -730,7 +730,18 @@ wire [31:0] data_hit = (hit_way == 2'd0) ? data_q0 :
 // hit on a dirty way is trusted even in a snooped window: the store must
 // merge there, or the dirty line would later overwrite it in memory.
 wire hit_dirty = (COPYBACK != 0) && !r_row[6] && db[r_row[5:0]][hit_way];
-wire st_merge = (cst == C_PASS) && st_chk && look_hit && (!st_snooped || hit_dirty) && !m_err;
+// MegaMac 2026-10-30: a snoop that clears THIS row in the merge's own cycle (snoop_wr wins
+// port B in the same edge) is not in st_snooped yet - that is registered from the
+// acceptance window. The merge went ahead, marked the way dirty, and the same edge cleared
+// its valid bit: an invalid, dirty way, whose stale words were pushed over the memory at
+// the next miss of the row (the LAN-flood crashes of 2026-10-29: Mac OS's 2-mod-4 stack,
+// the SONIC's interrupts and its DMA invalidations; tb_dmastress.sv). A clean way hit in
+// that cycle is not merged: the store drains to memory, the row is gone anyway, and the
+// registered st_snooped re-issues the row invalidate. A dirty way is spared by the clear
+// (vb_keep) and keeps merging, as in the snooped window.
+wire snoop_st_row_now = (COPYBACK != 0) && snoop_wr && !r_row[6] && (s_addr[9:4] == r_row[5:0]);
+wire st_merge = (cst == C_PASS) && st_chk && look_hit && (!st_snooped || hit_dirty) &&
+                !(snoop_st_row_now && !hit_dirty) && !m_err;
 
 // the data-array read runs with the acceptance of a cacheable read AND of
 // an update-path store (a store carries c_instr = 0, so its row is the

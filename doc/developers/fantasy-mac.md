@@ -2183,3 +2183,25 @@ before 2026-10-26) fails in this bench at once with an illegal instruction in th
 (marker 1, all seeds): either the bench's SDRAM model does not take a whole misaligned
 longword, or that path is not clean either - to be understood before it is proposed as a
 band-aid. `tb_dmastress` is the regression bench for both.
+
+**The hole, exactly, and the fix (2026-10-30 00:30, probes into the cache in `tb_dmastress`).**
+In the cycle a copyback merge commits (`st_merge`, the first C_PASS clock of an update-path
+store), a DMA snoop to the SAME row clears the row's valid bits on port B. The merge's guard
+looked only at the registered `st_snooped`, which is set from the acceptance window and from
+that very cycle - visible one clock later. So the merge went ahead: it wrote the way and
+marked it dirty while the same edge cleared its valid bit - an invalid, dirty way. The next
+pieces missed (the row invalid) and drained to memory, correct; the next miss of the row
+found a dirty victim and pushed it: the way's stale words (the old interrupt frames plus the
+one merged piece) over the memory, then filled the line back from the corrupted memory.
+`ap040_cache.v`: `snoop_st_row_now` (snoop_wr to r_row in this cycle) refuses the merge of a
+clean-way hit - the store drains, the row is gone anyway, the registered st_snooped re-issues
+the row invalidate as before; a dirty way, spared by the clear (vb_keep), keeps merging.
+The aligned stack is not immune either (the pre-fix script run corrupted the handler's
+counter through aligned stores). With the fix: `run_dmastress.sh` all six cases and seeds
+1..4 of the 2-mod-4 storm (seed 1 the one that failed) PASS, `tb_dmacoh`, `tb_l2`,
+`run_fdiv_irq.sh`, `run.sh` PASS. **M5-sonic6-R6** = this fix + the CTDA corner (76fe8b1),
+incremental from sonic5 (NO_REF_SYNTH), WNS +0.098, saved with its `fw/`. Loaded 2026-10-30
+00:50 onto a crashed sonic5; the LAN flood that killed sonic5 five times in five minutes is
+the acceptance test. `run.sh` compiles tb_dmacoh through the hoisting wrapper now (it had
+been failing silently). Next: the in-line misaligned access (one cache access for a longword
+at 2 mod 4), the performance item, as its own change and build.

@@ -2219,3 +2219,36 @@ the coherency handshake's 13..39 ms waits behind a busy walker starve the SONIC:
 overruns, RBE/RBAE re-arming). Without the flood sonic6 boots and runs as before. Open:
 the one unexplained restart between runs, the VBL after a crash-restart, the DMA starvation
 (give the handshake a bound or priority), the in-line misaligned access.
+
+### 2026-10-30: the in-line misaligned access (MISLINE) - one cache access for a longword at 2 mod 4
+
+The open core item, done right after the cache fix. A real 68040 serves a misaligned access
+inside one 16-byte line in a single cache access and splits only a line crossing; the
+island's bus unit (MISPLIT 1, since 2026-10-26) split every one into pieces (a long at 2 mod
+4 into two words, others into bytes) the cache served one by one - the 383 ns push and pop,
+and the pieces were what the snoop race of the day before bit.
+
+**Design.** `ap040_pipe_bcu.v`: `misal()` splits only when `lcross()` says the access crosses a
+line (`a[3:0] + tail > 15`); a page crossing (`crosses()`) is split as before. `ap040_cache.v`:
+the classification gains `acc_mis`/`in_line_mis`/`fits` (fits_long or a misaligned access
+inside the line); `bypass` and the update path (`st_upd_ok`) use `fits`, so such reads and
+stores take the cached paths. A hit (`C_LOOK`) of a two-word access captures the first word
+(`mis_lo`) and the hit way (`r_hway`), reads the second word (`mis_rd2` on the data port,
+`cd_ridx` = the next word) and answers from `C_LOOK2` with `mis_extract` (one cycle more than
+an aligned hit). A fill captures the next word too (`fill_hold2`) and `C_TAGW` answers from
+both. A store's merge writes the first word with `mis_merge_lo` in the merge cycle, reads the
+second (`mis_rd2`, the DATA bank: a store's r_bank is stale - the first run merged an I-bank
+word into the stack line and the RTE popped X) and writes it with `mis_merge_hi` from
+`C_MERGE2`, after which the FSM is idle; the dirty bit, the snoop guards and the posted drain
+are the first cycle's as before. A misaligned store that misses, or is to a write-through
+page, drains to memory with its real size and address: the island's queue sends it through
+the 16-bit adapter (the slow path every misaligned access took before 2026-10-26), the L2
+merges it (it takes any alignment). `tb_dmastress.sv` therefore gained a RAM on the
+Macintosh bus (the mailbox had been its only answer there; MISPLIT 2 had failed in it for
+that reason, not the island's). Vivado elaboration clean.
+**Results.** `run_dmastress.sh`: all six cases and seeds 1..4 of the 2-mod-4 storm PASS, and
+the 2-mod-4 storm runs its 400 iterations with a third fewer storm events (18,200 DMA writes
+and 3,000 interrupts against 27,000 and 4,400): the loop is that much faster, its pushes and
+pops hit the cache now. `tb_dmacoh`, `run_fdiv_irq.sh` (31/36/32 clocks an iteration as
+before), `tb_l2`, `run.sh` PASS. `run_move16.sh` compiles through the hoisting wrapper now
+(it had been running a stale binary).

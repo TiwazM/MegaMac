@@ -75,6 +75,8 @@ module ap040_island
 	// split into pieces the cache serves and the store buffer posts (ap040_pipe_bcu
 	// MISPLIT); 0 = it goes to the bus as a whole, unposted and uncached. Mac OS keeps
 	// its stack word-aligned, so every stack push and pop was such an access.
+	// 2026-10-30 (MISLINE): with 1 only a line-crossing access is split now; one inside
+	// its 16-byte line is one access the data cache serves from two words.
 	parameter MISPLIT     = 0,      // 2 = reads only (a bisection setting; the FP hang of 2026-10-26 was ap040_ea_fetch's, not the split's)
 	// copyback for the Zorro RAM pages the MMU (or a TTR) marks CM = 01; needs POST_STORES
 	parameter COPYBACK    = 0,

@@ -18,9 +18,20 @@ module tb_dmastress;
 	wire        fpv_req, fpv_wr; wire [31:0] l2_hits, cacr_out, vbr_out, dbg_pc;
 	wire        nresetout, dbg_halted, cache_maint, ids_rdy, mac_overlay; wire [1:0] ids_cons;
 	reg         dc_req = 0, dc_we = 0; reg [31:0] dc_addr = 0; wire dc_ack;
+	reg [31:0] mem [0:(1 << 20) - 1];
+	function [19:0] fpi(input [31:0] a); fpi = (a >> 2) + 20'h40000; endfunction
 	reg  [15:0] mailbox = 0; reg [2:0] ipl = 3'b111; integer n_irq = 0; reg irq_ack = 0; reg [31:0] rep2 = 0;
 	reg [15:0] marker = 0; reg marker_v = 0; reg dc_req_q = 0, dc_ack_q = 0;
-	wire [15:0] data_in = (busstate == 2'b10 && addr_out == 32'h50F3DFF4) ? mailbox : 16'd0;
+	// the Macintosh bus: the mailbox, and the RAM for the accesses that take the 16-bit adapter
+	// (MISLINE: a misaligned store that misses the cache drains this way, as on the board)
+	wire        mb_ram  = addr_out < 32'h08000000;
+	wire [31:0] mb_word = mem[fpi(addr_out)];
+	wire [15:0] data_in = (busstate == 2'b10 && addr_out == 32'h50F3DFF4) ? mailbox :
+	                      (busstate == 2'b10 && mb_ram) ? (addr_out[1] ? mb_word[15:0] : mb_word[31:16]) : 16'd0;
+	always @(posedge clk) if (busstate == 2'b11 && mb_ram && !nwr) begin
+		if (!nuds) begin if (addr_out[1]) mem[fpi(addr_out)][15:8]  <= data_write[15:8]; else mem[fpi(addr_out)][31:24] <= data_write[15:8]; end
+		if (!nlds) begin if (addr_out[1]) mem[fpi(addr_out)][7:0]   <= data_write[7:0];  else mem[fpi(addr_out)][23:16] <= data_write[7:0];  end
+	end
 
 	ap040_island #(
 		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(0), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(0),
@@ -44,7 +55,6 @@ module tb_dmastress;
 	);
 
 	// the SDRAM (as tb_move16.sv)
-	reg [31:0] mem [0:(1 << 20) - 1];
 	reg  [3:0] st = 0, rcnt = 0;
 	reg        p_req = 0, p_we, p_line; reg [25:2] p_addr; reg [3:0] p_be; reg [31:0] p_wr;
 	reg        ack_r = 0; assign fp_ack = ack_r;
@@ -84,7 +94,6 @@ module tb_dmastress;
 	// the DMA agent: the bench's view of the handshake (bus clock)
 	integer errors = 0, t_req, lat, max_lat = 0, n_wr = 0, n_rd = 0;
 	reg [15:0] rep_hi, rep_lo; reg rep_v = 0;
-	function [19:0] fpi(input [31:0] a); fpi = (a >> 2) + 20'h40000; endfunction
 	task coh(input we, input [31:0] a);
 		begin
 			@(posedge clk); dc_we <= we; dc_addr <= a; dc_req <= ~dc_req; t_req = $time;
@@ -187,7 +196,7 @@ module tb_dmastress;
 
 	// probes into the data cache for the stack line (row 63 = addr[9:4] of $3DFF0), in a time window
 	`define CA tb_dmastress.dut.core.g_cache.cache
-	reg [63:0] t_lo = 64'd9346500000, t_hi = 64'd9350500000;
+	reg [63:0] t_lo = 64'd0, t_hi = 64'd99999999999999;
 	reg [3:0] cst_q = 0; reg [3:0] vb_q = 0, db_q = 0;
 	always @(posedge clk_cpu) if ($time > t_lo && $time < t_hi) begin
 		if (`CA.cst != cst_q) begin cst_q <= `CA.cst; $display("%0t   cst %0d r_row %0d r_addr %h", $time, `CA.cst, `CA.r_row, `CA.r_addr); end

@@ -265,7 +265,18 @@ wire        ena       = c_instr ? ie : de;
 wire        fits_long = (c_size == `AP040_SZ_B) ||
                         (c_size == `AP040_SZ_W && !c_addr[0]) ||
                         (c_size == `AP040_SZ_L && c_addr[1:0] == 2'b00);
-wire        bypass    = c_nocache || !ena || c_write || !fits_long;
+// MegaMac 2026-10-30 (MISLINE): a misaligned access that stays inside one line - a long at
+// 2 mod 4 (or 1, 3), a word at an odd offset spanning two longwords - is served as ONE
+// access from the line's two words (C_LOOK2 / C_MERGE2), as a real 68040 does; only a
+// line crossing is left to the bus unit's split (ap040_pipe_bcu MISPLIT). Mac OS keeps its
+// stack at 2 mod 4: every push, pop, call and exception frame is such an access.
+wire        acc_tail  = (c_size == `AP040_SZ_B) ? 3'd0 : (c_size == `AP040_SZ_W) ? 3'd1 : 3'd3;
+wire        acc_cross = ({1'b0, c_addr[3:0]} + {2'd0, acc_tail}) > 5'd15;
+wire        acc_mis   = ((c_size == `AP040_SZ_L) && (c_addr[1:0] != 2'b00)) ||
+                        ((c_size == `AP040_SZ_W) && c_addr[0]);
+wire        in_line_mis = acc_mis && !fits_long && !acc_cross;
+wire        fits      = fits_long || in_line_mis;
+wire        bypass    = c_nocache || !ena || c_write || !fits;
 // A store that fits one aligned longword, with the data cache enabled and
 // the page cacheable, UPDATES a resident line instead of clearing its row
 // (plan X3.2).  Everything else keeps the row invalidate: misaligned and
@@ -274,7 +285,7 @@ wire        bypass    = c_nocache || !ena || c_write || !fits_long;
 // DE clear (a disabled cache must not be left holding a line memory has
 // moved past).  The instruction bank is never touched by a store: the
 // 68040 does not snoop its I-cache on CPU writes, CINV covers it.
-wire        st_upd_ok = c_write && fits_long && de && !c_nocache && !c_instr;
+wire        st_upd_ok = c_write && fits && de && !c_nocache && !c_instr;
 
 // Number of bytes following the first byte.  Use a five-bit sum so a
 // transfer ending beyond offset 15 cannot wrap before the comparison.
@@ -306,6 +317,8 @@ localparam C_FILLC = 4'd8;   // A1: line requested over the fill channel
 localparam C_FILLW = 4'd9;   // A1: the delivered line goes into the way
 localparam C_PUSH  = 4'd10;  // (COPYBACK) write dirty ways of a data-bank set back
 localparam C_WLOOK = 4'd11;  // (COPYBACK) the walker's set: is its line dirty here?
+localparam C_LOOK2 = 4'd12;  // (MISLINE) a misaligned hit: the second word is being read
+localparam C_MERGE2 = 4'd13; // (MISLINE) a misaligned store: its second word merges
 
 // (COPYBACK) Dirty bits, one per data-bank line.  A row clear spares the
 // dirty ways (vb_keep): a dirty line is only ever dropped after it has been
@@ -365,6 +378,10 @@ reg  [31:0] r_addr;
 reg   [1:0] r_size;
 reg   [1:0] r_off;
 reg  [31:0] fill_hold;           // requested longword captured during fill
+reg  [31:0] fill_hold2;          // (MISLINE) ... and the next one
+reg         r_mis;               // (MISLINE) the request spans two words of its line
+reg   [1:0] r_hway;              // (MISLINE) the way hit, for the second cycle
+reg  [31:0] mis_lo;              // (MISLINE) the first word of a misaligned hit
 reg         ack_r;
 reg  [31:0] rdata_r;
 
@@ -459,6 +476,50 @@ function [31:0] lw_extract;
 			`AP040_SZ_W:
 				lw_extract = off[1] ? {16'd0, lw[15:0]} : {16'd0, lw[31:16]};
 			default: lw_extract = lw;
+		endcase
+	end
+endfunction
+
+// (MISLINE) the two-word forms: lw0 is the word the access starts in, lw1 the next
+function [31:0] mis_extract;
+	input [31:0] lw0;
+	input [31:0] lw1;
+	input [1:0] size;
+	input [1:0] off;
+	begin
+		if (size == `AP040_SZ_W) mis_extract = {16'd0, lw0[7:0], lw1[31:24]};          // off 3
+		else case (off)
+			2'd1: mis_extract = {lw0[23:0], lw1[31:24]};
+			2'd2: mis_extract = {lw0[15:0], lw1[31:16]};
+			default: mis_extract = {lw0[7:0], lw1[31:8]};
+		endcase
+	end
+endfunction
+function [31:0] mis_merge_lo;                   // the store's bytes that fall into lw0
+	input [31:0] lw;
+	input [31:0] wd;
+	input [1:0] size;
+	input [1:0] off;
+	begin
+		if (size == `AP040_SZ_W) mis_merge_lo = {lw[31:8], wd[15:8]};
+		else case (off)
+			2'd1: mis_merge_lo = {lw[31:24], wd[31:8]};
+			2'd2: mis_merge_lo = {lw[31:16], wd[31:16]};
+			default: mis_merge_lo = {lw[31:8], wd[31:24]};
+		endcase
+	end
+endfunction
+function [31:0] mis_merge_hi;                   // ... and into lw1
+	input [31:0] lw;
+	input [31:0] wd;
+	input [1:0] size;
+	input [1:0] off;
+	begin
+		if (size == `AP040_SZ_W) mis_merge_hi = {wd[7:0], lw[23:0]};
+		else case (off)
+			2'd1: mis_merge_hi = {wd[7:0], lw[23:0]};
+			2'd2: mis_merge_hi = {wd[15:0], lw[15:0]};
+			default: mis_merge_hi = {wd[23:0], lw[7:0]};
 		endcase
 	end
 endfunction
@@ -747,8 +808,14 @@ wire st_merge = (cst == C_PASS) && st_chk && look_hit && (!st_snooped || hit_dir
 // an update-path store (a store carries c_instr = 0, so its row is the
 // data bank's)
 wire   push_rd   = (cst == C_PUSH) && !p_ph;
-assign cd_rd_en  = rd_accept | wr_accept_upd | push_rd;
-assign cd_ridx   = push_rd ? {1'b0, p_set, p_rb[1:0]} : {c_instr, a_set, c_addr[3:2]};
+wire   look_take = look_hit && ((!look_snooped && !snoop_look_row) || look_dirty);
+wire   mis_rd2   = r_mis && (((cst == C_LOOK) && look_take) || ((cst == C_PASS) && st_merge));
+wire [31:0] data_hway = (r_hway == 2'd0) ? data_q0 : (r_hway == 2'd1) ? data_q1 :
+                        (r_hway == 2'd2) ? data_q2 : data_q3;
+assign cd_rd_en  = rd_accept | wr_accept_upd | push_rd | mis_rd2;
+assign cd_ridx   = push_rd ? {1'b0, p_set, p_rb[1:0]} :
+                   mis_rd2 ? {(cst == C_LOOK) ? r_bank : 1'b0, r_row[5:0], r_addr[3:2] + 2'd1} :   // (a store is the data bank's)
+                             {c_instr, a_set, c_addr[3:2]};
 // the pushed way's longword, one clock after its address
 wire [31:0] p_dsel = (p_way == 2'd0) ? data_q0 : (p_way == 2'd1) ? data_q1 :
                      (p_way == 2'd2) ? data_q2 : data_q3;
@@ -772,13 +839,18 @@ always @(posedge clk) begin
 		if ((cst == C_TAGW) && !r_row[6]) db[r_row[5:0]][r_way] <= 1'b0;
 	end
 end
+wire   st_merge2 = (cst == C_MERGE2);
 assign cd_we     = ((cst == C_FILL) && r_issued && m_ack) ? (4'd1 << r_way) :
                    (cst == C_FILLW)                        ? (4'd1 << r_way) :
                    st_merge                                ? (4'd1 << hit_way) :
+                   st_merge2                               ? (4'd1 << r_hway) :
                                                              4'd0;
-assign cd_widx   = st_merge ? {1'b0, r_row[5:0], r_addr[3:2]}
-                            : {r_bank, r_row[5:0], r_beat};
-assign cd_wdat   = st_merge         ? lw_merge(data_hit, r_wdata, r_size, r_off) :
+assign cd_widx   = st_merge  ? {1'b0, r_row[5:0], r_addr[3:2]} :
+                   st_merge2 ? {1'b0, r_row[5:0], r_addr[3:2] + 2'd1} :
+                               {r_bank, r_row[5:0], r_beat};
+assign cd_wdat   = st_merge         ? (r_mis ? mis_merge_lo(data_hit, r_wdata, r_size, r_off)
+                                             : lw_merge(data_hit, r_wdata, r_size, r_off)) :
+                   st_merge2        ? mis_merge_hi(data_hway, r_wdata, r_size, r_off) :
                    (cst == C_FILLW) ? fill_beat :
                                       m_rdata;
 
@@ -818,6 +890,7 @@ always @(posedge clk) begin
 		r_row <= 0; r_tag <= 0; r_word <= 0; r_way <= 0; r_bank <= 0;
 		r_beat <= 0; r_issued <= 0; r_addr <= 0; r_size <= 0; r_off <= 0;
 		fill_hold <= 0; ack_r <= 0; rdata_r <= 0;
+		fill_hold2 <= 0; r_mis <= 0; r_hway <= 0; mis_lo <= 0;
 	end
 	else if (ce) begin
 		ack_r <= 0;
@@ -929,6 +1002,7 @@ always @(posedge clk) begin
 							r_addr <= c_addr;
 							r_size <= c_size;
 							r_off <= c_addr[1:0];
+							r_mis <= in_line_mis;
 							r_wdata <= c_wdata;
 							r_fc <= c_fc;
 							r_cb <= (COPYBACK != 0) && c_cb && st_post_ok;
@@ -952,6 +1026,7 @@ always @(posedge clk) begin
 						// acknowledged from ack_r in the next cycle.
 						winv_set2 <= c_addr[9:4] + 6'd1;
 						winv_pend <= write_cross_line;
+						r_mis <= 0;
 						r_addr <= c_addr;
 						r_size <= c_size;
 						r_wdata <= c_wdata;
@@ -988,6 +1063,7 @@ always @(posedge clk) begin
 						r_addr <= c_addr;
 						r_size <= c_size;
 						r_off <= c_addr[1:0];
+						r_mis <= in_line_mis;
 						r_word <= {2'd0, c_addr[3:2]};
 						cst <= C_LOOK;
 					end
@@ -1018,13 +1094,14 @@ always @(posedge clk) begin
 						store_inv_set  <= r_row[5:0];
 					end
 				end
+				if (st_merge) r_hway <= hit_way;      // (MISLINE) for C_MERGE2
 				if (st_posted && r_cb && st_merge) begin
 					// (COPYBACK) the store hit a line of a copyback page:
 					// it merged and the line is dirty; memory is not written
 					st_posted <= 0;
 					st_flow   <= 0;
 					r_cb      <= 0;
-					cst <= C_IDLE;
+					cst <= r_mis ? C_MERGE2 : C_IDLE;
 				end
 				else if (st_posted) begin
 					r_cb <= 0;
@@ -1040,8 +1117,8 @@ always @(posedge clk) begin
 					dr_fc     <= r_fc;
 					st_posted <= 0;
 					st_flow   <= 0;
-					cst <= (winv_pend && (s_stb || store_inv_lost))
-					       ? C_WINV : C_IDLE;
+					cst <= (winv_pend && (s_stb || store_inv_lost)) ? C_WINV :
+					       (r_mis && st_merge) ? C_MERGE2 : C_IDLE;
 				end
 				else if (m_err) begin
 					// a passed access faulted: release the bus, but a
@@ -1183,7 +1260,14 @@ always @(posedge clk) begin
 			end
 
 			C_LOOK: begin
-				if (look_hit && ((!look_snooped && !snoop_look_row) || look_dirty)) begin
+				if (look_take && r_mis) begin
+					// (MISLINE) the first word is here, the second is being
+					// read (mis_rd2): one more cycle
+					mis_lo <= data_hit;
+					r_hway <= hit_way;
+					cst <= C_LOOK2;
+				end
+				else if (look_take) begin
 					// all four ways were read alongside the tags, so the
 					// hit completes here: two cycles request-to-ack
 					rdata_r <= lw_extract(data_hit, r_size, r_off);
@@ -1251,6 +1335,7 @@ always @(posedge clk) begin
 				// the tag write in C_TAGW validates the line, or not, by
 				// the same fill_snooped rule as the adapter path
 				if (r_beat == r_addr[3:2]) fill_hold <= fill_beat;
+				if (r_beat == r_addr[3:2] + 2'd1) fill_hold2 <= fill_beat;
 				if (r_beat == 2'd3) cst <= C_TAGW;
 				else r_beat <= r_beat + 2'd1;
 			end
@@ -1274,6 +1359,7 @@ always @(posedge clk) begin
 				else if (m_ack) begin
 					// the data RAM write runs in parallel (cd_we)
 					if (r_beat == r_addr[3:2]) fill_hold <= m_rdata;
+					if (r_beat == r_addr[3:2] + 2'd1) fill_hold2 <= m_rdata;
 					r_issued <= 0;
 					if (r_beat == 2'd3) cst <= C_TAGW;
 					else r_beat <= r_beat + 2'd1;
@@ -1283,8 +1369,22 @@ always @(posedge clk) begin
 			C_TAGW: begin
 				// the tag row write runs in parallel (tag_we): new tag,
 				// its valid bit, and the advanced round robin
-				rdata_r <= lw_extract(fill_hold, r_size, r_off);
+				rdata_r <= r_mis ? mis_extract(fill_hold, fill_hold2, r_size, r_off)
+				                 : lw_extract(fill_hold, r_size, r_off);
 				ack_r <= 1;
+				cst <= C_IDLE;
+			end
+
+			C_LOOK2: begin
+				// (MISLINE) the second word of a misaligned hit
+				rdata_r <= mis_extract(mis_lo, data_hway, r_size, r_off);
+				ack_r <= 1;
+				cst <= C_IDLE;
+			end
+
+			C_MERGE2: begin
+				// (MISLINE) the second word of a misaligned store merges (cd_we); a posted
+				// drain, if any, runs on meanwhile
 				cst <= C_IDLE;
 			end
 

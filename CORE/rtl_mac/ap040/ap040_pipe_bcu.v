@@ -262,9 +262,16 @@ function automatic logic [7:0] sp_byte(input logic [31:0] d, input logic [1:0] s
 	endcase
 endfunction
 // (MISPLIT) misaligned: split; a longword at 2 mod 4 into words. MegaMac
-// 2026-10-26: MISPLIT = 2 splits reads only (a store goes out whole, as with 0)
+// 2026-10-26: MISPLIT = 2 splits reads only (a store goes out whole, as with 0).
+// MegaMac 2026-10-30 (MISLINE): only an access that CROSSES a 16-byte line is split;
+// one that stays inside its line goes out whole and the data cache serves it from the
+// line's two words (ap040_cache.v C_LOOK2/C_MERGE2) - one access, as a real 68040
+function automatic logic lcross(input logic [31:0] a, input logic [1:0] sz);
+	return ({1'b0, a[3:0]} + ((sz == SZ_L) ? 5'd3 : (sz == SZ_W) ? 5'd1 : 5'd0)) > 5'd15;
+endfunction
 function automatic logic misal(input logic [31:0] a, input logic [1:0] sz, input logic st);
-	return (MISPLIT == 1 || (MISPLIT == 2 && !st)) && ((sz == SZ_L && a[1:0] != 2'b00) || (sz == SZ_W && a[0]));
+	return (MISPLIT == 1 || (MISPLIT == 2 && !st)) && ((sz == SZ_L && a[1:0] != 2'b00) || (sz == SZ_W && a[0])) &&
+	       lcross(a, sz);
 endfunction
 function automatic logic wsplit(input logic [31:0] a, input logic [1:0] sz);
 	return (MISPLIT != 0) && sz == SZ_L && a[1:0] == 2'b10;

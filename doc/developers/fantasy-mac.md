@@ -2290,40 +2290,39 @@ sonic6: the DMA starvation under a flood (a bound or priority for the coherency 
 the one unexplained restart, the VBL lost after a crash-restart.
 
 
-**sonic8 under the flood (2026-10-30 morning).** The 200-frames/s broadcast flood started
-right behind a reset, 15 minutes (`scratchpad/rxstress.py 900 200`): no crawl - the Mac boots
-in ~20 s to the alert, five extensions in 10 s (sonic6's runs 3/4 took 10 minutes for four) -
-but it RESTARTS BY ITSELF at the alert, ~10 s after reaching it, 14 times in 15 minutes
-(the "restart cadence" of sonic5 and sonic6's run 1; a second run with an HDMI screenshot
-every 5 s, `floodshots.py`, 47 shots: welcome, splash, extensions, the "not shut down
-properly" alert, BLACK, grey ROM screen, welcome ... seven cycles, never a bomb dialog). What
-the restart is, from the board: the trace's fp counter never restarts (no core reset: a
-SOFTWARE restart); a ring frozen by the single-shot watch on the first DAFB write after the
-restart (`catchrestart.py`: filter all but VIA1, 'g' on $F9800100 <- 0000) holds, newest
-first, RAM code at $AC7xx/$ADE8x clearing the DAFB's interrupt registers (the black screen =
-the video driver closed), ROM code pushing with the caches off (2-mod-4 stack longwords as
-16-bit bus cycles - the ROM's shutdown path), and before that the SCSI Manager reading 68k
-code from the disk (518 of 1024 entries) - with the SONIC already in its reset state
-(CR 0094, no SONIC or VIA2 access in the whole window) and no exception vector swap of a
-system error. So the Shutdown Manager ran: drivers closed in order, then the ROM's restart.
-Who calls it is still open; it is not the keyboard (KeyLast/KeyTime never move) and
-DSErrCode is 0 while the system is up (0028 = dsGreeting in the ROM phases). The
-after-effect reproduced twice: the warm restart hangs in the ROM's video init at $AA1E
-(RAM copy of the ROM's DAFB code) polling INTR STATUS $108 after INTR CLEAR $10C for ever,
-Ticks frozen, while VIA1's CA1 (the free-running 60 Hz in mac_io.vhd) IS flagged and acked
-(IFR CA/4A, IFR <- 02) - the VBL-lost item: the driver's close left the chip's state such that
-the ROM's wait never ends (mac_dafb's VBL bit is unconditional, so the mechanism is not the
-counter; a mode of 0 after the close, or the interrupt path, to be found with the ROM's
-sequence: `scratchpad/dafbinit.txt` is the ROM's complete DAFB init after a reset, filter
-include F9800000/FFFFFE00). The DMA storm bench with MISLINE: seeds 2..9 of the 2-mod-4
-case with DMA + interrupts all PASS (`run_dmastress.sh 2 +seed=N`).
-Tool lessons: the firmware's `R` block read sometimes answers one word late (the dump
-shifted by two bytes: compare two reads, or anchor on a known constant) - fixed offsets in
-a poller lie; the trace's fp counter is the reset detector (a reset zeroes it); a plain `r`
-after a hang runs the 20..57 s RAM test, after a clean state the warm path (splash in 5 s);
-the SONIC's CR 0094 is the chip's reset value AND the driver's closed state (mac_io_rst
-covers the RESET instruction), so "the driver closed it" needs the ring, not the status.
-Next: catch the caller of the Shutdown Manager - MacsBug on the disk would show it at once
-(the restart path is reached through `_ShutDown`; a breakpoint there); without MacsBug, a
-ring frozen at the SONIC close (watch on $50F0A002 <- the close's CR word) with the 'i'
-filter shows the PCs of the drivers' close callers. Then the VBL after the restart.
+**sonic8 under the flood (2026-10-30 morning): the "restarts" were the trace tool's own
+reset.** The 200-frames/s broadcast flood started right behind a reset, 15 minutes
+(`scratchpad/rxstress.py 900 200`): no crawl - the Mac boots in ~20 s to the alert, five
+extensions in 10 s (sonic6's runs 3/4 took 10 minutes for four) - but it seemed to RESTART
+BY ITSELF at the alert, ~10 s after reaching it, 14 times in 15 minutes (the "restart
+cadence" of sonic5 and sonic6's run 1; an HDMI screenshot every 5 s, `floodshots.py`, 47
+shots: welcome, splash, extensions, the "not shut down properly" alert, BLACK, grey ROM
+screen, welcome ... seven cycles, never a bomb). Chasing the caller of that restart
+(`catchrestart*.py`: the ring frozen by the single-shot watch, the stack read right after;
+the keyboard globals; the register save at $C30) found, by elimination over nine runs, that
+the restarts came only in runs whose poller used the firmware's `R` command (ramdump), with
+or without the flood: flood + dumps every 6 s and no `R` - 5, 3 and 3 minutes without a
+restart; no flood, `R` reads at the alert - the Mac restarted at the first batch and then
+hung in the ROM's startup at $408BD3B8 after every further reset. The cause is one line:
+`mac_sdram.vhd rom_busy_o` was true whenever `m_state /= M_IDLE`, and the read window
+(ramrd, 2026-10-27) runs its M_READ/M_RDWAIT on that same state machine; `rom_busy` is
+`main_rom_hold` in mega65.vhd, which is `mac_rst` in main.vhd - every word the firmware
+read RESET the Macintosh for a microsecond, 128 pulses per block. Everything fits: a warm
+restart (the fp counter never zeroed - mac_trace is on the framework reset), the devices in
+their reset state (CR 0094, the DAFB blank = the black screen), no bomb, and the hangs after
+such a restart (sonic6's run 2 at $408BD3B8 with Ticks frozen; today twice at $AA1E polling
+the DAFB's $108, and at $408BD3B8): the pulses keep hitting the ROM's startup, whose
+RAM-copied init then polls a device that was reset under it. So three of the sonic6 open
+items collapse into this one: the "unexplained restart between runs" and the "VBL lost
+after a crash-restart" were the tool, and the real flood result on sonic8 is: NO crash, NO
+crawl, 11 minutes of flood across the runs without `R`. The DMA starvation of the bench
+(13 ms behind a busy walker) is still a number to look at, but the crawl it was blamed for
+is gone with MISLINE. Fix: `rom_busy_o` names the writer's states only (M_WRITE, M_GAP);
+a read takes chipset slots and needs no hold. Build M5-sonic9-R6 (from sonic8). Also
+learned on the way: the ROM's complete DAFB init after a reset (`scratchpad/dafbinit.txt`,
+include F9800000/FFFFFE00), the driver's SONIC working set under the flood (ISR $14 reads
+and acks, $A4/$A8/$34), the ROM probing the SONIC's CR 27 times at startup (40804AD4);
+`R` answers sometimes one word late (anchor on a constant); the include filter sent before
+`r` survives (TRF_RESTORE), one sent 1.5 s after `r` together with an exclude did not; the
+DMA storm seeds 2..9 PASS with MISLINE. The three sonic6 flood runs' numbers above stand,
+their interpretation ("restarts by itself", "VBL lost") does not.

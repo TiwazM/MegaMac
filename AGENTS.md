@@ -116,10 +116,11 @@ verbatim so upstream merges stay easy:
   offset of a line, copyback/write-through/non-cacheable, `misalign_nc.s` with the caches off:
   `vvp work/tb_dmastress.vvp +hex=move16_asm/misalign.hex +nodma +noirq [+tmo=400]`);
   `tb_dmastress` has a RAM on the Macintosh bus. **sonic8 under the flood (2026-10-30):** no
-  crash, no crawl, but the Mac RESTARTS BY ITSELF at the "not shut down properly" alert every
-  ~65 s (an orderly Shutdown Manager restart, no bomb; caller unknown), and a warm restart can
-  hang in the ROM's DAFB init polling $108 (the VBL-lost item). History: fantasy-mac.md
-  "sonic8 under the flood"; tools `scratchpad/catchrestart.py`, `floodshots.py`.
+  crash, no crawl. The "restarts by itself" of the flood runs (and the ROM-init hangs after
+  them, sonic6's "VBL lost") were the firmware's `R` RAM read: `mac_sdram.vhd` raised
+  `rom_busy` for the read window too, and rom_busy is the Mac's RESET (`main_rom_hold`).
+  Fixed in M5-sonic9-R6 (the writer's states only). Until then never ramdump a running Mac.
+  History: fantasy-mac.md "sonic8 under the flood".
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

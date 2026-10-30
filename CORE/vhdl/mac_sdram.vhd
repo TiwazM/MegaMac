@@ -212,7 +212,13 @@ begin
 
    reset_n      <= not rst_i;
    qnice_wait_o <= q_full or q_wr_rst_busy;
-   rom_busy_o   <= '1' when f_empty = '0' or m_state /= M_IDLE else '0';
+   -- MegaMac 2026-10-30: the WRITER's states only. The read window (ramrd) also runs on
+   -- m_state, and rom_busy holds the Macintosh in RESET (mega65.vhd main_rom_hold ->
+   -- main.vhd mac_rst): every 'R' word read by the firmware reset the running Mac for a
+   -- microsecond - the "restarts by itself" of the flood runs and the ROM-init hangs
+   -- after them (the reset pulses hit the ROM's startup, which then polls a device that
+   -- was reset under it). A read needs no hold: it only takes chipset slots.
+   rom_busy_o   <= '1' when f_empty = '0' or m_state = M_WRITE or m_state = M_GAP else '0';
 
    -- ROM loader, QNICE side: pair the bytes, push the words. The QNICE writes a byte every
    -- few of its clocks; the FIFO (drained at one word per 16 core clocks) never fills,

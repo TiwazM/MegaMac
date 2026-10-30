@@ -2326,3 +2326,9 @@ and acks, $A4/$A8/$34), the ROM probing the SONIC's CR 27 times at startup (4080
 `r` survives (TRF_RESTORE), one sent 1.5 s after `r` together with an exclude did not; the
 DMA storm seeds 2..9 PASS with MISLINE. The three sonic6 flood runs' numbers above stand,
 their interpretation ("restarts by itself", "VBL lost") does not.
+**M5-sonic9-R6 on the board (2026-10-30 10:25, WNS +0.098, saved with its `fw/`):** 60 RAM
+block reads on the running Mac at the alert - no restart, no hang; then the original poller's
+15-minute flood (`rxstress.py 900 200`, a dump and an `R` read every 35 s): the Mac up the
+whole time (the SONIC open, DSErrCode 0, no garbage PCs), Steve dismissed the alert and used
+the Finder under the flood. The flood item is closed; what remains of the sonic6 list is the
+bench's DMA-handshake latency, now a performance number rather than a symptom.

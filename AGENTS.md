@@ -115,7 +115,11 @@ verbatim so upstream merges stay easy:
   interrupts), `run_frag.sh`, `run.sh`, and the directed `move16_asm/misalign.s` (every size and
   offset of a line, copyback/write-through/non-cacheable, `misalign_nc.s` with the caches off:
   `vvp work/tb_dmastress.vvp +hex=move16_asm/misalign.hex +nodma +noirq [+tmo=400]`);
-  `tb_dmastress` has a RAM on the Macintosh bus.
+  `tb_dmastress` has a RAM on the Macintosh bus. **sonic8 under the flood (2026-10-30):** no
+  crash, no crawl, but the Mac RESTARTS BY ITSELF at the "not shut down properly" alert every
+  ~65 s (an orderly Shutdown Manager restart, no bomb; caller unknown), and a warm restart can
+  hang in the ROM's DAFB init polling $108 (the VBL-lost item). History: fantasy-mac.md
+  "sonic8 under the flood"; tools `scratchpad/catchrestart.py`, `floodshots.py`.
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

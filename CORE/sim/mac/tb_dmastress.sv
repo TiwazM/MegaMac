@@ -81,7 +81,13 @@ module tb_dmastress;
 			if (p_be[1]) mem[p_addr][15:8]  <= p_wr[15:8];
 			if (p_be[0]) mem[p_addr][7:0]   <= p_wr[7:0];
 		end
-		if (slot && slot_we && st == 4 && slot_two) begin slot <= 0; ack_r <= ~ack_r; mem[p_addr] <= p_wr; end
+		if (slot && slot_we && st == 4 && slot_two) begin   // (per byte, as sdram_ctrl's dqm: a word at 1 mod 4 is be 0110)
+			slot <= 0; ack_r <= ~ack_r;
+			if (p_be[3]) mem[p_addr][31:24] <= p_wr[31:24];
+			if (p_be[2]) mem[p_addr][23:16] <= p_wr[23:16];
+			if (p_be[1]) mem[p_addr][15:8]  <= p_wr[15:8];
+			if (p_be[0]) mem[p_addr][7:0]   <= p_wr[7:0];
+		end
 		if (slot && !slot_we && st == 15) begin
 			if (p_line && !second) second <= 1;
 			else begin
@@ -242,8 +248,10 @@ module tb_dmastress;
 		$display("FAIL: tb_dmastress - PC %h outside the code (marker %0d); last PCs:", dbg_pc, marker); pchist;
 		$finish;
 	end
+	integer tmo_ms;
 	initial begin
-		#60000000000;
+		if (!$value$plusargs("tmo=%d", tmo_ms)) tmo_ms = 60;   // simulated ms (misalign_nc: every access on the bus)
+		#(tmo_ms * 64'd1000000000);
 		$display("FAIL: tb_dmastress - timeout, marker %0d, pc %h; last PCs:", marker, dbg_pc); pchist;
 		$finish;
 	end

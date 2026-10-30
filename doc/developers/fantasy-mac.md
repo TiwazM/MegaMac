@@ -2252,3 +2252,40 @@ and 3,000 interrupts against 27,000 and 4,400): the loop is that much faster, it
 pops hit the cache now. `tb_dmacoh`, `run_fdiv_irq.sh` (31/36/32 clocks an iteration as
 before), `tb_l2`, `run.sh` PASS. `run_move16.sh` compiles through the hoisting wrapper now
 (it had been running a stale binary).
+
+**sonic7 on the board: no boot (2026-10-30 01:00-03:00).** M5-sonic7-R6 (incremental from
+sonic6, WNS +0.050) hangs after the chime with the grey screen: the ring shows the ROM
+polling the SCC's channel A at $50F04002 for ever (PC 408BA0B0 = the test manager's
+"get a character", the ROM's serial diagnostic monitor). Working back: the monitor is
+entered at 408B9874 from 4080246E, the end of the ROM's boot-error routine (40802310,
+Sad Mac), whose register save at $C30 reads d7 = 0000000F, d6 = 00000001 - an
+unexpected BUS ERROR - with an ODD supervisor stack (a7 = 01DF83A7) and a format-7 frame at
+01DF83A5 (SR 0000, PC 00009BF2): stack data corrupted before the fault, not a bad bus
+access. The Sad Mac itself is never drawn (the Slot Manager is not up yet, so 40802354
+skips the drawing: $DAC untouched, the VRAM stays grey), only the chimes of death play
+(the ASC polls at the ring's start). Dead ends on the way, for the record: the misaligned
+VRAM-write theory (the ROM fills the Sad Mac box with longwords at 2 mod 4 through the
+16-bit path; `tb_vramfp` case 9 shows that path works, and the box never comes) and the
+trace tool - an include filter sent before `r` as separate `tracedump.py -c` calls was
+lost, and a dump with `wp=0000` shows the ring's STALE content, not an empty ring.
+**The bug, by a directed bench.** `move16_asm/misalign.s` under `tb_dmastress` (+nodma
++noirq): a word and a longword at every offset of a line, stored and read with the line
+resident and not, on a copyback, a write-through and a non-cacheable page, every byte
+checked through the cache and from memory. Case 3 failed at once: a WORD at 1 mod 4
+(inside one longword, odd) was classified `in_line_mis` - `fits_long` wanted an even word -
+and merged/extracted with the two-word forms, which are the offset-3 layout: its bytes
+landed in lanes 3 and 4 and a read returned lanes 3/4. Under MISPLIT 1 the bus unit had
+split every odd word into bytes, so the cache never saw one; the ROM's byte-packed
+structures read and write such words all the time. Fix: `fits_long` takes a word at
+offset 0, 1 or 2 (not 3), `lw_merge`/`lw_extract` get the offset-1 lanes; the two-word
+forms are for a long at 1/2/3 mod 4 and a word at 3 mod 4 only. The bench then found the
+bench: `tb_dmastress.sv`'s SDRAM model wrote the whole longword for a store touching both
+16-bit halves (sdram_ctrl applies dqm per byte; a word at 1 mod 4 is be 0110) - fixed, the
+model honours the enables; it also gained `+tmo=<ms>` for the caches-off program
+(`misalign_nc.s`, CACR 0, every access on the bus). misalign.s and misalign_nc.s: PASS, 192
+cases each; `run_dmastress.sh` (all six), `tb_dmacoh`, `run_move16.sh`, `run.sh` PASS.
+**M5-sonic8-R6** (2026-10-30 02:00, incremental from sonic7, WNS +0.098, saved with its
+`fw/`): boots to System 7.5.3's "not shut down properly" alert with EtherTalk up. Open from
+sonic6: the DMA starvation under a flood (a bound or priority for the coherency handshake),
+the one unexplained restart, the VBL lost after a crash-restart.
+

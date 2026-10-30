@@ -109,8 +109,13 @@ verbatim so upstream merges stay easy:
   map are CLEARED (`run_frag.sh`). History: `fantasy-mac.md` "2026-10-29". Fixed 2026-10-30:
   the merge yields to a same-cycle snoop (sonic6, +0.098); and **MISLINE**: a misaligned access
   inside one line is ONE cache access (`ap040_cache.v` C_LOOK2/C_MERGE2, the bus unit splits only
-  a line crossing; sonic7, +0.050). Regression: `run_dmastress.sh` (2-mod-4 stack, DMA +
-  interrupts), `run_frag.sh`, `run.sh`; `tb_dmastress` has a RAM on the Macintosh bus.
+  a line crossing; sonic7, +0.050 - which did NOT boot: a word at 1 mod 4 sits inside one
+  longword but was handled with the two-word forms, bytes in the wrong lanes, Sad Mac 0F/0001
+  behind a grey screen; sonic8 has the fix). Regression: `run_dmastress.sh` (2-mod-4 stack, DMA +
+  interrupts), `run_frag.sh`, `run.sh`, and the directed `move16_asm/misalign.s` (every size and
+  offset of a line, copyback/write-through/non-cacheable, `misalign_nc.s` with the caches off:
+  `vvp work/tb_dmastress.vvp +hex=move16_asm/misalign.hex +nodma +noirq [+tmo=400]`);
+  `tb_dmastress` has a RAM on the Macintosh bus.
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

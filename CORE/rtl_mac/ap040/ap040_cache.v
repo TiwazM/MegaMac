@@ -262,11 +262,13 @@ end
 
 wire        ena       = c_instr ? ie : de;
 // the access must sit inside one aligned longword to be served
+// (MISLINE: a word at 1 mod 4 sits inside one longword too - lw_merge / lw_extract take it
+// by its lanes; before, the bus unit split every odd word into bytes, so the cache never saw one)
 wire        fits_long = (c_size == `AP040_SZ_B) ||
-                        (c_size == `AP040_SZ_W && !c_addr[0]) ||
+                        (c_size == `AP040_SZ_W && c_addr[1:0] != 2'b11) ||
                         (c_size == `AP040_SZ_L && c_addr[1:0] == 2'b00);
 // MegaMac 2026-10-30 (MISLINE): a misaligned access that stays inside one line - a long at
-// 2 mod 4 (or 1, 3), a word at an odd offset spanning two longwords - is served as ONE
+// 2 mod 4 (or 1, 3), a word at 3 mod 4 (the one odd word spanning two longwords) - is served as ONE
 // access from the line's two words (C_LOOK2 / C_MERGE2), as a real 68040 does; only a
 // line crossing is left to the bus unit's split (ap040_pipe_bcu MISPLIT). Mac OS keeps its
 // stack at 2 mod 4: every push, pop, call and exception frame is such an access.
@@ -453,7 +455,11 @@ function [31:0] lw_merge;
 					default: lw_merge = {lw[31:8], wd[7:0]};
 				endcase
 			`AP040_SZ_W:
-				lw_merge = off[1] ? {lw[31:16], wd[15:0]} : {wd[15:0], lw[15:0]};
+				case (off)
+					2'd0: lw_merge = {wd[15:0], lw[15:0]};
+					2'd1: lw_merge = {lw[31:24], wd[15:0], lw[7:0]};   // (MISLINE) a word at 1 mod 4
+					default: lw_merge = {lw[31:16], wd[15:0]};        // (3 mod 4 spans two words: mis_merge_*)
+				endcase
 			default: lw_merge = wd;
 		endcase
 	end
@@ -474,7 +480,11 @@ function [31:0] lw_extract;
 					default: lw_extract = {24'd0, lw[7:0]};
 				endcase
 			`AP040_SZ_W:
-				lw_extract = off[1] ? {16'd0, lw[15:0]} : {16'd0, lw[31:16]};
+				case (off)
+					2'd0: lw_extract = {16'd0, lw[31:16]};
+					2'd1: lw_extract = {16'd0, lw[23:8]};             // (MISLINE) a word at 1 mod 4
+					default: lw_extract = {16'd0, lw[15:0]};
+				endcase
 			default: lw_extract = lw;
 		endcase
 	end

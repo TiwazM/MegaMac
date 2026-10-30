@@ -319,6 +319,18 @@ begin
       check(wr_count >= 8, "the write count saw the words (" & integer'image(wr_count) & ")", errors);
       depth <= "00";
 
+      -- 9 (MISLINE, 2026-10-30): the CPU's 16-bit port right behind fire-and-forget strobes - a
+      --    misaligned longword's two word cycles through the adapter while the queue still drains
+      --    (the ROM's Sad Mac fill: longwords at 2 mod 4 into the 1-bit screen)
+      depth <= "01"; wait for 100 ns;
+      ffburst(16#1400#, 16, clk_n);
+      cpu('1', 16#A13#, '0', '0', x"FFFF");                -- byte $1426: the burst wrote these words first
+      cpu('1', 16#A14#, '0', '0', x"FFFF");
+      wait for 5 us;
+      check(mem(16#A13#) = x"FFFF" and mem(16#A14#) = x"FFFF", "two 16-bit port writes behind a burst land after it (" & to_hstring(mem(16#A13#)) & " " & to_hstring(mem(16#A14#)) & ")", errors);
+      check(mem(16#A12#) = x"09A9" and mem(16#A15#) = x"0A0A", "the burst's neighbours are untouched (" & to_hstring(mem(16#A12#)) & " " & to_hstring(mem(16#A15#)) & ")", errors);
+      depth <= "00";
+
       if errors = 0 then report "PASS: tb_vramfp"; else report "FAILED: tb_vramfp, " & integer'image(errors) & " errors"; end if;
       wait;
    end process;

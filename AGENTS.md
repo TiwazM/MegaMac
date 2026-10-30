@@ -115,7 +115,10 @@ verbatim so upstream merges stay easy:
   interrupts), `run_frag.sh`, `run.sh`, and the directed `move16_asm/misalign.s` (every size and
   offset of a line, copyback/write-through/non-cacheable, `misalign_nc.s` with the caches off:
   `vvp work/tb_dmastress.vvp +hex=move16_asm/misalign.hex +nodma +noirq [+tmo=400]`);
-  `tb_dmastress` has a RAM on the Macintosh bus. **sonic8 under the flood (2026-10-30):** no
+  `tb_dmastress` has a RAM on the Macintosh bus, and `+latlog=N` prints every coherency
+  handshake that waited N bus clocks or more and where (the "13 ms DMA starvation" of
+  2026-10-29 was its 32-bit timestamp wrapping every 4.29 ms; the real worst wait is 94
+  bus clocks = 3.3 us, a line push draining, 2026-10-30). **sonic8 under the flood (2026-10-30):** no
   crash, no crawl. The "restarts by itself" of the flood runs (and the ROM-init hangs after
   them, sonic6's "VBL lost") were the firmware's `R` RAM read: `mac_sdram.vhd` raised
   `rom_busy` for the read window too, and rom_busy is the Mac's RESET (`main_rom_hold`).

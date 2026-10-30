@@ -9,7 +9,8 @@
 # its push overwrites memory - the LAN-flood crashes of 2026-10-29.
 #   CORE/sim/mac/run_dmastress.sh            the four cases
 #   CORE/sim/mac/run_dmastress.sh 2 +seed=3  one case: stack 2|4 (mod 4), extra plusargs
-#     (+nodma, +noirq, +nirq=N, +logirq=N, +seed=N)
+#     (+nodma, +noirq, +nirq=N, +logirq=N, +seed=N; +latlog=N logs every coherency
+#     handshake that waited N bus clocks or more - run vvp directly to see those lines)
 set -e
 cd "$(dirname "$0")"
 R=../../rtl_mac/ap040

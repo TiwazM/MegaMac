@@ -2332,3 +2332,22 @@ block reads on the running Mac at the alert - no restart, no hang; then the orig
 whole time (the SONIC open, DSErrCode 0, no garbage PCs), Steve dismissed the alert and used
 the Finder under the flood. The flood item is closed; what remains of the sonic6 list is the
 bench's DMA-handshake latency, now a performance number rather than a symptom.
+**The "DMA starvation" was the bench's clock (2026-10-30 12:00).** The last sonic6 item,
+the coherency handshake's 365,672-bus-clock wait "behind a busy table walker", measured
+2026-10-29 in `tb_dmastress`: before giving the handshake a bound or a priority, the wait
+was logged (`+latlog=N`: every request that waited N bus clocks or more, with the request's
+and the answer's time and PC, and the CPU clocks the handshake spent in each stage - the
+toggle sync, waiting for the cache's wk_* port behind the walker, the line lookup, the
+invalidate, the bus side's queue drain). Every logged wait was exactly 121,886 clocks or a
+multiple: 2^32 ps / 35,240 ps. The bench kept the request's `$time` in an `integer`, 32 bits,
+which wraps every 4.29 ms of simulated time; a request open across a wrap measured 2^32 ps
+too long, the 365,66x of every run was three wraps (and the 609,422 / 731,300 of the
+interrupt runs five and six), the "waits behind a busy walker" were requests whose walker
+happened to be busy when the sample was taken. With a 64-bit `time`, all six cases PASS and
+the worst waits are 53 / 50 (aligned stack, without / with interrupts) and 94 / 73 bus clocks
+(the 2-mod-4 stack; 15,418 and 24,310 requests) = 3.3 us at most, spent on the bus side
+draining a line push ahead of the answer; the port behind the walker costs 1 clock, the
+lookup 1..51. Nothing to bound: a SONIC frame's 384 longword accesses at a few clocks each
+are far below the wire rate. So the sonic6 list is empty: the crashes were
+the cache hole and MISPLIT, the restarts and the frozen VBL the trace tool's reset, the
+starvation the bench's integer. No core change, no build; the bench keeps `+latlog`.

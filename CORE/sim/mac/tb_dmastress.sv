@@ -98,14 +98,33 @@ module tb_dmastress;
 	end
 
 	// the DMA agent: the bench's view of the handshake (bus clock)
-	integer errors = 0, t_req, lat, max_lat = 0, n_wr = 0, n_rd = 0;
+	// (t_req is 64 bits: as an `integer` it wrapped every 2^32 ps = 4.29 ms of simulated
+	// time, and the "13 ms DMA starvation behind a busy walker" of 2026-10-29 was three
+	// wraps - 3 x 2^32 / 35240 = 365,658 bus clocks. The real waits are a few clocks.)
+	integer errors = 0, lat, max_lat = 0, n_wr = 0, n_rd = 0; time t_req;
+	// +latlog=N: every request that waited N bus clocks or more, with where the handshake
+	// spent the wait (sampled on the CPU clock while the request is open)
+	integer latlog = 0; reg [31:0] pc_req; reg [1023:0] latwhy;
+	integer w_cpu = 0, w_hold = 0, w_wait = 0, w_st2 = 0;
+	always @(posedge clk_cpu) if (dc_req != dc_ack) begin
+		if (dut.c_dc_st == 2'd0) w_cpu = w_cpu + 1;          // the toggle's sync in, and the bus side's queue drain at the end
+		else if (dut.c_dc_st == 2'd1 && !dut.core.dma_hold) w_hold = w_hold + 1;
+		else if (dut.c_dc_st == 2'd1) w_wait = w_wait + 1;
+		else w_st2 = w_st2 + 1;
+	end
+	always @(posedge clk_cpu) if (dc_req == dc_ack) begin
+		$sformat(latwhy, "cpu-clocks: sync + bus-side drain %0d, waiting for the port %0d (wk_pend %b walk_busy %b cst %0d dr_active %b), lookup %0d, invalidate %0d",
+		         w_cpu, w_hold, dut.core.wk_pend, dut.core.mm_walk, dut.core.g_cache.cache.cst, dut.core.g_cache.cache.dr_active, w_wait, w_st2);
+		w_cpu = 0; w_hold = 0; w_wait = 0; w_st2 = 0;
+	end
 	reg [15:0] rep_hi, rep_lo; reg rep_v = 0;
 	task coh(input we, input [31:0] a);
 		begin
-			@(posedge clk); dc_we <= we; dc_addr <= a; dc_req <= ~dc_req; t_req = $time;
+			@(posedge clk); dc_we <= we; dc_addr <= a; dc_req <= ~dc_req; t_req = $time; pc_req = dbg_pc; latwhy = "";
 			@(posedge clk); while (dc_ack != dc_req) @(posedge clk);
 			lat = ($time - t_req) / 35240;
 			if (lat > max_lat) max_lat = lat;
+			if (latlog != 0 && lat >= latlog) $display("  dc %s %h waited %0d bus clocks: from %0t (pc %h) to %0t (pc %h), %0s", we ? "write" : "read ", a, lat, t_req, pc_req, $time, dbg_pc, latwhy);
 		end
 	endtask
 	task expect32(input [31:0] got, input [31:0] exp, input [255:0] what);
@@ -181,6 +200,7 @@ module tb_dmastress;
 		if (!$value$plusargs("hex=%s", hexfile)) hexfile = "move16_asm/dmastress.hex";
 		$readmemh(hexfile, mem);
 		nodma = $test$plusargs("nodma"); noirq = $test$plusargs("noirq");
+		if (!$value$plusargs("latlog=%d", latlog)) latlog = 0;
 		$display("  program %0s, DMA %0s, interrupts %0s", hexfile, nodma ? "off" : "on", noirq ? "off" : "on");
 		#200000 nreset = 1;
 		wait (marker_v && marker == 1); marker_v = 0;

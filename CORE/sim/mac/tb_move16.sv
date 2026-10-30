@@ -208,13 +208,14 @@ module tb_move16;
 	// ---------------------------------------------------------------------------------
 	integer pass = 0;
 	reg     win = 0;
+	integer vfail, vi; reg [31:0] vexp, vgot;
 	integer t_open, c_bus, c_cpu;
 	integer fills, fill_clk, fill_t, l2h0, sdl0, sdr0, sdw0, vh0, vm0, vs0, vl0, fpr, fpr_clk, fpr_t, busy_clk, fpvr, fpvr_clk, fpvr_t;
-	reg     f_req_q = 0, f_ack_q = 0, fp_req_q = 0, fpv_req_q = 0, b_fp_q = 0;
+	reg     f_req_q = 0, f_ack_q = 0, fp_req_q = 0, fpv_req_q = 0, b_fp_q = 0, pf_q = 0; integer pfs = 0;
 	always @(posedge clk) begin
 		if (busstate == 2'b11 && addr_out == 32'h50F3DFF0) begin
 			if (data_write[15:0] != 0 && !win) begin
-				win <= 1; t_open = $time; c_bus = 0; c_cpu = 0; fills = 0; fill_clk = 0; busy_clk = 0;
+				win <= 1; t_open = $time; c_bus = 0; c_cpu = 0; fills = 0; fill_clk = 0; busy_clk = 0; pfs = 0;
 				l2h0 = l2_hits; sdl0 = sd_lines; sdr0 = sd_reads; sdw0 = sd_writes;
 				vh0 = v_hits; vm0 = v_miss; vs0 = v_strobes; vl0 = v_lines; fpr = 0; fpr_clk = 0; fpvr = 0; fpvr_clk = 0;
 			end
@@ -224,8 +225,8 @@ module tb_move16;
 				         pass, N, c_bus, c_cpu, ($time - t_open) / 1000,
 				         c_bus / (N * 8), (c_bus * 100 / (N * 8)) % 100, c_cpu / (N * 8), (c_cpu * 100 / (N * 8)) % 100,
 				         (N * 128 * 1000) / (($time - t_open) / 1000) );
-				$display("     fills %0d (L1 line reads at the core), avg %0d.%0d CPU clocks request to answer; L2 hits %0d; CPU side waiting for an answer %0d%% of the clocks",
-				         fills, fills ? fill_clk / fills : 0, fills ? (fill_clk * 10 / fills) % 10 : 0, l2_hits - l2h0, c_cpu ? busy_clk * 100 / c_cpu : 0);
+				$display("     fills %0d (L1 line reads at the core), avg %0d.%0d CPU clocks request to answer; L2 hits %0d, prefetches %0d; CPU side waiting for an answer %0d%% of the clocks",
+				         fills, fills ? fill_clk / fills : 0, fills ? (fill_clk * 10 / fills) % 10 : 0, l2_hits - l2h0, pfs, c_cpu ? busy_clk * 100 / c_cpu : 0);
 				$display("     SDRAM: %0d line reads, %0d single reads, %0d writes; fp toggle->ack avg %0d.%0d bus clocks (%0d transactions)",
 				         sd_lines - sdl0, sd_reads - sdr0, sd_writes - sdw0, fpr ? fpr_clk / fpr : 0, fpr ? (fpr_clk * 10 / fpr) % 10 : 0, fpr);
 				$display("     VRAM: %0d strobed writes, %0d reads (%0d hits, %0d misses, %0d lines), fpv toggle->ack avg %0d.%0d bus clocks",
@@ -233,7 +234,18 @@ module tb_move16;
 			end
 		end
 		if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:0] == 16'h600D) begin
-			$display("PASS: %0d passes", pass);
+			// (move16line) the destination holds the source, longword for longword
+			vfail = 0;
+			for (vi = 0; vi < N * 32; vi = vi + 1) begin
+				vexp = (SRC[31:24] == 8'hF9) ? (SRC[21:2] + vi) : (32'hA5000000 + vi);
+				vgot = (DST[31:24] == 8'hF9) ? vram[DST[21:2] + vi] : mem[32'h40000 + DST[21:2] + vi];
+				if (vgot !== vexp) begin
+					if (vfail < 4) $display("FAIL: destination longword %0d (%h) = %h, expected %h", vi, DST + 4 * vi, vgot, vexp);
+					vfail = vfail + 1;
+				end
+			end
+			if (vfail != 0) $display("FAIL: %0d of %0d destination longwords wrong", vfail, N * 32);
+			else $display("PASS: %0d passes, the destination verified (%0d longwords)", pass, N * 32);
 			$finish;
 		end
 		if (win) begin
@@ -254,9 +266,10 @@ module tb_move16;
 	end
 	// the core's fill requests (CPU clock)
 	always @(posedge clk_cpu) begin
-		f_req_q <= dut.f_req; f_ack_q <= dut.f_ack;
+		f_req_q <= dut.f_req; f_ack_q <= dut.f_ack; pf_q <= dut.pf_pend;
 		if (win) begin
 			c_cpu = c_cpu + 1;
+			if (dut.pf_pend && !pf_q) pfs = pfs + 1;
 			if (dut.c_busy) busy_clk = busy_clk + 1;
 			if (dut.f_req && !f_req_q) begin fills = fills + 1; fill_t = c_cpu; end
 			if (dut.f_ack && !f_ack_q) fill_clk = fill_clk + (c_cpu - fill_t);
@@ -270,6 +283,33 @@ module tb_move16;
 		if (fpv_req != fpv_req_q) $display("  %5d bus: fpv %s %s addr %h", c_bus, fp_we ? "WR" : "RD", fp_line ? "line" : "long", {fp_addr[21:2], 2'b00});
 		if (fpv_ack != fpv_ack_q) $display("  %5d bus: fpv ack", c_bus);
 	end
+
+	// TRACE = 2: the core clock by clock through pass 2's first MOVE16s - the MOVEM
+	// sequencer (mask, the longwords read / still to store), the read port, the fast
+	// read path, WB's store commits, the data cache's state and the fill channel
+`define EAF dut.core.core.u_eaf
+`define CORE dut.core.core
+`define DC dut.core.g_cache.cache
+	always @(posedge clk_cpu) if (TRACE == 2 && win && pass == 1 && c_cpu < 200) begin
+		$display("  %4d cpu pc %h ph %0d mask %h have %b smask %b %s%s%s%s%s%s stall %b | rd_req %b ack %b fast %b | st %s %h | dc cst %0d req %b ack %b fill %b/%b dfp %b/%b | m_req %b ack %b",
+		         c_cpu, dbg_pc, `EAF.ph, `EAF.mm_mask, `EAF.m16_have, `EAF.m16_smask,
+		         `EAF.mms.issue ? "I" : "-", `EAF.mms.disp ? "D" : "-", `EAF.cap ? "C" : "-", `EAF.m16_sd ? "S" : "-", `EAF.m16_sf ? "F" : "-", `EAF.rd_pend ? "P" : "-",
+		         `EAF.stall_in, `CORE.d_rd_req, `CORE.d_rd_ack, `CORE.g_bus.d_rd_fast,
+		         (`CORE.retire && `CORE.exe_o.st_v) ? "WR" : "--", `CORE.exe_o.st_addr,
+		         `DC.cst, `DC.c_req, `DC.c_ack, `DC.fill_req, `DC.fill_ack, `DC.dfp_en, `DC.dfp_thit, `DC.m_req, `DC.m_ack);
+	end
+
+	// TRACE = 3: the island's fill / prefetch bookkeeping through pass 1's first lines
+	reg [63:0] t3_q = 0; wire [63:0] t3_now = {dut.f_req, dut.f_ack, dut.l2_look, dut.l2_miss, dut.l2_pend, dut.l2_alloc, dut.pf_req, dut.pf_pend, dut.pf_alloc, dut.pf_poison, dut.c_busy, dut.c_full, dut.m_req, dut.m_ack, dut.f_addr, dut.c_wp};
+	integer t3_n = 0;
+	always @(posedge clk_cpu) if (TRACE == 3 && win && pass == 0 && t3_now != t3_q && t3_n < 4000) begin t3_q <= t3_now; t3_n = t3_n + 1;
+		$display("  %4d cpu pc %h | f_req %b addr %h ack %b | l2 look %b miss %b pend %b alloc %b go %b | pf req %b pend %b alloc %b poison %b addr %h last %h/%b | c_busy %b fill %b full %b wp %0d | m_req %b ack %b",
+		         c_cpu, dbg_pc, dut.f_req, {dut.f_addr, 4'd0}, dut.f_ack, dut.l2_look, dut.l2_miss, dut.l2_pend, dut.l2_alloc, dut.l2_go,
+		         dut.pf_req, dut.pf_pend, dut.pf_alloc, dut.pf_poison, {dut.pf_paddr, 4'd0}, {dut.pf_last, 4'd0}, dut.pf_last_v,
+		         dut.c_busy, dut.c_fill, dut.c_full, dut.c_wp, dut.m_req, dut.m_ack); end
+	always @(posedge clk) if (TRACE == 3 && win && pass == 0 && c_bus < 300)
+		$display("  %4d bus | rp %0d empty %b b_fp %b b_pf %b b_fill %b fp_req %b ack %b fp_line %b addr %h | pf_tr %b ack_tr %b",
+		         c_bus, dut.b_rp, dut.b_empty, dut.b_fp, dut.b_pf, dut.b_fill, fp_req, fp_ack, fp_line, {fp_addr, 2'b00}, dut.b_pf_tr, dut.b_ack_tr);
 
 	integer i;
 	initial begin

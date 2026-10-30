@@ -295,6 +295,10 @@ typedef struct packed {
 	logic [31:0] st_addr;
 	logic [31:0] st_data;
 	logic [1:0]  st_size;
+	// MegaMac 2026-10-30 (move16line): a LINE store - MOVE16's destination line, 16 bytes
+	// at st_addr (aligned): st_data is its first longword, the other three ride EA-fetch's
+	// side port (m16_line) into the bus unit's FIFO when WB commits it
+	logic        st_line;
 	logic        st_rb;        // the store is a locked write-back (CAS/CAS2 mismatch, M68040UM 7.4.5 p. 7-26)
 	logic [2:0]  st_fc;        // the store's function code
 	stf_t        stf;          // what an access error on the store needs (M6)
@@ -326,6 +330,7 @@ typedef struct packed {
 	logic        ccr_v; logic [4:0] ccr_val;
 	logic        sr_v;  logic [15:0] sr_val;
 	logic        st_v;  logic [31:0] st_addr; logic [31:0] st_data; logic [1:0] st_size;
+	logic        st_line;      // MegaMac (move16line): a line store (see ex_t)
 	logic        st_rb;        // locked write-back (trace benches: not a data write the reference makes)
 	logic [2:0]  st_fc;        // function code (MOVES: DFC; else supervisor/user data)
 	logic        st_post;      // (STORE_BUF) EX's verdict: RAM window, not locked, not MOVES

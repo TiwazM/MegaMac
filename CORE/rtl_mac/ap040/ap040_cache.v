@@ -72,6 +72,20 @@ module ap040_cache
 	input       [1:0] c_size,
 	input      [31:0] c_addr,
 	input      [31:0] c_wdata,
+	// MegaMac 2026-10-30 (move16line): a LINE transfer (16 bytes at c_addr, aligned, c_size
+	// SZ_L) - MOVE16's source and destination lines.  A line READ (c_line, !c_write): a hit
+	// is read out of the hit way over four clocks (C_LRD), a miss is answered straight from
+	// the fill channel's payload (or four adapter beats) WITHOUT allocating - a copy's
+	// source is streamed once and would only evict useful lines; c_rline carries longwords
+	// 1..3 with the ack (c_rdata = longword 0).  A line STORE (c_line, c_write: c_wdata =
+	// longword 0, c_wline = 1..3) takes the update path: a hit updates the line in place
+	// over four clocks (C_MERGEL; dirty under copyback, so memory is not written), a
+	// write-through hit or any miss goes to the master as ONE line transfer (m_line,
+	// m_wline) - no allocation, as for a longword store.  A line read on a bypassed page
+	// takes the four-beat adapter loop without allocating.
+	input             c_line,
+	input      [95:0] c_wline,
+	output     [95:0] c_rline,
 	input       [2:0] c_fc,
 	input             c_nocache,
 	input             c_cb,        // (COPYBACK) a copyback page in the copyback window
@@ -107,6 +121,8 @@ module ap040_cache
 	output      [1:0] m_size,
 	output     [31:0] m_addr,
 	output     [31:0] m_wdata,
+	output            m_line,      // (move16line) a line store: m_wdata = longword 0, m_wline = 1..3
+	output     [95:0] m_wline,
 	output      [2:0] m_fc,
 	input             m_ack,
 	input      [31:0] m_rdata,
@@ -277,7 +293,7 @@ wire        acc_cross = ({1'b0, c_addr[3:0]} + {2'd0, acc_tail}) > 5'd15;
 wire        acc_mis   = ((c_size == `AP040_SZ_L) && (c_addr[1:0] != 2'b00)) ||
                         ((c_size == `AP040_SZ_W) && c_addr[0]);
 wire        in_line_mis = acc_mis && !fits_long && !acc_cross;
-wire        fits      = fits_long || in_line_mis;
+wire        fits      = fits_long || in_line_mis || c_line;   // (move16line) a line is aligned
 wire        bypass    = c_nocache || !ena || c_write || !fits;
 // A store that fits one aligned longword, with the data cache enabled and
 // the page cacheable, UPDATES a resident line instead of clearing its row
@@ -321,6 +337,8 @@ localparam C_PUSH  = 4'd10;  // (COPYBACK) write dirty ways of a data-bank set b
 localparam C_WLOOK = 4'd11;  // (COPYBACK) the walker's set: is its line dirty here?
 localparam C_LOOK2 = 4'd12;  // (MISLINE) a misaligned hit: the second word is being read
 localparam C_MERGE2 = 4'd13; // (MISLINE) a misaligned store: its second word merges
+localparam C_LRD   = 4'd14;  // (move16line) a line read hit: longwords 1..3 are being read
+localparam C_MERGEL = 4'd15; // (move16line) a line store hit: longwords 1..3 merge
 
 // (COPYBACK) Dirty bits, one per data-bank line.  A row clear spares the
 // dirty ways (vb_keep): a dirty line is only ever dropped after it has been
@@ -386,6 +404,14 @@ reg   [1:0] r_hway;              // (MISLINE) the way hit, for the second cycle
 reg  [31:0] mis_lo;              // (MISLINE) the first word of a misaligned hit
 reg         ack_r;
 reg  [31:0] rdata_r;
+reg         r_line;              // (move16line) the request is a line transfer
+reg         r_noalloc;           // ... a line read: the fill is answered, not allocated
+reg  [95:0] r_wline;             // ... a line store's longwords 1..3
+reg  [95:0] rline_r;             // ... a line read's answer, longwords 1..3 (c_rline)
+reg         lrd_snooped;         // ... a snoop hit the row while the hit's line was read out
+reg         dr_line;             // (move16line) the drain's store is a line
+reg  [95:0] dr_wline;
+assign c_rline = rline_r;
 
 // Valid bits (findings/copyback/plan.md S1).  The row's valid field is
 // still written, but nothing reads it: the lookup takes the valid bits
@@ -677,6 +703,9 @@ assign m_addr  = dr_active   ? dr_addr :
                              : (st_posted ? r_addr : c_addr);
 assign m_wdata = dr_active ? dr_wdata : push_out ? pbuf_w : (st_posted ? r_wdata : c_wdata);
 assign m_fc    = dr_active ? dr_fc    : push_out ? 3'd5   : (st_posted ? r_fc    : c_fc);
+// (move16line) a line store on the master: the drain's, the posted one's, or the held request's
+assign m_line  = dr_active ? dr_line  : push_out ? 1'b0 : fill_active ? 1'b0 : (st_posted ? r_line : (pass_active & c_line & c_write));
+assign m_wline = dr_active ? dr_wline : (st_posted ? r_wline : c_wline);
 
 // A posted store was acknowledged from ack_r at acceptance; the memory
 // acknowledge that ends its drain must NOT reach the core, which by then
@@ -822,8 +851,12 @@ wire   look_take = look_hit && ((!look_snooped && !snoop_look_row) || look_dirty
 wire   mis_rd2   = r_mis && (((cst == C_LOOK) && look_take) || ((cst == C_PASS) && st_merge));
 wire [31:0] data_hway = (r_hway == 2'd0) ? data_q0 : (r_hway == 2'd1) ? data_q1 :
                         (r_hway == 2'd2) ? data_q2 : data_q3;
-assign cd_rd_en  = rd_accept | wr_accept_upd | push_rd | mis_rd2;
+// (move16line) a line read hit: longword r_beat + 1 of the hit way goes out in C_LOOK (the
+// hit's clock, r_beat = 0) and the two C_LRD clocks after it
+wire   line_rd   = r_line && (((cst == C_LOOK) && look_take) || ((cst == C_LRD) && (r_beat != 2'd3)));
+assign cd_rd_en  = rd_accept | wr_accept_upd | push_rd | mis_rd2 | line_rd;
 assign cd_ridx   = push_rd ? {1'b0, p_set, p_rb[1:0]} :
+                   line_rd ? {r_bank, r_row[5:0], r_beat + 2'd1} :
                    mis_rd2 ? {(cst == C_LOOK) ? r_bank : 1'b0, r_row[5:0], r_addr[3:2] + 2'd1} :   // (a store is the data bank's)
                              {c_instr, a_set, c_addr[3:2]};
 // the pushed way's longword, one clock after its address
@@ -833,6 +866,9 @@ wire [21:0] p_tsel = (p_way == 2'd0) ? t_w0 : (p_way == 2'd1) ? t_w1 :
                      (p_way == 2'd2) ? t_w2 : t_w3;
 // C_LOOK trusts a hit on a dirty way in a snooped window, as st_merge does
 wire look_dirty = (COPYBACK != 0) && !r_row[6] && db[r_row[5:0]][hit_way];
+// (COPYBACK) a miss's round-robin victim is dirty: it is pushed before the fill (a line
+// read allocates nothing: no victim)
+wire look_victim_dirty = (COPYBACK != 0) && !r_noalloc && !r_row[6] && db[r_row[5:0]][rq];
 
 // dirty bits: set by a copyback store's merge, cleared when the way is
 // pushed (or its push fails) and when a fill replaces the line
@@ -850,17 +886,22 @@ always @(posedge clk) begin
 	end
 end
 wire   st_merge2 = (cst == C_MERGE2);
-assign cd_we     = ((cst == C_FILL) && r_issued && m_ack) ? (4'd1 << r_way) :
+wire   st_mergel = (cst == C_MERGEL);                                   // (move16line)
+wire [31:0] wline_beat = (r_beat == 2'd1) ? r_wline[95:64] : (r_beat == 2'd2) ? r_wline[63:32] : r_wline[31:0];
+assign cd_we     = ((cst == C_FILL) && r_issued && m_ack && !r_noalloc) ? (4'd1 << r_way) :
                    (cst == C_FILLW)                        ? (4'd1 << r_way) :
                    st_merge                                ? (4'd1 << hit_way) :
                    st_merge2                               ? (4'd1 << r_hway) :
+                   st_mergel                               ? (4'd1 << r_hway) :
                                                              4'd0;
 assign cd_widx   = st_merge  ? {1'b0, r_row[5:0], r_addr[3:2]} :
                    st_merge2 ? {1'b0, r_row[5:0], r_addr[3:2] + 2'd1} :
+                   st_mergel ? {1'b0, r_row[5:0], r_beat} :
                                {r_bank, r_row[5:0], r_beat};
 assign cd_wdat   = st_merge         ? (r_mis ? mis_merge_lo(data_hit, r_wdata, r_size, r_off)
                                              : lw_merge(data_hit, r_wdata, r_size, r_off)) :
                    st_merge2        ? mis_merge_hi(data_hway, r_wdata, r_size, r_off) :
+                   st_mergel        ? wline_beat :
                    (cst == C_FILLW) ? fill_beat :
                                       m_rdata;
 
@@ -901,6 +942,7 @@ always @(posedge clk) begin
 		r_beat <= 0; r_issued <= 0; r_addr <= 0; r_size <= 0; r_off <= 0;
 		fill_hold <= 0; ack_r <= 0; rdata_r <= 0;
 		fill_hold2 <= 0; r_mis <= 0; r_hway <= 0; mis_lo <= 0;
+		r_line <= 0; r_noalloc <= 0; r_wline <= 0; rline_r <= 0; lrd_snooped <= 0; dr_line <= 0; dr_wline <= 0;
 	end
 	else if (ce) begin
 		ack_r <= 0;
@@ -1014,6 +1056,7 @@ always @(posedge clk) begin
 							r_off <= c_addr[1:0];
 							r_mis <= in_line_mis;
 							r_wdata <= c_wdata;
+							r_line <= c_line; r_wline <= c_wline;   // (move16line)
 							r_fc <= c_fc;
 							r_cb <= (COPYBACK != 0) && c_cb && st_post_ok;
 							st_chk <= 1;
@@ -1040,6 +1083,7 @@ always @(posedge clk) begin
 						r_addr <= c_addr;
 						r_size <= c_size;
 						r_wdata <= c_wdata;
+						r_line <= c_line; r_wline <= c_wline;   // (move16line)
 						r_fc <= c_fc;
 						if (st_post_ok) begin
 							st_posted <= 1;
@@ -1054,6 +1098,14 @@ always @(posedge clk) begin
 						// store, as the 68040 completes pending writes
 						// before a serialized access.
 						if (dr_active) begin
+						end
+						else if (c_line) begin
+						// (move16line) a line read that bypasses the cache: four
+						// longword beats through the adapter loop, nothing allocated
+						r_row <= a_row; r_tag <= a_tag; r_bank <= c_instr;
+						r_addr <= c_addr; r_size <= c_size; r_off <= 2'd0; r_mis <= 0;
+						r_line <= 1; r_noalloc <= 1; r_beat <= 0; r_issued <= 0;
+						cst <= C_FILL;
 						end
 						else begin
 						// the tag row read runs in parallel here too, so
@@ -1075,6 +1127,7 @@ always @(posedge clk) begin
 						r_off <= c_addr[1:0];
 						r_mis <= in_line_mis;
 						r_word <= {2'd0, c_addr[3:2]};
+						r_line <= c_line; r_noalloc <= c_line; r_beat <= 0; lrd_snooped <= 0;   // (move16line)
 						cst <= C_LOOK;
 					end
 				end
@@ -1111,7 +1164,8 @@ always @(posedge clk) begin
 					st_posted <= 0;
 					st_flow   <= 0;
 					r_cb      <= 0;
-					cst <= r_mis ? C_MERGE2 : C_IDLE;
+					r_beat    <= 2'd1;
+					cst <= r_line ? C_MERGEL : r_mis ? C_MERGE2 : C_IDLE;   // (move16line: the line's other three longwords)
 				end
 				else if (st_posted) begin
 					r_cb <= 0;
@@ -1125,9 +1179,13 @@ always @(posedge clk) begin
 					dr_wdata  <= r_wdata;
 					dr_size   <= r_size;
 					dr_fc     <= r_fc;
+					dr_line   <= r_line;                     // (move16line)
+					dr_wline  <= r_wline;
 					st_posted <= 0;
 					st_flow   <= 0;
+					r_beat    <= 2'd1;
 					cst <= (winv_pend && (s_stb || store_inv_lost)) ? C_WINV :
+					       (r_line && st_merge) ? C_MERGEL :
 					       (r_mis && st_merge) ? C_MERGE2 : C_IDLE;
 				end
 				else if (m_err) begin
@@ -1270,7 +1328,16 @@ always @(posedge clk) begin
 			end
 
 			C_LOOK: begin
-				if (look_take && r_mis) begin
+				if (look_take && r_line) begin
+					// (move16line) a line read hit: longword 0 is here, 1..3 follow
+					// one a clock (line_rd issues the next read; C_LRD takes them)
+					rdata_r <= data_hit;
+					r_hway  <= hit_way;
+					r_beat  <= 2'd1;
+					lrd_snooped <= snoop_look_row;
+					cst <= C_LRD;
+				end
+				else if (look_take && r_mis) begin
 					// (MISLINE) the first word is here, the second is being
 					// read (mis_rd2): one more cycle
 					mis_lo <= data_hit;
@@ -1288,18 +1355,25 @@ always @(posedge clk) begin
 					r_way <= rq;   // round-robin victim
 					r_beat <= 0;
 					r_issued <= 0;
-					if (dr_active) begin
+					if (dr_active && !(FILL_CHANNEL != 0 && fill_ok && !look_victim_dirty &&
+					                   (dr_addr[31:4] != r_addr[31:4]))) begin
 						// a miss waits here for the draining store: the
 						// tag row keeps being read at the held address, a
 						// snoop meanwhile forces the miss it would have
 						// forced anyway, and memory order is preserved
 						// (the fill cannot overtake the store it may be
 						// reading)
+						// MegaMac 2026-10-30 (move16line): unless the fill takes the
+						// channel (the drain owns the master; a channel fill does not
+						// touch it) and reads ANOTHER line - it cannot overtake what it
+						// reads then, and a MOVE16's source miss no longer waits for
+						// its predecessor's destination line to leave the island
 					end
-					else if ((COPYBACK != 0) && !r_row[6] && db[r_row[5:0]][rq]) begin
+					else if (look_victim_dirty) begin
 						// (COPYBACK) the victim is dirty: push it, then
 						// come back here (still a miss, now a clean victim);
 						// not while a table walk owns the master port
+						// (move16line: a line read allocates nothing - no victim)
 						if (!walk_busy) begin
 						p_set  <= r_row[5:0];
 						p_mask <= 4'd1 << rq;
@@ -1331,6 +1405,15 @@ always @(posedge clk) begin
 					fill_req <= 0;
 					err_hold <= 1;
 					cst <= C_FERR;
+				end
+				else if (fill_ack && r_noalloc) begin
+					// (move16line) a line read: the payload is the answer, nothing
+					// is allocated, the FSM is free at once
+					fill_req <= 0;
+					rdata_r  <= fill_data[127:96];
+					rline_r  <= fill_data[95:0];
+					ack_r <= 1;
+					cst <= C_IDLE;
 				end
 				else if (fill_ack) begin
 					fill_req <= 0;
@@ -1366,6 +1449,18 @@ always @(posedge clk) begin
 					cst <= C_FERR;
 				end
 				else if (!r_issued) r_issued <= 1;
+				else if (m_ack && r_noalloc) begin
+					// (move16line) a line read's beats into the answer, not the way
+					case (r_beat)
+						2'd0: rdata_r <= m_rdata;
+						2'd1: rline_r[95:64] <= m_rdata;
+						2'd2: rline_r[63:32] <= m_rdata;
+						default: rline_r[31:0] <= m_rdata;
+					endcase
+					r_issued <= 0;
+					if (r_beat == 2'd3) begin ack_r <= 1; cst <= C_IDLE; end
+					else r_beat <= r_beat + 2'd1;
+				end
 				else if (m_ack) begin
 					// the data RAM write runs in parallel (cd_we)
 					if (r_beat == r_addr[3:2]) fill_hold <= m_rdata;
@@ -1374,6 +1469,35 @@ always @(posedge clk) begin
 					if (r_beat == 2'd3) cst <= C_TAGW;
 					else r_beat <= r_beat + 2'd1;
 				end
+			end
+
+			C_LRD: begin
+				// (move16line) longword r_beat of the hit way arrives (read a clock ago)
+				case (r_beat)
+					2'd1: rline_r[95:64] <= data_hway;
+					2'd2: rline_r[63:32] <= data_hway;
+					default: rline_r[31:0] <= data_hway;
+				endcase
+				if (snoop_fill_row) lrd_snooped <= 1;
+				if (r_beat != 2'd3) r_beat <= r_beat + 2'd1;
+				else if (lrd_snooped || snoop_fill_row) begin
+					// a snoop (a DMA write) hit the row meanwhile: the line as read may
+					// predate it - take it from memory instead (no allocation)
+					r_beat <= 0; r_issued <= 0;
+					if (FILL_CHANNEL != 0 && fill_ok) begin fill_req <= 1; cst <= C_FILLC; end
+					else cst <= C_FILL;
+				end
+				else begin
+					ack_r <= 1;
+					cst <= C_IDLE;
+				end
+			end
+
+			C_MERGEL: begin
+				// (move16line) longwords 1..3 of a line store merge into the hit way (cd_we);
+				// a posted drain, if any, runs on meanwhile
+				if (r_beat == 2'd3) cst <= C_IDLE;
+				else r_beat <= r_beat + 2'd1;
 			end
 
 			C_TAGW: begin

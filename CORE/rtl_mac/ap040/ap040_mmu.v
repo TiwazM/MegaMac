@@ -51,6 +51,12 @@ module ap040_mmu
 	input       [1:0] c_size,
 	input      [31:0] c_addr,
 	input      [31:0] c_wdata,
+	// MegaMac 2026-10-30 (move16line): a LINE transfer (16 bytes at c_addr, aligned, size
+	// SZ_L - one page, translated as the longword is): the flag and a line store's
+	// longwords 1..3 pass down, a line read's come back in c_rline
+	input             c_line,
+	input      [95:0] c_wline,
+	output     [95:0] c_rline,
 	input       [2:0] c_fc,
 	// (audit 2026-09-27, finding 4) the read of a locked read-modify-write
 	// (TAS, CAS, CAS2): write protection is checked on it as on a write
@@ -87,6 +93,9 @@ module ap040_mmu
 	output      [1:0] m_size,
 	output     [31:0] m_addr,
 	output     [31:0] m_wdata,
+	output            m_line,      // (move16line)
+	output     [95:0] m_wline,
+	input      [95:0] m_rline,
 	output      [2:0] m_fc,
 	input             m_ack,
 	input      [31:0] m_rdata,
@@ -432,6 +441,9 @@ assign m_instr = c_instr;
 assign m_size  = c_size;
 assign m_addr  = pass_hold ? pass_pa : pa_out;
 assign m_wdata = c_wdata;
+assign m_line  = c_line;       // (move16line)
+assign m_wline = c_wline;
+assign c_rline = m_rline;
 assign m_fc    = c_fc;
 
 // w_issued inserts a request-low cycle before each descriptor transaction.

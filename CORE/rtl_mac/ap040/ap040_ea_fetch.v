@@ -109,6 +109,16 @@ module ap040_ea_fetch
 	output            rd_req,
 	output     [31:0] rd_addr,
 	output      [1:0] rd_size,
+	// MegaMac 2026-10-30 (move16line): a LINE read - MOVE16's source line, 16 bytes at
+	// rd_addr (aligned, size SZ_L): the answer is rd_data_raw (longword 0) with rd_dline
+	// (longwords 1..3) in the same ack clock
+	output            rd_line,
+	input      [95:0] rd_dline,
+	// ... and the line a MOVE16 stores (m16_buf), for the bus unit's FIFO to take with
+	// the line store micro-op WB commits; m16_st_busy holds the next MOVE16's read
+	// while a line store is still in EX or WB (the buffer must not be overwritten)
+	output    [127:0] m16_line,
+	input             m16_st_busy,
 	output      [2:0] rd_fc,      // the read's function code (MOVES: SFC)
 	output            rd_lk,      // (audit finding 4) a locked read-modify-write's read
 	input             rd_ack,
@@ -1060,6 +1070,7 @@ wire rte_goes   = (r_fv[15:12] != 4'd1) && !r_pc[0];   // the RTE final micro-op
 //--------------------------------------------------------------- the step logic
 typedef struct packed {
 	logic        issue;  logic [2:0] it; logic [31:0] ia; logic [1:0] isz;
+	logic        iln;    // MegaMac (move16line): the read is a line read
 	logic        disp;   // a micro-op goes to EX this cycle
 	logic        fin;    // the current instruction leaves EA-fetch this cycle
 	logic [2:0]  dsel;   // which micro-op: 0 ordinary, 1 frame store, 2 exc final, 3 rte final, 4 reset
@@ -1405,6 +1416,13 @@ wire  [4:0] mp_reg  = mm_ld ? eac_i.dst_r : eac_i.src_r;
 // once -- WinUAE gencpu i_MOVE16, PRM silent).  The line is moved in
 // address order (the burst's start-at-EA order is a bus detail the M5
 // adapter can add).
+// MegaMac 2026-10-30 (move16line): the line is moved as ONE line read (rd_line: the
+// four longwords arrive together, rd_data + rd_dline) and ONE line store micro-op
+// (st_line: longword 0 in st_data, the line on the m16_line side port), as a real
+// 68040's line transfers - five port transactions became two (tb_move16: 32 CPU
+// clocks a MOVE16 with the source in the L2, of which four reads and four stores at
+// the port's two clocks each).  mm_mask / m16_smask hold one bit each now; the
+// read of the next MOVE16 waits while a line store is in EX or WB (m16_st_busy).
 wire        mm_16   = i.imm[2];
 reg   [3:0] m16_smask;     // longwords still to store
 reg   [3:0] m16_have;      // longwords read
@@ -1501,7 +1519,9 @@ endfunction
 wire mm_sblk = hz(ex_w0_v, ex_w0_r, ra_c, ra_c, ra_c, ra_c) || hz(ex_u0_v, ex_u0_r, ra_c, ra_c, ra_c, ra_c) ||
                hz(ex_u1_v, ex_u1_r, ra_c, ra_c, ra_c, ra_c);
 reg  mm_tail;              // the trailing An-update micro-op is next
-wire mms_t mms = mm_step(mm_lde, mm_mask, mm_empty, rd_pend, cap, mm_have, stall_in, mm_rlast, mm_hlast, mm_one,
+wire mms_t mms = mm_step(mm_lde, mm_mask, mm_empty, rd_pend, cap, mm_have,
+                         stall_in || (mm_16 && m16_st_busy),   // (move16line) the buffer is a line store's until it leaves WB
+                         mm_rlast, mm_hlast, mm_one,
                          mm_p, mm_sblk, mm_16, (MM_TAIL != 0) && mm_pre && !mm_ld && !mm_p && !mm_16, mm_tail);
 
 function automatic ex_t mm_uop(input id_t i, input mms_t m, input logic ld, input logic [4:0] r,
@@ -1538,6 +1558,7 @@ wire [31:0] mm_dval = mm_ld ? (mms.from_buf ? mm_hdata : mm_p ? mp_val : rd_data
 function automatic ex_t m16_upd(input ex_t x0, input logic m16, input logic last, input eac_t e);
 	ex_t x;
 	x = x0;
+	x.st_line = m16;                          // (move16line) the one store is the line
 	if (m16 && last) begin
 		x.u0_v = e.i.imm[3]; x.u0_r = e.src_r; x.u0_val = e.src_ea + 32'd16;
 		x.u1_v = e.i.imm[4]; x.u1_r = e.dst_r;
@@ -1572,9 +1593,10 @@ function automatic stp_t mm_st(input mms_t m, input logic [31:0] a, input logic 
 endfunction
 function automatic stp_t m16_st_f(input stp_t t0, input logic sd, input logic sf);
 	stp_t t;
-	t = t0; t.disp = sd; t.fin = sf;
+	t = t0; t.disp = sd; t.fin = sf; t.iln = 1'b1;   // (move16line) the read is a line read
 	return t;
 endfunction
+assign m16_line = {m16_buf[0], m16_buf[1], m16_buf[2], m16_buf[3]};
 wire stp_t st1 = (ph != P_MOVEM) ? st0 :
                  mm_16 ? m16_st_f(mm_st(mms, mm_addr, i.size), m16_sd, m16_sf) :
                  mm_st(mms, mm_addr, mm_p ? SZ_B : i.size);
@@ -2448,6 +2470,7 @@ wire   irq_blk   = irq_hold;
 assign rd_req    = ((st.issue && !irq_blk) || (use_early && !irq_pend)) && !flush && !tr_take;   // (registered: out of stepf)
 assign rd_addr   = st.issue ? st.ia  : early.a;
 assign rd_size   = st.issue ? st.isz : early.sz;
+assign rd_line   = st.issue && st.iln;                  // (move16line; the early read never is one)
 wire [2:0] rd_t  = st.issue ? st.it  : early.t;
 assign eaf_stall = eac_valid && !st.fin;
 // (MOVEM blocks EA-calc for its whole stay: its register writes are not in eac_t)
@@ -3140,8 +3163,8 @@ always @(posedge clk) begin
 			// MOVEM
 			if (st0.mm_go && ph != P_MOVEM) begin
 				ph       <= P_MOVEM;
-				mm_mask  <= mm_16 ? 16'h000F : i.ext;
-				mm_k_q   <= lsb16(mm_16 ? 16'h000F : i.ext);
+				mm_mask  <= mm_16 ? 16'h0001 : i.ext;            // (move16line) one line read
+				mm_k_q   <= lsb16(mm_16 ? 16'h0001 : i.ext);
 				mm_empty <= !mm_16 && (i.ext == 16'd0);
 				mm_addr  <= mm_16 ? (s_addr_c & ~32'd15) : cm_use ? cm_ea : mm_ld ? s_addr_c : d_addr_c;
 				if (mm_cmi) begin
@@ -3149,7 +3172,7 @@ always @(posedge clk) begin
 					mm_ea[!mm_tag] <= cm_use ? cm_ea : mm_ld ? s_addr_c : d_addr_c;
 				end
 				mm_have  <= 1'b0;
-				m16_smask <= 4'hF; m16_have <= 4'h0;
+				m16_smask <= 4'h1; m16_have <= 4'h0;             // (move16line) one line store
 				mm_bv <= 1'b0;
 				m16_saddr <= d_addr_c & ~32'd15;
 			end
@@ -3160,7 +3183,11 @@ always @(posedge clk) begin
 					mm_k_q   <= lsb16(mm_mask & ~(16'd1 << mm_k));
 					mm_addr  <= mm_addr + mm_sz;
 				end
-				if (mm_16 && cap) begin m16_buf[mm_rk] <= rd_data; m16_have[mm_rk] <= 1'b1; end
+				if (mm_16 && cap) begin                           // (move16line) the whole line at once
+					m16_buf[0] <= rd_data; m16_buf[1] <= rd_dline[95:64];
+					m16_buf[2] <= rd_dline[63:32]; m16_buf[3] <= rd_dline[31:0];
+					m16_have <= 4'hF;
+				end
 				if (m16_sd) begin
 					m16_smask[m16_ks] <= 1'b0;
 					m16_saddr <= m16_saddr + 32'd4;

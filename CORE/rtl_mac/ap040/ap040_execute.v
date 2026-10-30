@@ -61,6 +61,7 @@ module ap040_execute
 	output            fw_st_v,
 	output     [31:0] fw_st_addr,
 	output      [1:0] fw_st_size,
+	output            fw_st_line,  // MegaMac (move16line): ... a line store (16 bytes at fw_st_addr)
 	output     [31:0] fw_st_data,
 	output      [2:0] fw_st_fc,
 	input             fw_st_ram,  // (the wrapper's window on fw_st_addr) the store goes to RAM
@@ -224,6 +225,7 @@ always @* begin
 	w.u0_v = x.u0_v; w.u0_r = x.u0_r; w.u0_val = x.u0_val;
 	w.u1_v = x.u1_v; w.u1_r = x.u1_r; w.u1_val = x.u1_val;
 	w.st_v = x.st_v; w.st_addr = x.st_addr; w.st_data = x.st_data; w.st_size = x.st_size;
+	w.st_line = x.st_line;   // MegaMac (move16line)
 	w.st_rb = x.st_rb; w.st_fc = x.st_fc; w.stf = x.stf;
 	w.sr_v = x.sr_v; w.sr_val = x.sr_val;
 	w.exc  = x.exc;  w.exc_sp = x.sp_val; w.irq = x.irq;
@@ -416,6 +418,7 @@ end
 assign fw_st_v    = eaf_valid && w.st_v;
 assign fw_st_addr = w.st_addr;
 assign fw_st_size = w.st_size;
+assign fw_st_line = w.st_line;
 assign fw_st_data = w.st_data;
 assign fw_st_fc   = w.st_fc;
 

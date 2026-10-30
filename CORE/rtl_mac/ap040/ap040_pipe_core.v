@@ -119,6 +119,12 @@ module ap040_pipe_core
 	output  [1:0] mem_size,
 	output [31:0] mem_addr,
 	output [31:0] mem_wdata,
+	// MegaMac 2026-10-30 (move16line): a LINE transfer (MOVE16): 16 bytes at mem_addr
+	// (aligned, mem_size SZ_L) - a line store carries longwords 1..3 in mem_wline, a line
+	// read is answered with them in mem_rline (mem_rdata = longword 0)
+	output        mem_line,
+	output [95:0] mem_wline,
+	input  [95:0] mem_rline,
 	output  [2:0] mem_fc,
 	output        mem_lock,      // (audit finding 4) a locked RMW's read, for the MMU's W check
 	input         mem_ack,
@@ -268,6 +274,7 @@ module ap040_pipe_core
 //--------------------------------------------------------------- stage wires
 // (declared before the bus controller's generate block uses them)
 wire        fw_st_v;
+wire        fw_st_line;     // MegaMac (move16line): EX's store is a line store
 wire [31:0] fw_st_addr, fw_st_data;
 wire  [2:0] fw_st_fc;
 wire  [1:0] fw_st_size;
@@ -368,7 +375,7 @@ wire       pg_clear = pf_req ||
                        exe_o.creg_sel == CR_SRP || exe_o.creg_sel == CR_ITT0 || exe_o.creg_sel == CR_ITT1 ||
                        exe_o.creg_sel == CR_DTT0 || exe_o.creg_sel == CR_DTT1));
 wire       pg_rec;             // (from the bus controller) a store to record
-wire [11:0] fw_st_end = fw_st_addr[11:0] + ((fw_st_size == SZ_L) ? 12'd3 : (fw_st_size == SZ_W) ? 12'd1 : 12'd0);
+wire [11:0] fw_st_end = fw_st_addr[11:0] + (fw_st_line ? 12'd15 : (fw_st_size == SZ_L) ? 12'd3 : (fw_st_size == SZ_W) ? 12'd1 : 12'd0);
 wire       fw_st_pt = (SB_MMU != 0) && (fw_st_end >= fw_st_addr[11:0]) &&
                       ((pg_v[0] && pg_a[0] == fw_st_addr[31:12] && pg_f[0] == fw_st_fc) ||
                        (pg_v[1] && pg_a[1] == fw_st_addr[31:12] && pg_f[1] == fw_st_fc) ||
@@ -539,6 +546,12 @@ wire             ld_wait;            // EX's micro-op waits for its loaded opera
 wire             ldx_busy;           // ... and the outstanding read is that micro-op's own
 wire       [1:0] d_rd_size;
 wire             d_wr_ready;
+// MegaMac (move16line): the line read's flag and answer, the line a MOVE16 stores (EA-fetch's
+// side port), and the hold on the next MOVE16's read while a line store is in EX or WB
+wire             d_rd_line;
+wire      [95:0] d_rd_dline;
+wire     [127:0] m16_line_w;
+wire             m16_st_busy = (eaf_valid && eaf_o.st_v && eaf_o.st_line) || (exe_valid && exe_o.st_v && exe_o.st_line);
 
 // The L1 test substrate stays instantiated (the benches poke dut.u_l1.mem);
 // with BUS = 1 nothing reads it and synthesis removes it.
@@ -548,6 +561,7 @@ wire [31:0] iff_addr;
 wire [31:0] f_addr, f_data;
 wire        l1_rd_ack;
 wire [31:0] l1_rd_data;
+wire [95:0] l1_rd_dline;
 ap040_pipe_l1 #(
 	.AW(L1_AW), .DW(16), .PC_RESET(PC_RESET)
 ) u_l1
@@ -560,12 +574,16 @@ ap040_pipe_l1 #(
 	.rd_req    ((BUS == 0) && d_rd_req),
 	.rd_addr   (d_rd_addr),
 	.rd_size   (d_rd_size),
+	.rd_line   (d_rd_line),
 	.rd_ack    (l1_rd_ack),
 	.rd_data   (l1_rd_data),
+	.rd_dline  (l1_rd_dline),
 	.wr_req    ((BUS == 0) && ce && commit && exe_o.st_v),
 	.wr_addr   (exe_o.st_addr),
 	.wr_size   (exe_o.st_size),
+	.wr_line   (exe_o.st_line),
 	.wr_data   (exe_o.st_data),
+	.wr_dline  (m16_line_w[95:0]),
 	.wr_ready  (d_wr_ready)
 );
 
@@ -576,6 +594,18 @@ function automatic logic lwo(input logic [31:0] a1, input logic [1:0] s1, input 
 	e1 = a1 + ((s1 == SZ_L) ? 32'd3 : (s1 == SZ_W) ? 32'd1 : 32'd0);
 	e2 = a2 + ((s2 == SZ_L) ? 32'd3 : (s2 == SZ_W) ? 32'd1 : 32'd0);
 	return (a1[11:2] == a2[11:2]) || (a1[11:2] == e2[11:2]) || (e1[11:2] == a2[11:2]) || (e1[11:2] == e2[11:2]);
+endfunction
+// MegaMac (move16line): the same with a line (16 bytes, aligned) on either side - the
+// longword intervals of the page offset meet (a line covers four longwords, so the
+// end-point equalities above are not enough); a wrapped interval meets everything
+function automatic logic lwol(input logic [31:0] a1, input logic [1:0] s1, input logic l1,
+                              input logic [31:0] a2, input logic [1:0] s2, input logic l2);
+	logic [31:0] e1, e2;
+	if (!l1 && !l2) return lwo(a1, s1, a2, s2);
+	e1 = a1 + (l1 ? 32'd15 : (s1 == SZ_L) ? 32'd3 : (s1 == SZ_W) ? 32'd1 : 32'd0);
+	e2 = a2 + (l2 ? 32'd15 : (s2 == SZ_L) ? 32'd3 : (s2 == SZ_W) ? 32'd1 : 32'd0);
+	return (e1[11:2] < a1[11:2]) || (e2[11:2] < a2[11:2]) ||
+	       ((a1[11:2] <= e2[11:2]) && (a2[11:2] <= e1[11:2]));
 endfunction
 wire older_store = eaf_valid && (eaf_o.st_v || eaf_o.dk == DK_MEM ||
                                  eaf_o.cls == CL_BSR || eaf_o.cls == CL_JSR);
@@ -591,12 +621,13 @@ generate if (BUS == 0) begin : g_l1
 	assign l1_en_a   = f_req;
 	assign d_rd_ack  = l1_rd_ack;
 	assign d_rd_data = l1_rd_data;
+	assign d_rd_dline = l1_rd_dline;
 	assign d_rd_fast_now = 1'b0; assign d_rd_data_c = 32'd0;
 	assign sb_full = 1'b0; assign sb_busy = 1'b0;
 	assign st_done = 1'b0; assign st_ferr = 1'b0; assign st_fatc = 1'b0; assign st_fma = 1'b0;
 	assign mem_req = 1'b0; assign mem_write = 1'b0; assign mem_instr = 1'b0; assign mem_size = 2'd0;
 	assign mem_addr = 32'd0; assign mem_wdata = 32'd0; assign mem_fc = 3'd0; assign bus_st_err = 1'b0;
-	assign mem_lock = 1'b0;
+	assign mem_lock = 1'b0; assign mem_line = 1'b0; assign mem_wline = 96'd0;
 	assign pg_rec = 1'b0;
 	assign d_rd_err = 1'b0; assign d_rd_atc = 1'b0; assign d_rd_ma = 1'b0;
 	assign f_err = 1'b0; assign f_atc = 1'b0;
@@ -638,18 +669,20 @@ end else begin : g_bus
 	// only costs the fast answer.  All inputs are registers.
 	wire [31:0] slot_a;
 	wire  [1:0] slot_s;
-	wire ex_st_iss = fw_st_v && lwo(fw_st_addr, fw_st_size, d_rd_addr, d_rd_size);
-	wire wb_st_iss = exe_valid && exe_o.st_v && lwo(exe_o.st_addr, exe_o.st_size, d_rd_addr, d_rd_size);
-	wire ex_st_ans = fw_st_v && lwo(fw_st_addr, fw_st_size, slot_a, slot_s);
+	wire        slot_l;   // MegaMac (move16line): the slot read is a line read
+	wire ex_st_iss = fw_st_v && lwol(fw_st_addr, fw_st_size, fw_st_line, d_rd_addr, d_rd_size, d_rd_line);
+	wire wb_st_iss = exe_valid && exe_o.st_v && lwol(exe_o.st_addr, exe_o.st_size, exe_o.st_line, d_rd_addr, d_rd_size, d_rd_line);
+	wire ex_st_ans = fw_st_v && lwol(fw_st_addr, fw_st_size, fw_st_line, slot_a, slot_s, slot_l);
 	wire st_quiet_i = (PRECISE != 0) ? (!ex_st_iss && !wb_st_iss) : st_quiet;
 	wire st_quiet_a = (PRECISE != 0) ? !ex_st_ans : st_quiet;
 	if (DFP != 0) begin : g_dfp
-		reg dfp_look, dfp_q1, dfp_fq1;
+		reg dfp_look, dfp_q1, dfp_fq1, dfp_ln;
 		always @(posedge clk)
-			if (!nreset) begin dfp_look <= 1'b0; dfp_q1 <= 1'b0; dfp_fq1 <= 1'b0; end
+			if (!nreset) begin dfp_look <= 1'b0; dfp_q1 <= 1'b0; dfp_fq1 <= 1'b0; dfp_ln <= 1'b0; end
 			else if (ce) begin
 				dfp_look <= d_rd_req; dfp_q1 <= st_quiet_i;
 				dfp_fq1 <= ((PRECISE != 0) ? !ex_st_iss : !older_store) || ex_push;
+				dfp_ln  <= d_rd_line;   // MegaMac (move16line): a line read is never answered by the path
 			end
 		// (FWD) forwarded: no store in EX in the answer clock (one entering
 		// EX in the issue clock is seen only now), and none in the issue
@@ -657,11 +690,12 @@ end else begin : g_bus
 		// output); that push, WB's store and the FIFO's were compared at the
 		// lookup (fw_ok)
 		assign d_rd_fwd  = (FWD != 0) && dfp_look && dfp_fq1 && ((PRECISE != 0) ? !ex_st_ans : !older_store) &&
-		                   dfp_ram && fw_ok;
-		assign d_rd_fast = dfp_look && dfp_q1 && st_quiet_a && dfp_hit && !((STORE_BUF != 0) && sb_ovl) && !d_rd_fwd;
+		                   dfp_ram && fw_ok && !dfp_ln;
+		assign d_rd_fast = dfp_look && dfp_q1 && st_quiet_a && dfp_hit && !((STORE_BUF != 0) && sb_ovl) && !d_rd_fwd && !dfp_ln;
 		// a locked RMW's read never takes the fast path: it goes out of the
 		// BCU with mem_lock, where the MMU checks write protection on it
-		assign dfp_req  = d_rd_req && ce && !d_rd_lk;
+		// (nor a line read: the path holds one longword of a line)
+		assign dfp_req  = d_rd_req && ce && !d_rd_lk && !d_rd_line;
 		assign dfp_addr = d_rd_addr;
 		assign dfp_size = d_rd_size;
 		assign dfp_fc   = d_rd_fc;
@@ -754,6 +788,9 @@ end else begin : g_bus
 		.sp_wait(exe_valid && exe_o.st_v && wb_post),
 		.st_addr(exe_o.st_addr), .st_size(exe_o.st_size),
 		.st_data(exe_o.st_data), .st_fc(exe_o.st_fc), .st_rb(exe_o.st_rb), .mem_rb(),
+		.st_line(exe_o.st_line), .st_dline(m16_line_w[95:0]), .wbs_line(exe_o.st_line),   // MegaMac (move16line)
+		.lk_line(d_rd_line), .rd_line(d_rd_line), .rd_dline(d_rd_dline), .dq_l_o(slot_l),
+		.mem_line(mem_line), .mem_wline(mem_wline), .mem_rline(mem_rline),
 		.sb_full(sb_full), .sb_busy(sb_busy), .st_done(st_done), .st_ferr(st_ferr), .st_fatc(st_fatc), .st_fma(st_fma),
 		// (LDX) while EX holds a load dispatched before its answer, EX's store
 		// is that load's own -- younger than the read in the slot, which would
@@ -880,6 +917,7 @@ ap040_ea_fetch #(.STFWD(BUS ? 0 : 1), .CAS2_DC_ORDER_020(CAS2_DC_ORDER_020), .HA
 	.ex_ccr_v(fw_ccr_v), .ex_ccr(fw_ccr),
 	.rd_req(d_rd_req), .rd_addr(d_rd_addr), .rd_size(d_rd_size), .rd_fc(d_rd_fc), .rd_lk(d_rd_lk),
 	.rd_ack(d_rd_ack), .rd_data_raw(d_rd_data),
+	.rd_line(d_rd_line), .rd_dline(d_rd_dline), .m16_line(m16_line_w), .m16_st_busy(m16_st_busy),   // MegaMac (move16line)
 	.rd_fast_now(d_rd_fast_now), .rd_data_c(d_rd_data_c), .ld_wait(ld_wait), .ldx_busy(ldx_busy),
 	.rd_err(d_rd_err), .rd_atc(d_rd_atc), .rd_ma(d_rd_ma), .bus_wdata(mem_wdata),
 	.pt_req(pt_req), .pt_write(pt_write), .pt_addr(pt_addr), .pt_done(pt_done), .pt_mmusr(pt_mmusr),
@@ -975,7 +1013,7 @@ ap040_execute #(.HAS_FPU(HAS_FPU)) u_ex
 	.fw_w0_v(fw_w0_v), .fw_w0_r(fw_w0_r), .fw_w0_val(fw_w0_val),
 	.fw_u1_v(fw_u1_v), .fw_u1_r(fw_u1_r), .fw_u1_val(fw_u1_val),   // Megamiga 2026-10-17
 	.fw_ccr_v(fw_ccr_v), .fw_ccr(fw_ccr),
-	.fw_st_v(fw_st_v), .fw_st_addr(fw_st_addr), .fw_st_size(fw_st_size), .fw_st_data(fw_st_data), .fw_st_fc(fw_st_fc),
+	.fw_st_v(fw_st_v), .fw_st_addr(fw_st_addr), .fw_st_size(fw_st_size), .fw_st_line(fw_st_line), .fw_st_data(fw_st_data), .fw_st_fc(fw_st_fc),
 	.fw_st_ram(stw_ram), .fw_st_pt(fw_st_pt), .fw_st_ep(pg_ep),
 	.ex_redirect(ex_redirect), .ex_redirect_pc(ex_redirect_pc), .ex_redirect_s(ex_redirect_s),
 	.exe_valid(exe_valid), .exe_o(exe_o)

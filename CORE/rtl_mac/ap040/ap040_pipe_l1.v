@@ -41,13 +41,17 @@ module ap040_pipe_l1
 	input                rd_req,
 	input       [31:0]   rd_addr,
 	input        [1:0]   rd_size,
+	input                rd_line,     // MegaMac (move16line): 16 bytes, rd_data + rd_dline
 	output reg           rd_ack,
 	output reg  [31:0]   rd_data,
+	output reg  [95:0]   rd_dline,
 
 	input                wr_req,
 	input       [31:0]   wr_addr,
 	input        [1:0]   wr_size,
+	input                wr_line,     // MegaMac (move16line): 16 bytes, {wr_data, wr_dline}
 	input       [31:0]   wr_data,
+	input       [95:0]   wr_dline,
 	output               wr_ready
 );
 
@@ -78,6 +82,7 @@ function automatic [2:0] nbytes(input [1:0] sz);
 endfunction
 
 reg  [31:0] rv;
+reg [127:0] lv;
 reg  [31:0] ba;
 reg  [15:0] w;
 reg   [7:0] b;
@@ -87,7 +92,7 @@ integer     k, n;
 // A test substrate, never part of a synthesised design: with BUS = 1 nothing
 // drives it, and its variable-length byte loops do not synthesise.
 always @(posedge clock) begin
-	q_a <= 32'd0; rd_ack <= 1'b0; rd_data <= 32'd0;
+	q_a <= 32'd0; rd_ack <= 1'b0; rd_data <= 32'd0; rd_dline <= 96'd0;
 end
 `else
 always @(posedge clock) begin
@@ -97,10 +102,10 @@ always @(posedge clock) begin
 	end else begin
 		// write first (blocking, so the read below sees it)
 		if (wr_req) begin
-			n = nbytes(wr_size);
+			n = wr_line ? 16 : nbytes(wr_size);
 			for (k = 0; k < n; k = k + 1) begin
 				ba = wr_addr + k;
-				b  = wr_data >> (8 * (n - 1 - k));
+				b  = wr_line ? ({wr_data, wr_dline} >> (8 * (15 - k))) : (wr_data >> (8 * (n - 1 - k)));
 				w  = mem[widx(ba)];
 				if (ba[0]) w[7:0] = b; else w[15:8] = b;
 				mem[widx(ba)] = w;
@@ -108,11 +113,12 @@ always @(posedge clock) begin
 		end
 		rd_ack <= rd_req;
 		if (rd_req) begin
-			n = nbytes(rd_size);
-			rv = 32'd0;
+			n = rd_line ? 16 : nbytes(rd_size);
+			lv = 128'd0;
 			for (k = 0; k < n; k = k + 1)
-				rv = (rv << 8) | rbyte(rd_addr + k);
-			rd_data <= rv;
+				lv = (lv << 8) | rbyte(rd_addr + k);
+			rd_data  <= rd_line ? lv[127:96] : lv[31:0];
+			rd_dline <= rd_line ? lv[95:0] : 96'd0;
 		end
 	end
 end

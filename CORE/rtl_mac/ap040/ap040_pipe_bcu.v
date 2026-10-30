@@ -91,6 +91,10 @@ module ap040_pipe_bcu
 	input      [31:0] st_data,
 	input       [2:0] st_fc,
 	input             st_rb,      // (a CAS/CAS2 locked write-back: carried to mem_rb for the benches)
+	// MegaMac 2026-10-30 (move16line): the store is a LINE store (MOVE16's destination:
+	// 16 bytes at st_addr, aligned; st_data = longword 0, st_dline = longwords 1..3)
+	input             st_line,
+	input      [95:0] st_dline,
 	input             sp_v,       // (MIX) WB posts its store this enabled clock (st_* as for st_v)
 	input             sp_wait,    // (MIX) WB holds a store it will post (in the FIFO from the next clock)
 	output            sb_full,    // WB must hold a store (POST = 1)
@@ -106,11 +110,13 @@ module ap040_pipe_bcu
 	input             lk_v,
 	input      [31:0] lk_addr,
 	input       [1:0] lk_size,
+	input             lk_line,    // (move16line) the lookup is a line read
 	output reg        sb_ovl,
 	output            k_fifo_o,   // (MIX) the store on the port is the FIFO's
 	output            st_sync_ok, // a synchronous store completed whole this clock (no fault, not split)
 	output     [31:0] dq_a_o,     // the data read slot's address and size (the core's
 	output      [1:0] dq_s_o,     // answer-clock overlap check, PRECISE)
+	output            dq_l_o,     // (move16line) ... and it is a line read
 	// (FWD) forwarding: the lookup's function code, WB's store as it stands
 	// (wbs_ok: one a read may take its bytes from), the verdict, the answer
 	input       [2:0] lk_fc,
@@ -124,6 +130,7 @@ module ap040_pipe_bcu
 	input             wbs_ok,
 	input      [31:0] wbs_addr,
 	input       [1:0] wbs_size,
+	input             wbs_line,   // (move16line) WB's store is a line store
 	input      [31:0] wbs_data,
 	input       [2:0] wbs_fc,
 	output reg        fw_ok,
@@ -136,8 +143,12 @@ module ap040_pipe_bcu
 	input       [1:0] rd_size,
 	input       [2:0] rd_fc,
 	input             rd_lk,      // a locked RMW's read (the MMU checks W on it)
+	// (move16line) a LINE read: 16 bytes at rd_addr (aligned, rd_size SZ_L), answered
+	// with rd_data = longword 0 and rd_dline = longwords 1..3; never fast, never split
+	input             rd_line,
 	output reg        rd_ack,
 	output reg [31:0] rd_data,
+	output reg [95:0] rd_dline,
 	output reg        rd_err,
 	// plan M14 step 3: the data read path serves the read in the slot this
 	// clock (rd_fast, with its data): it is answered like a completed read
@@ -170,11 +181,14 @@ module ap040_pipe_bcu
 	output reg  [1:0] mem_size,
 	output reg [31:0] mem_addr,
 	output reg [31:0] mem_wdata,
+	output reg        mem_line,   // (move16line) the transfer is a line (16 bytes at mem_addr; size SZ_L)
+	output reg [95:0] mem_wline,  // ... a line store's longwords 1..3
 	output reg  [2:0] mem_fc,
 	output reg        mem_lock,   // the read in progress is a locked RMW's read
 	output reg        mem_rb,     // the store in progress is a locked write-back (debug)
 	input             mem_ack,
 	input      [31:0] mem_rdata,
+	input      [95:0] mem_rline,  // (move16line) a line read's longwords 1..3
 	input             mem_flt,
 	input             mem_atc,    // (with mem_flt) the MMU's fault, not the bus's (M7)
 	output reg        rd_atc,
@@ -195,6 +209,8 @@ reg        sb_b [0:SB_N-1];
 reg        sb_vld [0:SB_N-1];   // (MIX) the entry holds a store not yet in memory
 reg  [9:0] sb_lo [0:SB_N-1];    // ... its first and last byte's longword (addr[11:2])
 reg  [9:0] sb_hi [0:SB_N-1];
+reg        sb_ln [0:SB_N-1];    // (move16line) a line store, longwords 1..3 in sb_dx
+reg [95:0] sb_dx [0:SB_N-1];
 reg [PW-1:0] sb_rp, sb_wp;
 reg [PW:0]   sb_cnt;
 
@@ -207,6 +223,8 @@ reg [31:0] dq_a;
 reg  [1:0] dq_s;
 reg  [2:0] dq_f;
 reg        dq_l;
+reg        dq_ln;          // (move16line) a line read
+assign dq_l_o = dq_ln;
 
 //--------------------------------------------------------------- the port
 localparam [1:0] K_ST = 2'd0, K_RD = 2'd1, K_IF = 2'd2;
@@ -300,20 +318,24 @@ always @(posedge clk)
 		st_done_q <= st_done_c; st_ferr_q <= st_ferr_c; st_fatc_q <= st_fatc_c; st_fma_q <= st_fma_c;
 	end
 
-// the longword (addr[11:2]) of an access's last byte
-function automatic logic [9:0] lw_last(input logic [31:0] a, input logic [1:0] sz);
+// the longword (addr[11:2]) of an access's last byte (move16line: a line's is +15)
+function automatic logic [9:0] lw_last(input logic [31:0] a, input logic [1:0] sz, input logic ln);
 	logic [31:0] e;
-	e = a + ((sz == SZ_L) ? 32'd3 : (sz == SZ_W) ? 32'd1 : 32'd0);
+	e = a + (ln ? 32'd15 : (sz == SZ_L) ? 32'd3 : (sz == SZ_W) ? 32'd1 : 32'd0);
 	return e[11:2];
 endfunction
 wire [9:0] lk_lo = lk_addr[11:2];
-wire [9:0] lk_hi = lw_last(lk_addr, lk_size);
+wire [9:0] lk_hi = lw_last(lk_addr, lk_size, lk_line);
 reg        lk_hit;
 integer    q;
+// (move16line) the longword intervals meet - a line covers four longwords, so the
+// end-point equalities of the longword-only version are not enough; an interval that
+// wrapped the page (hi < lo) meets everything
 always @* begin
 	lk_hit = 1'b0;
 	for (q = 0; q < SB_N; q = q + 1)
-		if (sb_vld[q] && (sb_lo[q] == lk_lo || sb_lo[q] == lk_hi || sb_hi[q] == lk_lo || sb_hi[q] == lk_hi))
+		if (sb_vld[q] && ((sb_hi[q] < sb_lo[q]) || (lk_hi < lk_lo) ||
+		                  ((sb_lo[q] <= lk_hi) && (lk_lo <= sb_hi[q]))))
 			lk_hit = 1'b1;
 end
 
@@ -332,6 +354,13 @@ function automatic logic f_ovl(input logic [31:0] a1, input logic [1:0] s1, inpu
 	logic [11:0] e1, e2;
 	e1 = f_end(a1, s1); e2 = f_end(a2, s2);
 	return (a1[11:2] == a2[11:2]) || (a1[11:2] == e2[11:2]) || (e1[11:2] == a2[11:2]) || (e1[11:2] == e2[11:2]);
+endfunction
+// (move16line) a line store against the lookup: do their longword intervals meet
+function automatic logic f_ovl_ln(input logic [31:0] a1, input logic [31:0] a2, input logic [1:0] s2);
+	logic [11:0] e1, e2;
+	e1 = a1[11:0] + 12'd15; e2 = f_end(a2, s2);
+	return (e1[11:2] < a1[11:2]) || (e2[11:2] < a2[11:2]) ||
+	       ((a1[11:2] <= e2[11:2]) && (a2[11:2] <= e1[11:2]));
 endfunction
 // f_cov: does [a2, a2+n2) lie inside [a1, a1+n1) -- exact: the same page,
 // neither crossing it, and the byte range inside
@@ -358,14 +387,18 @@ reg [PW-1:0] fw_i;
 integer    qq;
 always @* begin
 	fw_hit = 1'b0; fw_d = 32'd0; fw_done = 1'b0; fw_i = '0;
+	// (move16line) a line read takes nothing from a store: it waits for the port
+	if (lk_line) fw_done = 1'b1;
 	// EX's push is the youngest
-	if (exs_v && f_ovl(exs_addr, SZ_L, lk_addr, lk_size)) begin
+	if (!fw_done && exs_v && f_ovl(exs_addr, SZ_L, lk_addr, lk_size)) begin
 		fw_done = 1'b1;
 		if (exs_fc == lk_fc && f_cov(exs_addr, SZ_L, lk_addr, lk_size)) begin
 			fw_hit = 1'b1; fw_d = f_ext(exs_data, exs_addr, SZ_L, lk_addr, lk_size);
 		end
 	end
-	// then WB's store
+	// then WB's store (move16line: a line store there or in the FIFO forwards nothing -
+	// the read that meets it waits for it to reach memory)
+	if (!fw_done && wbs_v && wbs_line && f_ovl_ln(wbs_addr, lk_addr, lk_size)) fw_done = 1'b1;
 	if (!fw_done && wbs_v && f_ovl(wbs_addr, wbs_size, lk_addr, lk_size)) begin
 		fw_done = 1'b1;
 		if (wbs_ok && wbs_fc == lk_fc && f_cov(wbs_addr, wbs_size, lk_addr, lk_size)) begin
@@ -375,6 +408,7 @@ always @* begin
 	// then the FIFO, newest entry first
 	for (qq = 1; qq <= SB_N; qq = qq + 1) begin
 		fw_i = sb_wp - qq[PW-1:0];
+		if (!fw_done && sb_vld[fw_i] && sb_ln[fw_i] && f_ovl_ln(sb_a[fw_i], lk_addr, lk_size)) fw_done = 1'b1;
 		if (!fw_done && sb_vld[fw_i] && f_ovl(sb_a[fw_i], sb_s[fw_i], lk_addr, lk_size)) begin
 			fw_done = 1'b1;
 			if (sb_f[fw_i] == lk_fc && f_cov(sb_a[fw_i], sb_s[fw_i], lk_addr, lk_size)) begin
@@ -389,6 +423,7 @@ always @(posedge clk) begin
 	if (!nreset) begin
 		mem_req <= 1'b0; mem_write <= 1'b0; mem_instr <= 1'b0; mem_size <= SZ_L;
 		mem_addr <= 32'd0; mem_wdata <= 32'd0; mem_fc <= 3'd5;
+		mem_line <= 1'b0; mem_wline <= 96'd0; rd_dline <= 96'd0; dq_ln <= 1'b0;
 		kind <= K_ST; k_fifo <= 1'b0;
 		sb_rp <= '0; sb_wp <= '0; sb_cnt <= '0;
 		dq_v <= 1'b0; dq_a <= 32'd0; dq_s <= SZ_L; dq_f <= 3'd5; dq_l <= 1'b0; mem_lock <= 1'b0;
@@ -398,6 +433,7 @@ always @(posedge clk) begin
 		for (k = 0; k < SB_N; k = k + 1) begin
 			sb_a[k] <= 32'd0; sb_d[k] <= 32'd0; sb_s[k] <= SZ_L; sb_f[k] <= 3'd5; sb_b[k] <= 1'b0;
 			sb_vld[k] <= 1'b0; sb_lo[k] <= 10'd0; sb_hi[k] <= 10'd0;
+			sb_ln[k] <= 1'b0; sb_dx[k] <= 96'd0;
 		end
 		sb_ovl <= 1'b0; fw_ok <= 1'b0; fw_data <= 32'd0;
 		mem_rb <= 1'b0;
@@ -412,8 +448,9 @@ always @(posedge clk) begin
 		if (lk_v) begin fw_ok <= (FWD != 0) && fw_hit; fw_data <= fw_d; end
 		// a store committed by WB (posted)
 		if ((POST && st_v) || (MIX && sp_v)) begin
-			sb_vld[sb_wp] <= 1'b1; sb_lo[sb_wp] <= st_addr[11:2]; sb_hi[sb_wp] <= lw_last(st_addr, st_size);
+			sb_vld[sb_wp] <= 1'b1; sb_lo[sb_wp] <= st_addr[11:2]; sb_hi[sb_wp] <= lw_last(st_addr, st_size, st_line);
 			sb_a[sb_wp] <= st_addr; sb_d[sb_wp] <= st_data; sb_s[sb_wp] <= st_size; sb_f[sb_wp] <= st_fc;
+			sb_ln[sb_wp] <= st_line; sb_dx[sb_wp] <= st_dline;
 			sb_b[sb_wp] <= st_rb;
 			sb_wp <= sb_wp + 1'b1;
 		end
@@ -421,7 +458,7 @@ always @(posedge clk) begin
 			sb_cnt <= sb_cnt + (((POST && st_v) || (MIX && sp_v)) ? 1'b1 : 1'b0)
 			                 - ((done && kind == K_ST && sp_fin && k_fifo) ? 1'b1 : 1'b0);
 		// a data read request waits in the slot
-		if (rd_req) begin dq_v <= 1'b1; dq_a <= rd_addr; dq_s <= rd_size; dq_f <= rd_fc; dq_l <= rd_lk; end
+		if (rd_req) begin dq_v <= 1'b1; dq_a <= rd_addr; dq_s <= rd_size; dq_f <= rd_fc; dq_l <= rd_lk; dq_ln <= rd_line; end
 		// ... unless the data read path answers it (M14 step 3)
 		if ((rd_fast || rd_fwd) && dq_v) begin
 			dq_v <= 1'b0;
@@ -445,7 +482,7 @@ always @(posedge clk) begin
 						if (mem_flt) st_err <= 1'b1;
 					end
 				end
-				K_RD: begin rd_ack <= 1'b1; rd_data <= sp_on ? sp_rd : mem_rdata; rd_err <= mem_flt; rd_atc <= mem_flt && mem_atc; rd_ma <= mem_flt && sp_ma; end
+				K_RD: begin rd_ack <= 1'b1; rd_data <= sp_on ? sp_rd : mem_rdata; rd_dline <= mem_rline; rd_err <= mem_flt; rd_atc <= mem_flt && mem_atc; rd_ma <= mem_flt && sp_ma; end
 				default: begin                // a word fetch answers right-aligned: IF wants it on top
 					f_ack <= 1'b1; f_err <= mem_flt; f_atc <= mem_flt && mem_atc;
 					f_data <= (mem_size == SZ_W) ? {mem_rdata[15:0], 16'h4E71} : mem_rdata;
@@ -455,16 +492,18 @@ always @(posedge clk) begin
 		// a new transfer
 		if (go_sp) begin
 			// the next piece of a split transfer (write/fc/kind stand)
-			mem_req <= 1'b1; mem_size <= sp_w ? SZ_W : SZ_B;
+			mem_req <= 1'b1; mem_size <= sp_w ? SZ_W : SZ_B; mem_line <= 1'b0;
 			mem_addr <= sp_w ? sp_a + {29'd0, sp_i, 1'b0} : sp_a + {30'd0, sp_i};
 			mem_wdata <= sp_w ? {16'd0, sp_i[0] ? sp_d[15:0] : sp_d[31:16]} : {24'd0, sp_byte(sp_d, sp_s, sp_i)};
 		end else if (go_st) begin : g_st
 			// the store WB holds (stable until st_done), or the FIFO's oldest
-			logic [31:0] a, d; logic [1:0] z;
+			logic [31:0] a, d; logic [1:0] z; logic ln;
 			a = go_fifo ? sb_a[sb_rp] : st_addr; d = go_fifo ? sb_d[sb_rp] : st_data; z = go_fifo ? sb_s[sb_rp] : st_size;
+			ln = go_fifo ? sb_ln[sb_rp] : st_line;
 			mem_req <= 1'b1; kind <= K_ST; k_fifo <= go_fifo; mem_write <= 1'b1; mem_instr <= 1'b0; mem_lock <= 1'b0;
 			mem_fc <= go_fifo ? sb_f[sb_rp] : st_fc; mem_rb <= go_fifo ? sb_b[sb_rp] : st_rb;
-			if (crosses(tc_e, tc_p, a, z) || misal(a, z, 1'b1)) begin
+			mem_line <= ln; mem_wline <= go_fifo ? sb_dx[sb_rp] : st_dline;   // (move16line: a line never splits)
+			if (!ln && (crosses(tc_e, tc_p, a, z) || misal(a, z, 1'b1))) begin
 				sp_on <= 1'b1; sp_w <= wsplit(a, z); sp_i <= 2'd0; sp_s <= z; sp_a <= a; sp_d <= d;
 				mem_addr <= a;
 				if (wsplit(a, z)) begin mem_size <= SZ_W; mem_wdata <= {16'd0, d[31:16]}; end
@@ -474,14 +513,14 @@ always @(posedge clk) begin
 			end
 		end else if (go_rd) begin
 			mem_req <= 1'b1; kind <= K_RD; mem_write <= 1'b0; mem_instr <= 1'b0;
-			mem_addr <= dq_a; mem_fc <= dq_f; mem_lock <= dq_l;
-			if (crosses(tc_e, tc_p, dq_a, dq_s) || misal(dq_a, dq_s, 1'b0)) begin
+			mem_addr <= dq_a; mem_fc <= dq_f; mem_lock <= dq_l; mem_line <= dq_ln;
+			if (!dq_ln && (crosses(tc_e, tc_p, dq_a, dq_s) || misal(dq_a, dq_s, 1'b0))) begin
 				sp_on <= 1'b1; sp_w <= wsplit(dq_a, dq_s); sp_i <= 2'd0; sp_s <= dq_s; sp_a <= dq_a; sp_acc <= 24'd0;
 				mem_size <= wsplit(dq_a, dq_s) ? SZ_W : SZ_B;
 			end else mem_size <= dq_s;
 			dq_v <= 1'b0;
 		end else if (go_if) begin
-			mem_req <= 1'b1; kind <= K_IF; mem_write <= 1'b0; mem_instr <= 1'b1; mem_lock <= 1'b0;
+			mem_req <= 1'b1; kind <= K_IF; mem_write <= 1'b0; mem_instr <= 1'b1; mem_lock <= 1'b0; mem_line <= 1'b0;
 			mem_addr <= f_addr; mem_size <= f_long ? SZ_L : SZ_W; mem_fc <= f_fc;
 		end
 	end

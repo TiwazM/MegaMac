@@ -193,6 +193,13 @@ module ap040_pipe_tg68k_compat
 	output [1:0]  m_size,
 	output [31:0] m_addr,
 	output [31:0] m_wdata,
+	// MegaMac 2026-10-30 (move16line): a LINE store on the master channel (16 bytes at
+	// m_addr, aligned, m_size SZ_L: m_wdata = longword 0, m_wline = 1..3) - MOVE16's
+	// destination line written through, which the island unrolls into four queue
+	// entries. The cache never issues a line READ to the master (a miss takes the fill
+	// channel or four longword beats), so there is no line answer here.
+	output        m_line,
+	output [95:0] m_wline,
 	output [2:0]  m_fc,
 	input         m_ack,
 	input  [31:0] m_rdata
@@ -241,6 +248,8 @@ wire        mem_instr;
 wire  [1:0] mem_size;
 wire [31:0] mem_addr;
 wire [31:0] mem_wdata;
+wire        mem_line;   // MegaMac (move16line): a line transfer, its other longwords
+wire [95:0] mem_wline, mem_rline;
 wire  [2:0] mem_fc;
 wire        mem_lock;   // a locked RMW's read: the MMU checks W on it (audit finding 4)
 wire        mem_ack;
@@ -282,6 +291,8 @@ wire        mem_flt = mem_flt_mmu | core_stall_flt | berr;
 wire        mm_req, mm_write, mm_instr;
 wire  [1:0] mm_size;
 wire [31:0] mm_addr, mm_wdata;
+wire        mm_line;                    // MegaMac (move16line)
+wire [95:0] mm_wline, mm_rline;
 wire  [2:0] mm_fc;
 wire        mm_ack, mm_nocache, mm_postok, mm_cb, mm_walk;
 wire        wk_pend, wk_wait;   // (copyback) the walker waits for a push of its set
@@ -316,6 +327,8 @@ wire [31:0] mm_rdata;
 wire        b_req, b_write, b_instr;
 wire  [1:0] b_size;
 wire [31:0] b_addr, b_wdata;
+wire        b_line;                     // MegaMac (move16line): a line store to the master
+wire [95:0] b_wline;
 wire  [2:0] b_fc;
 wire        b_ack;
 wire [31:0] b_rdata;
@@ -470,6 +483,7 @@ ap040_pipe_core #(
 	.mem_size(mem_size),
 	.mem_addr(mem_addr),
 	.mem_wdata(mem_wdata),
+	.mem_line(mem_line), .mem_wline(mem_wline), .mem_rline(mem_rline),   // MegaMac (move16line)
 	.mem_fc(mem_fc),
 	.mem_lock(mem_lock),
 	.mem_ack(mem_ack),
@@ -565,6 +579,8 @@ ap040_mmu #(.IFP(IFP_ON ? 1 : 0)) mmu (
 	.itt0(w_itt0), .itt1(w_itt1), .dtt0(w_dtt0), .dtt1(w_dtt1),
 	.c_req(mem_req), .c_write(mem_write), .c_instr(mem_instr), .c_size(mem_size),
 	.c_addr(mem_addr), .c_wdata(mem_wdata), .c_fc(mem_fc), .c_lock(mem_lock),
+	.c_line(mem_line), .c_wline(mem_wline), .c_rline(mem_rline),   // MegaMac (move16line)
+	.m_line(mm_line), .m_wline(mm_wline), .m_rline(mm_rline),
 	.walk_hold(post_busy | sweep_busy),
 	.c_ack(mem_ack), .c_rdata(mem_rdata), .c_flt(mem_flt_mmu),
 	.pt_req(pt_req), .pt_write(pt_write), .pt_addr(pt_addr), .pt_fc(pt_fcw),
@@ -604,6 +620,9 @@ assign mm_instr  = mem_instr;
 assign mm_size   = mem_size;
 assign mm_addr   = mem_addr;
 assign mm_wdata  = mem_wdata;
+assign mm_line   = mem_line;    // MegaMac (move16line)
+assign mm_wline  = mem_wline;
+assign mem_rline = mm_rline;
 assign mm_fc     = mem_fc;
 assign mm_nocache = 1'b0;
 assign mm_postok  = 1'b0;
@@ -883,6 +902,8 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		.c_size(mm_size),
 		.c_addr(mm_addr),
 		.c_wdata(mm_wdata),
+		.c_line(mm_line), .c_wline(mm_wline), .c_rline(mm_rline),   // MegaMac (move16line)
+		.m_line(b_line), .m_wline(b_wline),
 		.c_fc(mm_fc),
 		.c_nocache((mm_nocache & ~mm_vram_d) | ~cache_allow |            // MegaMac vramwt: DTT0's CM overridden for the VRAM
 		           (mm_instr & cache_chip & ~cache_allow_all)),
@@ -936,6 +957,9 @@ else begin : g_nocache
 	assign b_fc     = mm_fc;
 	assign mm_ack   = b_ack;
 	assign mm_rdata = b_rdata;
+	assign b_line   = mm_line;      // MegaMac (move16line): a line store straight to the master;
+	assign b_wline  = mm_wline;     // a line READ has no answer without the cache (unsupported here)
+	assign mm_rline = 96'd0;
 	assign cinv_done = 1'b1;
 	assign ifp_hit   = 1'b0;    // no cache, no instruction read path
 	assign ifp_try   = 1'b0;
@@ -964,6 +988,8 @@ assign m_instr = b_instr;
 assign m_size  = b_size;
 assign m_addr  = b_addr;
 assign m_wdata = b_wdata;
+assign m_line  = b_line;        // MegaMac (move16line)
+assign m_wline = b_wline;
 assign m_fc    = b_fc;
 
 generate

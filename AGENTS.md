@@ -118,7 +118,14 @@ verbatim so upstream merges stay easy:
   `tb_dmastress` has a RAM on the Macintosh bus, and `+latlog=N` prints every coherency
   handshake that waited N bus clocks or more and where (the "13 ms DMA starvation" of
   2026-10-29 was its 32-bit timestamp wrapping every 4.29 ms; the real worst wait is 94
-  bus clocks = 3.3 us, a line push draining, 2026-10-30). **sonic8 under the flood (2026-10-30):** no
+  bus clocks = 3.3 us, a line push draining, 2026-10-30).
+  **move16line (2026-10-30):** a MOVE16 is ONE line read and ONE line store (a `line` flag
+  beside the size on every port, EA-fetch -> bus unit -> MMU -> cache -> island; the cache
+  answers a line miss from the fill channel without allocating, updates a resident line in
+  place on a line store, the island unrolls a line store into four queue entries), plus the
+  island's next-line prefetch into the L2 for sequential SDRAM fills (`pf_*`, a third
+  queue-entry flag, its own answer toggle). tb_move16 RAM -> VRAM: 55 -> 30 cold, 32 -> 18
+  warm CPU clocks a MOVE16. History: fantasy-mac.md "MOVE16 as a line path". **sonic8 under the flood (2026-10-30):** no
   crash, no crawl. The "restarts by itself" of the flood runs (and the ROM-init hangs after
   them, sonic6's "VBL lost") were the firmware's `R` RAM read: `mac_sdram.vhd` raised
   `rom_busy` for the read window too, and rom_busy is the Mac's RESET (`main_rom_hold`).

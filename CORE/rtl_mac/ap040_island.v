@@ -212,6 +212,17 @@ wire        m_req, m_write, m_instr;
 wire  [1:0] m_size;
 wire [31:0] m_addr, m_wdata;
 wire  [2:0] m_fc;
+// MegaMac 2026-10-30 (move16line): a LINE store from the cache (MOVE16's destination
+// line written through: m_line with m_wdata = longword 0, m_wline = 1..3) is unrolled
+// into four queue entries, one a clock (c_lk counts them), and acknowledged with the
+// fourth - the bus side, the SDRAM / VRAM ports and the L2 see four longword writes
+wire        m_line;
+wire [95:0] m_wline;
+reg   [1:0] c_lk;
+wire        m_ln    = m_line && m_write;
+wire [31:0] mq_addr = m_addr + {28'd0, c_lk, 2'b00};
+wire [31:0] mq_wdat = (c_lk == 2'd0) ? m_wdata : (c_lk == 2'd1) ? m_wline[95:64] :
+                      (c_lk == 2'd2) ? m_wline[63:32] : m_wline[31:0];
 reg         m_ack;
 reg  [31:0] m_rdata;
 wire        wk_req, wk_we;
@@ -250,13 +261,36 @@ reg  [31:0]  l2_saddr, l2_sdata;
 reg   [1:0]  l2_ssize;
 (* ASYNC_REG = "TRUE" *) reg [1:0] c_ovl_s;  // mac_overlay into the CPU clock
 wire         l2_blk = c_ovl_s[1];
+// MegaMac 2026-10-30 (move16line): the next-line PREFETCH. A fill that goes to the SDRAM
+// (the L2 missed) and follows the previous one in sequence (its line is the last one's
+// + 1) queues a second fill, of the line after it, right behind itself: a "prefetch"
+// entry the bus side answers on its own toggle (b_pf_t / b_pfdata), which the CPU side
+// allocates into the L2 - unless a store or a DMA write hit the line meanwhile (pf_poison,
+// as l2_poison for a fill), or the ROM overlay is on. One prefetch is in flight at a time
+// (pf_pend); a fill that misses the L2 while its own line is the one being prefetched
+// waits for it (the lookup is repeated) instead of fetching the line a second time. A
+// sequential copy (MOVE16's source) thus finds every line but the first in the L2:
+// tb_move16's cold RAM -> VRAM pass.
+reg          pf_req;                      // armed: queue the prefetch entry
+reg          pf_pend;                     // queued, its answer not here yet
+reg  [31:4]  pf_paddr;
+reg          pf_poison;
+reg          pf_alloc;                    // the answer is here: allocate when port A is free
+reg [31:4]   pf_last;                     // the line of the last fill that went to the queue
+reg          pf_last_v;
+(* ASYNC_REG = "TRUE" *) reg [1:0] c_pf_s;
+reg          c_pf_p;
+wire         b_pf_t;                      // bus side: toggles once per prefetch answer
+wire [127:0] b_pfdata_w;                  // ... its line, held since the toggle
 function l2_ram(input [31:0] a); l2_ram = (a[31:26] == 6'd0); endfunction                        // RAM: stores update
 function l2_ok(input [31:4] a);  l2_ok  = (a[31:26] == 6'd0) || (a[31:20] == 12'h400); endfunction  // RAM, ROM: fills
 
-// the request queue: 8 entries of {board, consume, answer, walk, fill, write, instr, size,
-// fc, addr, wdata}; QE = the entry without the two stream flags
+// the request queue: 8 entries of {board, consume, prefetch, answer, walk, fill, write, instr,
+// size, fc, addr, wdata}; QE = the entry without the three flags in front
+// (MegaMac 2026-10-30 (move16line): "prefetch" = a line fill for the L2 only, answered on
+// its own toggle, see the prefetch below)
 localparam QE = 1 + 1 + 1 + 1 + 1 + 2 + 3 + 32 + 32;
-localparam QW = 2 + QE;
+localparam QW = 3 + QE;
 reg  [QW-1:0] q_mem [0:7];
 reg     [3:0] c_wp, c_wpg;                // write pointer, binary and Gray
 (* ASYNC_REG = "TRUE" *) reg [3:0] c_rpg_s0, c_rpg_s1;   // the bus side's read pointer (Gray)
@@ -264,6 +298,7 @@ reg     [3:0] b_rp, b_rpg;            // the bus side's read pointer (bus clock)
 function [3:0] bin2gray(input [3:0] b); bin2gray = b ^ (b >> 1); endfunction
 wire    [3:0] c_wp1  = c_wp + 4'd1;
 wire          c_full = (bin2gray(c_wp) == {~c_rpg_s1[3:2], c_rpg_s1[1:0]});
+wire [QE-1:0] pf_ent = {1'b0, 1'b0, 1'b1, 1'b0, 1'b0, `AP040_SZ_L, 3'd5, {pf_paddr, 4'd0}, 32'd0};   // (move16line) the prefetch: a fill, no answer on the main channel
 
 reg         c_busy, c_walk, c_fill;       // waiting for a read's answer
 // MegaMac (sonic-coh): the coherency request in the CPU clock
@@ -291,7 +326,7 @@ wire        n_write = n_walk ? wk_we : !n_fill && m_write;
 wire        n_ans   = !(n_write && WRITE_BUF != 0);
 wire [QE-1:0] n_ent = n_walk ? {n_ans, 1'b1, 1'b0, wk_we, 1'b0, `AP040_SZ_L, 3'd5, wk_addr, wk_wdat}
                     : n_fill ? {1'b1, 1'b0, 1'b1, 1'b0, 1'b0, `AP040_SZ_L, 3'd5, f_addr, 4'd0, 32'd0}
-                             : {n_ans, 1'b0, 1'b0, m_write, m_instr, m_size, m_fc, m_addr, m_wdata};
+                             : {n_ans, 1'b0, 1'b0, m_write, m_instr, m_size, m_fc, mq_addr, mq_wdat};   // (move16line: longword c_lk of a line)
 
 // the IDE data stream, CPU side (see the header). w = {gayle_on, ide_configured, ide_base[7:1]}
 function is_board(input [31:0] a, input [8:0] w);
@@ -352,22 +387,30 @@ always @(posedge clk) begin
 end
 
 // MegaMac: the L2's view of the request at hand (after every declaration it uses)
-wire [31:0]  l2_waddr = wk_req ? wk_addr : m_addr;                                                // the store on its way to the queue
+wire [31:0]  l2_waddr = wk_req ? wk_addr : mq_addr;                                               // the store on its way to the queue (move16line: the line's longword)
 wire  [2:0]  l2_wn    = wk_req ? 3'd4 : (m_size == `AP040_SZ_B) ? 3'd1 : (m_size == `AP040_SZ_W) ? 3'd2 : 3'd4;
 wire [31:4]  l2_wline2 = l2_waddr[31:4] + 1'b1;
 wire         l2_wcross = ({1'b0, l2_waddr[3:0]} + {2'b0, l2_wn}) > 5'd16;
 wire         l2_whits  = l2_pend && (l2_waddr[31:4] == l2_paddr || (l2_wcross && l2_wline2 == l2_paddr));
+wire         pf_whits  = (pf_req || pf_pend || pf_alloc) && (l2_waddr[31:4] == pf_paddr || (l2_wcross && l2_wline2 == pf_paddr));   // (move16line)
+// the normal request chain's push (declared ahead of the always block that uses it)
+wire         n_go      = !c_busy && !m_ack && !wk_ack && !wk_berr && !f_ack &&
+                         (wk_req || n_fill || m_req) && !c_full &&
+                         (L2 == 0 || l2_look == 0) &&                       // MegaMac: not while the L2 looks a fill up
+                         (L2 == 0 || !n_write || n_board || l2_srdy);        // MegaMac: the L2 takes a store first
 // (a lookup waits until every store before it has reached the cache: l2_srdy, !l2_swe -
 // the first L2 build bombed the Mac with error 97, a fill read a line while a store to it
 // was still in the cache's pipeline, 2026-10-25)
 wire         l2_go    = L2 != 0 && !l2_look && !l2_miss && !l2_alloc && f_req && FASTRAM != 0 && !wk_req &&
                         !c_busy && !f_ack && !m_ack && !wk_ack && !wk_berr && l2_ready && !l2_blk && l2_ok(f_addr) &&
-                        l2_srdy && !l2_swe;
+                        l2_srdy && !l2_swe &&
+                        !pf_alloc;                // (move16line) an answered prefetch allocates first (port A; a fill waiting for that line looked up for ever otherwise)
 
 always @(posedge clk_cpu) begin
 	c_ack_s  <= {c_ack_s[0], b_ack_t};
 	c_snp_s  <= {c_snp_s[0], b_snp_t};
 	c_dc_s   <= {c_dc_s[0], dc_req};
+	c_pf_s   <= {c_pf_s[0], b_pf_t};
 	c_ovl_s  <= {c_ovl_s[0], mac_overlay};
 	c_rpg_s0 <= b_rpg;
 	c_rpg_s1 <= c_rpg_s0;
@@ -401,6 +444,9 @@ always @(posedge clk_cpu) begin
 		c_dc_st   <= 0;
 		c_dc_pend <= 0;
 		c_dc_done_t <= 0;
+		c_lk      <= 0;
+		pf_req <= 0; pf_pend <= 0; pf_poison <= 0; pf_alloc <= 0; pf_last_v <= 0;
+		c_pf_p <= c_pf_s[1];
 	end
 	else begin
 		m_ack     <= 0;
@@ -422,12 +468,36 @@ always @(posedge clk_cpu) begin
 				if (l2_hit) begin
 					f_data <= l2_rdata;
 					f_ack  <= 1;
+					// (move16line) the hit is the line the last prefetch brought: the
+					// stream goes on, the next line is prefetched
+					if (f_addr == pf_paddr && !pf_pend && !pf_alloc && !pf_req &&
+					    l2_ready && !l2_blk && l2_ok(f_addr + 1'b1)) begin
+						pf_req    <= 1;
+						pf_paddr  <= f_addr + 1'b1;
+						pf_poison <= 0;
+					end
 				end
-				else l2_miss <= 1;
+				else if (!((pf_pend || pf_alloc) && f_addr == pf_paddr && !pf_poison))
+					l2_miss <= 1;                 // (move16line: not while this line's prefetch is on its way - look again)
 			end
 		end
 		c_ack_p   <= c_ack_s[1];
 		c_snp_p   <= c_snp_s[1];
+		c_pf_p    <= c_pf_s[1];
+		// (move16line) the prefetch's answer: allocate it when port A is free (no lookup
+		// in flight, no fill answer allocating in this clock), unless it was poisoned
+		if (c_pf_s[1] != c_pf_p) begin
+			pf_pend  <= 0;
+			pf_alloc <= !pf_poison && !l2_blk;
+		end
+		if (pf_alloc && !l2_look && !l2_go && !l2_alloc && !(c_busy && c_fill && c_ack_s[1] != c_ack_p)) begin
+			pf_alloc <= 0;
+			if (!pf_poison && !l2_blk) begin
+				l2_alloc <= 1;
+				l2_aaddr <= pf_paddr;
+				l2_adata <= b_pfdata_w;
+			end
+		end
 		if (s_stale) begin                     // a stale word at the head: drop it
 			s_rp  <= s_rp + 1'd1;
 			s_rpg <= bin2gray_s(s_rp + 1'd1);
@@ -440,6 +510,7 @@ always @(posedge clk_cpu) begin
 			l2_inv     <= 1;
 			l2_iaddr   <= b_snp_addr[31:4];
 			if (l2_pend && b_snp_addr[31:4] == l2_paddr) l2_poison <= 1;
+			if ((pf_pend || pf_alloc) && b_snp_addr[31:4] == pf_paddr) pf_poison <= 1;   // (move16line)
 		end
 		// MegaMac (sonic-coh): a DMA agent's coherency request - the cache pushes the line
 		// if dirty (the compat's wk_* port), then a write's line is invalidated like a
@@ -463,6 +534,7 @@ always @(posedge clk_cpu) begin
 					l2_inv     <= 1;
 					l2_iaddr   <= c_dc_addr[31:4];
 					if (l2_pend && c_dc_addr[31:4] == l2_paddr) l2_poison <= 1;
+					if ((pf_pend || pf_alloc) && c_dc_addr[31:4] == pf_paddr) pf_poison <= 1;   // (move16line)
 				end
 				c_dc_done_t <= ~c_dc_done_t;
 				c_dc_st     <= 2'd0;
@@ -494,36 +566,43 @@ always @(posedge clk_cpu) begin
 		end
 		// a new request; not in the clock of an answer, whose requester only
 		// drops its request at the edge that consumes the answer
-		else if (!m_ack && !wk_ack && !wk_berr && !f_ack &&
-		         (wk_req || n_fill || m_req) && !c_full &&
-		         (L2 == 0 || l2_look == 0) &&                       // MegaMac: not while the L2 looks a fill up
-		         (L2 == 0 || !n_write || n_board || l2_srdy)) begin   // MegaMac: the L2 takes a store first
+		else if (n_go) begin
 			c_wp  <= c_wp1;
 			c_wpg <= bin2gray(c_wp1);
 			if (n_hit) begin
 				// a data register read from the stream FIFO (s_stale is 0: the head is
 				// current); the board learns of it through a posted consume entry
-				q_mem[c_wp[2:0]] <= {1'b0, 1'b1, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, m_size, m_fc, m_addr, 32'd0};
+				q_mem[c_wp[2:0]] <= {1'b0, 1'b1, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, m_size, m_fc, m_addr, 32'd0};
 				m_rdata <= n_dl ? {s_h0[15:0], s_h1[15:0]} : {16'd0, s_h0[15:0]};
 				m_ack   <= 1;
 				s_rp    <= s_rp + (n_dl ? 2'd2 : 2'd1);
 				s_rpg   <= bin2gray_s(s_rp + (n_dl ? 2'd2 : 2'd1));
 			end
 			else begin
-			q_mem[c_wp[2:0]] <= {n_board, 1'b0, n_ent};
+			q_mem[c_wp[2:0]] <= {n_board, 1'b0, 1'b0, n_ent};
 			if (n_board) c_kn <= c_kn + 1'd1;
 			if (L2 != 0 && n_fill) begin                   // MegaMac: the fill the L2 missed
 				l2_miss   <= 0;
 				l2_pend   <= l2_ready && !l2_blk && l2_ok(f_addr);
 				l2_paddr  <= f_addr;
 				l2_poison <= 0;
+				// (move16line) the line follows the last one fetched: prefetch the next
+				pf_last   <= f_addr;
+				pf_last_v <= 1;
+				if (pf_last_v && f_addr == pf_last + 1'b1 && !pf_pend && !pf_alloc && !pf_req &&
+				    l2_ready && !l2_blk && l2_ok(f_addr + 1'b1)) begin
+					pf_req    <= 1;
+					pf_paddr  <= f_addr + 1'b1;
+					pf_poison <= 0;
+				end
 			end
 			if (L2 != 0 && n_write && !n_board) begin      // MegaMac: a store, for the L2 too
 				l2_swe   <= l2_ram(l2_waddr);
 				l2_saddr <= l2_waddr;
 				l2_ssize <= n_walk ? `AP040_SZ_L : m_size;
-				l2_sdata <= n_walk ? wk_wdat : m_wdata;
+				l2_sdata <= n_walk ? wk_wdat : mq_wdat;
 				if (l2_whits) l2_poison <= 1;
+				if (pf_whits) pf_poison <= 1;              // (move16line)
 			end
 			if (n_ans) begin
 				c_busy <= 1;
@@ -531,8 +610,18 @@ always @(posedge clk_cpu) begin
 				c_fill <= n_fill;
 			end
 			else if (n_walk) wk_ack <= 1;          // a queued write is done for the core
-			else             m_ack  <= 1;
+			else if (m_ln && c_lk != 2'd3) c_lk <= c_lk + 2'd1;   // (move16line) the line's next longword
+			else begin m_ack <= 1; c_lk <= 2'd0; end
 			end
+		end
+		// (move16line) the prefetch entry goes into the queue when nothing else does (the
+		// real fill ahead of it is on its way: c_busy): a fill for the L2 only
+		if (pf_req && !c_full && !n_go && !(L2 != 0 && l2_look)) begin
+			c_wp  <= c_wp1;
+			c_wpg <= bin2gray(c_wp1);
+			q_mem[c_wp[2:0]] <= {1'b0, 1'b0, 1'b1, pf_ent};
+			pf_req  <= 0;
+			pf_pend <= 1;
 		end
 	end
 end
@@ -652,6 +741,7 @@ ap040_pipe_tg68k_compat #(
 	.m_size(m_size),
 	.m_addr(m_addr),
 	.m_wdata(m_wdata),
+	.m_line(m_line), .m_wline(m_wline),   // MegaMac (move16line)
 	.m_fc(m_fc),
 	.m_ack(m_ack),
 	.m_rdata(m_rdata)
@@ -684,6 +774,11 @@ reg  [31:0] r_addr, r_wdata;
 reg   [2:0] r_fc;
 reg         b_ack_tr;
 reg [127:0] b_rdata_r;
+reg         b_pf;                         // (move16line) the entry in progress is a prefetch
+reg         b_pf_tr;
+reg [127:0] b_pfdata;
+assign      b_pf_t   = b_pf_tr;
+assign      b_pfdata_w = b_pfdata;
 reg         b_err_r;
 reg         b_snp_tr;
 reg         b_snp_p;
@@ -710,6 +805,7 @@ initial fp_req = 1'b0;    // never reset: it follows the controller's fp_ack
 // Zorro III board: the upper row halves of all banks, '1' & [24:1])
 wire        e_board = b_ent[QW-1];
 wire        e_cons  = b_ent[QW-2];
+wire        e_pf    = b_ent[QW-3];        // (move16line) a prefetch: answered on b_pf_tr
 wire        e_fill = b_ent[QE-3];
 wire  [1:0] e_size = b_ent[QE-6:QE-7];
 wire [31:0] e_addr = b_ent[63:32];
@@ -788,6 +884,8 @@ always @(posedge clk) begin
 		b_rp     <= 0;
 		b_rpg    <= 0;
 		b_ack_tr <= 0;
+		b_pf     <= 0;
+		b_pf_tr  <= 0;
 		b_err_r  <= 0;
 		b_snp_tr <= 0;
 		b_snp_p  <= 0;
@@ -818,6 +916,7 @@ always @(posedge clk) begin
 		if (!b_req && !b_fp && fp_ack == fp_req && fpv_ack == fpv_req && !b_empty && !(e_fp && e_mvwr && fpv_wfull)) begin
 			// the next entry; it was written before the pointer that shows it
 			{b_ans, b_walk, b_fill, r_write, r_instr, r_size, r_fc, r_addr, r_wdata} <= b_ent[QE-1:0];
+			b_pf <= e_pf;                                                   // (move16line)
 			if (MACBUS != 0 && e_addr[31:28] == 4'h4) mac_overlay <= 1'b0;   // MegaMac: first ROM access
 			b_rp  <= b_rp1;
 			b_rpg <= bin2gray(b_rp1);
@@ -857,9 +956,13 @@ always @(posedge clk) begin
 		else if (b_fp && (b_fpv ? (fpv_ack == fpv_req) : (fp_ack == fp_req))) begin
 			b_fp      <= 0;
 			b_fpv     <= 0;
-			b_rdata_r <= b_fill ? (b_fpv ? fpv_rline : fp_rdata) : {96'd0, f_rd};   // MegaMac: a VRAM line
+			if (b_pf) begin                                                 // (move16line) the prefetch's line
+				b_pfdata <= fp_rdata;
+				b_pf_tr  <= ~b_pf_tr;
+			end
+			else b_rdata_r <= b_fill ? (b_fpv ? fpv_rline : fp_rdata) : {96'd0, f_rd};   // MegaMac: a VRAM line
 			b_err_r   <= 0;
-			if (b_ans) b_ack_tr <= ~b_ack_tr;
+			if (b_ans && !b_pf) b_ack_tr <= ~b_ack_tr;
 		end
 		else if (b_req && a_ack) begin
 			b_req     <= 0;

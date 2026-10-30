@@ -2351,3 +2351,81 @@ lookup 1..51. Nothing to bound: a SONIC frame's 384 longword accesses at a few c
 are far below the wire rate. So the sonic6 list is empty: the crashes were
 the cache hole and MISPLIT, the restarts and the frozen VBL the trace tool's reset, the
 starvation the bench's integer. No core change, no build; the bench keeps `+latlog`.
+
+### 2026-10-30: MOVE16 as a line path, and the next-line prefetch (M5 `move16line`)
+
+The two levers the MOVE16 bench named on the 28th, done together. **Where the 32 clocks
+went** (tb_move16 TRACE=2, a per-clock trace of the sequencer, the read port, the fast
+path, WB's stores and the cache FSM, added for this): a MOVE16 was five port transactions
+(four longword reads, four posted stores) at the port protocol's two clocks each, plus the
+L1 miss: the first read waited 10 clocks for the previous MOVE16's four stores to drain
+through the cache (a read goes out only with the store FIFO empty), the fill from the L2
+took 12 (lookup 4, four write beats, the tag write, the ack), the three fast-path hits
+interleaved with the four store dispatches another 10.
+
+**The line path.** One `line` flag beside the size on every port, never size code 3 (most
+consumers treat anything but B/W as a longword; a flag reaches only the paths built for
+it). The sequencer (`ap040_ea_fetch.v`) issues ONE line read (`rd_line`; the answer is
+128 bits in one ack: `rd_data` + `rd_dline[95:0]`) and dispatches ONE line-store micro-op
+(`ex_t.st_line`, `st_data` = longword 0; the line rides the side port `m16_line` from
+`m16_buf` into the bus unit's FIFO when WB commits it, and the next MOVE16's read waits
+while a line store is still in EX or WB - `m16_st_busy`, free in practice since the read
+waits for the store to drain anyway). The bus unit (`ap040_pipe_bcu.v`) carries the flag
+and the 96 extra bits through its FIFO (`sb_ln`, `sb_dx`), never splits a line, keeps a
+line out of the fast read path and the forwarding (a line store forwards nothing: a read
+that meets it waits), and compares longword INTERVALS for the overlap checks (`lwol`,
+`f_ovl_ln`, the FIFO lookup: a line covers four longwords, the end-point equalities of
+the longword version are not enough). The MMU and the compat pass the flag and the extra
+longwords through. The cache (`ap040_cache.v`): a line read HIT is read out of the hit way
+over three more clocks (C_LRD, `line_rd` issuing longword r_beat + 1; a snoop to the row
+meanwhile re-reads the line from memory), a MISS is answered straight from the fill
+channel's payload WITHOUT allocation (`r_noalloc`: a copy's source is streamed once and
+would evict useful lines; the dirty-victim push is skipped, there is no victim), a
+bypassed (cache-inhibited) line read takes the four-beat adapter loop into the answer
+registers; a line STORE takes the update path: a hit updates the line in place over four
+clocks (C_MERGEL; dirty under copyback, memory untouched), a write-through hit or any miss
+drains as ONE master transaction (`m_line`, `m_wline`). The island's CPU side
+(`ap040_island.v`) unrolls that into four queue entries (`c_lk`, address + 4k, longword k)
+and acknowledges with the fourth: the bus side, the SDRAM and VRAM ports, the L2's store
+update and the SONIC coherency see four longword writes as before. Also: a channel fill of
+ANOTHER line no longer waits in C_LOOK for a draining store (it cannot overtake what it
+reads; the drain owns the master, a channel fill does not touch it) - the MOVE16 source
+miss stopped waiting for its predecessor's destination line to leave the island.
+`ap040_pipe_l1.v` (the benches' stand-in) takes line reads and writes too.
+
+**The prefetch** (the island): a fill that goes to the SDRAM and follows the previous one
+in sequence (its line = the last fetched + 1) queues a second fill of the line after it
+right behind itself - a "prefetch" entry (a third flag in the queue entry) the bus side
+answers on a toggle of its own (`b_pf_tr`, `b_pfdata`), which the CPU side allocates into
+the L2 when port A is free (an answered prefetch has priority over launching a lookup:
+without that a fill waiting for its own line's prefetch looked up for ever - the first
+version hung). A store or a DMA write to the line meanwhile poisons it (`pf_poison`, as
+`l2_poison` for a fill); one prefetch is in flight at a time; a fill that misses the L2
+while its line is being prefetched waits for it (the lookup repeats) instead of fetching
+twice; a hit on the prefetched line continues the stream (the next line is prefetched),
+so a sequential copy finds every line but its first in the L2.
+
+**tb_move16** (now verifies the destination against the source, longword for longword;
+`+TRACE=2/3` per-clock traces), CPU clocks a MOVE16, before -> after: RAM -> VRAM
+(Speedometer's loop) cold 55.1 -> 29.9 (2047 of 2048 lines prefetched; now bound by the
+island's bus side serialising the SDRAM line read and the four VRAM strobes, ~13 bus
+clocks), warm 32.3 -> 18.3 (the line store's drain at the island, the fill's L2 lookup,
+four clocks of sequencer overhead); RAM -> RAM cold 66.3 -> 44.2, warm 36.3 -> 25.3 (the
+destination lines miss the copyback L1 and write through, four SDRAM writes each, as the
+longword path did); VRAM -> VRAM 77.4 -> 66.3 (the VRAM source lines come through the
+adapter at ~52 clocks each, no prefetch: the L2 holds no VRAM). The upstream suite's
+MOVE16 program counts each source byte read once by the access's size: `run_upstream.sh`
+teaches the bench the line (16 bytes on `rd_line` / `wr_line`).
+Regression on the final sources: `run_upstream.sh` 86/86, `run.sh`, `run_frag.sh`,
+`run_fdiv_irq.sh`, `run_dmastress.sh` (all six cases, worst handshake wait 85 bus clocks)
+and the directed misalign programs all PASS; Vivado's RTL elaboration (`elab_check.tcl`)
+clean. Build M5-move16line-R6 from M5-sonic9-R6 (NO_REF_SYNTH; the sonic9 copy in
+`~/megamac-builds` had been made one directory too shallow and without its routed
+checkpoint - fixed from the working tree's run directory).
+**M5-move16line-R6 (2026-10-30 15:48, from sonic9, NO_REF_SYNTH; 40 % of the nets fully
+reused): WNS +0.018 after the post-route physical optimisation (the route itself ended at
+-0.123: EA-fetch's class register fanning out to IF's fetch address enables and the MMU's
+TTR hit register, the CPU's 23.8 ns period - not the line path's logic, placement),
+saved with its `fw/` (the post-route physopt checkpoint). Not loaded yet: Steve has
+another core on the board. Timing this tight is the case for a pblock around the island
+(Steve's 486 core gained ~0.8 ns from one) at the next non-incremental build.**

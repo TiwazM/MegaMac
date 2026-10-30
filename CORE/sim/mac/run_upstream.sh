@@ -21,6 +21,15 @@ W=$PWD/work
 mkdir -p $W/rtl $W/up
 [ -d $W/upstream ] || git clone -q --depth 1 https://github.com/ranzbak/AP68040-pipelined $W/upstream
 U=$W/upstream/tb
+# MegaMac 2026-10-30 (move16line): this fork moves a MOVE16 as ONE line read and ONE line
+# store (the stand-in's rd_line / wr_line, 16 bytes); the bench's byte counts (readonce,
+# noread, the FC checks) take the access length from the size alone - teach them the line
+if ! grep -q "rd_line" $U/tb_ap040_pipe_prog.v; then
+	sed -i.bak \
+		-e "s/(ev_rd_size == 2'd0) ? 1 : (ev_rd_size == 2'd1) ? 2 : 4/dut.u_l1.rd_line ? 16 : (ev_rd_size == 2'd0) ? 1 : (ev_rd_size == 2'd1) ? 2 : 4/g" \
+		-e "s/(ev_wr_size == 2'd0) ? 1 : (ev_wr_size == 2'd1) ? 2 : 4/dut.u_l1.wr_line ? 16 : (ev_wr_size == 2'd0) ? 1 : (ev_wr_size == 2'd1) ? 2 : 4/g" \
+		$U/tb_ap040_pipe_prog.v && rm -f $U/tb_ap040_pipe_prog.v.bak
+fi
 for f in $R/ap040_*.v; do
 	case $f in *ap040_l2.v|*compat*) continue;; esac
 	cp "$f" $W/rtl/

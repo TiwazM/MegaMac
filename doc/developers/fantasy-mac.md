@@ -2477,3 +2477,62 @@ Mac at `~/megamac-builds/M5-trapcc-R6/fw/mega65_r6.bit`. Not loaded: still the 4
 the board. The next island lever, if ever needed: `eaf_redir_soon` (a not-taken Bcc's
 correction holding IF's request in the gap clock) still carries the forwarded CCR into IF's
 fetch request.**
+
+**l2-store-pace (2026-10-31, the move16line boot regression): M5-trapcc-R6 was loaded in the
+afternoon (the 486 core came off the board) and did not boot: a grey desktop with the pointer,
+the trace ring in the ROM's boot-device scan (`408073AE`: `_SCSIDispatch` Get/Select per ID,
+the SCSI driver at `408D19xx` polling the 53C96), the sector engine idle after exactly 28 reads
+and one forwarded command per reset (a normal boot issues ~1,700 up to the alert) - the
+partition map and the driver partition, then the ROM moved on to the next ID for ever. No
+Sad Mac, DSErrCode FFFF, the register save at $C30 clean. A few purple pixels in the grey
+desktop as well. The same card on M5-sonic9-R6 booted, on M5-move16line-R6 (no trapcc) not:
+move16line's. The ROM uses MOVE16 only in BlockMove (`40884482..96`, two a turn), nowhere
+for the SCSI pseudo-DMA (the MOVE16 absolute forms do not occur with an I/O target), so the
+suspects were the three things the commit changed for every access: the channel fill no longer
+waiting for a draining store, the L2 prefetch, and the unrolled line store. Two bisection
+builds were started (the drain wait restored on the Mac, the prefetch disarmed on the PC) and
+a directed bench written meanwhile, which found it before either finished:
+`CORE/sim/mac/move16_asm/pfstress.s` under tb_dmastress (`run_pfstress.sh`) runs the ROM's own
+patterns - a 4 KB buffer filled by longword stores and byte-checksummed back with the ROM's
+pmBootCksum loop (sequential fills, prefetches), the ROM's BlockMove loop into a second buffer
+and the copy's checksum, an in-place transform, a forward overlapping copy (stores one line
+ahead of a sequential read stream) - at varying line offsets, the data cache flushed every
+other turn. Check 5 (the BlockMove copy) failed in the SECOND turn, deterministically, flush
+or no flush: longword 1 of the copy's first line held the destination's OLD value (the
+previous turn's copy at that address), longword 0 was right. The trace of that line store:
+the cache posted it, the island unrolled it into four queue entries with the right data one
+clock apart - and the L2 dropped the second. `n_go` let a store in when `l2_srdy` said idle,
+but a store handed over in the previous clock (`l2_swe`) reaches the L2's state machine only
+now (its `s_rdy` still reads idle in that clock: "decided on s_rdy a clock ago: always
+taken"), the machine is in its tag read when the next one arrives, and `case (s_st)` has no
+ear for `s_we` there. Ordinary stores never came two clocks apart (the cache's drain needs
+more), the walker waits for its ack: move16line's unrolled line store was the first
+back-to-back store the island ever issued. Every line store to a line the L2 held left that
+line with a stale longword 1 (and 3), later fills from the L2 returned it: the ROM's
+BlockMove of the loaded SCSI driver came out wrong (the driver's checksum, or the driver
+itself), and the desktop's stray pixels were the same thing in QuickDraw's copies. The first
+turn passed because the destination was not in the L2 yet (the SDRAM, written correctly,
+served it) - and sonic9 never saw it because it has no line stores. Fix: `n_go` takes a
+write only when `l2_srdy && !l2_swe` (one line in ap040_island.v) - the same condition `l2_go`
+already used for lookups; an unrolled line store now paces at the L2's two clocks a store.
+Red/green: pfstress check 5 at turn 2 on the committed island, all six cases (alt/never/
+always flush, with and without the DMA storm and interrupts) PASS with the fix; the upstream
+suite 86/86, run.sh, run_frag, run_fdiv_irq, run_dmastress PASS, tb_move16 unchanged (18 CPU
+clocks a warm MOVE16). Noted, not acted on: under pfstress a DMA coherency handshake waited up
+to 358 bus clocks (12.6 us; dmastress: 94) - a MOVE16 loop's back-to-back line reads and
+stores keep the island's queue fuller than anything before. The two bisection builds
+were stopped. Lesson: the move16line benches copied RAM -> VRAM and RAM -> RAM with the
+destination never resident in the L2 (a fresh bench, the first touch); a regression program
+has to run its pattern TWICE, the second time into warm caches. M5-l2pace-R6 (the Mac, incremental
+from M5-trapcc-R6's placement, 17 minutes): WNS +0.381 (qnice_clk -> clk), cpu_clk +0.962,
+qnice_clk +0.922, hr_clk +1.016, hr_rwds +0.418 / WHS +0.012; loaded 17:22, System 7.5.3 up
+(2,175 sector reads by the desktop), Steve: "woot it booted and I see no flicker". So the
+flicker of trapcc and the control build (a "bad VGA cable" look on the grey desktop; the
+Mac-built move16line showed none) was the same corruption in the display path's copies and
+not, as suspected for half an hour, the trapcc placement's 12 ps of hold slack on hr_rwds:
+this build keeps that placement and that slack and is clean. The prefetch-off control (M5-nopf-
+R6, the PC, +0.350) failed exactly like the others, as predicted. Saved as `~/megamac-builds/
+M5-l2pace-R6` (runs, `fw/`). The ROM's own trace at the failure, for the record: at reset + 5.5 s
+the ring is full of the ROM's video routine at $A4E0 (RAM) polling the DAFB at $F9800108 - not
+the SCSI driver; the scan loop takes over by 6 s. Still open: Speedometer on the line path
+(every MOVE16 copy is now the real thing).**

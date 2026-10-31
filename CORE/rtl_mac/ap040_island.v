@@ -397,7 +397,15 @@ wire         pf_whits  = (pf_req || pf_pend || pf_alloc) && (l2_waddr[31:4] == p
 wire         n_go      = !c_busy && !m_ack && !wk_ack && !wk_berr && !f_ack &&
                          (wk_req || n_fill || m_req) && !c_full &&
                          (L2 == 0 || l2_look == 0) &&                       // MegaMac: not while the L2 looks a fill up
-                         (L2 == 0 || !n_write || n_board || l2_srdy);        // MegaMac: the L2 takes a store first
+                         (L2 == 0 || !n_write || n_board || (l2_srdy && !l2_swe));   // MegaMac: the L2 takes a store first
+// (MegaMac 2026-10-31 (l2-store-pace): "takes a store first" means l2_srdy AND no store handed
+// over in the last clock - the L2 sees that store (s_we) only now, its s_rdy still says idle,
+// and a second store in this clock would be dropped on the floor: the L2's state machine is
+// in its tag read then. Ordinary stores never came two clocks apart (the cache's drain needs
+// more), but move16line's unrolled line store does: longword 1 of every line store to a line
+// the L2 held went missing, the L2 answered later fills with the old longword, and the ROM's
+// loaded SCSI driver was garbage (M5-move16line-R6 / M5-trapcc-R6 never booted;
+// CORE/sim/mac/move16_asm/pfstress.s check 5 reproduces it in the second turn).)
 // (a lookup waits until every store before it has reached the cache: l2_srdy, !l2_swe -
 // the first L2 build bombed the Mac with error 97, a fill read a line while a store to it
 // was still in the cache's pipeline, 2026-10-25)

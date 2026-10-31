@@ -125,7 +125,11 @@ verbatim so upstream merges stay easy:
   place on a line store, the island unrolls a line store into four queue entries), plus the
   island's next-line prefetch into the L2 for sequential SDRAM fills (`pf_*`, a third
   queue-entry flag, its own answer toggle). tb_move16 RAM -> VRAM: 55 -> 30 cold, 32 -> 18
-  warm CPU clocks a MOVE16. History: fantasy-mac.md "MOVE16 as a line path". **sonic8 under the flood (2026-10-30):** no
+  warm CPU clocks a MOVE16. History: fantasy-mac.md "MOVE16 as a line path". **l2-store-pace
+  (2026-10-31):** move16line did not boot - the island handed the L2 the four longwords of a
+  line store on consecutive clocks and the L2 dropped the second (`n_go` now waits for
+  `l2_srdy && !l2_swe`); found by `CORE/sim/mac/run_pfstress.sh` (the ROM's own patterns, run
+  into WARM caches), history "l2-store-pace". **sonic8 under the flood (2026-10-30):** no
   crash, no crawl. The "restarts by itself" of the flood runs (and the ROM-init hangs after
   them, sonic6's "VBL lost") were the firmware's `R` RAM read: `mac_sdram.vhd` raised
   `rom_busy` for the read window too, and rom_busy is the Mac's RESET (`main_rom_hold`).

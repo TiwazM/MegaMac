@@ -356,7 +356,7 @@ wire        core_st_err;
 // the core's FPU port group (plan M10.1).  With AP040_HAS_FPU = 0, which is
 // what the Minimig build uses, nothing decodes to CL_FPU, fp_req stays low
 // and g_nofpu's constants are exact rather than merely safe.
-wire        fp_req, fp_done, fp_accepted, fp_unimp, fp_unsupp, fp_ia_we, fp_exc_req;
+wire        fp_req, fp_done, fp_accepted, fp_last, fp_unimp, fp_unsupp, fp_ia_we, fp_exc_req;   // (fp_last: MegaMac fpu-next)
 wire  [7:0] fp_exc_vec;
 wire        fp_cr_we;
 wire  [1:0] fp_cr_sel;
@@ -528,7 +528,7 @@ ap040_pipe_core #(
 	.fp_fr_cusavepc(fp_fr_cusavepc), .fp_fr_et15(fp_fr_et15), .fp_fr_fpt15(fp_fr_fpt15),
 	.fp_fr_resume(fp_fr_resume),
 	.fp_pcap(fp_pcap), .fp_fr_e1pend(fp_fr_e1pend), .fp_cur_vec(fp_cur_vec),
-	.fp_done(fp_done), .fp_accepted(fp_accepted), .fp_unimp(fp_unimp), .fp_unsupp(fp_unsupp),
+	.fp_done(fp_done), .fp_accepted(fp_accepted), .fp_last(fp_last), .fp_unimp(fp_unimp), .fp_unsupp(fp_unsupp),
 	.fp_exc_req(fp_exc_req), .fp_exc_vec(fp_exc_vec),
 	.fp_dout(fp_dout),
 	.ifp_req(ifp_req), .ifp_addr(ifp_addr), .ifp_s(ifp_s),
@@ -545,7 +545,7 @@ wire fp_ce = ce_core;
 generate if (AP040_HAS_FPU != 0) begin : g_fpu
 `include "ap040_fpu_tie.vh"
 end else begin : g_nofpu
-	assign fp_done = 1'b0, fp_accepted = 1'b0, fp_unimp = 1'b0, fp_unsupp = 1'b0;
+	assign fp_done = 1'b0, fp_accepted = 1'b0, fp_last = 1'b0, fp_unimp = 1'b0, fp_unsupp = 1'b0;
 	assign fp_dout = 96'd0;
 	assign fp_cr_rdata = 32'd0;
 	assign fp_exc_req = 1'b0, fp_exc_vec = 8'd0;

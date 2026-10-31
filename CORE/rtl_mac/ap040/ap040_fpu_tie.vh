@@ -31,7 +31,7 @@ ap040_fpu u_fpu
 
 	.req(fp_req), .op_class(fp_op_class), .opmode(fp_opmode),
 	.src_fmt(fp_src_fmt), .src_r(fp_src_r), .dst_r(fp_dst_r), .din(fp_din),
-	.done(fp_done), .accepted(fp_accepted),
+	.done(fp_done), .accepted(fp_accepted), .last(fp_last),
 	.unimp(fp_unimp), .unsupp(fp_unsupp),
 	.exc_req(fp_exc_req), .exc_vec(fp_exc_vec), .dout(fp_dout),
 	.fpcc(fp_fpcc),

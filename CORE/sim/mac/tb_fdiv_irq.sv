@@ -11,6 +11,10 @@ module tb_fdiv_irq;
 	parameter CE_PROF    = 0;        // 1: ce low every third clock
 	parameter PROG       = 0;        // the loop body: 0 FDIV.X FP1,FP0; 1 FADD.X FP1,FP0; 2 FMOVE.D (A0),FP0 aligned; 3 the same at 2 mod 4
 	parameter TRACE      = 0;        // 1: a clock-by-clock trace of two iterations
+	parameter [15:0] W0  = 16'h0;    // MegaMac 2026-10-31: a two-word loop body of your own (W0 != 0 overrides PROG)
+	parameter [15:0] W1  = 16'h0;
+	parameter [15:0] W2  = 16'h0;    // ... and a second instruction behind it (W2 != 0: the loop's SUBQ/BNE move down by four)
+	parameter [15:0] W3  = 16'h0;
 	localparam [31:0] PC_RESET = 32'h0000_0400;
 
 	reg clk = 0, nreset = 0, ce = 1;
@@ -20,7 +24,7 @@ module tb_fdiv_irq;
 
 	wire        dbg_wb_valid; wire [31:0] dbg_wb_pc, dbg_eaf_pc, dbg_d0, dbg_d2; wire [15:0] dbg_sr;
 
-	wire        fp_req, fp_done, fp_accepted, fp_unimp, fp_unsupp, fp_ia_we, fp_exc_req;
+	wire        fp_req, fp_done, fp_accepted, fp_last, fp_unimp, fp_unsupp, fp_ia_we, fp_exc_req;
 	wire  [7:0] fp_exc_vec;
 	wire        fp_cr_we;
 	wire  [1:0] fp_cr_sel;
@@ -69,7 +73,7 @@ module tb_fdiv_irq;
 		.fp_fr_busy(fp_fr_busy), .fp_fr_wbt(fp_fr_wbt), .fp_fr_fpiar(fp_fr_fpiar),
 		.fp_fr_cusavepc(fp_fr_cusavepc), .fp_fr_et15(fp_fr_et15), .fp_fr_fpt15(fp_fr_fpt15),
 		.fp_fr_resume(fp_fr_resume), .fp_pcap(fp_pcap), .fp_fr_e1pend(fp_fr_e1pend), .fp_cur_vec(fp_cur_vec),
-		.fp_done(fp_done), .fp_accepted(fp_accepted), .fp_unimp(fp_unimp), .fp_unsupp(fp_unsupp),
+		.fp_done(fp_done), .fp_accepted(fp_accepted), .fp_last(fp_last), .fp_unimp(fp_unimp), .fp_unsupp(fp_unsupp),
 		.fp_exc_req(fp_exc_req), .fp_exc_vec(fp_exc_vec), .fp_dout(fp_dout)
 	);
 
@@ -88,8 +92,9 @@ module tb_fdiv_irq;
 		iter = iter + 1;
 	end
 	always @(posedge clk) if (TRACE != 0 && nreset && iter >= 5 && iter <= 6)
-		$display("  clk %0d ce=%b ph=%0d wb=%h req=%b acc=%b done=%b bg=%b rd_req=%b rd_ack=%b fp_stt=%0d fp_k=%0d",
-			cyc, ce, dut.u_eaf.ph, dbg_wb_pc, fp_req, fp_accepted, fp_done, dut.u_eaf.fp_bg, dut.u_eaf.rd_req, dut.u_eaf.rd_ack, dut.u_eaf.fp_stt, dut.u_eaf.fp_k);
+		$display("  clk %0d ce=%b ph=%0d wb=%h req=%b acc=%b done=%b bg=%b rd_req=%b rd_ack=%b fp_stt=%0d fp_k=%0d fst=%0d eaf=%h v=%b ob=%b last=%b ser=%b",
+			cyc, ce, dut.u_eaf.ph, dbg_wb_pc, fp_req, fp_accepted, fp_done, dut.u_eaf.fp_bg, dut.u_eaf.rd_req, dut.u_eaf.rd_ack, dut.u_eaf.fp_stt, dut.u_eaf.fp_k, u_fpu.fst,
+			dut.u_eaf.i.pc, dut.u_eaf.eac_v_use, dut.u_eaf.older_busy, fp_last, dut.u_eaf.eaf_blk);
 	always @(posedge clk) begin
 		cyc <= cyc + 1;
 		if (CE_PROF != 0) ce <= ((cyc % 3) != 2);
@@ -121,15 +126,24 @@ module tb_fdiv_irq;
 		poke(32'h41A, 16'h207C); poke(32'h41C, 16'h0000); poke(32'h41E, (PROG == 3) ? 16'h04F2 : 16'h04F0);   // MOVEA.L #$4F0/$4F2,A0
 		poke(32'h4F0, 16'h3FF8); poke(32'h4F2, 16'h0000); poke(32'h4F4, 16'h0000); poke(32'h4F6, 16'h0000);   // 1.5 at $4F0 (its bytes 2..9 at $4F2: 0000 0000 0000 0000 = 0.0, fine)
 		poke(32'h420, 16'h7064);                                              // MOVEQ #100,D0
-		case (PROG)
+		if (W0 != 16'h0) begin poke(32'h422, W0); poke(32'h424, W1); end
+		else case (PROG)
 			1: begin poke(32'h422, 16'hF200); poke(32'h424, 16'h0422); end    // FADD.X FP1,FP0
 			2, 3: begin poke(32'h422, 16'hF210); poke(32'h424, 16'h5400); end // FMOVE.D (A0),FP0
 			default: begin poke(32'h422, 16'hF200); poke(32'h424, 16'h0420); end   // FDIV.X FP1,FP0
 		endcase
+		if (W2 != 16'h0) begin
+			poke(32'h426, W2); poke(32'h428, W3);                             // the second instruction
+			poke(32'h42A, 16'h5380);                                          // SUBQ.L #1,D0
+			poke(32'h42C, 16'h66F4);                                          // BNE.S $422
+			poke(32'h42E, 16'hF202); poke(32'h430, 16'h6000);                 // FMOVE.L FP0,D2 (at $42E in both layouts: the end mark)
+			poke(32'h432, 16'h60FE);                                          // BRA.S *
+		end else begin
 		poke(32'h426, 16'h5380);                                              // SUBQ.L #1,D0
 		poke(32'h428, 16'h66F8);                                              // BNE.S $422
 		poke(32'h42A, 16'hF202); poke(32'h42C, 16'h6000);                     // FMOVE.L FP0,D2
 		poke(32'h42E, 16'h60FE);                                              // BRA.S *
+		end
 		poke(32'h440, 16'h4E73);                                              // RTE (the interrupt handler)
 		poke(32'h064, 16'h0000); poke(32'h066, 16'h0440);                     // vector 25: level-1 autovector
 		repeat (3) @(posedge clk); nreset = 1;

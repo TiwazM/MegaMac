@@ -129,7 +129,13 @@ verbatim so upstream merges stay easy:
   (2026-10-31):** move16line did not boot - the island handed the L2 the four longwords of a
   line store on consecutive clocks and the L2 dropped the second (`n_go` now waits for
   `l2_srdy && !l2_swe`); found by `CORE/sim/mac/run_pfstress.sh` (the ROM's own patterns, run
-  into WARM caches), history "l2-store-pace". **sonic8 under the flood (2026-10-30):** no
+  into WARM caches), history "l2-store-pace". **fphand (2026-10-31 evening):** the FP hand-over's
+  second round - the unit's staged shifter is one clock (a barrel shift), `accepted` comes
+  in the last datatype-check clock (only with no exception enabled), the unit exports `last`
+  so the next FP instruction's request leaves in the done clock, the release takes the raw
+  `done`, a memory operand's request goes with its last beat: FADD 11 -> 9, FCMP 11 -> 8,
+  FMOVE.L FPn,Dn 19 -> 12 clocks a loop turn (`tb_fdiv_irq.sv` W0..W3 = any loop body).
+  History "The FP hand-over, second round". **sonic8 under the flood (2026-10-30):** no
   crash, no crawl. The "restarts by itself" of the flood runs (and the ROM-init hangs after
   them, sonic6's "VBL lost") were the firmware's `R` RAM read: `mac_sdram.vhd` raised
   `rom_busy` for the read window too, and rom_busy is the Mac's RESET (`main_rom_hold`).

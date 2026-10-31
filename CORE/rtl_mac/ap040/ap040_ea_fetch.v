@@ -154,7 +154,7 @@ module ap040_ea_fetch
 	// and the operation finishes in the background while integer instructions
 	// run on.  Only CL_FPU drives any of this, and CL_FPU exists only with
 	// HAS_FPU = 1.
-	output reg        fp_req,
+	output            fp_req,        // (MegaMac fpu-mem: a wire - the register fp_req_r, or the last operand beat's clock)
 	output      [2:0] fp_op_class,
 	output      [6:0] fp_opmode,
 	output      [2:0] fp_src_fmt,
@@ -236,6 +236,7 @@ module ap040_ea_fetch
 	input       [7:0] fp_cur_vec,       // cur_vec: the enabled exception's vector
 	input             fp_done,
 	input             fp_accepted,
+	input             fp_last,        // MegaMac 2026-10-31 (fpu-next): the unit's last clock, `done` next, no exception with it
 	input             fp_unimp,
 	input             fp_unsupp,
 	// (M10.3) an ENABLED arithmetic exception, vectors 48-54.  It can arrive
@@ -335,6 +336,11 @@ reg        fp_acc;         // accepted seen: classification is past
 reg        fp_dn;          // done seen
 reg [95:0] fp_buf;         // the memory operand under assembly, then the result
 reg        fp_bg;          // a RELEASED operation is still running
+reg        fp_req_r;       // the request pulse register (see fp_req below)
+wire       fp_req_e;       // MegaMac 2026-10-31 (fpu-mem): the request in the last beat's own clock
+// (neither in a flush clock: the instruction is abandoned there, and a command the unit
+// took for it would write a register nobody asked for)
+assign     fp_req  = (fp_req_r || fp_req_e) && !flush;
 wire       fp_live = fp_sent && !fp_req;
 // (M10.1(b)) the operand path: a memory operand is 1, 2, 4, 8 or 12 bytes,
 // so up to three longword beats, assembled LEFT aligned because that is what
@@ -1915,15 +1921,26 @@ wire        fp_mem_src = (fp_gen && (i.ext[15:13] == 3'b010) && (i.src.kind == E
 assign      fp_mem_dst = (fp_gen && (i.ext[15:13] == 3'b011) && (i.dst.kind == EK_MEM)) ||
                          (fp_cr_st && (i.dst.kind == EK_MEM)) || fp_mvst || fp_sv ||
                          (fp_scc && (i.dst.kind == EK_MEM));
-assign fp_din      = fp_mem_src             ? fp_buf :
+// MegaMac 2026-10-31 (fpu-mem): a memory operand's request goes out in the clock its LAST
+// beat answers (the unit latches `din` with `req`), with that beat merged into the window
+// here instead of a clock later from fp_buf: one clock off every FP instruction with a
+// memory source.  The condition is the operand arm's in P_FPU (FS_RD, cap, T_SLD, last beat).
+assign fp_req_e    = (HAS_FPU != 0) && (ph == P_FPU) && !fp_cr && !fp_mvm && !fp_sv && !fp_rs &&
+                     (fp_stt == FS_RD) && cap && (rd_tag == T_SLD) && fp_blast;
+wire [95:0] fp_dinm = (fp_nb == 5'd1) ? {rd_data[7:0],  fp_buf[87:0]} :
+                      (fp_nb == 5'd2) ? {rd_data[15:0], fp_buf[79:0]} :
+                      (fp_k == 2'd0)  ? {rd_data, fp_buf[63:0]} :
+                      (fp_k == 2'd1)  ? {fp_buf[95:64], rd_data, fp_buf[31:0]} : {fp_buf[95:32], rd_data};
+assign fp_din      = fp_mem_src             ? (fp_req_e ? fp_dinm : fp_buf) :
                      (i.src.kind == EK_IMM) ? i.fpimm :
                      (i.size == SZ_B) ? {op_a[7:0],  88'd0} :
                      (i.size == SZ_W) ? {op_a[15:0], 80'd0} : {op_a[31:0], 64'd0};
 // ... and the result, taken from the left of the dout window by size
 // (a control-register store into Dn or An reads the unit combinationally)
+wire [95:0] fp_res = (fp_live && fp_done && !fp_dn) ? fp_dout : fp_buf;   // (fpu-done)
 wire [31:0] fp_rv  = fp_cr             ? fp_cr_rdata :
-                     (i.size == SZ_B) ? {24'd0, fp_buf[95:88]} :
-                     (i.size == SZ_W) ? {16'd0, fp_buf[95:80]} : fp_buf[95:64];
+                     (i.size == SZ_B) ? {24'd0, fp_res[95:88]} :
+                     (i.size == SZ_W) ? {16'd0, fp_res[95:80]} : fp_res[95:64];
 // the operand's length in bytes, and the beats it takes on the bus
 wire  [4:0] fp_nb    = i.imm[4:0];
 wire  [1:0] fp_beats = (fp_nb <= 5'd4) ? 2'd1 : (fp_nb == 5'd8) ? 2'd2 : 2'd3;
@@ -1958,9 +1975,12 @@ wire        fp_need_res = fp_gen && (i.ext[15:13] == 3'b011);
 // not on its latched copy a clock later: one clock off every FP instruction
 // that is not a store.  The exception check below takes the raw exc_req the
 // same way, so a trap raised with `accepted` still wins over the release.
+// (MegaMac 2026-10-31, fpu-done) ... and on the unit's `done` in the clock it rises, as on
+// `accepted`: one clock off every FCMP/FTST and every store (fp_res takes the result from
+// the unit's port in that clock, from the latched copy after it)
 wire        fp_ok  = fp_cnd ? fp_crd :
                      (fp_cr || fp_mvm || fp_sv || fp_rs) ? fp_crd
-                                       : (fp_live && (fp_dn || ((fp_acc || fp_accepted) && !fp_need_res)));
+                                       : (fp_live && (fp_dn || fp_done || ((fp_acc || fp_accepted) && !fp_need_res)));
 function automatic ex_t fpu_uop(input ex_t x0, input logic [31:0] rv);
 	ex_t y;
 	y = x0; y.c = rv;
@@ -2554,7 +2574,7 @@ always @(posedge clk) begin
 		pt_req <= 1'b0; pt_write <= 1'b0; pt_addr <= 32'd0; pf_req <= 1'b0; pf_mode <= 2'd0; pf_addr <= 32'd0;
 		pm_sent <= 1'b0; pm_got <= 1'b0; pm_mmusr <= 32'd0;
 		cinv_req <= 1'b0; cinv_ic <= 1'b0; cinv_dc <= 1'b0;
-		fp_req <= 1'b0; fp_sent <= 1'b0; fp_acc <= 1'b0; fp_dn <= 1'b0; fp_buf <= 96'd0; fp_bg <= 1'b0;
+		fp_req_r <= 1'b0; fp_sent <= 1'b0; fp_acc <= 1'b0; fp_dn <= 1'b0; fp_buf <= 96'd0; fp_bg <= 1'b0;
 		fp_stt <= FS_RD; fp_k <= 2'd0; fp_addr <= 32'd0;
 		fp_cw <= 1'b0; fp_csel <= 2'd0; fp_cwd <= 32'd0; fp_crd <= 1'b0;
 		fp_ae <= 1'b0; fp_avec <= 8'd0; fp_pend <= 1'b0; fp_pvec <= 8'd0;
@@ -2668,7 +2688,7 @@ always @(posedge clk) begin
 			end
 		end else if (flush) begin
 			ph <= P_START; bf_step <= 1'b0; mm_have <= 1'b0; mm_empty <= 1'b0; mm_tail <= 1'b0;
-			fp_req <= 1'b0;
+			fp_req_r <= 1'b0;
 			done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0;
 			if (rd_pend && !rd_ack) rd_drop <= 1'b1;
 			// (MegaMac 2026-10-26) a RELEASED FP operation's `done` in a flush
@@ -2729,7 +2749,12 @@ always @(posedge clk) begin
 							// exception's frame, or an FSAVE would judge it frameless)
 							// (FPU fixes P1) ... and not before a memory-indirect
 							// operand's pointer is in: fp_addr takes it below
-							if (!fp_bg && !fp_pcap && !fp_svpend && !fp_svack_q &&
+							// MegaMac 2026-10-31 (fpu-next): ... or in the released operation's
+							// LAST clock (fp_last: `done` comes next, no exception with it), so
+							// the next command reaches the unit in the clock it goes idle and
+							// an FBcc reads the condition codes the clock after they were
+							// written - two clocks off every FP instruction behind another
+							if ((!fp_bg || (fp_last && !fp_sv && !fp_rs)) && !fp_pcap && !fp_svpend && !fp_svack_q &&
 							    (!need_smi || dn_smi) && (!need_dmi || dn_dmi) &&
 							    !(rd_pend && !rd_ack)) begin
 								ph <= P_FPU;
@@ -2813,7 +2838,7 @@ always @(posedge clk) begin
 									else                 fp_stt <= FS_REQ;
 								end
 								else if (fp_mem_src) fp_stt <= FS_RD;        // beats first
-								else begin fp_stt <= FS_REQ; fp_req <= 1'b1; end
+								else begin fp_stt <= FS_REQ; fp_req_r <= 1'b1; end
 							end
 						end else if (!st.exc_go && i.cls == CL_RTE) begin
 							ph <= P_RTE; r_step <= 3'd0;
@@ -2912,8 +2937,8 @@ always @(posedge clk) begin
 					// the request is a one-clock pulse; fp_sent goes up the
 					// clock after it, so a `done` or `unimp` still standing
 					// from the previous operation is never read as this one's
-					fp_req <= 1'b0;
-					if (fp_req) fp_sent <= 1'b1;
+					fp_req_r <= 1'b0;
+					if (fp_req) fp_sent <= 1'b1;        // (the register's pulse, or fpu-mem's early request)
 					if (fp_live) begin
 						if (fp_accepted) fp_acc <= 1'b1;
 						if (fp_done) begin fp_dn <= 1'b1; fp_buf <= fp_dout; end
@@ -2938,7 +2963,7 @@ always @(posedge clk) begin
 								default: fp_buf[31:0]  <= rd_data;
 							endcase
 						endcase
-						if (fp_blast) begin fp_stt <= FS_REQ; fp_req <= 1'b1; fp_k <= 2'd0; end
+						if (fp_blast) begin fp_stt <= FS_REQ; fp_k <= 2'd0; end   // (fpu-mem: the request went out in THIS clock, fp_req_e; fp_sent follows from it)
 						else          fp_k <= fp_k + 2'd1;
 					end
 						// (M10.2) a control-register move has no operand window:

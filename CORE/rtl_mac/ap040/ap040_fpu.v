@@ -50,6 +50,9 @@ module ap040_fpu
 	// The core uses this to run register-destination arithmetic in the
 	// background while integer execution continues.
 	output            accepted,
+	output            last,        // MegaMac 2026-10-31 (fpu-next): the operation's last clock - `done`
+	                               // comes next and no enabled exception with it: the core may send
+	                               // its next command now (the unit is idle in the done clock)
 	output reg        unimp,       // unimplemented instruction -> vector 11
 	output reg        unsupp,      // unsupported data type -> vector 55
 	output reg        exc_req,       // enabled arithmetic exception
@@ -301,10 +304,30 @@ reg   [4:0] sh_ret;           // staged shifter return state
 // F_SHR with sh_ret = F_ADDX (the add's only way there), so an FADD/FSUB of operands
 // of different magnitude is released up to five clocks earlier (1.0 + 1e-9: a 30-bit
 // shift in four staged steps held the core at P_FPU for all of them).
+assign last = (fst == F_WB) && !(|(fpsr[15:8] & fpcr[15:8]));   // (fpu-next)
 assign accepted = (fst == F_ADDX) || (fst == F_MULT) ||
                   (fst == F_DIVL) || (fst == F_SQRTL) ||
                   (fst == F_NORM2) || (fst == F_ROUND) ||
-                  (fst == F_SHR && sh_ret == F_ADDX);
+                  (fst == F_SHR && sh_ret == F_ADDX) ||
+                  // MegaMac 2026-10-31 (fpu-accept): in the clock of the LAST datatype
+                  // decision itself, not the state after it. F_EXEC's only faults are a
+                  // deferred unimplemented command (r_unimp) and FCMP's destination;
+                  // F_BIN's only one is the destination of a dyadic operation. Everything
+                  // after those states can raise nothing but `done` or an enabled
+                  // arithmetic exception - so only while NO arithmetic exception is
+                  // enabled (fpcr[15:8] == 0, which is how Mac OS and the FPSP run): with
+                  // one enabled, an operation that leaves F_EXEC or F_BIN straight for the
+                  // writeback (FCMP/FTST, a zero or infinite operand, a divide by zero) is
+                  // reported post-instruction while the core still holds it, exactly as
+                  // before, and the upstream fpureal_frames program keeps its frames.
+                  (!(|fpcr[15:8]) && fst == F_EXEC && !r_unimp &&
+                   (r_op == 7'h00 || r_op == 7'h40 || r_op == 7'h44 ||      // FMOVE, FABS, FNEG: F_ROUND next
+                    r_op == 7'h18 || r_op == 7'h58 || r_op == 7'h5C ||
+                    r_op == 7'h1A || r_op == 7'h5A || r_op == 7'h5E ||
+                    r_op == 7'h3A ||                                         // FTST: F_WB next
+                    (r_op == 7'h38 && !(!r_resume && unsupported_x(fr_e[r_dst], fr_m[r_dst]))))) ||   // FCMP: its destination checked here
+                  // (a dyadic operation goes on to F_BIN and is accepted there)
+                  (!(|fpcr[15:8]) && fst == F_BIN && !(!r_resume && op_kind != 4'd4 && unsupported_x(b_e[14:0], b_m)));
 reg   [1:0] r_pr;             // rounding precision latched for F_UNFL
 reg signed [17:0] e_w;        // working exponent (wrap safe)
 
@@ -2095,33 +2118,24 @@ always @(posedge clk) begin
 			end
 
 			F_SHR: begin : f_shr
-				// staged right shift with sticky collection
-				reg [6:0] step;
-				if (sh_cnt == 0) fst <= sh_ret;
-				else begin
-					step = (sh_cnt >= 7'd32) ? 7'd32 :
-					       (sh_cnt >= 7'd16) ? 7'd16 :
-					       (sh_cnt >= 7'd8)  ? 7'd8  :
-					       (sh_cnt >= 7'd4)  ? 7'd4  :
-					       (sh_cnt >= 7'd2)  ? 7'd2  : 7'd1;
-					// new {int[66:3], G, R, S}: value shifted by the step,
-					// G/R from the top shifted-out bits, S ORs the rest
-					case (step)
-						7'd32: sh_v <= {32'd0, sh_v[66:35], sh_v[34], sh_v[33],
-						                (sh_v[32:0] != 0)};
-						7'd16: sh_v <= {16'd0, sh_v[66:19], sh_v[18], sh_v[17],
-						                (sh_v[16:0] != 0)};
-						7'd8:  sh_v <= {8'd0, sh_v[66:11], sh_v[10], sh_v[9],
-						                (sh_v[8:0] != 0)};
-						7'd4:  sh_v <= {4'd0, sh_v[66:7], sh_v[6], sh_v[5],
-						                (sh_v[4:0] != 0)};
-						7'd2:  sh_v <= {2'd0, sh_v[66:5], sh_v[4], sh_v[3],
-						                (sh_v[2:0] != 0)};
-						default: sh_v <= {1'd0, sh_v[66:4], sh_v[3], sh_v[2],
-						                  (sh_v[1:0] != 0)};
-					endcase
-					sh_cnt <= sh_cnt - step;
-				end
+				// MegaMac 2026-10-31 (fpu-shift): the whole right shift in ONE clock - a
+				// 67-bit barrel shift by the count and the sticky bit from the bits it
+				// drops (a mask of the low `cnt` bits), then straight on to sh_ret.  The
+				// staged version (powers of two, one step a clock, plus a clock to notice
+				// the count had reached zero) cost an FADD of neighbouring magnitudes three
+				// clocks and an integer store (FMOVE.L FPn,Dn: a shift of ~63) eight.  The
+				// result is bit-identical: {int[66:3], G, R, S} with G/R the two highest
+				// dropped bits and S the OR of the rest and the old S - exactly what the
+				// chained steps produced.  A count of 67 or more drops everything.
+				reg  [6:0]  c;
+				reg  [66:0] shifted;
+				reg  [67:0] lostmask;
+				c        = (sh_cnt > 7'd66) ? 7'd67 : sh_cnt;
+				shifted  = sh_v >> c;
+				lostmask = (68'd1 << c) - 68'd1;
+				sh_v   <= {shifted[66:1], shifted[0] | (|(sh_v & lostmask[66:0]))};
+				sh_cnt <= 7'd0;
+				fst    <= sh_ret;
 			end
 
 			F_PACKI: begin : f_packi

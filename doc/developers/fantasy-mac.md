@@ -2540,3 +2540,49 @@ line path (Steve, 17:40, Quadra 605 = 1.0): 1 bit 0.580, 2 bit 0.523, 4 bit 0.44
 0.511 / 0.434 / 0.822 / 0.797) the two chunky depths, whose CopyBits is the MOVE16 loop,
 gained 11 and 12 percent, the expander depths 2-3 (their time is the shadow writes, not the
 copy). The 68040 Quadra 605 is within a tenth at 8 and 16 bit now.**
+
+**The FP hand-over, second round (2026-10-31 evening, "fphand"; Steve: "maybe time to do that
+fp handover", after Speedometer put the FPU average at 0.82 of a Quadra 605 against the
+Quadra 800's 0.98, Math 15.2 against 19.8, KWhet 4.27 against 6.74).** The parked design item
+was "release at dispatch, a late unimp/unsupp as a flush-and-rerun". Measured first
+(`tb_fdiv_irq.sv` grew `W0..W3`: any one- or two-instruction loop body, and the unit's state
+in the TRACE), the dispatch hand-over turned out NOT to be the lever: in a loop the three
+accept clocks hide behind the integer work, and FP-after-FP waits for the unit's `done`
+anyway. Clocks per loop turn (FADD 11, FMUL 10, FMOVE FPm,FPn 9, FCMP/FTST 11, FMOVE.L
+Dn,FPn 11, FMOVE.L FPn,Dn 19, FMOVE.D (An),FPn 13, FMOVE.X FPn,-(An) 14, FDIV 31) came apart
+as: the unit's own chain (FADD: F_EXEC, F_BIN, three F_SHR clocks for a one- or two-bit
+alignment shift, F_ADDX, F_ROUND, F_WB, done = 9), two clocks between a `done` and the next
+FP instruction's request (the latched background flag, then the P_FPU entry), a clock of
+latched `done` on FCMP/FTST/stores, a clock between a memory operand's last beat and the
+request, and seven staged-shift clocks on an integer store. Five cuts, each measured:
+(1) `fpu-shift`: F_SHR is one clock - a 67-bit barrel shift by the count with the sticky bit
+from a mask of the dropped bits, bit-identical to the chained power-of-two steps (the staged
+version was AP68040's timing choice; the unit sits on the 42 MHz CPU clock with +0.96 ns);
+(2) `fpu-accept`: `accepted` in the clock of the last datatype decision (F_EXEC for the
+monadic classes, FCMP's destination checked there; F_BIN for the dyadic ones) instead of the
+state after - only while fpcr enables no exception (fpcr[15:8] == 0, how Mac OS and the FPSP
+run): with one enabled, an operation that leaves those states straight for the writeback
+(FCMP/FTST, a zero or infinite operand, a divide by zero) is still reported post-instruction
+while the core holds it, as the reference did, which the upstream `fpureal_frames` program
+pins (its cases 35/36 failed with 17 mismatches, the deferred frame and PC, before the guard);
+(3) `fpu-next`: the unit exports `last` (F_WB with no enabled exception pending: `done` next)
+and EA-fetch's P_START enters P_FPU on it as on `!fp_bg`, so the next command reaches the
+unit in the clock it goes idle and an FBcc reads the condition codes the clock after they
+were written - two clocks off every FP instruction behind another (FSAVE/FRESTORE excluded);
+(4) `fpu-done`: the release on the raw `done` as on the raw `accepted`, `fp_res` taking the
+result from the unit's port in that clock (fp_rv) and from the latched copy after it;
+(5) `fpu-mem`: a memory operand's request goes out in the clock its last beat answers
+(`fp_req_e`, combinational beside the register `fp_req_r`; the beat merged into `fp_din`),
+and neither request in a flush clock (an abandoned instruction's command would write a
+register nobody asked for - a hole the registered pulse had too). After: FADD 9, FMUL 9,
+FMOVE/FABS/FCMP/FTST 8, FMOVE.L Dn,FPn 10, FMOVE.L FPn,Dn 12, FMOVE.D (An),FPn 11,
+FMOVE.X FPn,-(An) 13, FDIV 29; two FADDs in a row 16 a turn with the second one's request
+in the first one's done clock (the unit's seven-state chain is what is left: F_EXEC, F_BIN,
+F_SHR, F_ADDX, F_ROUND, F_WB - the next lever is that chain, F_ROUND+F_WB or F_EXEC+F_BIN
+merged, a timing question). The serialisation of CL_FPU (decode) and `eaf_blk` (EA-fetch
+holds EA-calc's output while it is out of P_START) mean the instruction after an FP
+instruction re-enters from ID: two to three clocks, visible in "FADD; NOP" 11 - a structural
+item, not touched. Proofs: run_fdiv_irq.sh (PROG 0/1/2 with interrupts every 61/97 clocks
+PASS; PROG 3, the misaligned FMOVE.D, hangs in this bench as before - its L1 stand-in has no
+bus unit to split the access), tb_fpu_fdiv, the upstream suite 86/86 (the `fpureal*` legs
+with the real unit), run_dmastress, run_pfstress, run_move16, run_frag.**

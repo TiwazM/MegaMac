@@ -28,6 +28,12 @@ if {[info exists ::env(REF_SYNTH_DCP)] && $::env(REF_SYNTH_DCP) ne ""} {
     puts "REF_SYNTH_DCP: incremental synthesis from $synth_ref"
     set_property AUTO_INCREMENTAL_CHECKPOINT 0 [get_runs synth_1]
     set_property INCREMENTAL_CHECKPOINT $synth_ref [get_runs synth_1]
+} else {
+    # A project file saved after an incremental build can still name that
+    # build's checkpoint (CORE-R6.xpr carried M4-ram60's, under the Mac's
+    # builds folder, from 2026-10-25 until a fresh clone on the PC failed on
+    # it, 2026-10-31): without a reference, synthesize from the sources.
+    set_property INCREMENTAL_CHECKPOINT "" [get_runs synth_1]
 }
 launch_runs synth_1 -jobs $jobs
 wait_on_run synth_1

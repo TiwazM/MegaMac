@@ -2534,5 +2534,9 @@ this build keeps that placement and that slack and is clean. The prefetch-off co
 R6, the PC, +0.350) failed exactly like the others, as predicted. Saved as `~/megamac-builds/
 M5-l2pace-R6` (runs, `fw/`). The ROM's own trace at the failure, for the record: at reset + 5.5 s
 the ring is full of the ROM's video routine at $A4E0 (RAM) polling the DAFB at $F9800108 - not
-the SCSI driver; the scan loop takes over by 6 s. Still open: Speedometer on the line path
-(every MOVE16 copy is now the real thing).**
+the SCSI driver; the scan loop takes over by 6 s. Speedometer 4.02 Color Benchmarks on the
+line path (Steve, 17:40, Quadra 605 = 1.0): 1 bit 0.580, 2 bit 0.523, 4 bit 0.447, 8 bit
+0.909, 16 bit 0.895, average 0.671 - against the last run (vramwt, 2026-10-27: 0.565 /
+0.511 / 0.434 / 0.822 / 0.797) the two chunky depths, whose CopyBits is the MOVE16 loop,
+gained 11 and 12 percent, the expander depths 2-3 (their time is the shadow writes, not the
+copy). The 68040 Quadra 605 is within a tenth at 8 and 16 bit now.**

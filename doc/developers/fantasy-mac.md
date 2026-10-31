@@ -2450,3 +2450,30 @@ small pblocks (`M2M/MEGA65-R6.xdc`: hyperram, keyboard driver, sd card, VGA phas
 the sd card one matches no cell since sd-host) lie inside or outside the island's regions
 without conflict. Data: `~/megamac-builds/pb_probe*.tcl` on the PC (clock-region histogram,
 worst-path properties on the routed checkpoint).**
+
+**trapcc (2026-10-31, the RTL lever): the full path report (`report_timing -path_type full`
+on the unfenced checkpoint) showed what the 44 levels were, and it was not a fetch-address
+fanout: `eaf_o_reg[cls]` is EX's input register, the class selects the ALU operation, the
+ALU's carry chain gives the result and the flags (12.5 ns), EX forwards the flags to EA-fetch
+(`fw_ccr` -> `ex_ccr`), EA-fetch evaluates the condition of the instruction behind
+(`br_cc`), and TRAPcc's `trap_n = CL_TRAPCC && br_cc` decides `st.fin`, i.e. `eaf_stall`
+(3.3 ns more, 8 LUT levels - the "trap_n as the last gate" arrangement at `trapn_ov`, the
+author's earlier fix for this very chain, did not survive synthesis as one gate); from there
+EA-calc's `ea_stall`, ID's `stall_in` and `consume`, IF's `redirect_valid`, `after_c`, the
+fetch request, the BCU's grant and the fetch PC's carry chain (7.2 ns). Fix in
+`ap040_ea_fetch.v`: a TRAPcc waits one clock while EX leaves a CCR (`cc_hold = CL_TRAPCC &&
+ex_ccr_v`, in `ops_done` beside `vhold`, the hold CHK/DIV/DBcc already take for register
+values) and `trap_n` decides from `sr_in` (WB's commit written through), so EX's ALU is out
+of the stall chain; branches keep the forwarded CCR (their outcome goes into the redirect
+register `rdz`, not into fin). Cost: one clock on a TRAPcc right behind a flag-setting
+instruction. Proof: upstream suite 86/86 (chk.s puts a MOVE to CCR in front of every
+TRAPcc); the mutant without `cc_hold` fails chk (`d0 = 8580, expected 858c`), so the suite
+sees the forwarded case; run.sh, run_fdiv_irq, run_dmastress (all six), run_frag PASS.
+M5-trapcc-R6 (a plain build on the PC, 24 minutes, route 8:43): WNS +0.276 (qnice_clk ->
+clk, the framework's video_out_clock CDC), cpu_clk +0.804 (was +0.018; its worst path now
+IF's `qcnt` -> `fpc`), hr_rwds +0.418, qnice_clk +0.922, hr_clk +1.016, WHS +0.012. Saved on
+the PC as `~/megamac-builds/M5-trapcc-R6` (runs, routed dcp, `fw/`); the bitstream on the
+Mac at `~/megamac-builds/M5-trapcc-R6/fw/mega65_r6.bit`. Not loaded: still the 486 core on
+the board. The next island lever, if ever needed: `eaf_redir_soon` (a not-taken Bcc's
+correction holding IF's request in the gap clock) still carries the forwarded CCR into IF's
+fetch request.**

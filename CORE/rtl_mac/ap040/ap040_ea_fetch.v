@@ -669,8 +669,20 @@ wire [4:0] hz_a   = (i.cls == CL_BF && i.alu[2:0] != 3'd7) ? R_NONE : ra_a;
 wire ex_haz = hz(ex_w0_v, ex_w0_r, hz_a, ra_b, ra_c, ra_d) || hz(ex_u0_v, ex_u0_r, hz_a, ra_b, ra_c, ra_d) ||
               hz(ex_u1_v, ex_u1_r, hz_a, ra_b, ra_c, ra_d);
 wire vhold = vdep && (cap || ex_haz);
+// MegaMac 2026-10-31 (timing): the same for the CCR.  TRAPcc's decision (trap_n
+// below) decides `fin`, and with the CCR EX forwards this clock (ex_ccr) it hung
+// EX's whole ALU -- the class register selecting the operation, the adder, the
+// flags -- in front of eaf_stall, EA-calc's stall, ID's consume, IF's redirect,
+// its fetch request, the bus grant and the fetch PC: 44 logic levels, the
+// worst path of the core (M5-move16line-R6, +0.018 on 23.8 ns), which the
+// "trap_n as the last gate" arrangement at trapn_ov could not shorten.  So a
+// TRAPcc waits one clock while EX leaves a CCR (cc_hold, through ops_done as
+// vhold is) and decides from sr_in -- WB's commit written through, so the
+// clock after EX the flags are there.  Branches keep the forwarded CCR: their
+// outcome goes into the redirect register, not into fin.
+wire cc_hold = (i.cls == CL_TRAPCC) && ex_ccr_v;
 wire ops_done = (!need_smi || dn_smi) && (!need_dmi || dn_dmi) &&
-                (!needs_ld_src || dn_sld) && (!needs_ld_dst || dn_dld) && !vhold;
+                (!needs_ld_src || dn_sld) && (!needs_ld_dst || dn_dld) && !vhold && !cc_hold;
 
 // odd control-flow targets (M68040UM 8.2.2; reference ap040_core.v S_JMP1/S_JSR1/S_RET2)
 wire jmp_odd = (i.cls == CL_JMP || i.cls == CL_JSR) && s_addr_c[0];
@@ -963,7 +975,9 @@ wire divz     = (i.cls == CL_MULDIV) && i.imm[0] &&
 wire trap_u   = (i.cls == CL_CHK && (chk_v < 0 || chk_v > chk_b)) ||   // CHK: vector 6
                 (i.cls == CL_CHK2 && i.ext[11] && c2_oob) ||            // CHK2: vector 6
                 divz;                                                   // DIVx by zero: vector 5
-wire trap_n   = (i.cls == CL_TRAPCC) && br_cc;                        // TRAPcc/TRAPV: vector 7
+// MegaMac 2026-10-31: from the committed CCR, never EX's (cc_hold above waits
+// for it); before: `&& br_cc`
+wire trap_n   = (i.cls == CL_TRAPCC) && cond_true(i.cond, sr_in[4:0]);   // TRAPcc/TRAPV: vector 7
 wire [7:0] trap_vec = divz ? 8'd5 : trap_n ? 8'd7 : 8'd6;
 
 // MUL/DIV carry "divide by zero" in cc (EX then only clears C, 68040

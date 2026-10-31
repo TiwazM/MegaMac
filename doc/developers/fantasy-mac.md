@@ -2429,3 +2429,24 @@ TTR hit register, the CPU's 23.8 ns period - not the line path's logic, placemen
 saved with its `fw/` (the post-route physopt checkpoint). Not loaded yet: Steve has
 another core on the board. Timing this tight is the case for a pblock around the island
 (Steve's 486 core gained ~0.8 ns from one) at the next non-incremental build.**
+
+**Pblock experiment (2026-10-31, on the PC, not committed): a HARD pblock of the island
+(`CORE/i_main/i_cpu_wrapper/cpu_inst_p`, 42,439 LUTs = 44 % of the design, 14,044 FFs, 93
+BRAM tiles, 20 DSPs) into `CLOCKREGION_X0Y0:CLOCKREGION_X1Y1` - the four regions where the
+unfenced build (M5-move16line-pc-R6, a plain build on the PC, +0.018) had already put most of
+it (cells X0Y0 11,477 / X0Y1 24,684 / X0Y2 7,881 / X1Y0 13,343 / X1Y1 8,125) - made it WORSE,
+not better: post-placement WNS -5.425 vs -3.825, after the physical optimisation -0.589 vs
+0.000, and the router reported "Congestion is preventing the router from routing all nets"
+(the unfenced route never did) and was still at -1.07 in its fourth global iteration after
+42 minutes (the unfenced route took 32 in all), where it was stopped: no final number. The
+fence packed the island to ~79 % LUT fill of the four regions and the placer's own spread
+over five was the better one. The worst path is deep, not far: 44 logic levels from EA-fetch's
+instruction-class register (`u_eaf/eaf_o_reg[cls]`, replicated) to IF's PC / fetch-address
+enables, 6.0 ns of logic + 17.3 ns of routing over 44 nets (0.39 ns a net, ordinary), both ends
+in neighbouring regions; only 14 cpu_clk endpoints are within 0.25 ns, all fed by that one
+register. So the lever is the RTL (a registered copy of the class decision one stage earlier,
+or fewer levels between it and the fetch address), not the floorplan. The framework's own
+small pblocks (`M2M/MEGA65-R6.xdc`: hyperram, keyboard driver, sd card, VGA phase registers;
+the sd card one matches no cell since sd-host) lie inside or outside the island's regions
+without conflict. Data: `~/megamac-builds/pb_probe*.tcl` on the PC (clock-region histogram,
+worst-path properties on the routed checkpoint).**

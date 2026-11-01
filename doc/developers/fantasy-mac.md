@@ -2867,3 +2867,7 @@ applies at the next restart; "800x600" as a real Monitor line by patching the vi
 PRAM mode byte (found by a PRAM dump before/after an Options choice); the ADB modifier
 state at boot (Shift not seen); the warm-restart halt with the vector table written into
 the I/O slice; BlitTest/QDAccel results still to be read.
+**Menu wishes (Steve, 2026-11-01, from the 486 core):** the help menu's scrolling as the 486
+core has it; a "<no disk>" choice on the Disk:/CD: lines (and the mount names persisting in
+the help menu, from earlier today); a hint on the Monitor submenu that the choice applies
+at the Macintosh's next restart. Firmware/config.vhd work, a build each.

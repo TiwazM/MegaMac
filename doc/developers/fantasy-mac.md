@@ -2697,3 +2697,10 @@ the RWDS IDDR, path group hr_rwds, WHS +0.012) is the same in l2pace (clean on t
 fpu3 (incremental from it, the I/O placement inherited), 0.123 in sonic9, 0.036 in fphand's
 re-roll: not the discriminator by itself, unless a warm board after a day's use crosses it.
 Whether l2pace/fphand showed the same during THEIR boots was never watched. Open.
+**Speedometer on fpu3 (Steve, 2026-11-01 19:1x; fphand -> fpu3, the Quadra 800 in brackets):**
+FPU FFT 0.78 -> 0.82 (1.00), FPU KWhet 0.91 -> 0.96 (1.00), FPU Matrix 0.98 -> 1.03 (0.94),
+FPU average 0.89 -> 0.94 (0.98); Math 15.54 -> 15.70 (19.78), KWhet 4.35 -> 4.4x (6.74),
+Disk 4.42 -> 4.61, the integer and graphics figures unchanged (Bench. Ave. 1.85, Color Ave.
+0.67). Three rounds of the hand-over: FPU average 0.82 -> 0.89 -> 0.94 of a Quadra 605, four
+hundredths from the Quadra 800 whose ROM this runs; what is left is the FPSP (FFT, the
+transcendental KWhet) and the unit's own F_MULT pair / F_ROUND+F_WB.

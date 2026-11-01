@@ -21,6 +21,9 @@ typedef struct Ctx {
     unsigned long rectCalls, rectDone, bitsCalls, bitsDone;
     unsigned long why[16];
     unsigned long verbs[8];
+    unsigned long smp[8];          /* the last pattern refused (qdinit.c PatSample) */
+    unsigned long starts, exitWhy, logN;
+    unsigned long log[16][4];
 } Ctx;
 
 #define QD_GESTALT 0x4D4D7164UL   /* 'MMqd' */
@@ -69,9 +72,14 @@ static void DrawWindow(void)
         for (i = 0; i < 5; i++) { MoveTo(320, 116 + 12 * i); NumToString((long)ctx->verbs[i], s); DrawString(s); }
         MoveTo(240, 186); DrawString("\pStdRect at $"); HexStr((unsigned long)NGetTrapAddress(_StdRect, kToolboxTrapType), s); DrawString(s);
         MoveTo(240, 198); DrawString("\pold one at $"); HexStr((unsigned long)ctx->oldRect, s); DrawString(s);
+        MoveTo(240, 210); DrawString("\pstarts "); NumToString((long)ctx->starts, s); DrawString(s);
+        DrawString("\p  exit "); NumToString((long)ctx->exitWhy, s); DrawString(s);
+        DrawString("\p  blits "); NumToString((long)ctx->logN, s); DrawString(s);
+        MoveTo(16, 290); DrawString("\plast refused pattern:");
+        for (i = 0; i < 8; i++) { MoveTo(150 + 72 * (i % 4), 290 + 12 * (i / 4)); HexStr(ctx->smp[i], s); DrawString(s); }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 300); DrawString("\pClick: on/off. Any key: quit.");
+    MoveTo(16, 306); DrawString("\pClick: on/off. Any key: quit.");
 }
 
 int main(void)

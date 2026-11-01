@@ -50,10 +50,20 @@ typedef struct Ctx {
     unsigned long rectCalls, rectDone, bitsCalls, bitsDone;
     unsigned long why[16];         /* why a call went to the ROM (W_*) */
     unsigned long verbs[8];        /* StdRect calls by verb */
+    unsigned long smp[8];          /* the last pattern refused: verb, type:xvalid, xmap pixelSize:rowBytes,
+                                      pat1Data (2), the expanded data's first 8 bytes (2), fg:bk */
+    unsigned long starts, exitWhy; /* _start entries; where the last one ended (X_*) */
+    unsigned long logN;            /* blits done, the log holds the last 16: kind, dst, w:h, src/pattern */
+    unsigned long log[16][4];
 } Ctx;
 
+enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
+
+#define LOGOP(kind, dst, w, h, x) do { unsigned long *_l = acc.log[acc.logN & 15]; \
+    _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
+
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-static Ctx acc = { QD_MAGIC, 1, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0} };
+static Ctx acc = { QD_MAGIC, 1, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {0}, 0, 0, 0, {{0}} };
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
@@ -77,6 +87,56 @@ static int PixScreen(const PixMap *pm, Scr *s)
     return 1;
 }
 
+/* A pattern that is one pixel value: a bit pattern (patType 0) of all 0 or all 1 bits - the
+   pixel is the port's background or foreground - or any PixPat whose EXPANDED form (patXData,
+   which QuickDraw fills in at the first draw, patXValid = -1, patXMap = its PixMap at the
+   current depth) repeats one pixel value, which covers System 7's colour window backgrounds
+   (type 1 PixPats, 2026-11-01: QDBench's EraseRect fell back on them). Returns the pixel
+   value for bpp 1 (8-bit index) or 2 (16-bit word). */
+static int SolidPat(PixPatHandle pp, CGrafPtr port, int bpp, unsigned long *pix)
+{
+    const unsigned char *pb;
+    const unsigned char *xd;
+    const PixMap *xm;
+    int i, n, solid;
+    if (pp == NULL) return 0;
+    if ((**pp).patType == 0) {
+        pb = (const unsigned char *)&(**pp).pat1Data;
+        solid = 1;
+        for (i = 0; i < 8; i++) if (pb[i] != pb[0]) solid = 0;
+        if (solid && (pb[0] == 0x00 || pb[0] == 0xFF)) { *pix = pb[0] ? (unsigned long)port->fgColor : (unsigned long)port->bkColor; return 1; }
+    }
+    if ((**pp).patXValid != -1 || (**pp).patXData == NULL || (**pp).patXMap == NULL) return 0;
+    xm = *(PixMapHandle)(**pp).patXMap;
+    if (xm == NULL || xm->pixelSize != 8 * bpp) return 0;
+    n = xm->rowBytes & 0x3FFF;
+    if (n < 8 * bpp) return 0;
+    xd = (const unsigned char *)*(**pp).patXData;
+    if (xd == NULL) return 0;
+    for (i = 0; i < 8 * n; i++) if (xd[i] != xd[i % bpp]) return 0;    /* every pixel = the first */
+    *pix = (bpp == 1) ? xd[0] : (((unsigned long)xd[0] << 8) | xd[1]);
+    return 1;
+}
+
+static void PatSample(unsigned char verb, PixPatHandle pp, CGrafPtr port)
+{
+    const unsigned char *b;
+    const PixMap *xm;
+    int i;
+    acc.smp[0] = verb;
+    if (pp == NULL) { acc.smp[1] = 0xFFFFFFFFUL; return; }
+    acc.smp[1] = ((unsigned long)(unsigned short)(**pp).patType << 16) | (unsigned short)(**pp).patXValid;
+    xm = ((**pp).patXMap != NULL) ? *(PixMapHandle)(**pp).patXMap : NULL;
+    acc.smp[2] = (xm != NULL) ? (((unsigned long)(unsigned short)xm->pixelSize << 16) | (unsigned short)xm->rowBytes) : 0;
+    b = (const unsigned char *)&(**pp).pat1Data;
+    acc.smp[3] = ((unsigned long)b[0] << 24) | ((unsigned long)b[1] << 16) | ((unsigned long)b[2] << 8) | b[3];
+    acc.smp[4] = ((unsigned long)b[4] << 24) | ((unsigned long)b[5] << 16) | ((unsigned long)b[6] << 8) | b[7];
+    b = ((**pp).patXData != NULL) ? (const unsigned char *)*(**pp).patXData : NULL;
+    acc.smp[5] = acc.smp[6] = 0;
+    if (b != NULL) for (i = 0; i < 8; i++) acc.smp[5 + i / 4] |= (unsigned long)b[i] << (24 - 8 * (i % 4));
+    acc.smp[7] = ((unsigned long)(unsigned short)port->fgColor << 16) | (unsigned short)port->bkColor;
+}
+
 static int PortColor(GrafPtr p) { return (((CGrafPtr)p)->portVersion & 0xC000) == 0xC000; }
 
 /* ---------------------------------------------------------------------------- StdRect */
@@ -88,8 +148,7 @@ pascal void PatchRect(GrafVerb verb, const Rect *r)
     PixPatHandle pp;
     Rect d;
     unsigned long pix, pat, dst;
-    const unsigned char *pb;
-    int solid, i, why = -1;
+    int why = -1;
 
     acc.rectCalls++;
     acc.verbs[(unsigned char)verb & 7]++;
@@ -106,13 +165,7 @@ pascal void PatchRect(GrafVerb verb, const Rect *r)
     if (why >= 0) { acc.why[why]++; acc.oldRect(verb, r); return; }
 
     pp = (verb == paint) ? port->pnPixPat : (verb == erase) ? port->bkPixPat : port->fillPixPat;
-    if (pp == NULL || (**pp).patType != 0) { acc.why[W_PATTERN]++; acc.oldRect(verb, r); return; }
-    pb = (const unsigned char *)&(**pp).pat1Data;
-    solid = 1;
-    for (i = 0; i < 8; i++) if (pb[i] != 0x00 && pb[i] != 0xFF) solid = 0;
-    for (i = 1; i < 8; i++) if (pb[i] != pb[0]) solid = 0;
-    if (!solid) { acc.why[W_PATTERN]++; acc.oldRect(verb, r); return; }
-    pix = pb[0] ? (unsigned long)port->fgColor : (unsigned long)port->bkColor;
+    if (!SolidPat(pp, port, scr.bpp, &pix)) { acc.why[W_PATTERN]++; PatSample((unsigned char)verb, pp, port); acc.oldRect(verb, r); return; }
 
     d = *r;
     if (!SectRect(&d, &(**port->clipRgn).rgnBBox, &d) || !SectRect(&d, &(**port->visRgn).rgnBBox, &d) ||
@@ -122,6 +175,7 @@ pascal void PatchRect(GrafVerb verb, const Rect *r)
     pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
     dst = scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes
           + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
+    LOGOP(1, dst, (d.right - d.left) * scr.bpp, d.bottom - d.top, pat);
     BltFill(dst, scr.rowBytes, (unsigned short)((d.right - d.left) * scr.bpp), (unsigned short)(d.bottom - d.top), pat, scr.bpp);
     BltWait();
     FlushBy(acc.flushSel - 1);
@@ -173,6 +227,7 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     if (w > 8000 || w <= 0 || h <= 0) { acc.why[W_BIG]++; acc.oldBits(src, srcR, dstR, mode, mask); return; }
     so = ss.off + (unsigned long)(s.top - ss.bounds.top) * ss.rowBytes + (unsigned long)(s.left - ss.bounds.left) * ss.bpp;
     dof = ds.off + (unsigned long)(d.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(d.left - ds.bounds.left) * ds.bpp;
+    LOGOP(2, dof, w, h, so);
     if (dof > so)
         BltCopy(so + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
                 dof + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h);
@@ -296,6 +351,7 @@ void _start(void)
     Handle h;
     long resp;
     RETRO68_RELOCATE();
+    acc.starts++;
     /* keep the code: detach the resource from the file and lock it in the system heap */
     h = RecoverHandle((Ptr)_rsrc_start);
     MARK(0x0001, _rsrc_start);
@@ -303,11 +359,11 @@ void _start(void)
     MARK(0x0003, &acc);
     MARK(0x0004, acc.magic);
     if (h != NULL) { DetachResource(h); HLock(h); }
-    if (Button()) return;                                  /* the escape hatch */
-    if (!((Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)))) return;
-    if (!BltPresent()) return;
+    if (Button()) { acc.exitWhy = X_BUTTON; return; }       /* the escape hatch */
+    if (!((Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)))) { acc.exitWhy = X_NOT32; return; }
+    if (!BltPresent()) { acc.exitWhy = X_NOBLITTER; return; }
     acc.flushSel = DetectFlush();
-    if (acc.flushSel == 0) return;              /* no candidate both fresh and safe */
+    if (acc.flushSel == 0) { acc.exitWhy = X_NOFLUSH; return; }   /* no candidate both fresh and safe */
     MARK(0x0005, acc.flushSel);
     acc.oldRect = (StdRectProc)GetToolTrap(_StdRect);
     acc.oldBits = (StdBitsProc)GetToolTrap(_StdBits);
@@ -323,4 +379,5 @@ void _start(void)
     MARK(0x000C, resp);
     ShowIcon();
     MARK(0x000D, 0);
+    acc.exitWhy = X_INSTALLED;
 }

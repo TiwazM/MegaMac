@@ -21,7 +21,7 @@ typedef struct Ctx {
     unsigned long rectCalls, rectDone, bitsCalls, bitsDone;
     unsigned long why[16];
     unsigned long verbs[8];
-    unsigned long smp[8];          /* the last pattern refused (qdinit.c PatSample) */
+    unsigned long smp[3][32];      /* the last pattern refused (qdinit.c PatSample), read from RAM */
     unsigned long starts, exitWhy, logN;
     unsigned long log[16][4];
 } Ctx;
@@ -75,8 +75,7 @@ static void DrawWindow(void)
         MoveTo(240, 210); DrawString("\pstarts "); NumToString((long)ctx->starts, s); DrawString(s);
         DrawString("\p  exit "); NumToString((long)ctx->exitWhy, s); DrawString(s);
         DrawString("\p  blits "); NumToString((long)ctx->logN, s); DrawString(s);
-        MoveTo(16, 290); DrawString("\plast refused pattern:");
-        for (i = 0; i < 8; i++) { MoveTo(150 + 72 * (i % 4), 290 + 12 * (i / 4)); HexStr(ctx->smp[i], s); DrawString(s); }
+
     }
     TextFont(0); TextSize(12);
     MoveTo(16, 306); DrawString("\pClick: on/off. Any key: quit.");

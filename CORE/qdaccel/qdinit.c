@@ -50,8 +50,11 @@ typedef struct Ctx {
     unsigned long rectCalls, rectDone, bitsCalls, bitsDone;
     unsigned long why[16];         /* why a call went to the ROM (W_*) */
     unsigned long verbs[8];        /* StdRect calls by verb */
-    unsigned long smp[8];          /* the last pattern refused: verb, type:xvalid, xmap pixelSize:rowBytes,
-                                      pat1Data (2), the expanded data's first 8 bytes (2), fg:bk */
+    unsigned long smp[3][32];      /* the last pattern refused for paint / erase / fill on a rect of
+                                      QDBench's size, COPIED here (the serial RAM reader stops at 32 MB,
+                                      application heaps sit above): [0] the handle, [1..6] the PixPat
+                                      record (24 bytes), [7..22] the expanded data's first 64 bytes,
+                                      [23..31] the expanded PixMap's first 36 bytes */
     unsigned long starts, exitWhy; /* _start entries; where the last one ended (X_*) */
     unsigned long logN;            /* blits done, the log holds the last 16: kind, dst, w:h, src/pattern */
     unsigned long log[16][4];
@@ -63,7 +66,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-static Ctx acc = { QD_MAGIC, 1, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {0}, 0, 0, 0, {{0}} };
+static Ctx acc = { QD_MAGIC, 1, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}} };
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
@@ -118,23 +121,26 @@ static int SolidPat(PixPatHandle pp, CGrafPtr port, int bpp, unsigned long *pix)
     return 1;
 }
 
-static void PatSample(unsigned char verb, PixPatHandle pp, CGrafPtr port)
+static void CopyLongs(unsigned long *dst, const void *src, int n)
 {
-    const unsigned char *b;
-    const PixMap *xm;
+    const unsigned char *b = (const unsigned char *)src;
     int i;
-    acc.smp[0] = verb;
-    if (pp == NULL) { acc.smp[1] = 0xFFFFFFFFUL; return; }
-    acc.smp[1] = ((unsigned long)(unsigned short)(**pp).patType << 16) | (unsigned short)(**pp).patXValid;
-    xm = ((**pp).patXMap != NULL) ? *(PixMapHandle)(**pp).patXMap : NULL;
-    acc.smp[2] = (xm != NULL) ? (((unsigned long)(unsigned short)xm->pixelSize << 16) | (unsigned short)xm->rowBytes) : 0;
-    b = (const unsigned char *)&(**pp).pat1Data;
-    acc.smp[3] = ((unsigned long)b[0] << 24) | ((unsigned long)b[1] << 16) | ((unsigned long)b[2] << 8) | b[3];
-    acc.smp[4] = ((unsigned long)b[4] << 24) | ((unsigned long)b[5] << 16) | ((unsigned long)b[6] << 8) | b[7];
-    b = ((**pp).patXData != NULL) ? (const unsigned char *)*(**pp).patXData : NULL;
-    acc.smp[5] = acc.smp[6] = 0;
-    if (b != NULL) for (i = 0; i < 8; i++) acc.smp[5 + i / 4] |= (unsigned long)b[i] << (24 - 8 * (i % 4));
-    acc.smp[7] = ((unsigned long)(unsigned short)port->fgColor << 16) | (unsigned short)port->bkColor;
+    for (i = 0; i < n; i++, b += 4)
+        dst[i] = ((unsigned long)b[0] << 24) | ((unsigned long)b[1] << 16) | ((unsigned long)b[2] << 8) | b[3];
+}
+
+static void PatSample(unsigned char verb, PixPatHandle pp, CGrafPtr port, const Rect *r)
+{
+    unsigned long *m;
+    short w = r->right - r->left, h = r->bottom - r->top;
+    (void)port;
+    if (w < 350 || w > 450 || h < 250 || h > 350) return;          /* QDBench's 400x300 only */
+    m = acc.smp[(verb == paint) ? 0 : (verb == erase) ? 1 : 2];
+    m[0] = (unsigned long)pp;
+    if (pp == NULL || *pp == NULL) { m[1] = 0; return; }
+    CopyLongs(m + 1, *pp, 6);
+    if ((**pp).patXData != NULL && *(**pp).patXData != NULL) CopyLongs(m + 7, *(**pp).patXData, 16);
+    if ((**pp).patXMap != NULL && *(**pp).patXMap != NULL) CopyLongs(m + 23, *(**pp).patXMap, 9);
 }
 
 static int PortColor(GrafPtr p) { return (((CGrafPtr)p)->portVersion & 0xC000) == 0xC000; }
@@ -165,7 +171,7 @@ pascal void PatchRect(GrafVerb verb, const Rect *r)
     if (why >= 0) { acc.why[why]++; acc.oldRect(verb, r); return; }
 
     pp = (verb == paint) ? port->pnPixPat : (verb == erase) ? port->bkPixPat : port->fillPixPat;
-    if (!SolidPat(pp, port, scr.bpp, &pix)) { acc.why[W_PATTERN]++; PatSample((unsigned char)verb, pp, port); acc.oldRect(verb, r); return; }
+    if (!SolidPat(pp, port, scr.bpp, &pix)) { acc.why[W_PATTERN]++; PatSample((unsigned char)verb, pp, port, r); acc.oldRect(verb, r); return; }
 
     d = *r;
     if (!SectRect(&d, &(**port->clipRgn).rgnBBox, &d) || !SectRect(&d, &(**port->visRgn).rgnBBox, &d) ||

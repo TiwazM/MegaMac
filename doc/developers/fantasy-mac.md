@@ -2871,3 +2871,85 @@ the I/O slice; BlitTest/QDAccel results still to be read.
 core has it; a "<no disk>" choice on the Disk:/CD: lines (and the mount names persisting in
 the help menu, from earlier today); a hint on the Monitor submenu that the choice applies
 at the Macintosh's next restart. Firmware/config.vhd work, a build each.
+**M6.1 on the board (2026-11-01 22:40 - 2026-11-02 00:20, fpu3 then fphand).** The
+extension's first evening, in the order the facts came:
+- *An application cannot patch QuickDraw for the others:* the Process Manager keeps an
+  application's trap table private (QDAccel the application accelerated only itself:
+  QDBench saw System 7's own StdRect patch at $10066 while QDAccel saw its trampoline). So
+  the accelerator became an INIT (`qdinit.c`, a Retro68 flat code resource, `--mac-flat`,
+  INIT 128 by `qdinit.r`), QDAccel the application became the monitor (counters, the
+  reasons a call went to the ROM, the switch through Gestalt 'MMqd'), QDBench reads the
+  state through the Gestalt.
+- *A flat code resource has no BSS:* the first INIT build's zero-initialised probe array
+  landed in low memory (the vectors) - the trace ring showed the writes and the CPU at
+  $7FE82218 afterwards; it died at the next trap (Finder error 28 and junk across the top
+  rows). The array went on the stack; `nm` shows no `b`/`B` symbol of ours since.
+- *Retro68's Multiverse headers inline `NewGestalt` as $A1AD = plain `Gestalt`:* the INIT
+  "registered" by asking for its own selector, got -5551, and the monitor said "not
+  installed" for two boots although the patches were in (the ring's boot markers: resource
+  detached and relocated at $105210, the data block reads 'MMqd', old StdRect/StdBits are
+  System 7's RAM patches at $1DD66/$1D522, GetTrapAddress returns the patch after the set;
+  only NewGestalt returned -5551). Now an inline `_NewGestalt` ($A3AD). Commit 900d845.
+- *Boot markers* (`MARK(tag, value)`: three 16-bit writes into blitter registers no blit
+  uses, SRC hi/lo and BG hi; the ring's include filter on $F9800800/FFFFFF00 records them
+  with the PC) and a *start-up icon* in the parade (ShowINIT's $92C/$92E convention, drawn
+  through the Window Manager port) are in the same commit. The icon shows every boot since.
+- **The first result (23:2x, fpu3, QDBench 400x300 at 8 bit, the same calls with the
+  switch on / off): CopyBits 300x200 in the window 2202 / 10345 us - 4.7 times faster on
+  the blitter.** EraseRect 5976 / 5952, PaintRect 5976 / 5928, FillRect gray 7075 / 7075,
+  ScrollRect 16483 / 16483, DrawString 1981 / 1986, lines 161 / 155: unchanged, because no
+  fill reached the blitter: the monitor counted 4817 StdRect calls, 0 on the blitter, 2683
+  "pattern not solid", 266 frame/invert verbs, 180 regions; StdBits 1338 calls, 681 on the
+  blitter (QDBench's copies), 365 with a mask, 179 with a source off the screen. BlitTest
+  on the same build: fill 256 KB blitter 4.16 ms vs CPU move.l 5.83 (the fill is
+  write-bandwidth bound at the HyperRAM, 63 vs 45 MB/s), copy 256 KB 8.33 vs 34.16 ms (the
+  CPU's VRAM reads are the slow part); all three flush candidates fresh and safe with the
+  patches live.
+- *The fills' refusal:* QDBench's EraseRect, PaintRect and FillRect all come in with
+  patType 0 PixPats whose patXValid is -1, and the extension refuses them as "not solid" -
+  the pat1Data test must read the wrong bytes or System 7.5 keeps the bit pattern elsewhere
+  for those ports (the Finder's desktop erase sample read AA55AA55... = the gray desktop,
+  which is right, so the field offset is right for THAT PixPat). A solid-from-expanded-
+  pattern path (patXData/patXMap, as NuBusFPGA's hwblit reads QuickDraw's EXPAT) was added
+  (commit e786e70) and did not help; the records live in QDBench's heap above 32 MB, which
+  the serial RAM reader cannot reach (below), so build 00:21 copies the refused records into
+  the extension's block (`smp[3][32]`: handle, the 24-byte PixPat, 64 bytes of the expanded
+  data, the expanded PixMap). Next boot answers it.
+- **Speedometer 4.02 Color Benchmarks (ratio to a Quadra 605 = 1.0):** without the
+  extension (fpu3): mono 0.570, 2-bit 0.517, 4-bit 0.436, 8-bit 0.873, 16-bit 0.824,
+  average 0.644. With the extension (fphand): 0.563 / 0.515 / 0.434 / **0.929 / 0.884**,
+  average 0.665 - the blitter's copies (240 of them) in the 8- and 16-bit rows; the fills
+  will add to that once accepted. The monitor after that run: 4388 StdRect calls, 0 on the
+  blitter (2423 "not the screen" - Speedometer draws off screen at the low depths, 927
+  patterns, 986 verbs, 292 regions), 1589 StdBits, 240 on the blitter (852 masks).
+- **fpu3 is a regression on the board, not caught by the simulator:** three "error type
+  10" (F-line) bombs in the evening on M5-fpu3-R6 - Speedometer's switch to 2 bits twice
+  (the extension loaded; it did no blit during that test, every StdRect call went to the
+  ROM as "not a colour port") and a plain Finder Restart with the extension SKIPPED (mouse
+  button at boot). On M5-fphand-R6 the same actions pass (Speedometer through all five
+  depths with the extension on, then Restart). The upstream suite passes 86/86 on fpu3's
+  sources (00:10). The symptom fits the FPSP's unimplemented-instruction entry: the ROM's
+  package takes the F-line vector, FSAVEs, and reports "error 10" when the frame is not the
+  one it expects; the third round changed the accept/release timing of exactly that path
+  (`accepted` in the last datatype-check clock, `last`, `older_live`). To do in the
+  simulator before fpu3 goes back: an FSIN/FMOVECR/FINT (unimplemented on the 040) with a
+  ROM-like F-line handler that FSAVEs and inspects the frame, with the instruction in every
+  position of the hand-over (a loop body of W0..W3 like tb_fdiv_irq's). **fphand is the
+  build on the board; the reference chain for the next build is fphand, not fpu3.**
+- **The serial RAM reader stops at 32 MB:** `mac_sdram.vhd rd_addr_c` is 25 bits, so an
+  `R` dump of an address above $2000000 shows the alias 32 MB lower - unused memory, the
+  ROM's RAM-test pattern $6DB6DB6D. The "Speedometer's code is uninitialised memory" reading
+  of the first bombs was this artefact (its heap sits at $3A8xxxx-$3ACxxxx in 64 MB), and so
+  was the register block read from $C30 (that layout holds the Sad Mac's registers, not a
+  system error's). To fix with the next core build: a 26-bit `rd_addr_c` (one more address
+  word bit from the firmware's 'R').
+- *The trace ring's `fl=0004`* in a `t` dump is bit 2 = frozen, which the dump itself sets:
+  not a stuck ring. A filtered ring with few new entries keeps its stale ones: read `wp`.
+- Still open from the evening: why the INIT's entry ran twice in two boots (markers 1..4
+  twice, the first ending before the blitter probe, the same handle both times; `starts`
+  says 1 on the later builds), the ScrollRect path (CopyBits with an update region ->
+  "mask"), frames and patterns through NuBusFPGA's `_BitBlt` hook (Romain Dolbeau's
+  `NuBusFPGAInit.c`, sources in the scratchpad: the ROM calls `_BitBlt` $AB00 with the
+  clipped rectangle, the expanded pattern and the two PixMaps in registers and on its stack
+  frame - everything the accelerator needs, after clipping; his struct `qdstuff` is the
+  reverse-engineered frame).

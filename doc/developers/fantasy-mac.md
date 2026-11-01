@@ -2841,3 +2841,10 @@ transparent translation / page tables across the restart (the restart is not a C
 the ROM's warm path runs with whatever TT0/TT1 and the TC held) - to find out with the ring
 around the restart. A firmware `r` (a real reset) booted it cleanly. Possibly the same
 "warm restart hangs" of 2026-10-30 (the R-read pulses, $408BD3B8) in another guise.
+**The A/B ran (21:24, M4-video4-R6 with AppleTalk inactive: it boots): the same - the Dell
+shows no 800x600, the capture card decodes the native 800x600 picture with the overlay.**
+So the core's 800x600 output is what it was on 2026-10-25 and the regression is not in the
+core: what changed between the two dates on the desk is the UGREEN capture card in the HDMI
+chain (added 2026-10-27), whose loop-through re-drives the signal to the Dell, and perhaps
+the cable. 640x480 and 1024x768 pass it, 800x600 at 60 Hz (VIC 65, an unofficial code) may
+not. To settle: the Dell straight on the MEGA65 for one 800x600 switch.

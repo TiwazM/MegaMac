@@ -2689,4 +2689,11 @@ the build script should stop on that message right after synthesis.**
 fix; the script's loop stop is in since cf7b5b3):** no loop warning, first pass PASS, WNS +0.381
 (the HyperRAM pad path, as l2pace), cpu_clk +0.525 (fphand needed a re-roll for +0.257: the
 entry-clock request no longer hangs off the step's cone), WHS +0.012. Bitstream on the Mac,
-`~/megamac-builds/M5-fpu3-R6/`; not loaded yet.**
+`~/megamac-builds/M5-fpu3-R6/`.** Loaded 2026-11-01 19:05: boots to System 7.5.3 (DSErrCode 0,
+the trace counter climbing, 2414 disk commands with 0 failures/retries at the alert), the desktop
+and Speedometer run. Steve: "display sparkles as in bad vga cable again ... at least while
+booting, seems gone when os is loaded". The builds' HyperRAM read-capture hold (`hr_d_io[4]` ->
+the RWDS IDDR, path group hr_rwds, WHS +0.012) is the same in l2pace (clean on the desktop) and
+fpu3 (incremental from it, the I/O placement inherited), 0.123 in sonic9, 0.036 in fphand's
+re-roll: not the discriminator by itself, unless a warm board after a day's use crosses it.
+Whether l2pace/fphand showed the same during THEIR boots was never watched. Open.

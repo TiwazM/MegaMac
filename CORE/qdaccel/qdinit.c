@@ -135,6 +135,22 @@ static void PatSample(unsigned char verb, PixPatHandle pp, CGrafPtr port, const 
     if ((**pp).patXMap != NULL && *(**pp).patXMap != NULL) CopyLongs(m + 23, *(**pp).patXMap, 9);
 }
 
+/* The cursor's VBL task draws and saves-under at any moment; QuickDraw's own drawing shields
+   it for the rectangle first (the ROM's StdRect does, the extension bypasses that): without
+   it the task saved the pixels under the pointer while a fill was half done and restored that
+   stale patch later - black blocks along the menu where the pointer had passed, a white notch
+   in a title highlight (2026-11-02 00:55, the ring showed every fill right). Balanced by a
+   ShowCursor after the blit. The rect is in the port's local coordinates; ShieldCursor takes
+   it in global ones: offset by the PixMap's bounds. */
+static void ShieldRect(const Rect *r, const Scr *s)
+{
+    Rect g = *r;
+    Point o;
+    OffsetRect(&g, -s->bounds.left, -s->bounds.top);
+    o.h = 0; o.v = 0;
+    ShieldCursor(&g, o);
+}
+
 static int PortColor(GrafPtr p) { return (((CGrafPtr)p)->portVersion & 0xC000) == 0xC000; }
 
 /* ---------------------------------------------------------------------------- StdRect */
@@ -174,9 +190,11 @@ pascal void PatchRect(GrafVerb verb, const Rect *r)
     dst = scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes
           + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
     LOGOP(1, dst, (d.right - d.left) * scr.bpp, d.bottom - d.top, pat);
+    ShieldRect(&d, &scr);
     BltFill(dst, scr.rowBytes, (unsigned short)((d.right - d.left) * scr.bpp), (unsigned short)(d.bottom - d.top), pat, scr.bpp);
     BltWait();
     FlushBy(acc.flushSel - 1);
+    ShowCursor();
     acc.rectDone++;
 }
 
@@ -226,6 +244,8 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     so = ss.off + (unsigned long)(s.top - ss.bounds.top) * ss.rowBytes + (unsigned long)(s.left - ss.bounds.left) * ss.bpp;
     dof = ds.off + (unsigned long)(d.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(d.left - ds.bounds.left) * ds.bpp;
     LOGOP(2, dof, w, h, so);
+    ShieldRect(&d, &ds);
+    ShieldRect(&s, &ss);
     if (dof > so)
         BltCopy(so + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
                 dof + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h);
@@ -233,6 +253,8 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
         BltCopy(so, ss.rowBytes, dof, ds.rowBytes, (unsigned short)w, (unsigned short)h);
     BltWait();
     FlushBy(acc.flushSel - 1);
+    ShowCursor();
+    ShowCursor();
     acc.bitsDone++;
 }
 

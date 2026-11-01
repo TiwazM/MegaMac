@@ -90,35 +90,36 @@ static int PixScreen(const PixMap *pm, Scr *s)
     return 1;
 }
 
-/* A pattern that is one pixel value: a bit pattern (patType 0) of all 0 or all 1 bits - the
-   pixel is the port's background or foreground - or any PixPat whose EXPANDED form (patXData,
-   which QuickDraw fills in at the first draw, patXValid = -1, patXMap = its PixMap at the
-   current depth) repeats one pixel value, which covers System 7's colour window backgrounds
-   (type 1 PixPats, 2026-11-01: QDBench's EraseRect fell back on them). Returns the pixel
-   value for bpp 1 (8-bit index) or 2 (16-bit word). */
+/* A pattern that is one pixel value. The record QDBench's ports carry (read out of RAM on
+   2026-11-02): patType 0, patXValid -1, pat1Data AA55AA55... for black, white AND gray - that
+   8-byte field is not the pattern in System 7.5's records - while patXData, the EXPANSION
+   QuickDraw made at the first draw, is exact: 64 bytes of FF for black, 00 for white, FF 00
+   FF 00 for gray at 8 bit (patXMap's PixMap is empty, so the expansion's depth comes from the
+   handle's size: 8 rows of 8 pixels = 64 bytes at 8 bit, 128 at 16 bit). So: the expansion
+   when it is valid and of the screen's depth, else patData (the 1-bit pattern of a type 0
+   PixPat) when it is all 0 or all 1 bits (background / foreground). Returns the pixel value
+   for bpp 1 (8-bit index) or 2 (16-bit word). */
 static int SolidPat(PixPatHandle pp, CGrafPtr port, int bpp, unsigned long *pix)
 {
-    const unsigned char *pb;
     const unsigned char *xd;
-    const PixMap *xm;
-    int i, n, solid;
-    if (pp == NULL) return 0;
-    if ((**pp).patType == 0) {
-        pb = (const unsigned char *)&(**pp).pat1Data;
-        solid = 1;
-        for (i = 0; i < 8; i++) if (pb[i] != pb[0]) solid = 0;
-        if (solid && (pb[0] == 0x00 || pb[0] == 0xFF)) { *pix = pb[0] ? (unsigned long)port->fgColor : (unsigned long)port->bkColor; return 1; }
+    int i, n;
+    if (pp == NULL || *pp == NULL) return 0;
+    if ((**pp).patXValid == -1 && (**pp).patXData != NULL && *(**pp).patXData != NULL) {
+        n = (int)GetHandleSize((**pp).patXData);
+        if (n == 64 * bpp) {
+            xd = (const unsigned char *)*(**pp).patXData;
+            for (i = 0; i < n; i++) if (xd[i] != xd[i % bpp]) return 0;      /* every pixel = the first */
+            *pix = (bpp == 1) ? xd[0] : (((unsigned long)xd[0] << 8) | xd[1]);
+            return 1;
+        }
     }
-    if ((**pp).patXValid != -1 || (**pp).patXData == NULL || (**pp).patXMap == NULL) return 0;
-    xm = *(PixMapHandle)(**pp).patXMap;
-    if (xm == NULL || xm->pixelSize != 8 * bpp) return 0;
-    n = xm->rowBytes & 0x3FFF;
-    if (n < 8 * bpp) return 0;
-    xd = (const unsigned char *)*(**pp).patXData;
-    if (xd == NULL) return 0;
-    for (i = 0; i < 8 * n; i++) if (xd[i] != xd[i % bpp]) return 0;    /* every pixel = the first */
-    *pix = (bpp == 1) ? xd[0] : (((unsigned long)xd[0] << 8) | xd[1]);
-    return 1;
+    if ((**pp).patType == 0 && (**pp).patData != NULL && *(**pp).patData != NULL && GetHandleSize((**pp).patData) >= 8) {
+        xd = (const unsigned char *)*(**pp).patData;
+        for (i = 1; i < 8; i++) if (xd[i] != xd[0]) return 0;
+        if (xd[0] == 0x00) { *pix = (unsigned long)port->bkColor; return 1; }
+        if (xd[0] == 0xFF) { *pix = (unsigned long)port->fgColor; return 1; }
+    }
+    return 0;
 }
 
 static void CopyLongs(unsigned long *dst, const void *src, int n)

@@ -208,14 +208,14 @@ static long DetectFlush(void)
     unsigned long v;
     p[0] = 0x12345678UL;
     v = p[0];
-    BltFill(0x1F0000UL, 16, 16, 1, 0xCAFEBABEUL, 1);
+    BltFill(0x1F0000UL, 16, 16, 1, 0xCAFEBABEUL, 1);   /* writes CA CA CA CA: one byte a pixel */
     BltWait();
     v = p[0];
-    if (v == 0xCAFEBABEUL) return 2;              /* not cached at all: any selector will do */
+    if (v == 0xCACACACAUL) return 2;              /* not cached at all: any selector will do */
     HWPrivSel(2);
-    if (p[0] == 0xCAFEBABEUL) return 2;
+    if (p[0] == 0xCACACACAUL) return 2;
     HWPrivSel(1);
-    if (p[0] == 0xCAFEBABEUL) return 1;
+    if (p[0] == 0xCACACACAUL) return 1;
     return 0;
 }
 

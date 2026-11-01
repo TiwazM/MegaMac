@@ -57,10 +57,12 @@ static void RunOne(int which)
     us[which] = (unsigned long)((t1 - t0) * 16667UL / n);
 }
 
+/* System 7 patches these traps into RAM itself, so "not in the ROM" says nothing: look
+   for QDAccel's trampoline (move.l (sp)+,a1 = $225F, pea = $4879) at the trap address */
 static Boolean Patched(unsigned short trap)
 {
-    unsigned long a = (unsigned long)NGetTrapAddress(trap, kToolboxTrapType);
-    return (a & 0xFFF00000UL) != 0x40800000UL;          /* the Quadra 800 ROM at $40800000 */
+    unsigned short *a = (unsigned short *)NGetTrapAddress(trap, kToolboxTrapType);
+    return a != NULL && a[0] == 0x225F && a[1] == 0x4879;
 }
 
 static void DrawWindow(void)
@@ -73,8 +75,8 @@ static void DrawWindow(void)
     MoveTo(16, 20); DrawString("\pMegaMac QDBench - QuickDraw calls, microseconds each");
     TextFont(4); TextSize(9);
     MoveTo(16, 36); DrawString("\pdepth "); NumToString(depth, s); DrawString(s);
-    DrawString("\p   _StdRect "); DrawString(rectPatched ? "\ppatched" : "\pROM");
-    DrawString("\p   _StdBits "); DrawString(bitsPatched ? "\ppatched" : "\pROM");
+    DrawString("\p   _StdRect "); DrawString(rectPatched ? "\pQDAccel" : "\pnot ours");
+    DrawString("\p   _StdBits "); DrawString(bitsPatched ? "\pQDAccel" : "\pnot ours");
     for (i = 0; i < B_N; i++) {
         short y = 54 + 14 * i;
         MoveTo(16, y); DrawString((ConstStr255Param)names[i]);

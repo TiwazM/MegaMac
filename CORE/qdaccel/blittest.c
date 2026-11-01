@@ -46,8 +46,8 @@ static int CheckFill1(void)
     BltWait(); FlushDCache();
     for (i = 0; i < 64; i++)
         for (j = 0; j < 64; j++) {
-            unsigned char want = (unsigned char)(0x11223344UL >> (24 - 8 * (j & 3)));
-            if (VP(i * 64 + j)[0] != want) return 0;
+            /* BPP 1: the pattern is ONE pixel = PAT's byte 0, repeated (rtg_blitter pnext) */
+            if (VP(i * 64 + j)[0] != 0x11) return 0;
         }
     return 1;
 }
@@ -59,7 +59,8 @@ static int CheckFill2(void)
     BltWait(); FlushDCache();
     for (i = 0; i < 20; i++)
         for (j = 0; j < 100; j++) {
-            unsigned char want = (unsigned char)(0xAABBCCDDUL >> (24 - 8 * (j & 3)));
+            /* BPP 2: one pixel of two bytes = PAT's bytes 0 and 1, repeated */
+            unsigned char want = (j & 1) ? 0xBB : 0xAA;
             if (VP(0x1000 + i * 128 + j)[0] != want) return 0;
         }
     return 1;
@@ -106,17 +107,17 @@ static void CheckCache(void)
     unsigned long v;
     p[0] = 0x12345678UL;
     v = p[0];
-    BltFill(SCRATCH + 0x40000, 16, 16, 1, 0xCAFEBABEUL, 1);
+    BltFill(SCRATCH + 0x40000, 16, 16, 1, 0xCAFEBABEUL, 1);   /* writes CA CA CA CA (one byte a pixel) */
     BltWait();
     v = p[0];
-    staleSeen = (v == 0x12345678UL) ? 1 : (v == 0xCAFEBABEUL) ? 0 : -1;
+    staleSeen = (v == 0x12345678UL) ? 1 : (v == 0xCACACACAUL) ? 0 : -1;
     HWPrivSel(2);
     v = p[0];
-    fix2 = (v == 0xCAFEBABEUL) ? 1 : 0;
+    fix2 = (v == 0xCACACACAUL) ? 1 : 0;
     if (!fix2) {
         HWPrivSel(1);
         v = p[0];
-        fix1 = (v == 0xCAFEBABEUL) ? 1 : 0;
+        fix1 = (v == 0xCACACACAUL) ? 1 : 0;
     } else fix1 = -1;
 }
 

@@ -2586,3 +2586,22 @@ item, not touched. Proofs: run_fdiv_irq.sh (PROG 0/1/2 with interrupts every 61/
 PASS; PROG 3, the misaligned FMOVE.D, hangs in this bench as before - its L1 stand-in has no
 bus unit to split the access), tb_fpu_fdiv, the upstream suite 86/86 (the `fpureal*` legs
 with the real unit), run_dmastress, run_pfstress, run_move16, run_frag.**
+
+**fphand on the board (M5-fphand-R6, 2026-11-01):** built on the PC overnight (`NO_REF_SYNTH=1
+REF=M5-l2pace-R6`, Vivado 2022.2): the first pass missed by 0.023 ns on cpu_clk (routed -0.440,
+twelve endpoints in EA-fetch's operand/store-data output register, a 27-level, 86 % routing path
+from EA-calc's register-kind field through the register-file read - a placement, not a new
+logic depth; post-route phys_opt -0.023), re-roll 1 (phys_opt AggressiveExplore on the kept
+placement) stayed at -0.023, re-roll 2 (place ExtraPostPlacementOpt, route Explore) PASSED:
+WNS +0.257, cpu_clk +0.257, WHS +0.036. Loaded 2026-11-01 15:20 after the 486 core left the
+board: boots to System 7.5.3 (DSErrCode 0, trace counter climbing, 0 disk failures/retries),
+no flicker. Speedometer 4.02 (Quadra 605 = 1), Steve's first run on it, a Benchmark Mix still in
+progress on the screenshot: KWhetstones 1280.257/s = 4.353 (l2pace 4.27), Dhrystones 19788.6
+= 1.145, Towers 0.470 s 1.359, Quick Sort 1.709, Bubble Sort 1.715; the standard tests Disk
+4.418, Graphics 0.529, Math 15.541 (l2pace 15.2), PR 1.147. The FP gain on the board is a few
+percent, as the clock counts predicted for the FPSP-bound KWhet (its FP work is mostly the
+transcendental library, not the unit's loop turns); the full Benchmark Mix and MacBench FP
+follow when Steve posts them. Also noted: the HDMI capture card sometimes shows its own
+splash with the Mac running (Steve: "hdmi bugs out sometimes for capture"), a second grab a
+minute later worked; the Mac's VRAM screenshot over serial (`screenshot.py -S`) is the
+independent check.**

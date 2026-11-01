@@ -38,7 +38,7 @@ typedef struct Ctx {
     unsigned long magic;
     long          version;
     long          enabled;         /* 0 = everything to the ROM (the monitor's switch) */
-    long          flushSel;        /* the HWPriv selector that flushes the data cache */
+    long          flushSel;        /* 1 + the flush candidate (0 _FlushCodeCache, 2/1 _HWPriv selectors); 0 = none */
     StdRectProc   oldRect;
     StdBitsProc   oldBits;
     unsigned long rectCalls, rectDone, bitsCalls, bitsDone;
@@ -117,7 +117,7 @@ pascal void PatchRect(GrafVerb verb, const Rect *r)
           + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
     BltFill(dst, scr.rowBytes, (unsigned short)((d.right - d.left) * scr.bpp), (unsigned short)(d.bottom - d.top), pat, scr.bpp);
     BltWait();
-    HWPrivSel(acc.flushSel);
+    FlushBy(acc.flushSel - 1);
     acc.rectDone++;
 }
 
@@ -172,7 +172,7 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     else
         BltCopy(so, ss.rowBytes, dof, ds.rowBytes, (unsigned short)w, (unsigned short)h);
     BltWait();
-    HWPrivSel(acc.flushSel);
+    FlushBy(acc.flushSel - 1);
     acc.bitsDone++;
 }
 
@@ -192,18 +192,11 @@ static void *GetToolTrap(unsigned short trap)
 
 static long DetectFlush(void)
 {
-    volatile unsigned long *p = (volatile unsigned long *)(VRAM_BASE + 0x1F0000UL);
-    unsigned long v;
-    p[0] = 0x12345678UL;
-    v = p[0];
-    BltFill(0x1F0000UL, 16, 16, 1, 0xCAFEBABEUL, 1);   /* writes CA CA CA CA */
-    BltWait();
-    v = p[0];
-    if (v == 0xCACACACAUL) return 2;
-    HWPrivSel(2);
-    if (p[0] == 0xCACACACAUL) return 2;
-    HWPrivSel(1);
-    if (p[0] == 0xCACACACAUL) return 1;
+    static unsigned long ramProbe[8];      /* in the resource's data: ordinary RAM, copyback */
+    long cands[3] = { 0, 2, 1 };
+    int i;
+    for (i = 0; i < 3; i++)
+        if (FlushCheck(cands[i], 0x1F0000UL, ramProbe) == 1) return cands[i] + 1;   /* stored +1: 0 = none */
     return 0;
 }
 
@@ -228,7 +221,7 @@ void _start(void)
     if (!((Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)))) return;
     if (!BltPresent()) return;
     acc.flushSel = DetectFlush();
-    if (acc.flushSel == 0) return;
+    if (acc.flushSel == 0) return;              /* no candidate both fresh and safe */
     acc.oldRect = (StdRectProc)GetToolTrap(_StdRect);
     acc.oldBits = (StdBitsProc)GetToolTrap(_StdBits);
     SetToolTrap(_StdRect, (void *)PatchRect);

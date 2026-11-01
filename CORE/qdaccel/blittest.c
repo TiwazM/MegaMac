@@ -13,11 +13,11 @@
 #define VP(off)   ((volatile unsigned char *)(VRAM_BASE + SCRATCH + (off)))
 #define VL(off)   ((volatile unsigned long *)(VRAM_BASE + SCRATCH + (off)))
 
-enum { R_ID, R_FILL1, R_FILL2, R_COPY, R_OVERLAP, R_STALE, R_FLUSH2, R_FLUSH1, R_TFILLB, R_TFILLC, R_TCOPYB, R_TCOPYC, R_N };
+enum { R_ID, R_FILL1, R_FILL2, R_COPY, R_OVERLAP, R_FCC, R_FLUSH2, R_FLUSH1, R_TFILLB, R_TFILLC, R_TCOPYB, R_TCOPYC, R_N };
 static const void *names[R_N] = {
     "\pblitter ID $B11B", "\pfill, 1 byte a pixel", "\pfill, 2 bytes a pixel", "\pcopy, odd alignment, other stride",
-    "\pcopy 3 lines down (overlap)", "\pcached line stale after a blit", "\pHWPriv 2 (FlushDataCache) fixes it",
-    "\pHWPriv 1 fixes it", "\pfill 256 KB, blitter (ms)", "\pfill 256 KB, CPU move.l (ms)",
+    "\pcopy 3 lines down (overlap)", "\pFlushCodeCache: fresh + safe", "\pHWPriv 2: fresh + safe",
+    "\pHWPriv 1: fresh + safe", "\pfill 256 KB, blitter (ms)", "\pfill 256 KB, CPU move.l (ms)",
     "\pcopy 256 KB, blitter (ms)", "\pcopy 256 KB, CPU move.l (ms)" };
 static long result[R_N];       /* 1 ok / 0 bad / -1 not run; the timings in 1/100 ms */
 static int done = 0;
@@ -43,7 +43,7 @@ static int CheckFill1(void)
 {
     long i, j;
     BltFill(SCRATCH, 64, 64, 64, 0x11223344UL, 1);
-    BltWait(); FlushDCache();
+    BltWait(); FlushBoth();
     for (i = 0; i < 64; i++)
         for (j = 0; j < 64; j++) {
             /* BPP 1: the pattern is ONE pixel = PAT's byte 0, repeated (rtg_blitter pnext) */
@@ -56,7 +56,7 @@ static int CheckFill2(void)
 {
     long i, j;
     BltFill(SCRATCH + 0x1000, 128, 100, 20, 0xAABBCCDDUL, 2);
-    BltWait(); FlushDCache();
+    BltWait(); FlushBoth();
     for (i = 0; i < 20; i++)
         for (j = 0; j < 100; j++) {
             /* BPP 2: one pixel of two bytes = PAT's bytes 0 and 1, repeated */
@@ -74,7 +74,7 @@ static int CheckCopy(void)
         for (x = 0; x < 100; x++)
             VP(0x10000 + y * 128 + x)[0] = (unsigned char)(x * 7 + y * 13);
     BltCopy(SCRATCH + 0x10000, 128, SCRATCH + 0x20001, 200, 100, 40);
-    BltWait(); FlushDCache();
+    BltWait(); FlushBoth();
     for (y = 0; y < 40; y++)
         for (x = 0; x < 100; x++)
             if (VP(0x20001 + y * 200 + x)[0] != (unsigned char)(x * 7 + y * 13)) return 0;
@@ -90,41 +90,29 @@ static int CheckOverlap(void)
         for (x = 0; x < 64; x++)
             VP(0x30000 + y * 64 + x)[0] = (unsigned char)(y < 30 ? (x ^ (y * 5)) : 0xEE);
     BltCopy(SCRATCH + 0x30000 + 29 * 64, -64, SCRATCH + 0x30000 + 32 * 64, -64, 64, 30);
-    BltWait(); FlushDCache();
+    BltWait(); FlushBoth();
     for (y = 0; y < 30; y++)
         for (x = 0; x < 64; x++)
             if (VP(0x30000 + (y + 3) * 64 + x)[0] != (unsigned char)(x ^ (y * 5))) return 0;
     return 1;
 }
 
-/* the cache: write a longword, read it back (the line is in the data cache now), blit
-   over it, read again without a flush (stale = the cache is doing its job: 1), then with
-   the two candidate flush selectors */
-static long staleSeen, fix2, fix1;
+/* the cache: for each flush candidate, does a VRAM line cached before a blit read fresh after
+   it (the job), and does a dirty RAM longword survive it (the safety: a bare invalidate would
+   throw copyback data away - the Finder bombed with error 28 on 2026-11-01 this way) */
+static long flushRes[3];
+static unsigned long ramProbe[8];
 static void CheckCache(void)
 {
-    volatile unsigned long *p = VL(0x40000);
-    unsigned long v;
-    p[0] = 0x12345678UL;
-    v = p[0];
-    BltFill(SCRATCH + 0x40000, 16, 16, 1, 0xCAFEBABEUL, 1);   /* writes CA CA CA CA (one byte a pixel) */
-    BltWait();
-    v = p[0];
-    staleSeen = (v == 0x12345678UL) ? 1 : (v == 0xCACACACAUL) ? 0 : -1;
-    HWPrivSel(2);
-    v = p[0];
-    fix2 = (v == 0xCACACACAUL) ? 1 : 0;
-    if (!fix2) {
-        HWPrivSel(1);
-        v = p[0];
-        fix1 = (v == 0xCACACACAUL) ? 1 : 0;
-    } else fix1 = -1;
+    long cands[3] = { 0, 2, 1 };
+    int i;
+    for (i = 0; i < 3; i++) flushRes[i] = FlushCheck(cands[i], SCRATCH + 0x40000, ramProbe);
 }
 
 /* ---- the timings: 256 KB = 512 lines of 512 bytes ---- */
 static void TFillBlit(long n)
 {
-    while (n-- > 0) { BltFill(SCRATCH, 512, 512, 512, 0x5A5A5A5AUL, 1); BltWait(); FlushDCache(); }
+    while (n-- > 0) { BltFill(SCRATCH, 512, 512, 512, 0x5A5A5A5AUL, 1); BltWait(); FlushBoth(); }
 }
 static void TFillCpu(long n)
 {
@@ -138,7 +126,7 @@ static void TFillCpu(long n)
 }
 static void TCopyBlit(long n)
 {
-    while (n-- > 0) { BltCopy(SCRATCH, 512, SCRATCH + 0x40000, 512, 512, 512); BltWait(); FlushDCache(); }
+    while (n-- > 0) { BltCopy(SCRATCH, 512, SCRATCH + 0x40000, 512, 512, 512); BltWait(); FlushBoth(); }
 }
 static void TCopyCpu(long n)
 {
@@ -162,7 +150,7 @@ static void RunAll(void)
     result[R_FILL2] = CheckFill2(); done = 3;
     result[R_COPY] = CheckCopy(); done = 4;
     result[R_OVERLAP] = CheckOverlap(); done = 5;
-    CheckCache(); result[R_STALE] = staleSeen; result[R_FLUSH2] = fix2; result[R_FLUSH1] = fix1; done = 8;
+    CheckCache(); result[R_FCC] = flushRes[0]; result[R_FLUSH2] = flushRes[1]; result[R_FLUSH1] = flushRes[2]; done = 8;
     t = TicksOf(TFillBlit, 20);  result[R_TFILLB] = (long)(t * 100000UL / 60 / 20); done = 9;    /* 1/100 ms a run... */
     t = TicksOf(TFillCpu, 20);   result[R_TFILLC] = (long)(t * 100000UL / 60 / 20); done = 10;
     t = TicksOf(TCopyBlit, 20);  result[R_TCOPYB] = (long)(t * 100000UL / 60 / 20); done = 11;
@@ -189,7 +177,8 @@ static void DrawWindow(void)
                 NumStr(result[i] % 100 / 10, s); DrawString(s);
                 NumStr(result[i] % 10, s); DrawString(s);
             } else if (result[i] == 1) DrawString("\pOK");
-            else if (result[i] == 0) DrawString(i == R_STALE ? "\pno (not cached?)" : "\pBAD");
+            else if (result[i] == 0) DrawString((i >= R_FCC && i <= R_FLUSH1) ? "\pstale (no flush)" : "\pBAD");
+            else if (result[i] == -1 && i >= R_FCC && i <= R_FLUSH1) DrawString("\pDESTROYS dirty data");
             else DrawString("\p-");
         } else if (i == done) DrawString("\p...");
     }

@@ -2685,3 +2685,8 @@ deep step cone out of the request. Same clocks; run_fdiv_irq, fpturn, upstream s
 Synthesis had said so nine minutes in - three `CRITICAL WARNING: [Synth 8-295] found timing
 loop` lines (ap040_pipe_pkg.sv:367 twice, ap040_ea_fetch.v:38), none in any earlier build:
 the build script should stop on that message right after synthesis.**
+**M5-fpu3-R6 (PC, 2026-11-01 17:56-18:39, `NO_REF_SYNTH=1 REF=M5-l2pace-R6`, build 8 with the
+fix; the script's loop stop is in since cf7b5b3):** no loop warning, first pass PASS, WNS +0.381
+(the HyperRAM pad path, as l2pace), cpu_clk +0.525 (fphand needed a re-roll for +0.257: the
+entry-clock request no longer hangs off the step's cone), WHS +0.012. Bitstream on the Mac,
+`~/megamac-builds/M5-fpu3-R6/`; not loaded yet.**

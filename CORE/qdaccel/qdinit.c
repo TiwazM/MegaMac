@@ -31,6 +31,12 @@
 typedef pascal void (*StdRectProc)(GrafVerb verb, const Rect *r);
 typedef pascal void (*StdBitsProc)(const BitMap *src, const Rect *srcR, const Rect *dstR, INTEGER mode, RgnHandle mask);
 
+/* boot diagnostics (2026-11-01): three 16-bit writes into blitter registers no blit is using
+   (SRC hi/lo, BG hi) - the trace ring's filter on the blitter window records them with the PC */
+#define MARK(tag, val) do { unsigned long _v = (unsigned long)(val); \
+    BLT_REG(BLT_SRC_HI) = (unsigned short)(tag); BLT_REG(BLT_SRC_LO) = (unsigned short)(_v >> 16); \
+    BLT_REG(BLT_BG_HI) = (unsigned short)(_v & 0xFFFF); } while (0)
+
 #define QD_MAGIC  0x4D4D7164UL   /* 'MMqd' */
 #define QD_GESTALT 0x4D4D7164UL
 
@@ -89,6 +95,7 @@ pascal void PatchRect(GrafVerb verb, const Rect *r)
     acc.verbs[(unsigned char)verb & 7]++;
     GetPort(&gp);
     port = (CGrafPtr)gp;
+    if (acc.rectCalls <= 6) { MARK(0xA000 + acc.rectCalls, gp); MARK(0xA100 + acc.rectCalls, acc.oldRect); }
     if (!acc.enabled) why = W_OFF;
     else if (!PortColor(gp)) why = W_NOTCOLOR;
     else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &scr)) why = W_NOTSCREEN;
@@ -190,6 +197,17 @@ static void *GetToolTrap(unsigned short trap)
     return a;
 }
 
+/* _NewGestalt ($A3AD): Retro68's Multiverse headers inline NewGestalt as $A1AD, which is
+   plain Gestalt - the extension then asked for its own selector instead of registering it and
+   got gestaltUndefSelectorErr back (trace markers, 2026-11-01 23:15) */
+static short NewGestaltSel(unsigned long sel, void *proc)
+{
+    register unsigned long d0 __asm__("d0") = sel;
+    register void *a0 __asm__("a0") = proc;
+    __asm__ volatile(".word 0xA3AD" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+    return (short)d0;
+}
+
 static long DetectFlush(void)
 {
     /* on the stack, NOT a zero-initialised static: a flat code resource's BSS has no home
@@ -210,6 +228,67 @@ pascal OSErr GestaltQD(OSType selector, long *response)
     return noErr;
 }
 
+static const unsigned long iconBits[32] = {
+    0x00000000UL,
+    0x3FFFFFFCUL,
+    0x40000002UL,
+    0x4F3C0002UL,
+    0x50A20002UL,
+    0x50A20002UL,
+    0x50A203F2UL,
+    0x52A207E2UL,
+    0x4F3C0FC2UL,
+    0x42001F82UL,
+    0x40003F02UL,
+    0x40007E02UL,
+    0x4000FC02UL,
+    0x4001F802UL,
+    0x4003F002UL,
+    0x4007E002UL,
+    0x400FC002UL,
+    0x401F8002UL,
+    0x403F0002UL,
+    0x407E0002UL,
+    0x40FC0002UL,
+    0x41F80002UL,
+    0x43F00002UL,
+    0x47E03902UL,
+    0x4FC02502UL,
+    0x5F802502UL,
+    0x40003902UL,
+    0x40002102UL,
+    0x40002102UL,
+    0x40000002UL,
+    0x3FFFFFFCUL,
+    0x00000000UL
+};
+
+/* the icon parade (ShowINIT's convention): low memory $92C holds the next x, $92E its check
+   (x XOR $1021); the icon goes at the bottom left of the main screen, 40 pixels a slot.
+   Drawn through the Window Manager port, which exists at extension time. */
+static void ShowIcon(void)
+{
+    short *px = (short *)0x92C, *pchk = (short *)0x92E;
+    short x = (*pchk == (short)(*px ^ 0x1021)) ? *px : 8;
+    GrafPtr wm, save;
+    GDHandle gd = GetMainDevice();
+    BitMap bm;
+    Rect src, dst;
+    if (gd == NULL) return;
+    GetPort(&save);
+    GetWMgrPort(&wm);
+    SetPort(wm);
+    bm.baseAddr = (Ptr)iconBits;
+    bm.rowBytes = 4;
+    SetRect(&bm.bounds, 0, 0, 32, 32);
+    src = bm.bounds;
+    SetRect(&dst, x, (**gd).gdRect.bottom - 40, x + 32, (**gd).gdRect.bottom - 8);
+    CopyBits(&bm, &wm->portBits, &src, &dst, srcCopy, NULL);
+    SetPort(save);
+    *px = x + 40;
+    *pchk = (short)(*px ^ 0x1021);
+}
+
 extern char _rsrc_start[];     /* the start of the code resource (Elf2Mac's flat linker script) */
 
 void _start(void)
@@ -219,15 +298,29 @@ void _start(void)
     RETRO68_RELOCATE();
     /* keep the code: detach the resource from the file and lock it in the system heap */
     h = RecoverHandle((Ptr)_rsrc_start);
+    MARK(0x0001, _rsrc_start);
+    MARK(0x0002, h);
+    MARK(0x0003, &acc);
+    MARK(0x0004, acc.magic);
     if (h != NULL) { DetachResource(h); HLock(h); }
     if (Button()) return;                                  /* the escape hatch */
     if (!((Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)))) return;
     if (!BltPresent()) return;
     acc.flushSel = DetectFlush();
     if (acc.flushSel == 0) return;              /* no candidate both fresh and safe */
+    MARK(0x0005, acc.flushSel);
     acc.oldRect = (StdRectProc)GetToolTrap(_StdRect);
     acc.oldBits = (StdBitsProc)GetToolTrap(_StdBits);
+    MARK(0x0006, acc.oldRect);
+    MARK(0x0007, acc.oldBits);
+    MARK(0x0008, PatchRect);
     SetToolTrap(_StdRect, (void *)PatchRect);
     SetToolTrap(_StdBits, (void *)PatchBits);
-    NewGestalt(QD_GESTALT, (SelectorFunctionUPP)GestaltQD);
+    MARK(0x0009, GetToolTrap(_StdRect));
+    MARK(0x000A, NewGestaltSel(QD_GESTALT, (void *)GestaltQD));
+    resp = 0;
+    MARK(0x000B, Gestalt(QD_GESTALT, &resp));
+    MARK(0x000C, resp);
+    ShowIcon();
+    MARK(0x000D, 0);
 }

@@ -2805,3 +2805,26 @@ pattern is ONE byte repeated (`pnext` returns 0 for bpp 1: PAT is one pixel of 1
 bytes), so the gray dither needs the pattern-row extension (M6.5) and increment 1 fills
 solid colour only. BlitTest's copy check writes its source with the CPU right before the
 command: the vramfp-queue ordering hole would show there as a failed copy.
+
+**Native 800x600 is broken on the current builds (Steve, 2026-11-01 evening, fpu3).** The
+Monitors > Options switch to 800x600 selects the 800x600 60 Hz HDMI mode (the HDMI
+Settings radio shows it), the capture card decodes a full, correct 800x600 desktop - and the
+Dell P1917S shows a mangled picture it calls 640x480, nothing at all after a DVI toggle, and
+nothing after a cable re-plug; the mouse pointer "does not move" (the Dell's picture, not the
+Mac: the trace counter climbs throughout); two capture frames minutes apart are identical.
+With Native resolution OFF and the menu's 800x600 60 Hz mode (the same mode table entry) the
+Dell shows the picture. So the native path emits something in this one mode that the Dell
+refuses and the capture card tolerates, or the scaler's picture freezes in it (the identical
+frames; not proven - the menu bar clock was under the overlay). 800x600 native was last seen
+right on 2026-10-25 (M4-video4-R6); since then the HDMI path changed only in the help menu's
+pivot (osm-corner, overlay arithmetic, no timing) and the DAFB in the boot picture (afa516c:
+`spl_act` drives ena/stride/the mode while the logo shows). Not the pixel clock (slot 111 =
+40 MHz, untouched), not the mode entry (VESA 800x600, VIC 65 - and DVI on fails too). The
+A/B on M4-video4-R6 (loaded 21:08) is blocked: that build's SONIC is a stub and the System
+now opens EtherTalk at boot, so the ROM's Ethernet driver spins reading $50F0A000 (CR =
+$0024) for ever; Shift at boot ("extensions off") is not seen by the ROM either - a second
+bug: the ADB keyboard's modifier state at boot. Next: AppleTalk set inactive in the Chooser
+on fpu3 (PRAM), then video4 boots and the A/B can run; or reproduce native 800x600 on fpu3
+with the capture card and the menu closed (does the Finder's clock advance?), then the
+DAFB/scaler state. Also to record: the icons cut off at the right edge after the switch are
+the Finder's saved positions from the 832-wide desktop, not the core.

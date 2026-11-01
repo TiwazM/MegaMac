@@ -19,7 +19,6 @@ static WindowPtr win;
 static Boolean quitting = false;
 static Rect area;                        /* the drawing area in the window */
 static short depth;
-static Boolean rectPatched, bitsPatched;
 
 static void Body(int which)
 {
@@ -57,12 +56,14 @@ static void RunOne(int which)
     us[which] = (unsigned long)((t1 - t0) * 16667UL / n);
 }
 
-/* System 7 patches these traps into RAM itself, so "not in the ROM" says nothing: look
-   for QDAccel's trampoline (move.l (sp)+,a1 = $225F, pea = $4879) at the trap address */
-static Boolean Patched(unsigned short trap)
+/* the QDAccel extension registers Gestalt 'MMqd' with the address of its state block;
+   its `enabled` switch (the monitor flips it) says whether the blitter is in use */
+typedef struct { unsigned long magic; long version; long enabled; } QDState;
+static const void *AccelState(void)
 {
-    unsigned short *a = (unsigned short *)NGetTrapAddress(trap, kToolboxTrapType);
-    return a != NULL && a[0] == 0x225F && a[1] == 0x4879;
+    long resp;
+    if (Gestalt(0x4D4D7164UL, &resp) != noErr || resp == 0 || ((QDState *)resp)->magic != 0x4D4D7164UL) return "\pno QDAccel extension";
+    return ((QDState *)resp)->enabled ? "\pQDAccel ON" : "\pQDAccel off";
 }
 
 static void DrawWindow(void)
@@ -75,8 +76,7 @@ static void DrawWindow(void)
     MoveTo(16, 20); DrawString("\pMegaMac QDBench - QuickDraw calls, microseconds each");
     TextFont(4); TextSize(9);
     MoveTo(16, 36); DrawString("\pdepth "); NumToString(depth, s); DrawString(s);
-    DrawString("\p   _StdRect "); DrawString(rectPatched ? "\pQDAccel" : "\pnot ours");
-    DrawString("\p   _StdBits "); DrawString(bitsPatched ? "\pQDAccel" : "\pnot ours");
+    DrawString("\p   "); DrawString((ConstStr255Param)AccelState());
     for (i = 0; i < B_N; i++) {
         short y = 54 + 14 * i;
         MoveTo(16, y); DrawString((ConstStr255Param)names[i]);
@@ -96,8 +96,6 @@ int main(void)
     InitGraf(&qd.thePort); InitFonts(); InitWindows(); InitMenus(); TEInit(); InitDialogs(NULL); InitCursor();
     gd = GetMainDevice();
     depth = (**(**gd).gdPMap).pixelSize;
-    rectPatched = Patched(_StdRect);
-    bitsPatched = Patched(_StdBits);
     SetRect(&r, 30, 40, 30 + 460, 40 + 560);
     win = NewCWindow(NULL, &r, "\pQDBench", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);

@@ -4,4 +4,16 @@ project(QDAccel C)
 add_application(BlitTest blittest.c)
 add_application(QDBench qdbench.c)
 add_application(QDAccel qdaccel.c)
-set_source_files_properties(blittest.c qdbench.c qdaccel.c PROPERTIES COMPILE_FLAGS "-m68040 -O2")
+set_source_files_properties(blittest.c qdbench.c qdaccel.c qdinit.c PROPERTIES COMPILE_FLAGS "-m68040 -O2")
+
+# The extension: a flat code resource (Elf2Mac --mac-flat, its own _start) wrapped by Rez
+# as 'INIT' 128 in a file of type INIT (qdinit.r); QDInit.bin is the MacBinary for the CD.
+add_executable(QDInit qdinit.c)
+target_link_options(QDInit PRIVATE "LINKER:--mac-flat")
+set_target_properties(QDInit PROPERTIES OUTPUT_NAME QDInit.flt)
+add_custom_command(
+    OUTPUT QDInit.bin
+    COMMAND ${REZ} ${CMAKE_CURRENT_SOURCE_DIR}/qdinit.r -o QDInit.bin -t INIT -c MMqd
+    DEPENDS QDInit ${CMAKE_CURRENT_SOURCE_DIR}/qdinit.r
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+add_custom_target(QDInit_INIT ALL DEPENDS QDInit.bin)

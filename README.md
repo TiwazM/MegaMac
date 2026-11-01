@@ -11,9 +11,14 @@ and menu. It boots the Quadra 800 ROM. The first release target is
 **Status: alpha, under construction, nothing to download yet.** On the
 developer's MEGA65 R6 the core formats a blank disk image with Apple HD SC
 Setup, installs System 7.5.3 from the CD image and boots from the installed
-disk to the Finder, with 60 MB of RAM, the start-up chime and the Sound
-Manager's sounds, a mouse and keyboard, and settings that survive a power
-cycle. Progress, design notes and the open items are in
+disk to the Finder, with 60 MB of RAM, colour at every depth from Black &
+White to Thousands at the Quadra 800's resolutions, the start-up chime and the
+Sound Manager's sounds, a mouse and keyboard, Ethernet (EtherTalk and MacTCP
+over the MEGA65's port), files copied in from the SD card, and settings that
+survive a power cycle. Speedometer 4 puts it level with a Quadra 800 on the
+integer tests, at 0.94 of the floating-point mark of a Quadra 605 (the 800:
+0.98) and at two thirds of the 800 on QuickDraw, which is what the blitter is
+for next. Progress, design notes and the open items are in
 [doc/developers/fantasy-mac.md](doc/developers/fantasy-mac.md).
 
 | Milestone | What | State |
@@ -23,7 +28,7 @@ cycle. Progress, design notes and the open items are in
 | M2 | VIA1/VIA2, interrupt glue, the I/O slice, RTC/PRAM, SONIC, SCSI chip and ADB transceiver models, a CPU trace (screen and serial) with the PC | done (2026-10-22) |
 | M3 | Framebuffer: the Macintosh picture on HDMI; ADB keyboard and mouse | done (2026-10-22) |
 | M4 | Boots Mac OS from a disk image on the SD card; PRAM persists | **done (2026-10-25)**: the 53C96 SCSI chip with a hard disk and a CD-ROM target served by the SD sector engine; HD SC Setup formats the image, the installer fills it, the Mac boots from it; the Z8530 and EASC models (sound, including the ROM's CD-XA compressed chime); the 256 PRAM bytes in `/megamac/pram.bin`, the clock from the MEGA65's battery RTC; 60 MB of RAM in the four banks the ROM sizes and packs |
-| M5 | **Release 1: System 7.5.5**: the SD Card Tool (done 2026-10-25) lists the SD card and copies files to the Mac; the 7.5.5 update and a round of real use follow; Ethernet (the built-in SONIC on the MEGA65's PHY); Color QuickDraw with the Macintosh pixel formats from 1-bit to 32-bit colour | next |
+| M5 | **Release 1 feature set**: the SD Card Tool lists the SD card and copies files to the Mac; Ethernet (the built-in SONIC on the MEGA65's PHY: EtherTalk, MacTCP); Color QuickDraw with the Macintosh pixel formats from 1-bit to 16-bit at the Quadra's resolutions; the 68040's FPU and caches brought up to speed; a round of real use | **done (2026-11-01)**: the SD Card Tool (2026-10-25), colour at every depth and resolution of the Quadra 800's table (2026-10-26), Ethernet with EtherTalk and MacTCP (2026-10-28, hardened under a frame flood 2026-10-30), the data cache's misaligned path, MOVE16 as a line path and the L2 pacing (2026-10-30/31), three rounds on the FPU hand-over (2026-10-26 to 11-01). System 7.5.3 is the system under test; the 7.5.5 update is deliberately left for later so the test conditions stay the same |
 | M6 | QuickDraw acceleration: rectangle fills, bitmap copies and scrolling go to the blitter | |
 | M7 | The fantasy GPU: 2D acceleration beyond the blitter, then a Voodoo 1 inspired, Glide compatible 3D unit if the FPGA has room | |
 

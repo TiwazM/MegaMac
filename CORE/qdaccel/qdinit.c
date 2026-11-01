@@ -192,7 +192,10 @@ static void *GetToolTrap(unsigned short trap)
 
 static long DetectFlush(void)
 {
-    static unsigned long ramProbe[8];      /* in the resource's data: ordinary RAM, copyback */
+    /* on the stack, NOT a zero-initialised static: a flat code resource's BSS has no home
+       of its own, and the first extension build wrote this probe into low memory - straight
+       into the exception vectors - and died at the next trap (trace ring, 2026-11-01 22:41) */
+    unsigned long ramProbe[8];
     long cands[3] = { 0, 2, 1 };
     int i;
     for (i = 0; i < 3; i++)

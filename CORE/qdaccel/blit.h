@@ -54,27 +54,6 @@ static inline void FlushBoth(void)
 /* run flush candidate `sel` (0 = _FlushCodeCache, 1/2 = _HWPriv selectors) */
 static inline void FlushBy(long sel) { if (sel == 0) FlushBoth(); else HWPrivSel(sel); }
 
-/* Does candidate `sel` do its job SAFELY? (1) a VRAM line read into the data cache, then
-   overwritten by the blitter, must read fresh afterwards; (2) a longword in RAM written just
-   before (a dirty copyback line) must survive it - a bare invalidate would throw the write away
-   and corrupt the heap. Returns 1 = fresh and safe, 0 = stale, -1 = DESTROYS dirty data.
-   scratch: a VRAM byte offset nothing displays; ram: a longword in ordinary RAM. */
-static inline int FlushCheck(long sel, unsigned long scratch, volatile unsigned long *ram)
-{
-    volatile unsigned long *p = (volatile unsigned long *)(VRAM_BASE + scratch);
-    unsigned long v;
-    p[0] = 0x12345678UL;
-    v = p[0];
-    BltFill(scratch, 16, 16, 1, 0xCAFEBABEUL, 1);           /* writes CA CA CA CA behind the cached line */
-    BltWait();
-    ram[0] = 0x600D0001UL;
-    ram[1] = 0x600D0002UL;                                   /* dirty, in the cache */
-    FlushBy(sel);
-    if (ram[0] != 0x600D0001UL || ram[1] != 0x600D0002UL) return -1;
-    v = p[0];
-    return (v == 0xCACACACAUL) ? 1 : 0;
-}
-
 /* a fill: dst = VRAM byte offset of the first line, dstride = signed bytes to the next line,
    width in bytes, height in lines, pat = the four bytes in memory order, bpp = 1, 2 or 4 */
 static inline void BltFill(unsigned long dst, short dstride, unsigned short width, unsigned short height,
@@ -109,6 +88,27 @@ static inline void BltCopy(unsigned long src, short sstride, unsigned long dst, 
     BLT_REG(BLT_HEIGHT)  = height;
     BLT_REG(BLT_MASK)    = 0xFF;
     BLT_REG(BLT_CMD)     = BLT_CMD_COPY;
+}
+
+/* Does candidate `sel` do its job SAFELY? (1) a VRAM line read into the data cache, then
+   overwritten by the blitter, must read fresh afterwards; (2) a longword in RAM written just
+   before (a dirty copyback line) must survive it - a bare invalidate would throw the write away
+   and corrupt the heap. Returns 1 = fresh and safe, 0 = stale, -1 = DESTROYS dirty data.
+   scratch: a VRAM byte offset nothing displays; ram: a longword in ordinary RAM. */
+static inline int FlushCheck(long sel, unsigned long scratch, volatile unsigned long *ram)
+{
+    volatile unsigned long *p = (volatile unsigned long *)(VRAM_BASE + scratch);
+    unsigned long v;
+    p[0] = 0x12345678UL;
+    v = p[0];
+    BltFill(scratch, 16, 16, 1, 0xCAFEBABEUL, 1);           /* writes CA CA CA CA behind the cached line */
+    BltWait();
+    ram[0] = 0x600D0001UL;
+    ram[1] = 0x600D0002UL;                                   /* dirty, in the cache */
+    FlushBy(sel);
+    if (ram[0] != 0x600D0001UL || ram[1] != 0x600D0002UL) return -1;
+    v = p[0];
+    return (v == 0xCACACACAUL) ? 1 : 0;
 }
 
 #endif

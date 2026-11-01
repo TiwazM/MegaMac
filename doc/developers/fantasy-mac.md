@@ -2605,3 +2605,19 @@ follow when Steve posts them. Also noted: the HDMI capture card sometimes shows 
 splash with the Mac running (Steve: "hdmi bugs out sometimes for capture"), a second grab a
 minute later worked; the Mac's VRAM screenshot over serial (`screenshot.py -S`) is the
 independent check.**
+**The full Speedometer comparison on fphand (Steve, 2026-11-01 15:3x, Quadra 605 = 1;
+the Quadra 800 record in brackets):** CPU 1.58 (1.31), Graphics 0.53 (1.22), Disk 4.42
+(1.90), Math 15.54 (19.78), PR 1.15 (1.51); KWhet 4.35 (6.74), Dhrystone 1.14 (1.45), Towers
+1.36 (1.35), Quicksort 1.71 (1.32), Bubble Sort 1.72 (1.33), Queens 1.22 (1.31), Puzzle 1.51
+(1.35), Permute 1.02 (1.28), Int. Matrix 2.28 (1.34), Sieve 2.10 (1.37), benchmark average
+1.84 (1.88); FPU FFT 0.78 (1.00), FPU KWhet 0.91 (1.00), FPU Matrix 0.98 (0.94), FPU average
+0.89 (0.98, l2pace 0.82); B&W 0.58, 2 bit 0.52, 4 bit 0.44, 8 bit 0.90, 16 bit 0.89, colour
+average 0.67 (1.22..1.29). So the hand-over took the FPU average from 0.82 to 0.89 of the
+605 - the unit's loop-turn work (FPU Matrix now beats the Quadra 800, FPU KWhet is within a
+tenth), while the FFT (0.78) and the integer-side KWhet/Dhrystone/Permute still carry the
+FPSP and call overhead of the 2-mod-4 stack. The integer average matches the Quadra 800
+(1.84 vs 1.88) with the opposite profile: the array tests at 2.1..2.3 against its 1.3,
+the call-heavy tests behind it. What is left for the FPU: the unit's seven-state chain
+(F_ROUND+F_WB or F_EXEC+F_BIN merged), the CL_FPU serialisation / eaf_blk re-entry (two to
+three clocks after every FP instruction), and the FPSP's own exception frames on the
+transcendental calls - the FFT's territory.**

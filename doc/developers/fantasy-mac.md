@@ -2712,3 +2712,80 @@ Disk 4.42 -> 4.61, the integer and graphics figures unchanged (Bench. Ave. 1.85,
 0.67). Three rounds of the hand-over: FPU average 0.82 -> 0.89 -> 0.94 of a Quadra 605, four
 hundredths from the Quadra 800 whose ROM this runs; what is left is the FPSP (FFT, the
 transcendental KWhet) and the unit's own F_MULT pair / F_ROUND+F_WB.
+
+## M6: QuickDraw acceleration by the blitter
+
+**The design read (2026-11-01 evening, Steve: "probably blitter next").** What is there:
+
+- **The blitter** (`CORE/vhdl/rtg_blitter.vhd`, Megamiga's, in mega65.vhd as `i_rtg_blitter`
+  on the HyperRAM clock, the registers on the core clock) does three things in the VRAM:
+  a FILL (DST, DSTRIDE, WIDTH in bytes, HEIGHT, a 32-bit PAT repeated along the line, BPP
+  1/2/4 = bytes a pixel), a COPY (SRC/SSTRIDE too, a line buffer so an overlap inside a
+  line is free, negative strides for an overlap between lines, any byte alignment) and a
+  TEMPLATE (a 1-bit bitmap in VRAM expanded to PAT/BGPAT pixels, JAM2 or transparent -
+  Picasso96's text), with a plane MASK. The Mac reaches it at `$F9800800` (mac_bus.v
+  `blt_sel`, main.vhd: "writes at once, reads one clock later"), 16-bit registers; CMD $16
+  (1 fill, 2 copy, 3 template), busy in bit 0 of CMD; ID $1E reads $B11B. Addresses are
+  VRAM byte offsets (bits 21:0), PAT is "in memory order: byte 0 = bits 31:24, what a
+  move.l writes" - the same big-endian order as the Mac's framebuffer (fb-bigendian), so
+  no byte swapping: for 8 bit a solid fill is the index in all four bytes, for 16 bit the
+  1:5:5:5 word twice. Source and destination are VRAM only: no RAM -> VRAM copy (an
+  offscreen GWorld stays the CPU's).
+- **Coherence**: three caches sit between the CPU and the VRAM. (1) `mac_vramfp`'s read
+  cache (16 lines) is dropped while the blitter is busy (`inval_i <= main_blt_busy`,
+  mega65.vhd) - covered. (2) The L2 never holds VRAM lines (`l2_ok`: RAM and ROM only) -
+  nothing to do. (3) The 68040's L1 data cache holds VRAM lines WRITE-THROUGH since vramwt
+  (the 2 MB window is cacheable in the compat, DTT0 notwithstanding): a line the CPU read
+  before a blit is stale after it, and QuickDraw reads back nearly every destination
+  longword (the pen modes). The hardware way is the cache's snoop port (`cache_snoop_stb/
+  addr`, tied off in mac_bus.v) fed one strobe per 16-byte line the blitter writes, through
+  a FIFO across the clocks, or a sweep of the VRAM-window lines when a command ends with
+  busy held until it is done; the cache's CINV sweep (`C_SWEEP`, 64 D-rows a clock each,
+  dirty rows pushed first) is the model. The software way needs no core change: the driver
+  calls `FlushDataCache` (the _HWPriv selector; CPUSHA DC on the 68040: VRAM lines are
+  never dirty, RAM lines are pushed) after every blit it used. Increment 1 takes the
+  software way and measures its cost; the sweep comes when the numbers say so.
+- **Ordering**: the blitter starts only after the CPU's write path to the HyperRAM
+  (rtg_vram -> avm_fifo -> rtg_wcomb) has been quiet for 16 HyperRAM clocks and the
+  combiner flushed. The CPU's VRAM writes now go through `mac_vramfp`'s queue in front of
+  that path; a start write reaches the blitter over the island's in-order queue after every
+  earlier VRAM write was popped into vramfp's queue, so the only hole is vramfp's queue
+  pausing 16 clocks mid-stream - to be closed by counting its occupancy into `h_quiet_i`
+  (`tb_vramfp` + the blitter bench; a core change, small).
+- **The Mac side.** QuickDraw calls its bottleneck procedures through the trap table when
+  a port's `grafProcs` is nil (every ordinary port): `_StdRect` $A8A0 (verb frame/paint/
+  erase/invert/fill, the rect), `_StdBits` $A8EB (CopyBits' worker: source and destination
+  BitMap/PixMap, rects, mode, mask region), `_StdText` $A882, `_StdLine`, `_StdRgn`,
+  `_StdOval`... The 1990s accelerator cards patched those (NSetTrapAddress), checked
+  whether the destination is their screen and the case is one they do, and called the old
+  proc otherwise. The patch code runs in EVERY application's context (A5 is theirs), so it
+  takes no A5 globals: a 16-byte trampoline in the system heap (`move.l (sp)+,a1; pea ctx;
+  move.l a1,-(sp); jmp patch`) hands the C function its context block as the last Pascal
+  argument, the function (Retro68, `pascal`) pops it with the others. The installer is an
+  application that stays resident, faceless, in the Startup Items folder (no INIT packaging,
+  no code resource: Retro68 builds applications; the single CODE segment stays loaded).
+  The screen test: the destination PixMap's baseAddr in `$F9000000..$F91FFFFF`, the
+  depth 8 or 16 (the 1/2/4-bit screens have the expander's shadow and sub-byte pixels:
+  later, with the ascal low-depth formats), the clip and visible regions' intersection
+  with the rect rectangular (`rgnSize` 10), the pen mode `patCopy`, the pen pattern an
+  old-style one (`patType` 0) whose rows have a period of 4 pixels (8 bit) or 2 (16 bit)
+  - solid, and the desktop's 50 % dither as two fills of alternate rows - else the CPU.
+  `fgColor`/`bgColor` of a CGrafPort are the pixel values already. CopyBits: same depth,
+  both on the screen, `srcCopy`, no mask region, equal rects -> a blitter copy with the
+  overlap direction chosen (ScrollRect, window drags). Text (`_StdText` through the
+  template: the font strike's rows copied into a VRAM scratch area first) is increment 3.
+- **Measuring**: Speedometer's Graphics (0.53 of a Quadra 605, the 800 1.22) and MacBench's,
+  and our own `QDBench` (EraseRect / FillRect with the gray pattern / PaintRect / ScrollRect
+  / CopyBits / DrawString loops timed by TickCount, printed before and after the patch is
+  installed, so each case's gain is a number). A `BlitTest` first: the registers driven
+  directly from an application - a fill and a copy read back and checked, the busy wait,
+  the byte order, the flush - before any trap is touched.
+
+**Increments:** M6.1 `BlitTest` + `QDBench` + `QDAccel` with `_StdRect` fills (solid, the
+period-2/4 patterns) and `_StdBits` screen-to-screen copies at 8/16 bit, the flush in
+software; no core build needed for the first measurement (the vramfp-queue quiet term is
+the one core change, built when convenient). M6.2 the hardware sweep if the flush costs.
+M6.3 text through the template. M6.4 the 1/2/4-bit screens (the ascal low-depth formats,
+removing the expander and its shadow: then every depth is bytes-or-bits the same way for
+the blitter and the scan-out). M6.5 patterns of any period (a pattern-row table in the
+blitter: 8 PATs, row = y mod 8), InvertRect (XOR), the plane mask for `patBic`.

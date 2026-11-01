@@ -90,8 +90,19 @@ proc worst_slack {args} {
 
 proc is_num {x} { return [string is double -strict $x] }
 
+# MegaMac 2026-11-01 (hr-hold): the HyperRAM read capture's hold slack (path group
+# hr_rwds) must reach HR_HOLD_MIN too - see build_bitstream.tcl, which sends a build
+# below it here as a timing miss.
+set ::hr_min [expr {[info exists ::env(HR_HOLD_MIN)] ? $::env(HR_HOLD_MIN) : 0.050}]
+proc hr_hold {} {
+    set p [get_timing_paths -quiet -hold -max_paths 1 -nworst 1 -to [get_clocks -quiet hr_rwds]]
+    if {[llength $p] == 0} { return "" }
+    return [get_property SLACK $p]
+}
 proc met {wns whs} {
-    return [expr {[is_num $wns] && [is_num $whs] && $wns >= 0 && $whs >= 0}]
+    set h [hr_hold]
+    return [expr {[is_num $wns] && [is_num $whs] && $wns >= 0 && $whs >= 0 &&
+                  (![is_num $h] || $h >= $::hr_min)}]
 }
 
 proc describe {start place route} {
@@ -191,7 +202,7 @@ foreach a $attempts {
         continue
     }
     if {![met $wns $whs]} {
-        puts "$tag fail WNS=$wns WHS=$whs ($mins min)"
+        puts "$tag fail WNS=$wns WHS=$whs hr_rwds-hold=[hr_hold] ($mins min)"
         close_design
         continue
     }
@@ -226,7 +237,7 @@ foreach a $attempts {
     puts $fh "All other reports in this folder describe the failed first pass."
     close $fh
 
-    puts "$tag PASS WNS=$wns WHS=$whs ($mins min)"
+    puts "$tag PASS WNS=$wns WHS=$whs hr_rwds-hold=[hr_hold] ($mins min)"
     puts "RESULT $board OK after re-roll $n/$total ($what) WNS=$wns WHS=$whs bit=$run/mega65_${b}.bit"
     exit 0
 }

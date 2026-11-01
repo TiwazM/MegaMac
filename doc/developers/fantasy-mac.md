@@ -2697,6 +2697,14 @@ the RWDS IDDR, path group hr_rwds, WHS +0.012) is the same in l2pace (clean on t
 fpu3 (incremental from it, the I/O placement inherited), 0.123 in sonic9, 0.036 in fphand's
 re-roll: not the discriminator by itself, unless a warm board after a day's use crosses it.
 Whether l2pace/fphand showed the same during THEIR boots was never watched. Open.
+Steve saw the same at the benchmark's resolution switches: both are moments the framebuffer
+path is disturbed (the RAM test's SDRAM switching, ascal's refetch at a mode change), on a
+static image, with no trace afterwards - read-side, not the CPU. **hr-hold (2026-11-01):**
+`build_bitstream.tcl` reports a build whose hr_rwds hold slack is below `HR_HOLD_MIN`
+(default 0.050 ns) as a timing miss, so `build_all.sh` re-rolls it, and
+`reroll_bitstream.tcl`'s `met` demands the same (the fail/PASS lines print
+`hr_rwds-hold=`). The next build tells whether the sparkles follow the margin. Steve:
+"calling fpu good enough. probably blitter next and your proposed fix".
 **Speedometer on fpu3 (Steve, 2026-11-01 19:1x; fphand -> fpu3, the Quadra 800 in brackets):**
 FPU FFT 0.78 -> 0.82 (1.00), FPU KWhet 0.91 -> 0.96 (1.00), FPU Matrix 0.98 -> 1.03 (0.94),
 FPU average 0.89 -> 0.94 (0.98); Math 15.54 -> 15.70 (19.78), KWhet 4.35 -> 4.4x (6.74),

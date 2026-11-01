@@ -93,6 +93,24 @@ if {$wns eq "" || $whs eq "" || $wns < 0 || $whs < 0} {
 }
 
 open_run impl_1
+# MegaMac 2026-11-01 (hr-hold): the HyperRAM read capture - the hr_d pads into the IDDRs
+# clocked by RWDS, path group hr_rwds - closes hold by 12 ps in some placements (trapcc,
+# l2pace, fpu3: the I/O placement is inherited along a REF chain) and by 36..123 ps in
+# others; the 12 ps builds showed sparkles on the picture while the ROM's RAM test
+# hammers the SDRAM and at resolution switches, the others not (unproven, 2026-11-01).
+# A build below HR_HOLD_MIN (default 0.050 ns) is reported as a timing miss, so
+# build_all.sh re-rolls it like a setup miss (reroll_bitstream.tcl checks the same).
+set hr_min [expr {[info exists ::env(HR_HOLD_MIN)] ? $::env(HR_HOLD_MIN) : 0.050}]
+set hrp [get_timing_paths -quiet -hold -max_paths 1 -nworst 1 -to [get_clocks -quiet hr_rwds]]
+if {[llength $hrp] > 0} {
+    set hrh [get_property SLACK $hrp]
+    puts "HOLD $board hr_rwds read-capture hold slack $hrh ns (HR_HOLD_MIN $hr_min)"
+    if {$hrh < $hr_min} {
+        puts "RESULT $board TIMING-FAILED WNS=$wns WHS=$whs hr_rwds-hold=$hrh"
+        close_project
+        exit 2
+    }
+}
 set gate {}
 # A500+ mode: the core clock is pinned to native (no flicker-free fast leg), and the
 # chipset -> SDRAM multicycle constraints need the controller's instance name.

@@ -1,0 +1,7 @@
+# MegaMac: the QuickDraw accelerator and its tests for the Macintosh (built with Retro68, build.sh)
+cmake_minimum_required(VERSION 3.9)
+project(QDAccel C)
+add_application(BlitTest blittest.c)
+add_application(QDBench qdbench.c)
+add_application(QDAccel qdaccel.c)
+set_source_files_properties(blittest.c qdbench.c qdaccel.c PROPERTIES COMPILE_FLAGS "-m68040 -O2")

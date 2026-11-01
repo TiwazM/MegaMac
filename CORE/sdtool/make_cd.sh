@@ -13,6 +13,9 @@ hcopy -m build/CPUInfo.bin ":CPU Info"                         # the 68040 contr
 if [ -f ../sonictest/build/SONICTest.bin ]; then             # the SONIC loopback / DMA coherency test (CORE/sonictest)
     hcopy -m ../sonictest/build/SONICTest.bin ":SONIC Test"
 fi
+for t in BlitTest QDBench QDAccel; do                            # the blitter test, the QuickDraw bench, the accelerator (CORE/qdaccel)
+    if [ -f ../qdaccel/build/$t.bin ]; then hcopy -m ../qdaccel/build/$t.bin ":$t"; fi
+done
 hcopy -t ReadMe.txt ":Read Me"
 hattrib -t TEXT -c ttxt ":Read Me"                             # a SimpleText document
 hls -l

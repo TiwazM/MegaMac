@@ -2789,3 +2789,18 @@ M6.3 text through the template. M6.4 the 1/2/4-bit screens (the ascal low-depth 
 removing the expander and its shadow: then every depth is bytes-or-bits the same way for
 the blitter and the scan-out). M6.5 patterns of any period (a pattern-row table in the
 blitter: 8 PATs, row = y mod 8), InvertRect (XOR), the plane mask for `patBic`.
+
+**M6.1 written (2026-11-01 evening, `CORE/qdaccel/`, Retro68, on `megamac-tools.iso`;
+nothing run yet):** `blit.h` (the registers, BltFill/BltCopy, the HWPriv flush), `BlitTest`
+(ID, a 1-byte and a 2-byte fill read back, a copy to an odd address with another stride, a
+3-line overlap moved bottom-up, the cached-line check with HWPriv 2 then 1, and 256 KB fills
+and copies timed against move.l loops), `QDBench` (EraseRect/PaintRect/FillRect gray and
+dkGray/ScrollRect by 1 and 16/CopyBits/DrawString/LineTo, microseconds a call, and whether
+_StdRect/_StdBits point into the ROM) and `QDAccel` (the patches through a system-heap
+trampoline and a context block; solid fills and screen-to-screen srcCopy copies at 8/16
+bit; the flush selector found at start the way BlitTest finds it; counters and the reasons
+for every fall-back in its window). Found on the way: with BPP 1 the blitter's fill
+pattern is ONE byte repeated (`pnext` returns 0 for bpp 1: PAT is one pixel of 1, 2 or 4
+bytes), so the gray dither needs the pattern-row extension (M6.5) and increment 1 fills
+solid colour only. BlitTest's copy check writes its source with the CPU right before the
+command: the vramfp-queue ordering hole would show there as a failed copy.

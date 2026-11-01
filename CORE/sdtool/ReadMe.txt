@@ -24,3 +24,11 @@ hfsutils and mount it on the core's CD: line like a CD (read-only):
   hcopy -r other.sit :       (any other file, as is)
   hcopy -t notes.txt :       (a text file)
   humount
+
+QuickDraw on the blitter (M6, 2026-11-01; sources in CORE/qdaccel):
+- BlitTest: the blitter driven from the application, checks and timings. Run it first.
+- QDBench: QuickDraw calls timed in a window, microseconds each. Run it before and
+  after QDAccel.
+- QDAccel: the accelerator. Leave it running (an alias in the Startup Items folder
+  starts it with the system); its window counts the calls it took over and why the
+  others went to the ROM. Click it to remove the patches and quit.

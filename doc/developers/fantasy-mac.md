@@ -2848,3 +2848,10 @@ core: what changed between the two dates on the desk is the UGREEN capture card 
 chain (added 2026-10-27), whose loop-through re-drives the signal to the Dell, and perhaps
 the cable. 640x480 and 1024x768 pass it, 800x600 at 60 Hz (VIC 65, an unofficial code) may
 not. To settle: the Dell straight on the MEGA65 for one 800x600 switch.
+**Sparkles are build-dependent (Steve, 21:3x):** M4-video4-R6 showed none during its boot
+on the same chain where fpu3 shows them. hr_rwds hold slack: video4 0.020, vstrm/vramwt 0.020,
+sonic9 0.123, l2pace 0.012 (its boot never watched), fpu3 0.012 (sparkles), trapcc 0.012
+(sparkles) - consistent with the hold theory, 8 ps apart at the edge, and with a dozen other
+differences between video4 and fpu3 (the VRAM queue, fire-and-forget writes, the L1 VRAM
+lines). The HR_HOLD_MIN gate decides it on the next build; the direct-cable test says what
+the chain contributes.

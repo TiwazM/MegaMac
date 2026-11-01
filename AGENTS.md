@@ -136,7 +136,11 @@ verbatim so upstream merges stay easy:
   `done`, a memory operand's request goes with its last beat: FADD 11 -> 9, FCMP 11 -> 8,
   FMOVE.L FPn,Dn 19 -> 12 clocks a loop turn (`tb_fdiv_irq.sv` W0..W3 = any loop body).
   History "The FP hand-over, second round". **On the board 2026-11-01 (M5-fphand-R6, +0.257 after a
-  re-roll): boots, Speedometer KWhet 4.27 -> 4.35, Math 15.2 -> 15.5.** **sonic8 under the flood (2026-10-30):** no
+  re-roll): boots, Speedometer KWhet 4.27 -> 4.35, Math 15.2 -> 15.5.** **fpu3 (2026-11-01):** the third round -
+  dyadic operations start in F_BIN with the destination unpacked at accept, the alignment
+  shift inside F_ADDX, the request in the P_FPU entry clock, and an FP instruction waits
+  only for older instructions that can still redirect or fault (`older_live`, `ser_wait`):
+  FADD 9 -> 6 a loop turn, five in a chain; history "The FP hand-over, third round". **sonic8 under the flood (2026-10-30):** no
   crash, no crawl. The "restarts by itself" of the flood runs (and the ROM-init hangs after
   them, sonic6's "VBL lost") were the firmware's `R` RAM read: `mac_sdram.vhd` raised
   `rom_busy` for the read window too, and rom_busy is the Mac's RESET (`main_rom_hold`).

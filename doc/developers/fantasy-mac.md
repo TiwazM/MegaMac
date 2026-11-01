@@ -2621,3 +2621,54 @@ the call-heavy tests behind it. What is left for the FPU: the unit's seven-state
 (F_ROUND+F_WB or F_EXEC+F_BIN merged), the CL_FPU serialisation / eaf_blk re-entry (two to
 three clocks after every FP instruction), and the FPSP's own exception frames on the
 transcendental calls - the FFT's territory.**
+
+**The FP hand-over, third round (2026-11-01, "fpu3"; Steve: "sure have a look at those").**
+Measured first again, with the bench's trace grown an EX column (`tb_fdiv_irq.sv` prints
+EX's and WB's input pc beside EA-fetch's): the lone FADD loop's 9 clocks were the unit's
+chain of 7 (request, F_EXEC, F_BIN, F_SHR, F_ADDX, F_ROUND, F_WB) plus two in front of the
+request - the loop's BNE sitting in EX while the FP instruction waited at P_START for
+"everything older committed", and the clock from that decision to the request register's
+pulse. Two MOVEQs behind an FADD cost exactly two, so the "FADD; NOP 11" of the second round
+was the NOP (a serialising instruction on the 68040), not a re-entry penalty: the CL_FPU
+serialisation / `eaf_blk` item of that entry is withdrawn. Four cuts: (1) `fpu-bin`: the
+dyadic hardware operations (FADD/FSUB/FMUL/FDIV families, FSQRT) take their destination
+register at accept (`b_*` unpacked beside the source, `op_kind` from the opmode, `grs`
+cleared) and start in F_BIN; F_SRC/F_NORM hand a converted memory source there too
+(`x_next`); F_EXEC remains the monadic classes', FCMP/FTST's, the deferred-unimplemented
+path's and a resumed frame's state. F_BIN records a signalling-NaN source itself and
+captures the source QUIET in a datatype frame and the shadow (`a_mq`: F_EXEC had set bit 62
+a clock before F_BIN captured it - `fpureal_frames` caught the raw value, 85/86, then
+86/86). (2) `fpu-addx`: the alignment shift is F_ADDX's own (the same barrel shift and
+sticky bit, in front of the add; F_SHR stays for the integer stores, the underflow path and
+FRESTORE): an FADD/FSUB is F_BIN, F_ADDX, F_ROUND, F_WB. (3) `fpu-req0` (EA-fetch): a
+register or immediate source's command goes out in the clock EA-fetch decides to enter
+P_FPU (`fp_req_s`, the entry condition mirrored with the unit idle; `fp_sent` follows from
+it), not from the request register a clock later; after a released operation's last clock
+(fp_last) the register pulse stays, because the unit reads `req` in F_IDLE only, which it
+reaches in the clock after. (4) `fpu-quiet` (pipe_core + EA-fetch): the serialisation of an
+FP instruction is for safety - a redirect by an older instruction would flush it with the
+unit's state changed - so it waits only for older instructions that can still redirect or
+fault: `older_live` = EX's input holding anything but a register-only
+ALU/LEA/EXG/shift/bit/Scc/CCR op (no store, SR write, redirect, exception or interrupt
+micro-op, no stack-pointer write), WB's input holding a store (it can fault), an SR or
+control-register write, an exception or interrupt micro-op, or posted stores; plus `ex_haz`
+for a register the FP instruction reads that EX is about to write (the unit takes the
+operand with the command). Every other serialising instruction waits for `older_busy` as
+before; interrupts and the trace too. Clocks a loop turn (SUBQ/BNE and the branch bubble
+included; second round -> now): FADD 9 -> 6, FSUB 6, FMUL 9 -> 7, FMOVE.X FPm,FPn 8 -> 6,
+FCMP/FTST 8 -> 6, FMOVE.L Dn,FPn 10 -> 8, FMOVE.L FPn,Dn 12 -> 10, FMOVE.D (An),FPn 11 -> 10,
+FMOVE.X FPn,(An) 11, FDIV 29 -> 28; FADD;FADD 16 -> 11 (five a FADD in a chain, the unit's
+F_BIN, F_ADDX, F_ROUND, F_WB and the request clock), FMUL;FMUL 13, FADD;FMUL 12,
+FCMP;FCMP 10, two MOVEQs then an FADD 8 (= 2 + 5 + the bubble: no wait for the MOVEQs), a
+MOVEQ writing the register an adjacent FMOVE.L reads 11 (held by ex_haz, the value right).
+The lone FADD's 6 is the unit's 5 plus the loop's branch bubble: the integer loop around it
+is now fully hidden. Left in the unit: F_MULT's two clocks (the registered 64x64 product,
+then its normalisation - a timing question at 42 MHz), F_ROUND+F_WB (the rounder's result
+written straight to the register file: a deeper path into the register bank and into
+`last`, which feeds EA-fetch's phase; not attempted), and the conversion of an integer
+source (F_SRC, F_NORM: three clocks of FMOVE.L Dn,FPn). Proofs: upstream suite 86/86,
+run_fdiv_irq (PROG 0/1/2 with interrupts every 61/97 clocks), tb_fpu_fdiv, run.sh,
+run_dmastress, run_pfstress, run_move16, run_frag; every loop above ends with a
+mispredicted BNE in front of an FP instruction (the loop exit), so the held case of the
+quiet rule runs a hundred times a bench. Bench helper: `CORE/sim/mac/fpturn.sh NAME W0 W1
+W2 W3 [TRACE]` (one loop body under tb_fdiv_irq, the clocks a turn). Not on the board yet.**

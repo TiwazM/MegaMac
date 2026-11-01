@@ -853,6 +853,19 @@ ap040_decode #(.HAS_FPU(HAS_FPU), .RAS(RAS), .BTB(BTB), .BTFN(BTFN)) u_id
 );
 
 wire older_busy  = eaf_valid || exe_valid || sb_busy;   // (serialising waits for posted stores too)
+// MegaMac 2026-11-01 (fpu-quiet): what an FP instruction waits for. It serialises for
+// SAFETY only - once the unit holds the command, a redirect by an older instruction (a
+// branch resolved in EX, an SR write, a fault) would flush it with its state changed. An
+// older instruction that can do none of that need not be waited for: a register-only
+// ALU/LEA/EXG/shift/bit/Scc/CCR op in EX's input (no store, no SR, no redirect, no
+// exception micro-op), or anything in WB's input but a store (it can fault), an SR or
+// control-register write, an exception or interrupt micro-op. Posted stores as before.
+wire eaf_quiet = (eaf_o.cls == CL_ALU || eaf_o.cls == CL_LEA || eaf_o.cls == CL_EXG || eaf_o.cls == CL_SHIFT ||
+                  eaf_o.cls == CL_BIT || eaf_o.cls == CL_SCC || eaf_o.cls == CL_CCROP || eaf_o.cls == CL_MOVE2CCR ||
+                  eaf_o.cls == CL_NOP) &&
+                 !eaf_o.st_v && !eaf_o.sr_v && !eaf_o.redirect && !eaf_o.exc && !eaf_o.irq && !eaf_o.sp_v;
+wire exe_quiet = !exe_o.st_v && !exe_o.sr_v && !exe_o.creg_v && !exe_o.exc && !exe_o.irq;
+wire older_live  = (eaf_valid && !eaf_quiet) || (exe_valid && !exe_quiet) || sb_busy;
 // (older_store is declared above, before the bus controller uses it)
 wire    early_v;
 rdreq_t early_rd;
@@ -905,7 +918,7 @@ ap040_ea_fetch #(.STFWD(BUS ? 0 : 1), .CAS2_DC_ORDER_020(CAS2_DC_ORDER_020), .HA
 	.keep_out(ex_redir_q && ex_stall),
 	.eac_valid(eac_valid), .eac_i(eac_o),
 	.sr_in(sr_now), .vbr_in(vbr), .sfc_in(sfc), .dfc_in(dfc),
-	.older_busy(older_busy), .older_store(older_store),
+	.older_busy(older_busy), .older_live(older_live), .older_store(older_store),
 	.sync_busy((BUS != 0) && (sb_busy || fw_st_v || (exe_valid && exe_o.st_v))),
 	.reset_seq(RESET_FROM_VECTORS != 0),
 	.early_v(early_v), .early(early_rd),

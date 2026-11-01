@@ -258,6 +258,10 @@ localparam F_RESTORE_B = 5'd19; // finish FPTE15 denormalization
 localparam F_RESTORE_N = 5'd20; // normalize the prepared destination
 
 reg  [4:0] fst;
+// (fpu-bin) where a converted source goes: a dyadic operation straight to F_BIN, the rest
+// (the monadic classes, FCMP/FTST, a deferred unimplemented command, a resumed frame)
+// through F_EXEC as before
+wire [4:0] x_next;
 // unimp/unsupp decisions are made in the dispatch cycle (register
 // sources, still F_IDLE), during source conversion (F_SRC), and by the
 // destination-operand checks in F_EXEC and F_BIN.  Only the arithmetic
@@ -298,6 +302,7 @@ reg [131:0] srad;             // sqrt radicand feed
 reg   [6:0] loop_n;
 reg [127:0] mul_pd;           // registered DSP full product (F_MULT)
 reg   [3:0] op_kind;          // 0 none, 1 add, 2 mul, 3 div, 4 sqrt
+assign x_next = (r_unimp || r_resume || !fp_dyadic(r_op)) ? F_EXEC : F_BIN;   // (fpu-bin)
 reg   [4:0] sh_ret;           // staged shifter return state
 // (MegaMac 2026-10-26) ... and the alignment shift in front of the mantissa add:
 // F_BIN made every destination-datatype decision before it sent the operand through
@@ -366,6 +371,33 @@ function op_in_hw;
 				op_in_hw = 1;
 			default:
 				op_in_hw = 0;
+		endcase
+	end
+endfunction
+
+// MegaMac 2026-11-01 (fpu-bin): the dyadic hardware operations - FADD/FSUB/FMUL/FDIV
+// families and FSQRT - take their destination at accept and start in F_BIN; F_EXEC is
+// the monadic classes', FCMP/FTST's and the deferred-unimplemented path's state.
+function fp_dyadic;
+	input [6:0] op;
+	begin
+		case (op)
+			7'h22, 7'h62, 7'h66, 7'h28, 7'h68, 7'h6C,
+			7'h23, 7'h27, 7'h63, 7'h67, 7'h20, 7'h24, 7'h60, 7'h64,
+			7'h04, 7'h41, 7'h45: fp_dyadic = 1;
+			default:             fp_dyadic = 0;
+		endcase
+	end
+endfunction
+// op_kind of a dyadic operation (what F_EXEC's dispatch computed): 1 add, 2 mul, 3 div, 4 sqrt
+function [3:0] fp_kind;
+	input [6:0] op;
+	begin
+		case (op)
+			7'h04, 7'h41, 7'h45:                fp_kind = 4'd4;
+			7'h23, 7'h27, 7'h63, 7'h67:         fp_kind = 4'd2;
+			7'h20, 7'h24, 7'h60, 7'h64:         fp_kind = 4'd3;
+			default:                            fp_kind = 4'd1;
 		endcase
 	end
 endfunction
@@ -828,6 +860,12 @@ always @(posedge clk) begin
 				r_din <= din;
 				r_unimp <= 0;
 				r_resume <= 0;
+				// (fpu-bin) the destination register, unpacked here beside the source (F_EXEC
+				// reloaded it for the paths that still pass through there); the dispatch
+				// kind and the rounding bits F_EXEC used to set
+				{b_s, b_e, b_m, b_t} <= unpack_x(fr_s[dst_r], fr_e[dst_r], fr_m[dst_r]);
+				op_kind <= fp_kind(opmode);
+				grs <= 3'd0;
 				if (op_class == 3'b011) begin
 					// FMOVE FPn,<ea>: packed decimal and denormal/unnormal
 					// register contents are unsupported data types
@@ -905,7 +943,7 @@ always @(posedge clk) begin
 					else begin
 					{a_s, a_e, a_m, a_t} <=
 						unpack_x(fr_s[src_r], fr_e[src_r], fr_m[src_r]);
-					fst <= F_EXEC;
+					fst <= fp_dyadic(opmode) ? F_BIN : F_EXEC;   // (fpu-bin)
 					end
 				end
 				else begin
@@ -1145,7 +1183,7 @@ always @(posedge clk) begin
 								// (The quiet bit is bit 62 and is set below for an
 								// SNaN.)  Infinity is canonicalized during writeback.
 								a_m <= {1'b0, r_din[86:64], 40'd0};
-								fst <= F_EXEC;
+								fst <= x_next;
 							end
 							else if (r_din[94:87] == 8'd0) begin
 								if (r_din[86:64] != 0) begin
@@ -1185,7 +1223,7 @@ always @(posedge clk) begin
 									a_t <= T_ZERO;
 									a_m <= 0;
 									a_e <= 0;
-									fst <= F_EXEC;
+									fst <= x_next;
 								end
 							end
 							else begin
@@ -1193,7 +1231,7 @@ always @(posedge clk) begin
 								a_t <= T_NUM;
 								a_e <= {9'd0, r_din[94:87]} + 17'd16256; // -127+16383
 								a_m <= {1'b1, r_din[86:64], 40'd0};
-								fst <= F_EXEC;
+								fst <= x_next;
 							end
 						end
 						3'd5: begin : cv_d
@@ -1206,7 +1244,7 @@ always @(posedge clk) begin
 								// only the payload (and, when needed, quiet bit 62) is
 								// carried into the extended significand.
 								a_m <= {1'b0, r_din[83:32], 11'd0};
-								fst <= F_EXEC;
+								fst <= x_next;
 							end
 							else if (r_din[94:84] == 11'd0) begin
 								if (r_din[83:32] != 0) begin
@@ -1237,7 +1275,7 @@ always @(posedge clk) begin
 									a_t <= T_ZERO;
 									a_m <= 0;
 									a_e <= 0;
-									fst <= F_EXEC;
+									fst <= x_next;
 								end
 							end
 							else begin
@@ -1245,7 +1283,7 @@ always @(posedge clk) begin
 								a_t <= T_NUM;
 								a_e <= {6'd0, r_din[94:84]} + 17'd15360; // -1023+16383
 								a_m <= {1'b1, r_din[83:32], 11'd0};
-								fst <= F_EXEC;
+								fst <= x_next;
 							end
 						end
 						default: begin : cv_x
@@ -1318,15 +1356,15 @@ always @(posedge clk) begin
 			F_NORM: begin : f_norm
 				reg [6:0] lz;
 				lz = clz64(a_m);
-				if (a_t != T_NUM) fst <= F_EXEC;
+				if (a_t != T_NUM) fst <= x_next;
 				else if (a_m == 64'd0) begin
 					a_t <= T_ZERO; a_e <= 0;
-					fst <= F_EXEC;
+					fst <= x_next;
 				end
 				else begin
 					a_m <= a_m << lz;
 					a_e <= a_e - {10'd0, lz};
-					fst <= F_EXEC;
+					fst <= x_next;
 				end
 			end
 
@@ -1411,9 +1449,14 @@ always @(posedge clk) begin
 
 			F_BIN: begin : f_bin
 				reg        s_a;
+				reg [63:0] a_mq;
+				// (fpu-bin) the source as F_EXEC left it for the frames: a NaN already quiet
+				// (F_EXEC set bit 62 a clock before F_BIN captured the source; an operation
+				// that came here straight from the accept has the raw register value)
+				a_mq = a_m | ((a_t == T_NAN) ? 64'h4000_0000_0000_0000 : 64'd0);
 				if (!r_resume) begin
 					sh_cmd  <= {3'b010, r_fmt, r_dst, r_op};
-					sh_src  <= {a_s, a_e[14:0], 16'd0, a_m};
+					sh_src  <= {a_s, a_e[14:0], 16'd0, a_mq};
 					sh_stag <= r_stag;
 					sh_dst  <= {fr_s[r_dst], fr_e[r_dst], 16'd0, fr_m[r_dst]};
 					sh_dtag <= frame_tag_x(fr_e[r_dst], fr_m[r_dst]);
@@ -1432,13 +1475,19 @@ always @(posedge clk) begin
 					fpsr[7]  <= r_ae7;
 					unsupp <= 1;
 					capture_datatype({3'b010, r_fmt, r_dst, r_op},
-					    {a_s, a_e[14:0], 16'd0, a_m}, r_stag,
+					    {a_s, a_e[14:0], 16'd0, a_mq}, r_stag,
 					    {fr_s[r_dst], fr_e[r_dst], 16'd0, fr_m[r_dst]},
 					    frame_tag_x(fr_e[r_dst], fr_m[r_dst]),
 					    1'b0, 1'b0);
 					fst <= F_IDLE;
 				end
 				else begin
+				// (fpu-bin) an operation that came here straight from the accept records
+				// its signalling-NaN source now (the NaN propagation below quiets it)
+				if (a_t == T_NAN && !a_m[62]) begin
+					fpsr[14] <= 1;
+					fpsr[7] <= 1;
+				end
 				if (op_kind != 4'd4 && b_t == T_NAN && !b_m[62]) begin
 					fpsr[14] <= 1;
 					fpsr[7] <= 1;
@@ -1548,7 +1597,7 @@ always @(posedge clk) begin
 							sh_v <= {aswap ? b_m : a_m, 3'd0};
 							sh_cnt <= (d > 17'd66) ? 7'd67 : d[6:0];
 							sh_ret <= F_ADDX;
-							fst <= F_SHR;
+							fst <= F_ADDX;   // (fpu-addx) the alignment shift is F_ADDX's own
 						end
 					end
 					4'd2: begin : bin_mul
@@ -1691,10 +1740,20 @@ always @(posedge clk) begin
 			end
 
 			F_ADDX: begin : f_addx
+				// MegaMac 2026-11-01 (fpu-addx): the alignment shift (F_SHR's barrel shift
+				// with the sticky bit, bit-identical) is folded in front of the add, so an
+				// FADD/FSUB is F_BIN, F_ADDX, F_ROUND, F_WB
+				reg  [6:0]  c;
+				reg  [66:0] shifted, al;
+				reg  [67:0] lostmask;
 				reg [67:0] sum;
 				reg [66:0] diff;
+				c        = (sh_cnt > 7'd66) ? 7'd67 : sh_cnt;
+				shifted  = sh_v >> c;
+				lostmask = (68'd1 << c) - 68'd1;
+				al       = {shifted[66:1], shifted[0] | (|(sh_v & lostmask[66:0]))};
 				if (!eff_sub) begin
-					sum = {1'b0, b_m, 3'd0} + {1'b0, sh_v};
+					sum = {1'b0, b_m, 3'd0} + {1'b0, al};
 					if (sum[67]) begin
 						a_m <= sum[67:4];
 						grs <= {sum[3], sum[2], sum[1] | sum[0]};
@@ -1709,7 +1768,7 @@ always @(posedge clk) begin
 					fst <= F_ROUND;
 				end
 				else begin
-					diff = {b_m, 3'd0} - sh_v;
+					diff = {b_m, 3'd0} - al;
 					if (diff == 67'd0) begin
 						a_t <= T_ZERO;
 						a_s <= (rnd_mode == 2'b10);

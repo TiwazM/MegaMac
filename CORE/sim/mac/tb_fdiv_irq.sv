@@ -22,7 +22,7 @@ module tb_fdiv_irq;
 	reg [2:0] ipl = 3'b111;
 	wire fp_ce = ce;
 
-	wire        dbg_wb_valid; wire [31:0] dbg_wb_pc, dbg_eaf_pc, dbg_d0, dbg_d2; wire [15:0] dbg_sr;
+	wire        dbg_wb_valid, dbg_ex_valid; wire [31:0] dbg_ex_pc; wire [31:0] dbg_wb_pc, dbg_eaf_pc, dbg_d0, dbg_d2; wire [15:0] dbg_sr;
 
 	wire        fp_req, fp_done, fp_accepted, fp_last, fp_unimp, fp_unsupp, fp_ia_we, fp_exc_req;
 	wire  [7:0] fp_exc_vec;
@@ -54,7 +54,7 @@ module tb_fdiv_irq;
 		.PC_RESET(PC_RESET), .PROG_WORDS(32'h7FFF_FFFF), .HAS_FPU(1), .IRQ(1)
 	) dut (
 		.clk(clk), .nreset(nreset), .ce(ce), .ipl(ipl),
-		.dbg_wb_valid(dbg_wb_valid), .dbg_wb_pc(dbg_wb_pc), .dbg_eaf_pc(dbg_eaf_pc),
+		.dbg_ex_valid(dbg_ex_valid), .dbg_ex_pc(dbg_ex_pc), .dbg_wb_valid(dbg_wb_valid), .dbg_wb_pc(dbg_wb_pc), .dbg_eaf_pc(dbg_eaf_pc),
 		.dbg_d0(dbg_d0), .dbg_d2(dbg_d2), .dbg_sr(dbg_sr),
 		.fp_req(fp_req), .fp_op_class(fp_op_class), .fp_opmode(fp_opmode),
 		.fp_src_fmt(fp_src_fmt), .fp_src_r(fp_src_r), .fp_dst_r(fp_dst_r), .fp_din(fp_din),
@@ -92,8 +92,8 @@ module tb_fdiv_irq;
 		iter = iter + 1;
 	end
 	always @(posedge clk) if (TRACE != 0 && nreset && iter >= 5 && iter <= 6)
-		$display("  clk %0d ce=%b ph=%0d wb=%h req=%b acc=%b done=%b bg=%b rd_req=%b rd_ack=%b fp_stt=%0d fp_k=%0d fst=%0d eaf=%h v=%b ob=%b last=%b ser=%b",
-			cyc, ce, dut.u_eaf.ph, dbg_wb_pc, fp_req, fp_accepted, fp_done, dut.u_eaf.fp_bg, dut.u_eaf.rd_req, dut.u_eaf.rd_ack, dut.u_eaf.fp_stt, dut.u_eaf.fp_k, u_fpu.fst,
+		$display("  clk %0d ce=%b ph=%0d ex=%b%h wb=%b%h req=%b acc=%b done=%b bg=%b rd_req=%b rd_ack=%b fp_stt=%0d fp_k=%0d fst=%0d eaf=%h v=%b ob=%b last=%b ser=%b",
+			cyc, ce, dut.u_eaf.ph, dbg_ex_valid, dbg_ex_pc[11:0], dbg_wb_valid, dbg_wb_pc[11:0], fp_req, fp_accepted, fp_done, dut.u_eaf.fp_bg, dut.u_eaf.rd_req, dut.u_eaf.rd_ack, dut.u_eaf.fp_stt, dut.u_eaf.fp_k, u_fpu.fst,
 			dut.u_eaf.i.pc, dut.u_eaf.eac_v_use, dut.u_eaf.older_busy, fp_last, dut.u_eaf.eaf_blk);
 	always @(posedge clk) begin
 		cyc <= cyc + 1;

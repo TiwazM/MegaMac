@@ -88,6 +88,7 @@ module ap040_ea_fetch
 	input      [31:0] vbr_in,
 	input       [2:0] sfc_in, dfc_in,   // MOVES
 	input             older_busy, // EX or WB holds an instruction
+	input             older_live, // MegaMac 2026-11-01 (fpu-quiet): ... one that can still redirect or fault
 	input             older_store,// EX holds a store that has not reached memory
 	input             sync_busy,  // a store (EX, WB or posted) is not in memory yet: NOP waits
 	input             reset_seq,  // run the reset vector fetch first
@@ -340,7 +341,8 @@ reg        fp_req_r;       // the request pulse register (see fp_req below)
 wire       fp_req_e;       // MegaMac 2026-10-31 (fpu-mem): the request in the last beat's own clock
 // (neither in a flush clock: the instruction is abandoned there, and a command the unit
 // took for it would write a register nobody asked for)
-assign     fp_req  = (fp_req_r || fp_req_e) && !flush;
+wire       fp_req_s;       // MegaMac 2026-11-01 (fpu-req0): the request in the P_START entry clock
+assign     fp_req  = (fp_req_r || fp_req_e || fp_req_s) && !flush;
 wire       fp_live = fp_sent && !fp_req;
 // (M10.1(b)) the operand path: a memory operand is 1, 2, 4, 8 or 12 bytes,
 // so up to three longword beats, assembled LEFT aligned because that is what
@@ -1117,7 +1119,7 @@ function automatic stp_t stepf(
 		P_START, P_OPS: if (ev_valid && !rstp) begin
 			// (an interrupt at this boundary overrides everything this chain
 			// decides -- irq_st below, not a term in the chain: timing)
-			if (i.serialize && older_busy && ph == P_START) begin
+			if (older_busy && ph == P_START) begin   // (the caller passes ser_wait: fpu-quiet)
 				// wait until everything older has committed
 			end else if (i.priv && !s_bit) begin
 				s.exc_go = 1'b1; s.ev = 8'd8; s.ef = 4'd0; s.epc = i.pc;
@@ -1312,11 +1314,16 @@ function automatic stp_t trapn_ov(input stp_t s0, input logic go, input logic [7
 	end
 	return s;
 endfunction
+// MegaMac 2026-11-01 (fpu-quiet): the serialising wait. An FP instruction waits for the
+// older instructions that can still redirect or fault (older_live) and for a register it
+// reads that EX is about to write (ex_haz: the unit takes the operand with the command),
+// not for every older instruction; everything else that serialises waits as before.
+wire ser_wait = i.serialize && ((HAS_FPU != 0 && i.cls == CL_FPU) ? (older_live || ex_haz) : older_busy);
 wire tr_arm_stop = sr_in[15] || (sr_in[14] && tr_stop_t0);
 wire trapn_arm = ((ph == P_START) || (ph == P_OPS)) && eac_v_use && !rst_pending &&
                  !(i.serialize && older_busy && ph == P_START) && !(i.priv && !s_bit) &&
                  ops_done && !(rd_pend && !rd_ack);
-wire stp_t st0_nt = stepf(ph, eac_v_use, rst_pending, i, older_busy, !bf_rdblk, rd_pend, rd_ack || ldx_go, capx,
+wire stp_t st0_nt = stepf(ph, eac_v_use, rst_pending, i, ser_wait, !bf_rdblk, rd_pend, rd_ack || ldx_go, capx,
                       s_bit, stall_in, nx, ops_done, jmp_odd, rts_odd, rtr_odd, trap_u, 1'b0, trap_vec,
                       indexed_mode, two_uop, bf_step, sync_busy, s_addr_c, s_val_c,
                       d_val_c, x_step, vbr_in, x_vec, x_target, r_step, rd_a, rte_fmt_ok, rte_goes,
@@ -2351,6 +2358,18 @@ wire tr_go = tr_take && eac_v_use && !rst_pending && !older_busy &&
 // request is taken in front of it (irq_go sets exc_go, which the hold does
 // not touch), or the request goes away.
 wire stp_t st = tr_st(st_i, ph, tr_take || irq_hold, tr_go, i.pc, tr_pc);
+// MegaMac 2026-11-01 (fpu-req0): a register or immediate source's command goes out in the
+// clock EA-fetch decides to enter P_FPU, not from the request register a clock later - the
+// mirror of the P_START entry below (every term of it, and the plain-command arm of its
+// chain) with the unit IDLE: a request in a released operation's last clock (fp_last) still
+// takes the register, because the unit reads `req` in F_IDLE only, which it reaches in the
+// clock after. One clock off every FP instruction that follows integer code.
+assign fp_req_s    = (HAS_FPU != 0) && (ph == P_START) && !rst_pending &&
+                     eac_v_use && !ser_wait && !irq_arm && !tr_take &&
+                     !st.exc_go && (i.cls == CL_FPU) &&
+                     !fp_bg && !fp_pcap && !fp_svpend && !fp_svack_q &&
+                     (!need_smi || dn_smi) && (!need_dmi || dn_dmi) && !(rd_pend && !rd_ack) &&
+                     !(fp_pend && !fp_pex) && !fp_cnd && !fp_sv && !fp_rs && !fp_mvm && !fp_cr && !fp_mem_src;
 
 //--------------------------------------------------------------- PFLUSH / PTEST
 // M68040UM 3.7 (MMU instructions): privileged; they wait for everything
@@ -2723,7 +2742,7 @@ always @(posedge clk) begin
 				P_START: begin
 					if (rst_pending) begin
 						ph <= P_RESET; r_step <= 3'd0;
-					end else if (eac_v_use && !(i.serialize && older_busy) && !irq_arm && !tr_take) begin
+					end else if (eac_v_use && !ser_wait && !irq_arm && !tr_take) begin
 						if (!st.exc_go && i.cls == CL_STOP) begin
 							// (M9.T) a TRACED stop loads the SR and carries on:
 							// it never enters the stopped state.  No guard is
@@ -2838,7 +2857,9 @@ always @(posedge clk) begin
 									else                 fp_stt <= FS_REQ;
 								end
 								else if (fp_mem_src) fp_stt <= FS_RD;        // beats first
-								else begin fp_stt <= FS_REQ; fp_req_r <= 1'b1; end
+								// (fpu-req0) the unit idle: the request went out in THIS clock
+								// (fp_req_s), fp_sent follows from it; else the register's pulse
+								else begin fp_stt <= FS_REQ; if (fp_bg) fp_req_r <= 1'b1; else fp_sent <= fp_req; end
 							end
 						end else if (!st.exc_go && i.cls == CL_RTE) begin
 							ph <= P_RTE; r_step <= 3'd0;

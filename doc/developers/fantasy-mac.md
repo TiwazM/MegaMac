@@ -2969,3 +2969,14 @@ refused (the two dithers), 81 empty after clipping; 920 StdBits, 681 on the blit
 blits in the log are the Finder's 460x560 white erases of the window. Steve: "dkGray shows
 nothing if I saw right" - the dkGray fill is the ROM's (refused as a dither), to be watched
 once more; the gray one before it shows. Four commits of the evening unpushed at this point.
+**The expansion is stale after a colour change (2026-11-02 00:50, Steve: "on makes the UI
+glitch").** With the 00:30 build on, Speedometer's pulled-down Analysis menu had a WHITE title
+highlight with no text: the Menu Manager's title fill is a solid fill through StdRect whose
+PixPat the extension read from `patXData` - the expansion QuickDraw made at an earlier draw
+in the previous colour; QuickDraw redoes it only when it draws itself (patXValid read -1 on
+every record seen tonight, so that flag does not say "fresh" the way the extension assumed).
+Build 00:44 (commit b740881) fills only from the port's own fgColor/bkColor with a type 0
+PixPat of all 1 / all 0 bits (patData), which is what QDBench's erase/paint, window backgrounds
+and the menu highlight are; dithers and colour patterns stay the ROM's until the `_BitBlt`
+hook (M6.2), where the ROM hands over the expansion it has just made. Unverified on the
+board; the 00:30 extension on Steve's card glitches menus until replaced.

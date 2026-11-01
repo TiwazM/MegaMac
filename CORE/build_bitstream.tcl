@@ -45,6 +45,20 @@ if {[get_property PROGRESS [get_runs synth_1]] ne "100%"} {
     puts "RESULT $board FAILED synth_1: [get_property STATUS [get_runs synth_1]]"
     exit 1
 }
+# MegaMac 2026-11-01: a combinational loop is a CRITICAL WARNING here (Synth 8-295,
+# "found timing loop") and an ERROR an hour later, in write_bitstream's DRC (LUTLP-1),
+# after a complete implementation (fpu3's first build). Stop now instead.
+set synth_log [file join [get_property DIRECTORY [get_runs synth_1]] runme.log]
+if {[file exists $synth_log]} {
+    set fh [open $synth_log r]
+    set loops [regexp -all -inline -line {Synth 8-295\] found timing loop\. \[[^\]]*\]} [read $fh]]
+    close $fh
+    if {[llength $loops] > 0} {
+        foreach l $loops { puts "LOOP $l" }
+        puts "RESULT $board FAILED synth_1: [llength $loops] timing loop(s) (Synth 8-295)"
+        exit 1
+    }
+}
 
 # Placement margin + optional reference checkpoint (impl_margin.tcl), as step
 # hooks of this run only: cleared again afterwards, so the .xpr is unchanged.

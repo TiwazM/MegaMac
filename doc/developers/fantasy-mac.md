@@ -2980,3 +2980,12 @@ PixPat of all 1 / all 0 bits (patData), which is what QDBench's erase/paint, win
 and the menu highlight are; dithers and colour patterns stay the ROM's until the `_BitBlt`
 hook (M6.2), where the ROM hands over the expansion it has just made. Unverified on the
 board; the 00:30 extension on Steve's card glitches menus until replaced.
+**The cursor (2026-11-02 00:55).** With the 00:44 build on, menus showed black cursor-sized
+blocks where the pointer had passed and a white notch in the title highlight. The ring
+(blitter-window filter) showed every fill's rectangle right - the title at x 69, y 5, 43x18
+black; each item 139x16 black then white at the same place - so the geometry was not it: the
+cursor's VBL task saves the pixels under the pointer whenever it moves, and with the
+extension drawing without shielding it (the ROM's StdRect shields the cursor for the rect
+first) it saved a half-done fill and restored that stale patch later. Build 00:57 (commit
+1cc0109): `ShieldCursor` for the blit's rectangle (global coordinates, the PixMap's bounds
+subtracted) before every fill / copy, `ShowCursor` after the flush. Unverified on the board.

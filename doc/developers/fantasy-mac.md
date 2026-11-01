@@ -2697,7 +2697,8 @@ the RWDS IDDR, path group hr_rwds, WHS +0.012) is the same in l2pace (clean on t
 fpu3 (incremental from it, the I/O placement inherited), 0.123 in sonic9, 0.036 in fphand's
 re-roll: not the discriminator by itself, unless a warm board after a day's use crosses it.
 Whether l2pace/fphand showed the same during THEIR boots was never watched. Open.
-Steve saw the same at the benchmark's resolution switches: both are moments the framebuffer
+Steve (20:5x): the sparkles come after the logo and before the Happy Mac - the grey
+screen of the ROM's self-test, where the 128 MB RAM test runs. Steve saw the same at the benchmark's resolution switches: both are moments the framebuffer
 path is disturbed (the RAM test's SDRAM switching, ascal's refetch at a mode change), on a
 static image, with no trace afterwards - read-side, not the CPU. **hr-hold (2026-11-01):**
 `build_bitstream.tcl` reports a build whose hr_rwds hold slack is below `HR_HOLD_MIN`

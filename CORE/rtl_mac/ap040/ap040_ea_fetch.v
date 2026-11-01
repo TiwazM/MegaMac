@@ -343,7 +343,12 @@ wire       fp_req_e;       // MegaMac 2026-10-31 (fpu-mem): the request in the l
 // took for it would write a register nobody asked for)
 wire       fp_req_s;       // MegaMac 2026-11-01 (fpu-req0): the request in the P_START entry clock
 assign     fp_req  = (fp_req_r || fp_req_e || fp_req_s) && !flush;
-wire       fp_live = fp_sent && !fp_req;
+// (fpu-req0) ... and only in P_FPU, from the two requests that leave there: the entry clock's
+// own request (fp_req_s) must not be in this term, because fp_live feeds fp_ok, fp_ok the
+// step (st), and st's exc_go gated fp_req_s - a combinational loop Vivado's DRC refused
+// to write a bitstream for (LUTLP-1, 2026-11-01). In the entry clock ph is P_START, so the
+// previous operation's standing `done` is never read as this one's.
+wire       fp_live = fp_sent && (ph == P_FPU) && !(fp_req_r || fp_req_e);
 // (M10.1(b)) the operand path: a memory operand is 1, 2, 4, 8 or 12 bytes,
 // so up to three longword beats, assembled LEFT aligned because that is what
 // the unit's din window wants.  fp_addr is the saved EA -- an access error
@@ -2366,7 +2371,7 @@ wire stp_t st = tr_st(st_i, ph, tr_take || irq_hold, tr_go, i.pc, tr_pc);
 // clock after. One clock off every FP instruction that follows integer code.
 assign fp_req_s    = (HAS_FPU != 0) && (ph == P_START) && !rst_pending &&
                      eac_v_use && !ser_wait && !irq_arm && !tr_take &&
-                     !st.exc_go && (i.cls == CL_FPU) &&
+                     !(i.priv && !s_bit) && (i.cls == CL_FPU) &&   // (what exc_go can be for CL_FPU at P_START; not st itself: a loop)
                      !fp_bg && !fp_pcap && !fp_svpend && !fp_svack_q &&
                      (!need_smi || dn_smi) && (!need_dmi || dn_dmi) && !(rd_pend && !rd_ack) &&
                      !(fp_pend && !fp_pex) && !fp_cnd && !fp_sv && !fp_rs && !fp_mvm && !fp_cr && !fp_mem_src;

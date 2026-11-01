@@ -2672,3 +2672,16 @@ run_dmastress, run_pfstress, run_move16, run_frag; every loop above ends with a
 mispredicted BNE in front of an FP instruction (the loop exit), so the held case of the
 quiet rule runs a hundred times a bench. Bench helper: `CORE/sim/mac/fpturn.sh NAME W0 W1
 W2 W3 [TRACE]` (one loop body under tb_fdiv_irq, the clocks a turn). Not on the board yet.**
+**The first build (PC, 2026-11-01 16:43) met timing (cpu_clk +0.238 after the re-roll) and
+then refused the bitstream: DRC LUTLP-1, a combinational loop of nine LUTs in EA-fetch -
+`fp_req_s` was gated by the step's `exc_go`, the step (stepf) reads `fp_ok`, `fp_ok` reads
+`fp_live`, and `fp_live` was `fp_sent && !fp_req` with the new request inside `fp_req`. The
+benches settle such a loop (its values are consistent) and never see it; Vivado's DRC runs
+only at write_bitstream, an hour in. Fix (fpu-req0b): `fp_live` is `fp_sent && ph == P_FPU
+&& !(fp_req_r || fp_req_e)` (the entry clock is P_START, so the previous operation's
+standing `done` is never taken for this one's), and `fp_req_s` tests what exc_go can be for
+CL_FPU at P_START (`!(i.priv && !s_bit)`) instead of the step itself, which also takes the
+deep step cone out of the request. Same clocks; run_fdiv_irq, fpturn, upstream suite PASS.
+Synthesis had said so nine minutes in - three `CRITICAL WARNING: [Synth 8-295] found timing
+loop` lines (ap040_pipe_pkg.sv:367 twice, ap040_ea_fetch.v:38), none in any earlier build:
+the build script should stop on that message right after synthesis.**

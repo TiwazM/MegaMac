@@ -2828,3 +2828,16 @@ on fpu3 (PRAM), then video4 boots and the A/B can run; or reproduce native 800x6
 with the capture card and the menu closed (does the Finder's clock advance?), then the
 DAFB/scaler state. Also to record: the icons cut off at the right edge after the switch are
 the Finder's saved positions from the 832-wide desktop, not the core.
+
+**A stuck warm restart (2026-11-01 21:19, fpu3, right after a JTAG load):** the System boot
+reached the watch cursor and crashed (DSErrCode 0 - the handler never ran), the machine
+warm-restarted, and the trace ring ends with the ROM's reset code at $40800472/478 writing
+its vector table (the pairs 4080xxxx/4081xxxx, one longword a cycle) to `$50F001A0..$50F001EE`
+- the I/O slice - instead of RAM's $1A0.., then no bus cycle at all (the counter stood
+still, the 68040 halted on a double fault, presumably). So on a warm restart the low
+addresses were decoded into the I/O slice: the ROM overlay (`mac_bus.v is_rom`: the ROM
+answers reads at 0 while `overlay`), or the island's MMU still holding the System's
+transparent translation / page tables across the restart (the restart is not a CPU reset:
+the ROM's warm path runs with whatever TT0/TT1 and the TC held) - to find out with the ring
+around the restart. A firmware `r` (a real reset) booted it cleanly. Possibly the same
+"warm restart hangs" of 2026-10-30 (the R-read pulses, $408BD3B8) in another guise.

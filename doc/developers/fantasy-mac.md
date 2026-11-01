@@ -2953,3 +2953,19 @@ extension's first evening, in the order the facts came:
   clipped rectangle, the expanded pattern and the two PixMaps in registers and on its stack
   frame - everything the accelerator needs, after clipping; his struct `qdstuff` is the
   reverse-engineered frame).
+**The fills reach the blitter (2026-11-02 00:35, fphand, build 00:30 / commit 478afea).** The
+refused records, copied by the extension into its block and read out of RAM: all three of
+QDBench's PixPats are patType 0 with patXValid -1 and `pat1Data` = AA55AA55... for black, white
+and gray alike - that field is not the pattern in System 7.5's records - while `patXData`, the
+expansion QuickDraw made at the first draw, is exact (64 bytes of FF for the black pen, 00 for
+the white background, a dither for gray; patXMap's PixMap is empty, so the expansion's depth
+is its handle's size, 64 x bpp). `SolidPat` takes the expansion first, then a type-0 PixPat's
+`patData` of all 0 / all 1 bits. **QDBench 400x300 at 8 bit, extension on: EraseRect 5747 ->
+2351 us, PaintRect 5747 -> 2354 (2.4x; BlitTest's floor for 120 KB is ~2 ms), CopyBits 300x200
+10345 -> 2202 (4.7x); FillRect gray/dkGray 6912 (dithers, the ROM), ScrollRect 16129/16667 (an
+update region -> "mask"), DrawString 1976, lines 163 - unchanged.** The block after the run:
+2490 StdRect calls, 1652 on the blitter (643 erase + 236 paint + the Finder's), 438 patterns
+refused (the two dithers), 81 empty after clipping; 920 StdBits, 681 on the blitter. The last
+blits in the log are the Finder's 460x560 white erases of the window. Steve: "dkGray shows
+nothing if I saw right" - the dkGray fill is the ROM's (refused as a dither), to be watched
+once more; the gray one before it shows. Four commits of the evening unpushed at this point.

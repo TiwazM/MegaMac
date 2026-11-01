@@ -2855,3 +2855,15 @@ sonic9 0.123, l2pace 0.012 (its boot never watched), fpu3 0.012 (sparkles), trap
 differences between video4 and fpu3 (the VRAM queue, fire-and-forget writes, the L1 VRAM
 lines). The HR_HOLD_MIN gate decides it on the next build; the direct-cable test says what
 the chain contributes.
+**21:4x (fpu3, the Dell straight on the MEGA65 with another cable):** Monitor submenu
+1024x768 + Restart: the Dell shows 1024x768 at 60 Hz, native mode fine. The Mac booted at
+800x600 (PRAM) with Native on: the Dell reports a 640x480 signal and an 800-wide desktop
+cut at the right - the core detected the boot-time 800x600 as 640x480 (the live switch this
+morning was detected as 800x600, and THAT stream the Dell refused). So two defects: the
+DAFB's boot-time 800x600 mode detection (a trace filter on $F9800000..7FF is armed for the
+next switch's register writes), and the 800x600 stream the Dell will not take while the
+capture card does. Open items from the evening: a hint on the Monitor submenu that it
+applies at the next restart; "800x600" as a real Monitor line by patching the video slot's
+PRAM mode byte (found by a PRAM dump before/after an Options choice); the ADB modifier
+state at boot (Shift not seen); the warm-restart halt with the vector table written into
+the I/O slice; BlitTest/QDAccel results still to be read.

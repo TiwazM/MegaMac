@@ -2952,7 +2952,11 @@ extension's first evening, in the order the facts came:
   `NuBusFPGAInit.c`, sources in the scratchpad: the ROM calls `_BitBlt` $AB00 with the
   clipped rectangle, the expanded pattern and the two PixMaps in registers and on its stack
   frame - everything the accelerator needs, after clipping; his struct `qdstuff` is the
-  reverse-engineered frame).
+  reverse-engineered frame). Licence (Steve, 2026-11-02 01:03, the repository's LICENSE): the
+  software parts, the INIT among them, GPL v2.0, the gateware BSD 2-clause, the hardware CC
+  BY-NC-SA 4.0 - so no code of his into this GPLv3 tree; the hook and the frame layout are
+  knowledge (his header transcribes Apple's QuickDraw equates), ours gets written from those
+  equates with a credit to Romain Dolbeau for the finding.
 **The fills reach the blitter (2026-11-02 00:35, fphand, build 00:30 / commit 478afea).** The
 refused records, copied by the extension into its block and read out of RAM: all three of
 QDBench's PixPats are patType 0 with patXValid -1 and `pat1Data` = AA55AA55... for black, white

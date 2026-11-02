@@ -2996,3 +2996,46 @@ subtracted) before every fill / copy, `ShowCursor` after the flush. **Board-conf
 (Steve: "menus are fine now too"): QDBench EraseRect/PaintRect 2384 us, CopyBits 2245, the
 rest the ROM's - the shield costs nothing measurable. M6.1 stands: solid fills and same-size
 screen copies on the blitter, the extension in daily use on fphand.**
+
+### M6.2: the `_BitBlt` hook (2026-11-02)
+
+**Design.** QuickDraw draws every rectangular fill and copy through one internal routine,
+`_BitBlt` ($AB00, toolbox trap $300), AFTER it has clipped the rectangle to the port's
+regions and expanded the pattern at the destination's depth (RgnBlt handles the region-
+clipped cases and StretchBits the scaled ones, both with the same stack frame). Hooking it
+instead of the bottlenecks gets the accelerator what the StdRect/StdBits patches had to
+guess: the clipped destination rectangle (`MINRECT`), the pattern as an expanded block of
+pixel values that is fresh for this very call (`EXPAT`, `PATROW` bytes a row, `PATVMASK` + 1
+bytes in all), the depth (`DSTSHIFT`/`SRCSHIFT`, log2 of the bits per pixel), the mode
+(`LOCMODE`) and the inversion flag. Romain Dolbeau's NuBusFPGA INIT does exactly this
+(knowledge taken, no code: his sources are GPL v2.0); the frame layout is Apple's own, the
+equates of the QuickDraw sources (`RECTFLAG EQU -2` ... ) which his header transcribes,
+re-derived here by summing the fields: MINRECT at -116 (Rect), DSTSHIFT -118, RUNBUMP -120,
+DSTROW -124, GoShow -128, STACKFREE -132, EXPAT -136, PATVMASK -138, PATHMASK -140, PATROW
+-142, PATHPOS -144, PATVPOS -150, LOCMODE -152, LOCPAT -156, FCOLOR -160, BCOLOR -164, DSTPIX
+-244 (a 50-byte PixMap + a 28-byte colour table head), ..., SRCPIX -360, MASKPIX -440,
+SRCROW -444, MASKROW -448, SRCSHIFT -450, MASKSHIFT -452, INVERTFLAG -456, ..., MODECASE
+-536 (the annotations in his header - "DSTPIX -292" for MODECASE, "STACKFREE -54-(50+8)" for
+DSTPIX - agree with these sums). The ROM enters `_BitBlt` with the drawing routine's frame
+in A6, A2 = the source rect, A3 = the destination rect (MINRECT is their clipped
+intersection in the destination PixMap's coordinates; the matching source rect is MINRECT
+shifted by srcRect - dstRect), A4 = the source PixMap, A5 = the destination PixMap, the
+cursor already shielded by the caller.
+
+**Implementation (commit 6db9d72, `qdinit.c`):** `BitBltHook`, an assembly entry that saves
+D0-D7/A1-A6 (A0 is scratch), pushes A6, A2, A3, A4, A5 and calls `BitBltC`, which returns 0
+when it did the work or the ROM's routine (`acc.oldBitBlt`) to `jmp` to with every register
+restored. `BitBltC` takes two cases: a FILL (LOCMODE 8 = patCopy, no inversion, the
+destination the screen at 8/16 bit, DSTSHIFT matching) when the expansion is one pixel value
+- the expansion is made for this call, so the stale-colour trap of reading `patXData` from
+the outside (the menu highlight of 00:50) cannot happen here - and a COPY (LOCMODE 0 =
+srcCopy) from the screen to the screen at the same depth, both through the blitter with the
+flush after. Dithers wait for the blitter's pattern-row fill; text (a 1-bit source with
+srcOr) for the template command. The StdRect/StdBits patches stay in front of it: what
+they accelerate never reaches `_BitBlt`, what they refuse now gets a second chance there
+(colour-window backgrounds, the Window Manager's fills with PixPats of other types, copies
+QuickDraw clipped). Counters: `bbCalls`, `bbFill`, `bbCopy`, `bbWhy[8]` (off, inversion,
+mode, destination, depth, pattern, source, size) in the state block and on the monitor.
+Unverified on the board: the first test is QDBench (the two FillRect rows should stay the
+ROM's, EraseRect/PaintRect unchanged, the Finder's window drawing should show `bbFill`
+climbing) and a session of normal use with the extension on.

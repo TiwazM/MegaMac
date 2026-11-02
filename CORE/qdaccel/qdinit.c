@@ -58,6 +58,10 @@ typedef struct Ctx {
     unsigned long starts, exitWhy; /* _start entries; where the last one ended (X_*) */
     unsigned long logN;            /* blits done, the log holds the last 16: kind, dst, w:h, src/pattern */
     unsigned long log[16][4];
+    /* M6.2: the _BitBlt hook (QuickDraw's one blit routine for rectangular cases, entered
+       after clipping and pattern expansion): the ROM's routine, calls, fills and copies
+       done, the reasons the rest went to the ROM (B_*) */
+    unsigned long oldBitBlt, bbCalls, bbFill, bbCopy, bbWhy[8];
 } Ctx;
 
 enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
@@ -66,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-static Ctx acc = { QD_MAGIC, 1, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}} };
+static Ctx acc = { QD_MAGIC, 1, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0} };
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
@@ -258,6 +262,114 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     acc.bitsDone++;
 }
 
+
+/* ------------------------------------------------------------ the _BitBlt hook (M6.2) */
+/* QuickDraw draws every rectangular fill and copy through one internal routine, _BitBlt
+   ($AB00, toolbox trap $300), AFTER it has clipped the rectangle to the port's regions and
+   expanded the pattern at the destination's depth. The ROM enters it with the drawing
+   routine's frame in A6 (the equates of Apple's QuickDraw sources: RECTFLAG EQU -2, VERT,
+   RGNBUFFER ... MINRECT at -116, the pattern locals from -136 on; the hook as Romain Dolbeau's
+   NuBusFPGA INIT does it, whose header transcribes those equates), A2 = the source rect, A3 =
+   the destination rect, A4 = the source PixMap, A5 = the destination PixMap. The cursor is
+   already shielded by the caller. The wrapper keeps every register but A0 and hands the
+   frame and the four pointers to BitBltC, which returns 0 when it did the work or the ROM's
+   routine to jump to with everything as it was. */
+#define FR_W(fp, off)   (*(short *)((char *)(fp) + (off)))
+#define FR_L(fp, off)   (*(long *)((char *)(fp) + (off)))
+#define FR_MINRECT      (-116)    /* Rect: the destination rect clipped, in the destination PixMap's coordinates */
+#define FR_DSTSHIFT     (-118)    /* word: log2 of the destination's bits per pixel */
+#define FR_EXPAT        (-136)    /* long: the expanded pattern, 8 rows of PATROW bytes */
+#define FR_PATVMASK     (-138)    /* word: bytes of the expansion - 1 */
+#define FR_PATROW       (-142)    /* word: bytes per expanded row (0: one longword) */
+#define FR_LOCMODE      (-152)    /* word: the transfer mode (0 srcCopy, 8 patCopy, ...) */
+#define FR_SRCSHIFT     (-450)    /* word: log2 of the source's bits per pixel */
+#define FR_INVERTFLAG   (-456)    /* long: the not- modes */
+
+enum { B_OFF, B_INVERT, B_MODE, B_DST, B_DEPTH, B_PATTERN, B_SRC, B_SIZE };
+
+unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap *sp, const PixMap *dp)
+{
+    Scr ds, ss;
+    Rect mr;
+    short mode, dshift, w, h, st, sl;
+    int i, n, why = -1;
+    unsigned long pix = 0, pat = 0, dst, src;
+    const unsigned char *xp;
+
+    acc.bbCalls++;
+    mode = FR_W(fp, FR_LOCMODE);
+    dshift = FR_W(fp, FR_DSTSHIFT);
+    mr = *(const Rect *)((const char *)fp + FR_MINRECT);
+    if (!acc.enabled) why = B_OFF;
+    else if (FR_L(fp, FR_INVERTFLAG) != 0) why = B_INVERT;
+    else if (mode != 0 && mode != 8) why = B_MODE;
+    else if (!PixScreen(dp, &ds)) why = B_DST;
+    else if ((dshift == 3 ? 1 : dshift == 4 ? 2 : 0) != ds.bpp) why = B_DEPTH;
+    else if (mr.right <= mr.left || mr.bottom <= mr.top || mr.right - mr.left > 4000) why = B_SIZE;
+    if (why < 0 && mode == 8) {                          /* a fill: one pixel value in the expansion? */
+        xp = (const unsigned char *)FR_L(fp, FR_EXPAT);
+        n = FR_W(fp, FR_PATROW) ? FR_W(fp, FR_PATVMASK) + 1 : 4;
+        if (xp == NULL || n < ds.bpp || n > 512) why = B_PATTERN;
+        else {
+            for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { why = B_PATTERN; break; }
+            if (why < 0) { pix = (ds.bpp == 1) ? xp[0] : (((unsigned long)xp[0] << 8) | xp[1]);
+                           pat = (ds.bpp == 1) ? (pix << 24) : (pix << 16); }
+        }
+    }
+    if (why < 0 && mode == 0) {                          /* a copy: screen to screen, same depth */
+        if (!PixScreen(sp, &ss)) why = B_SRC;
+        else if (FR_W(fp, FR_SRCSHIFT) != dshift || ss.bpp != ds.bpp) why = B_DEPTH;
+    }
+    if (why >= 0) { acc.bbWhy[why]++; return acc.oldBitBlt; }
+
+    w = (short)((mr.right - mr.left) * ds.bpp);
+    h = (short)(mr.bottom - mr.top);
+    dst = ds.off + (unsigned long)(mr.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(mr.left - ds.bounds.left) * ds.bpp;
+    if (mode == 8) {
+        LOGOP(3, dst, w, h, pat);
+        BltFill(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp);
+        acc.bbFill++;
+    } else {
+        st = (short)(mr.top + (srcR->top - dstR->top));   /* the source rect, clipped like the destination */
+        sl = (short)(mr.left + (srcR->left - dstR->left));
+        if (sl < ss.bounds.left || st < ss.bounds.top || sl + (mr.right - mr.left) > ss.bounds.right || st + h > ss.bounds.bottom) {
+            acc.bbWhy[B_SRC]++; return acc.oldBitBlt;
+        }
+        src = ss.off + (unsigned long)(st - ss.bounds.top) * ss.rowBytes + (unsigned long)(sl - ss.bounds.left) * ss.bpp;
+        LOGOP(4, dst, w, h, src);
+        if (dst > src)
+            BltCopy(src + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
+                    dst + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h);
+        else
+            BltCopy(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h);
+        acc.bbCopy++;
+    }
+    BltWait();
+    FlushBy(acc.flushSel - 1);
+    return 0;
+}
+
+/* the trap's entry: registers kept (A0 is scratch), the frame and the four pointers to C */
+__asm__(
+    "    .text\n"
+    "    .globl BitBltHook\n"
+    "BitBltHook:\n"
+    "    movem.l %d0-%d7/%a1-%a6,-(%sp)\n"
+    "    move.l %a5,-(%sp)\n"
+    "    move.l %a4,-(%sp)\n"
+    "    move.l %a3,-(%sp)\n"
+    "    move.l %a2,-(%sp)\n"
+    "    move.l %a6,-(%sp)\n"
+    "    jsr BitBltC\n"
+    "    lea (20,%sp),%sp\n"
+    "    movea.l %d0,%a0\n"
+    "    movem.l (%sp)+,%d0-%d7/%a1-%a6\n"
+    "    tst.l %a0\n"
+    "    beq.s 1f\n"
+    "    jmp (%a0)\n"
+    "1:  rts\n");
+extern void BitBltHook(void);
+
 /* ------------------------------------------------------------------- the installation */
 static void SetToolTrap(unsigned short trap, void *addr)
 {
@@ -392,6 +504,8 @@ void _start(void)
     MARK(0x0008, PatchRect);
     SetToolTrap(_StdRect, (void *)PatchRect);
     SetToolTrap(_StdBits, (void *)PatchBits);
+    acc.oldBitBlt = (unsigned long)GetToolTrap(0x0300);          /* _BitBlt $AB00 */
+    SetToolTrap(0x0300, (void *)BitBltHook);
     MARK(0x0009, GetToolTrap(_StdRect));
     MARK(0x000A, NewGestaltSel(QD_GESTALT, (void *)GestaltQD));
     resp = 0;

@@ -24,6 +24,7 @@ typedef struct Ctx {
     unsigned long smp[3][32];      /* the last pattern refused (qdinit.c PatSample), read from RAM */
     unsigned long starts, exitWhy, logN;
     unsigned long log[16][4];
+    unsigned long oldBitBlt, bbCalls, bbFill, bbCopy, bbWhy[8];   /* the _BitBlt hook (M6.2) */
 } Ctx;
 
 #define QD_GESTALT 0x4D4D7164UL   /* 'MMqd' */
@@ -72,6 +73,12 @@ static void DrawWindow(void)
         for (i = 0; i < 5; i++) { MoveTo(320, 116 + 12 * i); NumToString((long)ctx->verbs[i], s); DrawString(s); }
         MoveTo(240, 186); DrawString("\pStdRect at $"); HexStr((unsigned long)NGetTrapAddress(_StdRect, kToolboxTrapType), s); DrawString(s);
         MoveTo(240, 198); DrawString("\pold one at $"); HexStr((unsigned long)ctx->oldRect, s); DrawString(s);
+        MoveTo(240, 222); DrawString("\pBitBlt "); NumToString((long)ctx->bbCalls, s); DrawString(s);
+        DrawString("\p  fills "); NumToString((long)ctx->bbFill, s); DrawString(s);
+        DrawString("\p  copies "); NumToString((long)ctx->bbCopy, s); DrawString(s);
+        MoveTo(240, 234); DrawString("\pto ROM: ");
+        for (i = 0; i < 8; i++) { NumToString((long)ctx->bbWhy[i], s); DrawString(s); DrawString("\p "); }
+        MoveTo(240, 246); DrawString("\p(off inv mode dst depth pat src size)");
         MoveTo(240, 210); DrawString("\pstarts "); NumToString((long)ctx->starts, s); DrawString(s);
         DrawString("\p  exit "); NumToString((long)ctx->exitWhy, s); DrawString(s);
         DrawString("\p  blits "); NumToString((long)ctx->logN, s); DrawString(s);

@@ -2992,4 +2992,7 @@ cursor's VBL task saves the pixels under the pointer whenever it moves, and with
 extension drawing without shielding it (the ROM's StdRect shields the cursor for the rect
 first) it saved a half-done fill and restored that stale patch later. Build 00:57 (commit
 1cc0109): `ShieldCursor` for the blit's rectangle (global coordinates, the PixMap's bounds
-subtracted) before every fill / copy, `ShowCursor` after the flush. Unverified on the board.
+subtracted) before every fill / copy, `ShowCursor` after the flush. **Board-confirmed 01:10
+(Steve: "menus are fine now too"): QDBench EraseRect/PaintRect 2384 us, CopyBits 2245, the
+rest the ROM's - the shield costs nothing measurable. M6.1 stands: solid fills and same-size
+screen copies on the blitter, the extension in daily use on fphand.**

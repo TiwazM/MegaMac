@@ -146,6 +146,22 @@ verbatim so upstream merges stay easy:
   `rom_busy` for the read window too, and rom_busy is the Mac's RESET (`main_rom_hold`).
   Fixed in M5-sonic9-R6 (the writer's states only). Until then never ramdump a running Mac.
   History: fantasy-mac.md "sonic8 under the flood".
+- **M6.1 QDAccel (2026-11-01/02, board-confirmed on M5-fphand-R6):** `CORE/qdaccel/` - the
+  accelerator is an INIT (`qdinit.c`, a Retro68 flat code resource: no BSS, `_NewGestalt` by
+  `.word 0xA3AD` because Multiverse inlines it as plain Gestalt, boot markers through unused
+  blitter registers, a parade icon) patching `_StdRect`/`_StdBits`: solid fills (a type 0 PixPat
+  of all 0/1 bits -> the port's bkColor/fgColor; QuickDraw's `patXData` expansion is STALE after
+  a colour change, `pat1Data` is not the pattern in 7.5) and same-size srcCopy screen copies on
+  `rtg_blitter`, `ShieldCursor`/`ShowCursor` around every blit (the cursor's VBL task
+  otherwise restores a half-done fill), `_FlushCodeCache` after it. QDAccel the app = the
+  monitor (counters, reasons, the switch, Gestalt 'MMqd'), QDBench the numbers: EraseRect/
+  PaintRect 5747 -> 2384 us, CopyBits 300x200 10345 -> 2245 at 8 bit; dithers, regions,
+  ScrollRect (an update region), text stay the ROM's until M6.2 (the `_BitBlt` hook, as
+  NuBusFPGA's INIT: the ROM hands over the clipped rect and the expanded pattern). The
+  extension's state block is readable with `ramdump.py` at the resource base + `nm acc`.
+  **fpu3 is a board regression** (error 10 / F-line three times where fphand passes; the
+  upstream suite does not catch it): fphand is the board build and the next REF. `ramdump.py`
+  reads only the first 32 MB (`rd_addr_c` 25 bits). History: fantasy-mac.md "M6".
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

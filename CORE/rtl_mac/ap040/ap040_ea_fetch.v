@@ -334,6 +334,8 @@ reg        rst_pending;    // reset sequence still to run
 // from the previous operation cannot be read as this one's answer.
 reg        fp_sent;
 reg        fp_acc;         // accepted seen: classification is past
+reg        fp_unq, fp_usq;  // MegaMac 2026-11-03 (fpu-unimp-hold): the unit's one-clock unimp/unsupp pulse, held until the
+                            // exception is taken (fp_st gates the entry with !stall: a stall in the pulse's clock lost it)
 reg        fp_dn;          // done seen
 reg [95:0] fp_buf;         // the memory operand under assembly, then the result
 reg        fp_bg;          // a RELEASED operation is still running
@@ -2318,7 +2320,7 @@ wire [31:0] irq_take_pc = (ph == P_STOP) ? i.next_pc : i.pc;
 wire irq_go = irq_arm && eac_v_use && !rst_pending && !older_busy &&
               ((ph == P_START) || (ph == P_STOP));
 wire stp_t st_i = aerr_st(irq_st(fp_st(pm_st(st1, ph == P_PMMU || ph == P_CINV, pm_got, stall_in),
-                                     (HAS_FPU != 0) && (ph == P_FPU), stall_in, fp_live, fp_unimp, fp_unsupp,
+                                     (HAS_FPU != 0) && (ph == P_FPU), stall_in, fp_live || fp_unq || fp_usq, fp_unimp || fp_unq, fp_unsupp || fp_usq,
                                      i.next_pc, fp_ea_v ? fp_addr : i.pc, fp_ea_v ? fp_addr : 32'd0,
                                      (fp_stt == FS_RD) && (!rd_pend || fp_bnext) && !((fp_cr || fp_mvm || fp_rs) && fp_crd) && !fp_mw,
                                      fp_baddr, fp_bsz,
@@ -2598,7 +2600,7 @@ always @(posedge clk) begin
 		pt_req <= 1'b0; pt_write <= 1'b0; pt_addr <= 32'd0; pf_req <= 1'b0; pf_mode <= 2'd0; pf_addr <= 32'd0;
 		pm_sent <= 1'b0; pm_got <= 1'b0; pm_mmusr <= 32'd0;
 		cinv_req <= 1'b0; cinv_ic <= 1'b0; cinv_dc <= 1'b0;
-		fp_req_r <= 1'b0; fp_sent <= 1'b0; fp_acc <= 1'b0; fp_dn <= 1'b0; fp_buf <= 96'd0; fp_bg <= 1'b0;
+		fp_req_r <= 1'b0; fp_sent <= 1'b0; fp_acc <= 1'b0; fp_dn <= 1'b0; fp_buf <= 96'd0; fp_bg <= 1'b0; fp_unq <= 1'b0; fp_usq <= 1'b0;
 		fp_stt <= FS_RD; fp_k <= 2'd0; fp_addr <= 32'd0;
 		fp_cw <= 1'b0; fp_csel <= 2'd0; fp_cwd <= 32'd0; fp_crd <= 1'b0;
 		fp_ae <= 1'b0; fp_avec <= 8'd0; fp_pend <= 1'b0; fp_pvec <= 8'd0;
@@ -2712,7 +2714,7 @@ always @(posedge clk) begin
 			end
 		end else if (flush) begin
 			ph <= P_START; bf_step <= 1'b0; mm_have <= 1'b0; mm_empty <= 1'b0; mm_tail <= 1'b0;
-			fp_req_r <= 1'b0;
+			fp_req_r <= 1'b0; fp_unq <= 1'b0; fp_usq <= 1'b0;
 			done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0;
 			if (rd_pend && !rd_ack) rd_drop <= 1'b1;
 			// (MegaMac 2026-10-26) a RELEASED FP operation's `done` in a flush
@@ -2782,7 +2784,7 @@ always @(posedge clk) begin
 							    (!need_smi || dn_smi) && (!need_dmi || dn_dmi) &&
 							    !(rd_pend && !rd_ack)) begin
 								ph <= P_FPU;
-								fp_sent <= 1'b0; fp_acc <= 1'b0; fp_dn <= 1'b0; fp_k <= 2'd0;
+								fp_sent <= 1'b0; fp_acc <= 1'b0; fp_dn <= 1'b0; fp_k <= 2'd0; fp_unq <= 1'b0; fp_usq <= 1'b0;
 								fp_ae <= 1'b0;
 								// the saved effective address: the operand's,
 								// and what a restart after a mid-operand
@@ -2967,6 +2969,8 @@ always @(posedge clk) begin
 					if (fp_req) fp_sent <= 1'b1;        // (the register's pulse, or fpu-mem's early request)
 					if (fp_live) begin
 						if (fp_accepted) fp_acc <= 1'b1;
+						if (fp_unimp && stall_in) fp_unq <= 1'b1;    // (fpu-unimp-hold) kept for the clock the stall ends
+						if (fp_unsupp && stall_in) fp_usq <= 1'b1;
 						if (fp_done) begin fp_dn <= 1'b1; fp_buf <= fp_dout; end
 						// (M10.3) latched like the other two, because the unit can
 						// raise it in the same clock as `accepted` and it must win

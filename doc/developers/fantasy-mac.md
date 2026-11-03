@@ -3039,3 +3039,60 @@ mode, destination, depth, pattern, source, size) in the state block and on the m
 Unverified on the board: the first test is QDBench (the two FillRect rows should stay the
 ROM's, EraseRect/PaintRect unchanged, the Finder's window drawing should show `bbFill`
 climbing) and a session of normal use with the extension on.
+
+### The FP hand-over, fourth round: fpu3's "error type 10" (2026-11-03)
+
+**The board (2026-11-01/02):** on M5-fpu3-R6 three system errors of type 10 in one evening -
+Speedometer's switch to 2-bit depth twice and a Finder Restart with no extension loaded -
+where M5-fphand-R6 passes the same actions; `run_upstream.sh` 86/86 on both.
+**The search (a subagent, 2026-11-03, notes with every evidence line in
+`CORE/sim/mac/work/fline_report.md`):** the simulated unimplemented-instruction path - trap
+entry and frame, FSAVE/FRESTORE, the FPSP's second FSAVE, context switches around it, with
+interrupts, on the core alone and on the full island - is bit for bit the same on fphand and
+fpu3; the directed shapes never reproduced it. A RANDOM instruction sequence on the island did
+(`run_rand_isl.sh` seed 5): fpu3 hangs, fphand passes. The program there: `move.w #1,$50F3DFF0`
+(a store to the Macintosh bus) then `fetox.x` (unimplemented, the FPSP route).
+**The hole (fpu-quiet):** `pipe_core.v eaf_quiet` tests `eaf_o.st_v`, but an ORDINARY store's
+`st_v` is set by EX itself (`ap040_execute.v`, from the destination kind `DK_MEM`); in EX's input
+the store carries only `dk == DK_MEM`. So every MOVE/ADD/... to memory sitting in EX counted
+as quiet, the FP instruction entered P_FPU and sent its command behind it (`fp_req_s`); the
+store then moved to WB and could not post (a bus store: `wb_hold` -> `ex_stall` -> `stall_in`),
+and the unit's ONE-clock `unimp` pulse arrived in exactly that stall clock - `fp_st()` takes it
+only with `!stall`: dropped. The core then waits in P_FPU for an answer that never comes (no
+interrupt is taken in P_FPU). Only `unimp`/`unsupp` are unlatched (accepted/done/exc_req are
+held as fp_acc/fp_dn/fp_ae), so precisely the FPSP route suffers; fphand waited at P_START for
+`older_busy`, with EX and WB empty. On the board the hole is hit by every I/O-space store (VIA,
+SCC, video, SCSI) followed by an FINTRZ/FSIN/FMOVECR - the 2-bit switch and the restart are
+full of both - and the F-line route is the only unlatched one, which fits the error type; what
+the ROM makes of the half-taken trap (error 10 rather than a freeze) the simulation cannot
+show, it stops at the freeze. Evidence: `cyc 19464 eaf_v=1 eaf_cls=1 exe_v=0 ob=1 ol=0 req_s=1`
+(the MOVE.W in EX's input called quiet, the request goes out), `cyc 19466 ph=11 sent=1 live=1
+unimp=1 stall=1 ex_stall=1 wb_hold=1` (the pulse in the stall clock, lost); fphand: `stall=0
+taken=1 -> EXC vec=11 fmt=2`.
+**The fix (fline_fix, applied 2026-11-03):** (a) `eaf_quiet` also requires `eaf_o.dk != DK_MEM`
+- an ordinary store is live - which alone closes the hole; (b) `ap040_ea_fetch.v` holds the
+unit's unimp/unsupp pulse in `fp_unq`/`fp_usq` when it arrives in a stall clock (cleared at the
+P_FPU entry, on flush, taken through fp_st's inputs) so the one-clock pulse can never be lost
+again whatever stalls EX. Verified by the subagent on scratch copies, then on the tree:
+`run_upstream.sh` 86/86, `OLD=4c00666 run_funimp_isl.sh` (36 directed cases incl. the bus-store
+ones 31-35, stacks 2/4 mod 4, two handler modes, interrupt seeds and none) PASS with fphand's
+counts, island random seeds 1-10 = fphand's checksums and trap counts.
+**New benches (`CORE/sim/mac/`):** `funimp_asm/funimp.s` + `tb_funimp.sv` + `run_funimp.sh` (the
+core alone with the real unit: 31 hand-over positions of FSIN/FMOVECR/FINT/FSIN.D, an
+x_unimp-style vector-11 handler that FSAVEs, logs the frame's version/size, CMDREG1B, PC,
+address and FPIAR, FRESTOREs and RTEs, a Process-Manager-style FP context switch in the
+interrupt handler, probes on every unimp pulse and every vector entry; `OLD=<commit>` compares
+a second RTL), `funimp_asm/funimp_isl.s` + `tb_funimp_isl.sv` + `run_funimp_isl.sh` (the same on
+tb_dmastress's island: caches, L2, the SDRAM model, MMU on, level-2 interrupts, stack 2 mod 4,
+plus the bus-store cases; `+t0/+t1` per-clock window), `funimp_asm/gen_rand.py` +
+`run_rand.sh` / `run_rand_isl.sh` (random sequences with a checksum of FP0-FP7/D0-D5 every few
+instructions). Run `OLD=4c00666 CORE/sim/mac/run_funimp_isl.sh` and `run_rand_isl.sh` after
+every change to the hand-over.
+**Side finding (both RTLs, not the bomb):** with an interrupt request withdrawn in the clock
+between EA-fetch's `irq_pend` latch and the entry, the entry goes with the latched vector but
+`x_lvl <= irq_lvl` (live, now 0), so the mask is not raised; reachable only with pulsed requests
+(the Mac's devices hold theirs). Fix when touched: `x_lvl <= irq_take_lvl`, or the spurious
+vector. Details in the report.
+**Build:** M5-fpu4-R6 from `REF=M5-l2pace-R6` (fphand's runs are on the PC, which is off) on
+this Mac's Docker, 2026-11-03 evening; the test on the board: Speedometer's graphics test
+through 2 bit, a Finder Restart, then the day's use.

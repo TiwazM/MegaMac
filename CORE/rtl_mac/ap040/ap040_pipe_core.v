@@ -863,7 +863,9 @@ wire older_busy  = eaf_valid || exe_valid || sb_busy;   // (serialising waits fo
 wire eaf_quiet = (eaf_o.cls == CL_ALU || eaf_o.cls == CL_LEA || eaf_o.cls == CL_EXG || eaf_o.cls == CL_SHIFT ||
                   eaf_o.cls == CL_BIT || eaf_o.cls == CL_SCC || eaf_o.cls == CL_CCROP || eaf_o.cls == CL_MOVE2CCR ||
                   eaf_o.cls == CL_NOP) &&
-                 !eaf_o.st_v && !eaf_o.sr_v && !eaf_o.redirect && !eaf_o.exc && !eaf_o.irq && !eaf_o.sp_v;
+                 !eaf_o.st_v && (eaf_o.dk != DK_MEM) &&   // MegaMac 2026-11-03 (fpu-quiet fix): an ORDINARY store's st_v is set by EX
+                                                            // (ap040_execute.v, from dk == DK_MEM): in EX's input it is only dk
+                 !eaf_o.sr_v && !eaf_o.redirect && !eaf_o.exc && !eaf_o.irq && !eaf_o.sp_v;
 wire exe_quiet = !exe_o.st_v && !exe_o.sr_v && !exe_o.creg_v && !exe_o.exc && !exe_o.irq;
 wire older_live  = (eaf_valid && !eaf_quiet) || (exe_valid && !exe_quiet) || sb_busy;
 // (older_store is declared above, before the bus controller uses it)

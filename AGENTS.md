@@ -159,8 +159,13 @@ verbatim so upstream merges stay easy:
   ScrollRect (an update region), text stay the ROM's until M6.2 (the `_BitBlt` hook, as
   NuBusFPGA's INIT: the ROM hands over the clipped rect and the expanded pattern). The
   extension's state block is readable with `ramdump.py` at the resource base + `nm acc`.
-  **fpu3 is a board regression** (error 10 / F-line three times where fphand passes; the
-  upstream suite does not catch it): fphand is the board build and the next REF. `ramdump.py`
+  **fpu3 was a board regression** (error 10 / F-line three times where fphand passes; the
+  upstream suite does not catch it) - **fline-fix (2026-11-03, 8af6aec)**: `eaf_quiet` counted an
+  ordinary store in EX as quiet (its `st_v` is set by EX, from `dk == DK_MEM`), an FP instruction
+  went in behind a bus store, and the unit's one-clock unimp pulse was lost in the store's WB
+  stall; fixed (DK_MEM is live, the pulse is held in `fp_unq/fp_usq`), found by the new random
+  island bench `run_rand_isl.sh` (seed 5). Run `OLD=<commit> run_funimp_isl.sh` and
+  `run_rand_isl.sh` after every hand-over change. Build M5-fpu4-R6 pending on the board. `ramdump.py`
   reads only the first 32 MB (`rd_addr_c` 25 bits). History: fantasy-mac.md "M6".
 
 **This file is the always-loaded summary. The full dated engineering log of

@@ -1040,6 +1040,8 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_F, Z
                 CMP     0x0067, R1              ; 'g': single-shot watch, 12 hex digits, then the spin (2026-10-29)
                 RBRA    _HCIO_F, Z
+                CMP     0x0047, R1              ; 'G': masked single-shot watch, 16 hex digits (address, mask), any data (2026-11-04)
+                RBRA    _HCIO_F, Z
                 CMP     0x0057, R1              ; 'W': reset the Macintosh and spin on the watch
                 RBRA    _HCIO_WSPIN, Z
                 CMP     0x0074, R1              ; 't': the trace over the UART
@@ -1175,7 +1177,10 @@ _HCIO_P1        MOVE    @R0++, R8
                 ; or a byte arrives on the serial port; reports 'G' + WATCH_ON (0 = frozen)
 _HCIO_GSPIN     MOVE    WATCH_ANY, R0
                 MOVE    1, @R0
-                MOVE    WATCH_N, R0
+                RBRA    _HGS_S, 1
+_HCIO_GMSPIN    MOVE    WATCH_ANY, R0           ; 'G' (2026-11-04): the address under a mask, any data
+                MOVE    2, @R0
+_HGS_S          MOVE    WATCH_N, R0
                 MOVE    1, @R0
                 MOVE    WATCH_ON, R0
                 MOVE    1, @R0
@@ -1487,7 +1492,13 @@ _HX_DIG         MOVE    TRF_CNT, R3
                 RBRA    _HCIO_RET, !Z
                 MOVE    0, @R4
                 RBRA    _HCIO_GSPIN, 1
-_HX_NG          CMP     0x0077, @R4             ; 'w' takes 12 digits
+_HX_NG          CMP     0x0047, @R4             ; 'G' takes 16 digits: the masked single-shot spin
+                RBRA    _HX_NGM, !Z
+                CMP     16, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    0, @R4
+                RBRA    _HCIO_GMSPIN, 1
+_HX_NGM         CMP     0x0077, @R4             ; 'w' takes 12 digits
                 RBRA    _HX_NW, !Z
                 CMP     12, @R3
                 RBRA    _HCIO_RET, !Z
@@ -1585,6 +1596,8 @@ TRACE_WATCH     INCRB
                 CMP     0, @R3
                 RBRA    _TW_L, Z
                 MOVE    256, R4
+                CMP     2, @R3                  ; 'G': the address under the mask, any data
+                RBRA    _TW_M, Z
 _TW_A           SUB     1, R5
                 AND     0x03FF, R5
                 MOVE    R5, R2
@@ -1600,6 +1613,28 @@ _TW_A           SUB     1, R5
                 RBRA    _TW_FRZ, Z
 _TW_AN          SUB     1, R4
                 RBRA    _TW_A, !Z
+                RBRA    _TW_NO, 1
+_TW_M           SUB     1, R5                   ; 'G' (2026-11-04): TRF_BUF = value hi, value lo, mask hi, mask lo
+                AND     0x03FF, R5
+                MOVE    R5, R2
+                AND     0xFFFD, SR
+                SHL     2, R2
+                ADD     M2M$RAMROM_DATA, R2
+                MOVE    TRF_BUF, R3
+                ADD     2, R3                   ; the masks
+                MOVE    @R2++, R0               ; address hi
+                AND     @R3++, R0
+                SUB     3, R3                   ; value hi
+                CMP     @R3++, R0
+                RBRA    _TW_MN, !Z
+                MOVE    @R2, R0                 ; address lo
+                ADD     2, R3                   ; mask lo
+                AND     @R3, R0
+                SUB     2, R3                   ; value lo
+                CMP     @R3, R0
+                RBRA    _TW_FRZ, Z
+_TW_MN          SUB     1, R4
+                RBRA    _TW_M, !Z
                 RBRA    _TW_NO, 1
 _TW_L           SUB     1, R5                   ; the next newest entry
                 AND     0x03FF, R5

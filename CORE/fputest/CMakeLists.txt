@@ -1,0 +1,5 @@
+# MegaMac: the FPU stress test for the Macintosh (built with Retro68, build.sh)
+cmake_minimum_required(VERSION 3.9)
+project(FPUTest C)
+add_application(FPUTest fputest.c)
+set_source_files_properties(fputest.c PROPERTIES COMPILE_FLAGS "-m68040 -O2")

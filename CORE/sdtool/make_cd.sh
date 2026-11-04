@@ -17,6 +17,7 @@ if [ -f ../qdaccel/build/QDInit.bin ]; then hcopy -m ../qdaccel/build/QDInit.bin
 for t in BlitTest QDBench QDAccel; do                            # the blitter test, the QuickDraw bench, the accelerator (CORE/qdaccel)
     if [ -f ../qdaccel/build/$t.bin ]; then hcopy -m ../qdaccel/build/$t.bin ":$t"; fi
 done
+if [ -f ../fputest/build/FPUTest.bin ]; then hcopy -m ../fputest/build/FPUTest.bin ":FPU Test"; fi   # the FPU hand-over stress test (CORE/fputest)
 hcopy -t ReadMe.txt ":Read Me"
 hattrib -t TEXT -c ttxt ":Read Me"                             # a SimpleText document
 hls -l

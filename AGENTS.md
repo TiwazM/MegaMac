@@ -165,7 +165,15 @@ verbatim so upstream merges stay easy:
   went in behind a bus store, and the unit's one-clock unimp pulse was lost in the store's WB
   stall; fixed (DK_MEM is live, the pulse is held in `fp_unq/fp_usq`), found by the new random
   island bench `run_rand_isl.sh` (seed 5). Run `OLD=<commit> run_funimp_isl.sh` and
-  `run_rand_isl.sh` after every hand-over change. Build M5-fpu4-R6 pending on the board. `ramdump.py`
+  `run_rand_isl.sh` after every hand-over change. **M5-fpu4-R6 on the board (2026-11-04): Speedometer's
+  1-bit to 2-bit switch corrupts pointers (an exception recursion with the SP in the void, the ROM's
+  region walk through $FFFFxxxx, a record pointer with its high word replaced); the fallback
+  M5-fprevert-R6 (fphand's three FPU files on fpu4's placement) fails the SAME way with extensions
+  on and passes with them off, so the FPU rounds are cleared and the suspect is the software
+  (the 2026-11-02 QDAccel INIT with the `_BitBlt` hook first). Firmware `G` = the masked single-shot
+  trace watch (address, mask, any data); the low-memory write entries carry the SDRAM address
+  ($00100AF0 = DSErrCode). `CORE/fputest` = FPU Test, the self-checking stress app (on the tools
+  ISO). History: fantasy-mac.md "2026-11-04".** `ramdump.py`
   reads only the first 32 MB (`rd_addr_c` 25 bits). History: fantasy-mac.md "M6".
 
 **This file is the always-loaded summary. The full dated engineering log of

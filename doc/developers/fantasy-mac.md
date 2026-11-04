@@ -3096,3 +3096,70 @@ vector. Details in the report.
 **Build:** M5-fpu4-R6 from `REF=M5-l2pace-R6` (fphand's runs are on the PC, which is off) on
 this Mac's Docker, 2026-11-03 evening; the test on the board: Speedometer's graphics test
 through 2 bit, a Finder Restart, then the day's use.
+
+### 2026-11-04: fpu4 on the board - pointer corruption at Speedometer's depth switch, the core cleared of the FPU rounds, the suspect moves to the software
+
+**The build.** M5-fpu4-R6 = fline-fix (8af6aec) on fpu3's sources, built on the Mac from
+REF=M5-l2pace-R6 (fphand's runs are on the PC): the first pass closed at +0.019 ns with the
+HyperRAM read-capture hold at 0.012 ns (below the 0.050 gate), re-roll 2 (ExtraPostPlacementOpt
+placement, Explore routing) at WNS +0.320, WHS +0.008, hold 0.238; saved with `fw/` and the runs.
+
+**Three runs, three different endings, one spot.** Speedometer's colour run on fpu4, loaded 21:32,
+at the switch from 1 bit to 2 bit every time (fpu3's error-10 spot):
+
+1. An endless exception recursion with the stack pointer in unmapped space ($DE627Cxx, every
+   read $FFFF): each round an F-line frame (vector offset $2C) pushed with the PC inside the ROM's
+   FPSP unimplemented-instruction entry ($4088D9FE: `cmpi.w #$202c,6(a7)`, `fsave -(a7)`,
+   `movea.l $a(a6),a0`, `move.l (a0),d0`), then a format error ($38) from the RTE reading $FFFF,
+   the system error entry ($408026A0, error 10 via the `bsr` table) writing garbage to DSErrCode.
+   The ring (1024 entries) held only the loop. The CPU never halted because the void gives no bus
+   error, so the screen simply froze.
+2. A HALT in the ROM's region-offset walk (`$408361FC`: `add.w d1,(a0)+ / add.w d0,(a0)+ / ...
+   cmpi.w #$7fff,(a0) / bne`, entered through a handle: `movea.l (a0),a0`) whose master pointer
+   was garbage: it walked up through $FFFFFCCC..$FFFFFFFE and died at the wrap.
+3. With a new firmware watch (below): the first access outside RAM was a system routine
+   (`$BD586 jsr; $BD592 move.l $7a(a4),d0`, later `cmpi.w #$DEAD,$4A(a4)`) with a4 = $FFFE03AA,
+   fetched from a record; every neighbouring pointer in that path is $03A4xxxx..$03ABxxxx
+   (Speedometer's heap and stack at 58-62 MB). The pointer's HIGH WORD was replaced, the low word
+   kept.
+
+**The masked watch.** The firmware's `g` (single-shot freeze) needs the exact data word, which a
+crash never gives. New `G` + 16 hex digits (address, mask; any data; `_TW_M` in TRACE_WATCH,
+WATCH_ANY = 2): `G C4000000 C4000000` = bits 31, 30 and 26 set = anything in $C4..$FF except the
+video board's $F9 (DE and FF both match, F9 does not). The catcher `scratchpad/gcatchm.py`.
+Lesson: the low-memory write entries carry the SDRAM address ($00100AF0 for DSErrCode $AF0), so
+`g 00000AF0 000A` can never match - the earlier error-10 catches must have been by other means.
+Patched into fpu4 with `patch_firmware.sh patch` (3 min), commit b3ae8b5.
+
+**The fallback.** A build with fphand's three FPU files on fpu4's placement (copy of the checkout
+at ~/megamac-revert, branch `fphand-rtl`, commit cc2ffe9 there; REF=M5-fpu4-R6, first pass
+WNS +0.068, hold 0.238; saved as M5-fprevert-R6 with `fw/` and runs). On the board 23:30:
+
+- extensions ON: Speedometer through all the depths, then a bomb, error 3 (illegal instruction);
+  the ROM's register save at $C30: PC $03A8FE60 between A7 $03A8FD94 and A6 $03A8FE8A - the CPU
+  ran INTO THE STACK, a return address replaced by a stack address; A0/A1/A3 hold what look like
+  mantissa fragments (SANE at work).
+- extensions OFF (Shift): Speedometer finished, no error.
+- extensions ON, the accelerator's switch OFF in the monitor (the patches count and hand every
+  call to the ROM; the switch is sound, only the calls count rose): a HALT in the same
+  region-offset walk, this time through the low memory ($02C2..$0FFF seen, the vector table
+  before it) up to $AC0C.
+
+**So the FPU rounds are off the hook**: the fallback core carries fphand's exact FPU files and
+fails the same way; the one thing that separates pass from fail so far is "extensions loaded". The
+simulation agent found no divergence between fpu4's and fphand's RTL in any sequence (random and
+directed, bus-RAM stacks, interrupts, F-line handlers with FSAVE/FRESTORE; report
+`CORE/sim/mac/work/fline2_report.md`), which agrees. The suspect list: the QDAccel INIT of
+2026-11-02 18:49 with the `_BitBlt` hook (on the card since the swap; unverified on the board;
+its wrapper keeps more registers than NuBusFPGA's, and with the switch off it only reads the
+frame and jumps on), any other extension, or the heap layout they produce. Next: Speedometer
+with the QDAccel INIT pulled out of the Extensions folder (no card trip), then the new
+**FPU Test** (CORE/fputest, on the tools ISO, a9401e1): five self-checking phases a round -
+arithmetic, the FPSP instructions behind I/O stores, recursion with canaries on 4-mod-4 and
+2-mod-4 stacks, pointer tables interleaved with FP operations and FP stores (the high-word
+check), the depth switch with Option held - the progress word $50F3DFF0 names the phase.
+
+Also tonight: the simulation agent ran three runners with 24 vvp jobs at once on the Mac
+(load average 295); killed, limit four, the batches moved to the PC (HellPup: after a reboot its
+SSH door is shut until Docker Desktop / the Ubuntu distro is started - it pings, ports 22/2222
+closed).

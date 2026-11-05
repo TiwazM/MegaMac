@@ -3343,3 +3343,7 @@ script before the bench - fixed. Build M5-l2inv-R6: REF=M5-l2race-R6, 99.9 % of 
 WNS +0.360, WHS +0.008, hr_rwds hold 0.238 ns (`~/megamac-builds/M5-l2inv-R6`).
 A lookup that reads an index in the clock an invalidation clears it still returns the old line; that
 is the first-level cache's snoop-during-fill case (`fill_snooped`), which discards the fill.
+
+**On the board (2026-11-05 23:27):** M5-l2inv-R6 boots and Speedometer's colour run passes on it too
+(Steve). It is the build on the board and the next REF. The DMA half has no board test of its own:
+it needs Ethernet traffic against an alias of a line being filled.

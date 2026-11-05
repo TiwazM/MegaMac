@@ -3347,3 +3347,9 @@ is the first-level cache's snoop-during-fill case (`fill_snooped`), which discar
 **On the board (2026-11-05 23:27):** M5-l2inv-R6 boots and Speedometer's colour run passes on it too
 (Steve). It is the build on the board and the next REF. The DMA half has no board test of its own:
 it needs Ethernet traffic against an alias of a line being filled.
+
+**Network on M5-l2inv-R6 (2026-11-05 23:50, AppleTalk back on):** the Mac (192.168.50.120) answers
+every ping - 39 of 39 from Steve's MacBook over Wi-Fi (6.5 to 194 ms, a sawtooth that climbs about
+22 ms a ping and wraps every ~104 ms: the MacBook's Wi-Fi power save delivering at the 102.4 ms
+beacon, not the Mac), 15 of 15 from the wired PC at 3.8 to 8.7 ms (one 19 ms). The multi-second
+pings of the earlier builds are gone; which of today's two fixes did that was not established.

@@ -3189,3 +3189,51 @@ port) - no such page exists on the board. The agent's remaining hardware candida
 timing path in the SDRAM/L2/bus-adapter logic of fpu4's placement, is answered by the fallback
 core: it sits on that same placement and fails only with extensions on. The software suspects
 stand.
+
+### 2026-11-05: Speedometer without the QDAccel INIT still hangs - the accelerator is cleared, and the "corrupted pointer" is a STALE READ of the low-memory global $9E2
+
+M5-fprevert-R6 loaded again (the board had lost its core with the power cord), the QDAccel INIT
+dragged out of the Extensions folder, every other extension in place, restart, the masked watch
+`G C4000000 C4000000` armed once the Finder was up (18:44), Speedometer's colour run.
+
+- **The watch fired after 76 s on the same two reads as on fpu4 the night before**: `$FFFE0424`
+  from PC `$BD592`, `$FFFE03F4` from `$B3AA6` - the same pointer `$FFFE03AA`, on another build,
+  another day, with and without the accelerator. The Mac ran on for about half a minute and then
+  HALTED in the ROM's region-offset walk (`pc=40836206 h=01`, the walk went through the low
+  memory up to `$440C`, adding 1 to every word). Capture `scratchpad/gcrashm.txt`, the halt's
+  ring `noqd-halt.txt`, RAM blocks `noqd_*.bin`.
+- **So the QDAccel INIT is cleared** (it was not even loaded), as the FPU rounds were. What is
+  left of "extensions on fails, off passes" is timing and heap layout.
+- **Where the pointer comes from.** The code is the Process Manager's layer code in the system
+  heap (the same bytes as on 2026-11-04). `$BD576`: `jsr $BA9C8; movea.l d0,a4; beq; move.l
+  $7A(a4),d0; cmp.l $7A(a2),d0` - the update regions of two window records. `$BA9C8` is four
+  instructions: `subq.l #4,a7; move.l $09E2.w,(a7); movea.l (a7)+,a4`, nil if -1. So the pointer
+  is the longword at low memory **`$9E2`** (the Window Manager global behind WMgrPort; an
+  address at 2 mod 4, both halves in one cache line) read through a temporary on the stack
+  (also 2 mod 4, at about `$03AB1A5x`). The next routine (`$B3A9A`) checks `$4A(a4)` for
+  `$DEAD`, the layer mark, and walks `$82(a4)`.
+- **What `$9E2` really holds.** The trace's low-memory entries are the cache's line pushes: the
+  line `$9E0` was pushed 330 entries before the trip with `$9E0 = AD20....`, `$9E4 = AC70....`,
+  and the SDRAM after the halt has `$9DE = 0002AD21`, `$9E2 = 0002AC71` (the walk's +1 on every
+  word). The global is `$0001AC70`, a sane system-heap pointer, before and after. **Neither
+  half of `$FFFE03AA` is in it**: last night's reading "the high word was replaced, the low word
+  kept" was wrong. The CPU got a longword that is in neither place it should have come from -
+  a word `$FFFE` followed by the high half of a pointer into Speedometer's own memory
+  (`$03AAxxxx`): OLD DATA from somewhere else. The error-3 bomb of 2026-11-04 (the CPU returned
+  into the stack) is the same class: an RTS that popped something other than what was pushed.
+- **The candidates**, all in the island's memory path and all in both FPU variants: (1) the
+  in-line misaligned read (MISLINE, `C_LOOK2/C_MERGE2`) of `$9E2` or of the stack temporary right
+  behind its store; (2) a line fill through the fast port overtaking posted stores that still
+  drain through the 16-bit port (every push in the capture is a posted store: the stack lines
+  are not resident after the depth switch's cache flush, the run of line pushes from PC
+  `$40885030` just before); (3) the L2 answering with the line of another tag - `$9E0` and
+  `$03A809E0`/`$03B009E0` share the 512 KB L2's index - or the next-line prefetch's answer taken
+  for a fill's. That the value is the same in three runs says it is a deterministic sequence,
+  not a marginal path.
+- **Why the simulation search could not see it:** it compared two RTLs that share the memory
+  path; a fault common to both gives equal checksums. The next bench has to compare one RTL
+  against itself with the caches in different configurations (L1 only / no prefetch / no L2 /
+  caches off) on the same random programs, with low-memory globals at 2 mod 4, stack
+  temporaries, cache flushes in between and aliases of the L2 index.
+- No menu switch exists for the L2 or the prefetch (`ap040_island.v` parameters `L2`, the
+  `pf_*` logic): a cross-check on the board needs a build.

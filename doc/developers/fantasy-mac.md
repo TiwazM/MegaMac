@@ -3315,9 +3315,31 @@ configuration, not followed up); the multicycle constraint from the island to `s
 bit 15 of the 16-bit port 9.2 ns in fprevert; fpu4 has none above 7.5 ns, so it is not this fault,
 but it is a fragility to constrain).
 
-**Second board run (2026-11-05 about 22:00):** with the QDAccel INIT back in the Extensions folder
+**Second board run (2026-11-05 about 21:40):** with the QDAccel INIT back in the Extensions folder
 (the original failing setup of 2026-11-04) Speedometer's colour run finishes on M5-l2race-R6 as
 well. Two runs, two passes, where fpu4 and fprevert failed every run. M5-l2race-R6 carries fpu4's
 FPU rounds (HEAD = fpu4 + the fix), so those are back on the board with it. Simulations at that
 time: 142 of 652 PC runs passed, 0 failed on the fixed copy, the invariant silent;
 `run_dmastress.sh` 6/6, `run_pfstress.sh` 4/6 (the rest running).
+
+**The second half (2026-11-05 22:30): an invalidation against a fill's allocation - reproduced and
+closed.** `ap040_l2.v` now carries its own simulation-only checks (`// synthesis translate_off`): an
+allocation and an invalidation writing the tag of one index in one clock, and an allocation while a
+store is between its tag read and its write on that index, print a line starting with FAIL in every
+bench that contains the L2. With them the write/write is not a reading any more: `tb_dmastress` with
+a 64-line L2 (stack 2 mod 4) shows it twice in the DMA-only run and once with interrupts on the
+unfixed L2 ("an allocation (00021000) and an invalidation write the tag of index 00 in one clock";
+the runs still PASS - the simulator's last write wins, which a block RAM does not promise). Path: a
+DMA write's snoop reaches the CPU side one clock before a fill's answer, `l2_inv` rises in the answer
+clock, `i_go` in the allocation's; the fill's own line would be poisoned by the island, another line
+of the same index is not. Fix: `i_go` also needs `!a_we` - the invalidation waits a clock and then
+clears the index (the new line is lost, always safe). With it: no check line in the same two runs,
+identical DMA and interrupt counts. Regressions on the tree with both fixes and the checks active:
+`run_dmastress.sh` 6/6, `run_pfstress.sh` alt and push with DMA and interrupts, `run_stale.sh race`,
+`run.sh` (tb_l2, tb_dmacoh), and on the mirror with the first fix `run_frag.sh`, `run_move16.sh`,
+`run_pfstress.sh` 6/6; the PC batch stood at 296 of 652 passed, 0 failed on the fixed copy.
+`run.sh` had never run tb_dmacoh: a clean compile made its `grep error` fail and `set -e` ended the
+script before the bench - fixed. Build M5-l2inv-R6: REF=M5-l2race-R6, 99.9 % of the nets reused,
+WNS +0.360, WHS +0.008, hr_rwds hold 0.238 ns (`~/megamac-builds/M5-l2inv-R6`).
+A lookup that reads an index in the clock an invalidation clears it still returns the old line; that
+is the first-level cache's snoop-during-fill case (`fill_snooped`), which discards the fill.

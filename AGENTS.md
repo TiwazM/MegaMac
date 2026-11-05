@@ -182,8 +182,10 @@ verbatim so upstream merges stay easy:
   run_stale.sh` (tb_stale.sv, stale_asm/gen_stale.py: self-checking programs against a byte model, one
   RTL across cache configurations, code running in RAM; `run_stale.sh race` = the minimal program) -
   run it after every change to the L2, the prefetch or the queue. M5-l2race-R6 (+0.360) passes
-  Speedometer's colour run = the next REF. Open: the same write/write for an invalidation vs a fill's
-  allocation (`i_go ... && !a_we`, untested). History: fantasy-mac.md "l2-alloc-race".
+  Speedometer's colour run with and without the QDAccel INIT. Second half: an invalidation (DMA snoop)
+  written in the clock of a fill's allocation = tag write/write on one index; `i_go` waits for `!a_we`
+  (`ap040_l2.v`), which also carries simulation-only checks of both rules (a FAIL line in any bench).
+  M5-l2inv-R6 (+0.360) = the next REF. History: fantasy-mac.md "l2-alloc-race".
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

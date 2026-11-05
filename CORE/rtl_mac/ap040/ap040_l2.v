@@ -139,7 +139,14 @@ reg  [IDX-1:0] i_idx;
 // fix s_rdy fell with i_pend only, and a store decided in the i_we clock was dropped
 // here while the island believed it taken - a stale line, seen as a wrong return
 // address popped from a stack line the L2 held (tb_dmacoh).
-wire         i_go = i_pend && (s_st == 3'd0) && !sw_run && !s_we;
+// (MegaMac 2026-11-05 (l2-alloc-race, second half): ... and not in the clock of an allocation
+// through port A (!a_we). An invalidation that reached the island one clock before a fill's
+// answer was written here in the clock of that fill's allocation; on one index (another line
+// of it: the fill's own line is poisoned by the island) that is a write/write on the tag RAM,
+// which a real block RAM leaves undefined - a valid entry with a mixed tag would answer for
+// an address nobody ever filled. A simulator hides it (the last write wins). The invalidation
+// now waits a clock and then clears the index: the new line is lost, which is always safe.)
+wire         i_go = i_pend && (s_st == 3'd0) && !sw_run && !s_we && !a_we;
 assign s_rdy = (s_st == 3'd0) && sweep_done && !i_pend && !i_we;
 
 // the lanes a store writes, and their bytes: byte j (0 = the first) of the operand to
@@ -222,5 +229,22 @@ always @(posedge clk) begin
 		endcase
 	end
 end
+
+// MegaMac 2026-11-05: the rules the island has to keep, checked in every simulation (a line that
+// starts with FAIL fails the benches). Port A and port B must never meet on one index in a way a
+// block RAM does not define or this cache does not expect.
+// synthesis translate_off
+integer chk_n = 0;
+always @(posedge clk) if (nreset && sweep_done && a_we && chk_n < 8) begin
+	if (tb_we && ta_addr == tb_addr) begin
+		chk_n = chk_n + 1;
+		$display("FAIL: ap040_l2 - an allocation (%h0) and an invalidation write the tag of index %h in one clock", a_addr[31:4], ta_addr);
+	end
+	if (s_st != 3'd0 && ta_addr == ((s_st == 3'd3 || s_st == 3'd4) ? s_idx2 : sa[4+IDX-1:4])) begin
+		chk_n = chk_n + 1;
+		$display("FAIL: ap040_l2 - an allocation (%h0) while a store to %h is between its tag read and its write (s_st %0d) on that index", a_addr[31:4], sa, s_st);
+	end
+end
+// synthesis translate_on
 
 endmodule

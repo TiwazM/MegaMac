@@ -3163,3 +3163,29 @@ Also tonight: the simulation agent ran three runners with 24 vvp jobs at once on
 (load average 295); killed, limit four, the batches moved to the PC (HellPup: after a reboot its
 SSH door is shut until Docker Desktop / the Ubuntu distro is started - it pings, ports 22/2222
 closed).
+
+**The simulation search, final (2026-11-05 01:30, agent report `CORE/sim/mac/work/fline2_report.md`):**
+HEAD (8af6aec, fpu4's RTL) and 4c00666 (fphand's) agree in everything tried - identical
+register checksums, trap counts, exception frames and, on 40 programs, the complete 16-bit
+bus write sequence word for word: the directed F-line program `funimp_asm/funimp_isl2.s`
+(87 cases, 136 traps; handler modes incl. the FPSP's shape with a second FSAVE and the first
+frame dropped by UNLK) in 372 configurations (2- and 4-mod-4 stacks, random and targeted
+interrupts at every clock of the handler, wait states, a DMA storm); the dependency shapes
+`fpdep.s` (45: address registers from older loads, (An)+/-(An) hazards, quiet lea/addq on the
+EA register, mispredicted branches), `fpdep2.s` (13: FMOVE.L/W/B FPn,Dn and FScc results used
+as pointers), `stk.s`/`stk2.s` (17 stack sequences: LINK/UNLK, MOVEM, PEA with FP pushes,
+cpusha so the 2-mod-4 pushes miss the cache and drain as two posted words); and about 420
+random programs of `gen_rand2.py` (300-400 instructions, dependency and stack mixes, in the low
+RAM and in a bus-only region, 2 and 4 mod 4). fline-fix's hold register `fp_unq/fp_usq` was
+never set in any run: fix (a) alone (a DK_MEM store is live) closes the hole, fix (b) is dead
+code on this RTL. Benches committed: `tb_funimp_isl2.sv` (+irqon/+irqafter targeted
+interrupts, FRAME/HOLD/RECURSION probes, +buswait, a bus-only region, +bustrace),
+`run_funimp_isl2.sh`, `run_rand_isl2.sh` (`OLD=<commit>` compares against another RTL,
+`GENONLY` for a batch on the PC). Two corrections to my briefing of the agent: the island's fast
+port serves ALL 60 MB (mac_rammap.v, the four djMEMC banks; only the firmware's `R` reader stops
+at 32 MB), so Speedometer's heap at 58-61 MB is ordinary cached RAM; and in the bench a
+cacheable page outside the RAM map fills garbage (the island sends every line fill to the fast
+port) - no such page exists on the board. The agent's remaining hardware candidate, a marginal
+timing path in the SDRAM/L2/bus-adapter logic of fpu4's placement, is answered by the fallback
+core: it sits on that same placement and fails only with extensions on. The software suspects
+stand.

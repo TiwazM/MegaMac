@@ -3314,3 +3314,10 @@ configuration, not followed up); the multicycle constraint from the island to `s
 17.6 ns on paths the controller samples every 8.8 ns (fp_addr[4] 9.7-10 ns in l2pace and fpu3, data
 bit 15 of the 16-bit port 9.2 ns in fprevert; fpu4 has none above 7.5 ns, so it is not this fault,
 but it is a fragility to constrain).
+
+**Second board run (2026-11-05 about 22:00):** with the QDAccel INIT back in the Extensions folder
+(the original failing setup of 2026-11-04) Speedometer's colour run finishes on M5-l2race-R6 as
+well. Two runs, two passes, where fpu4 and fprevert failed every run. M5-l2race-R6 carries fpu4's
+FPU rounds (HEAD = fpu4 + the fix), so those are back on the board with it. Simulations at that
+time: 142 of 652 PC runs passed, 0 failed on the fixed copy, the invariant silent;
+`run_dmastress.sh` 6/6, `run_pfstress.sh` 4/6 (the rest running).

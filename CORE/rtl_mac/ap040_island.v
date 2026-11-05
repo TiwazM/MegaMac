@@ -498,7 +498,17 @@ always @(posedge clk_cpu) begin
 			pf_pend  <= 0;
 			pf_alloc <= !pf_poison && !l2_blk;
 		end
-		if (pf_alloc && !l2_look && !l2_go && !l2_alloc && !(c_busy && c_fill && c_ack_s[1] != c_ack_p)) begin
+		// MegaMac 2026-11-05 (l2-alloc-race): ... and not while the L2's store machine is at work
+		// (l2_srdy, !l2_swe - the rule a lookup already keeps). A store reads the tag of its index in
+		// one clock and writes its bytes in the next; a prefetched line allocated into that index in
+		// between was written over by the store - the tag it had hit was the EVICTED line's (the
+		// store's own, an alias of the prefetched one), the bytes landed in the new line: the L2 then
+		// answered fills of that line with another line's bytes, for good (CORE/sim/mac/run_stale.sh,
+		// l2s6 p302: a stack push inside a code line; on the board a 2-mod-4 longword of Speedometer's
+		// in the low-memory line $9E0). A fill's own allocation never meets a store: nothing is queued
+		// while its answer is outstanding (c_busy).
+		if (pf_alloc && !l2_look && !l2_go && !l2_alloc && l2_srdy && !l2_swe &&
+		    !(c_busy && c_fill && c_ack_s[1] != c_ack_p)) begin
 			pf_alloc <= 0;
 			if (!pf_poison && !l2_blk) begin
 				l2_alloc <= 1;

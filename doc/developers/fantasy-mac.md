@@ -3237,3 +3237,80 @@ dragged out of the Extensions folder, every other extension in place, restart, t
   temporaries, cache flushes in between and aliases of the L2 index.
 - No menu switch exists for the L2 or the prefetch (`ap040_island.v` parameters `L2`, the
   `pf_*` logic): a cross-check on the board needs a build.
+
+### 2026-11-05 (evening): l2-alloc-race - the stale read is the L2 taking a prefetched line while a store to an alias line is in its store machine
+
+**Found in simulation, fixed with one condition, M5-l2race-R6 passes Speedometer's colour run on the
+board (one run, QDAccel INIT not in the Extensions folder - the setup that hung on M5-fprevert-R6 the
+same afternoon).**
+
+The bench that found it (`CORE/sim/mac/tb_stale.sv`, `run_stale.sh`, `stale_asm/gen_stale.py`)
+compares ONE RTL with computed answers: the generator keeps a byte model of everything the program
+stores and every load is compared with an immediate; the same program runs in several cache
+configurations (board L2_IDX 14 and 15, L2 of 64/256/1024 lines for dense aliases, no L2, no
+copyback, +nopf, write-through pages) and with the caches off as the reference of the model itself.
+The programs copy themselves to RAM and run there - `l2_ok()` is RAM or $400xxxxx, code at $40800000
+never used the L2 or the prefetch, and on the board the instruction fills keep the next-line
+prefetch busy all the time. The bench checks every fill of a code line against the memory ("WRONG
+LINE") and carries the invariant "an L2 allocation while the L2's store machine is at work".
+
+The first real failure: configuration l2s6 (the board's island with a 64-line L2), program p302, no
+interrupts - the CPU ran off into $C497AEAB. The fill of the code line $0050E250 was answered with
+`2f08243c 6940_67b0_27a7_243c bda9b8c1` where the memory holds `... 6940_a1a7_2f02_243c ...`: four
+bytes at line offset 6..9 are the value of the program's `move.l #$67B027A7,-(sp)` to $03AB1E56, a
+stack line with the same L2 index.
+
+The mechanism (`ap040_island.v` + `ap040_l2.v`, there since move16line's next-line prefetch,
+2026-10-30). A store in the L2 takes three clocks: `s_we` (address latched), `s_st` = 1 (the tag of
+its index is read through port B), `s_st` = 2 (its bytes are written if that tag matched). An
+allocation writes tag and line through port A in one clock. When the allocation falls into the
+store's tag-read or write clock and both use one index, the store's tag compare is made against the
+line that is being EVICTED and its bytes are written into the line just allocated. That needs the
+evicted line to be the store's own (so the tag hits): an alias pair, 256 KB apart with L2_IDX 14.
+Lookups keep away from the store machine (`l2_go` needs `l2_srdy && !l2_swe`), and a fill's own
+allocation cannot meet a store (nothing is queued while its answer is outstanding, `c_busy`). The
+PREFETCH's allocation had no such guard: its answer arrives on its own toggle while the CPU side is
+free to queue stores. The invariant fired 20+ times in the 2 ms of p302, on any index; it corrupts
+when the indices match and the old occupant is the store's line.
+
+The result is an L2 line with up to four bytes of another line's store. The SDRAM is right, the L1
+line (if resident) is right; every later L1 fill of that line the L2 answers has the wrong bytes
+until the line leaves the L2 or the bytes are stored again. That is the board's picture in every
+measured property: $9E2 reads $FFFE03AA while the SDRAM and the pushed L1 line hold $0001AC70, the
+wrong bytes are one 2-mod-4 longword inside the line, the value is somebody's store (Speedometer's,
+to an alias of $9E2 in its memory at 58-62 MB), it happens right after the depth switch flushed the
+caches (stores go out posted to the island and its L2, low memory is refetched in sequence, $9E0 by
+the prefetch), it depends on the heap layout and not on the FPU files, and it is in every build since
+move16line (l2pace, fphand, fpu3, fpu4, fprevert). fpu3's "error 10" bombs and the error-3 bomb are
+probably the same damage in a code or stack line.
+
+The minimal program (`run_stale.sh race`, board configuration): S = C + 512 KB; `tst.l (a2)` (S into
+L1 and L2), `cpusha dc` (out of the L1), `tst.l -32(a3)` / `tst.l -16(a3)` (two sequential fills: the
+island prefetches line C), `move.l d5,2(a2)` (a store to S+2, an L1 miss, to the island and the L2
+where S still is), `move.l (a3),d7` (C: an L1 miss, an L2 hit, must be the memory's 0). Unfixed: reads
+$0000EFCA (the store's upper half in C's lanes 2-3) with "L2 RACE: allocation of 00340140 while a
+store to 003c0142 is in the store machine (s_st=2, same index: 1)". Fixed: PASS.
+
+The fix, one condition in `ap040_island.v`: the prefetch's allocation also waits for the store
+machine, `pf_alloc && !l2_look && !l2_go && !l2_alloc && l2_srdy && !l2_swe && ...`. With that in the
+decision clock D the store machine is idle in D+1, the allocation's clock; a store handed over in D
+itself is latched in D+1 and reads its tag in D+2, the new line's. No starvation: the machine is idle
+again within 3 clocks (5 across a line). Cost: a prefetched line reaches the L2 a few clocks later
+when a store is in work.
+
+Red/green and regressions on the fixed island: p302/l2s6 and the minimal program on board14, board15
+and l2s6 fail unfixed and pass fixed; the PC batch (652 runs, seeds 601-640, every configuration)
+stood at 131 passed, 0 failed on the fixed copy with the invariant silent when this was written (the
+rest still running); `run_dmastress.sh` six of six, `run_pfstress.sh` three of six so far (the others
+running). Build M5-l2race-R6: REF=M5-fpu4-R6, 22 minutes incremental, WNS +0.360, WHS +0.008,
+hr_rwds hold 0.238 ns; `~/megamac-builds/M5-l2race-R6` (bit, fw/, runs) = the next REF.
+
+Still open, found by reading and NOT tested: an L2 invalidation (a SONIC DMA write's snoop) that
+arrives one clock before a FILL's answer is written through port B (`i_go`) in the clock of that
+fill's allocation through port A; on one index that is a write/write on the tag RAM - undefined in a
+real block RAM, hidden by the simulator (last write wins). Candidate: `i_go` also waits for `!a_we`
+in `ap040_l2.v`. Side findings of the search: MISPLIT 0 fails in this bench at once (not the board's
+configuration, not followed up); the multicycle constraint from the island to `sdram_ctrl` allows
+17.6 ns on paths the controller samples every 8.8 ns (fp_addr[4] 9.7-10 ns in l2pace and fpu3, data
+bit 15 of the 16-bit port 9.2 ns in fprevert; fpu4 has none above 7.5 ns, so it is not this fault,
+but it is a fragility to constrain).

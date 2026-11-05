@@ -175,6 +175,15 @@ verbatim so upstream merges stay easy:
   ($00100AF0 = DSErrCode). `CORE/fputest` = FPU Test, the self-checking stress app (on the tools
   ISO). History: fantasy-mac.md "2026-11-04".** `ramdump.py`
   reads only the first 32 MB (`rd_addr_c` 25 bits). History: fantasy-mac.md "M6".
+- **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
+  (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
+  and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the
+  prefetch's allocation waits for `l2_srdy && !l2_swe` (`ap040_island.v`). Found by `CORE/sim/mac/
+  run_stale.sh` (tb_stale.sv, stale_asm/gen_stale.py: self-checking programs against a byte model, one
+  RTL across cache configurations, code running in RAM; `run_stale.sh race` = the minimal program) -
+  run it after every change to the L2, the prefetch or the queue. M5-l2race-R6 (+0.360) passes
+  Speedometer's colour run = the next REF. Open: the same write/write for an invalidation vs a fill's
+  allocation (`i_go ... && !a_we`, untested). History: fantasy-mac.md "l2-alloc-race".
 
 **This file is the always-loaded summary. The full dated engineering log of
 every increment (design rationale, review findings, red/green proofs,

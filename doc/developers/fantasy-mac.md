@@ -3388,3 +3388,10 @@ bits). The firmware already wrote the whole high word, so `ramdump.py` needs not
 
 Build M5-fpcon-R6: REF=M5-l2inv-R6, 99.1 % of the nets reused, WNS +0.360, WHS +0.008, hr_rwds hold
 0.238 ns (`~/megamac-builds/M5-fpcon-R6`: bit, fw/, runs).
+
+**On the board (2026-11-06 10:04):** M5-fpcon-R6 boots to the Finder. `ramdump.py 3A80000` returns a
+block of master pointers into $03A8xxxx (`03a833d2 03a8294a 03a82a3a ...`: a heap at 58 MB),
+`3BFFF00` the system's data at the top of RAM; the same offsets 32 MB lower still hold the ROM RAM
+test's $6DB6DB6D pattern, and `1F00000` (SDRAM byte 32 MB, which the old 24-bit window folded onto
+the ROM's first bytes) no longer equals `FFF00000` (= SDRAM 0, the ROM). The reader reaches all of
+the Macintosh's memory.

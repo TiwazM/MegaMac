@@ -156,8 +156,17 @@ set_false_path -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ 
 ## pattern missed from 0.6.0 on: its TG68K -> sd_ba paths were timed single-cycle and kept the
 ## builds at the edge (hmenu-g: -0.177 ns, +0.225 ns with tg68k_inst covered). The sign-off gate
 ## now requires every TG68KdotC_Kernel instance to be one of the two names.)
-set_multicycle_path -setup 2 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_cpu_wrapper/*cpu_inst_p/* || NAME =~ CORE/i_main/i_cpu_wrapper/*tg68k_inst/* || NAME =~ CORE/i_main/i_cpu_wrapper/cpu_inst_o/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_mac_sdram/i_sdram_ctrl/*}]
-set_multicycle_path -hold 1 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_cpu_wrapper/*cpu_inst_p/* || NAME =~ CORE/i_main/i_cpu_wrapper/*tg68k_inst/* || NAME =~ CORE/i_main/i_cpu_wrapper/cpu_inst_o/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_mac_sdram/i_sdram_ctrl/*}]
+## (MegaMac 2026-11-06: NOT the fast port's front end, sdram_ctrl's p_*_reg (p_req, p_we, p_line,
+## p_addr, p_be, p_wr, p_sel): it samples the island's fp_* on EVERY 113.5 MHz clock, and the island
+## toggles fp_req on the same core clock edge that changes fp_addr/fp_wdata/fp_be/fp_we/fp_line. A
+## request launched on the core edge that enters slot state 15 is used for the slot's RAS decision
+## after ONE fast clock, so a bit slower than one period (8.81 ns) would be taken stale - the old
+## address or data with the new request - while this exception allowed it 17.62 ns. M5-l2pace-R6 had
+## fp_addr[4] -> p_addr[4] at 9.72 ns in the slow corner (one LUT, a routing detour), M5-fpu3-R6
+## 9.97 ns; the builds since then stay below 4 ns by luck of placement. Those paths are single-cycle
+## now. The 16-bit port keeps its two cycles: its select is mac_sdram's ram_cs register, as above.)
+set_multicycle_path -setup 2 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_cpu_wrapper/*cpu_inst_p/* || NAME =~ CORE/i_main/i_cpu_wrapper/*tg68k_inst/* || NAME =~ CORE/i_main/i_cpu_wrapper/cpu_inst_o/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_mac_sdram/i_sdram_ctrl/* && NAME !~ CORE/i_mac_sdram/i_sdram_ctrl/p_*_reg*}]
+set_multicycle_path -hold 1 -from [get_cells -hierarchical -filter {IS_PRIMITIVE && (NAME =~ CORE/i_main/i_cpu_wrapper/*cpu_inst_p/* || NAME =~ CORE/i_main/i_cpu_wrapper/*tg68k_inst/* || NAME =~ CORE/i_main/i_cpu_wrapper/cpu_inst_o/*)}] -to [get_cells -hierarchical -filter {IS_PRIMITIVE && NAME =~ CORE/i_mac_sdram/i_sdram_ctrl/* && NAME !~ CORE/i_mac_sdram/i_sdram_ctrl/p_*_reg*}]
 
 ## Megamiga RTG blitter (rtg_blitter.vhd): the registers are written on the core clock and read by
 ## the engine on hr_clk only while a command runs (the driver does not touch them until busy is

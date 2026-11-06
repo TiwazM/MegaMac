@@ -174,7 +174,7 @@ verbatim so upstream merges stay easy:
   trace watch (address, mask, any data); the low-memory write entries carry the SDRAM address
   ($00100AF0 = DSErrCode). `CORE/fputest` = FPU Test, the self-checking stress app (on the tools
   ISO). History: fantasy-mac.md "2026-11-04".** `ramdump.py`
-  reads only the first 32 MB (`rd_addr_c` 25 bits). History: fantasy-mac.md "M6".
+  reads all of the Macintosh's 60 MB since M5-fpcon-R6 (2026-11-06; before: the first 31 MB). History: fantasy-mac.md "M6".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

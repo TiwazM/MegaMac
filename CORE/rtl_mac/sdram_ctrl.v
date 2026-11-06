@@ -55,7 +55,8 @@ module sdram_ctrl
 	output reg        sd_clk,
 	output            sd_cke,
 	// chip
-	input      [24:1] chipAddr,
+	//input      [24:1] chipAddr,
+	input      [25:1] chipAddr,     // MegaMac 2026-11-06: bit 25 = column bit 9, like cpuAddr (the firmware's read window: all 64 MB)
 	input             chipL,
 	input             chipU,
 	input             chipRW,
@@ -452,7 +453,8 @@ always @ (posedge sysclk) begin
 				// (this includes anything on the "motherboard" - chip RAM, slow RAM and Kickstart, turbo modes notwithstanding)
 				if(~chipDMA | ~chipRW) begin
 					slot_type    <= CHIP;
-					{sd_ba,sd_addr,casaddr[8:0]} <= chipAddr;
+					//{sd_ba,sd_addr,casaddr[8:0]} <= chipAddr;
+					{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= chipAddr;   // MegaMac 2026-11-06
 					sd_ras       <= 0;
 					cas_dqm      <= {chipU,chipL};
 					cas_sd_cas   <= 0;

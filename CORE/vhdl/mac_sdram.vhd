@@ -113,7 +113,7 @@ architecture synthesis of mac_sdram is
          sd_data        : inout std_logic_vector(15 downto 0);
          sd_clk         : out   std_logic;
          sd_cke         : out   std_logic;
-         chipAddr       : in    std_logic_vector(24 downto 1);
+         chipAddr       : in    std_logic_vector(25 downto 1);
          chipL          : in    std_logic;
          chipU          : in    std_logic;
          chipRW         : in    std_logic;
@@ -158,7 +158,7 @@ architecture synthesis of mac_sdram is
    constant C_HOLD      : natural := 8;                              -- core clocks per writer phase
 
    -- chipset port of the controller: only the maintenance writer uses it
-   signal c_addr    : std_logic_vector(24 downto 1);
+   signal c_addr    : std_logic_vector(25 downto 1);   -- (2026-11-06: 25 bits, the read window reaches all 64 MB)
    signal c_data    : std_logic_vector(15 downto 0);
    signal c_u, c_l  : std_logic;
    signal c_rw      : std_logic;
@@ -193,7 +193,7 @@ architecture synthesis of mac_sdram is
    signal chiprd    : std_logic_vector(15 downto 0);
    -- the read window (ramrd): QNICE side, the go toggle crossing to the core clock and the
    -- done toggle back; the data is read only once done, so it holds still
-   signal rq_addr   : std_logic_vector(24 downto 1) := (others => '0');
+   signal rq_addr   : std_logic_vector(25 downto 1) := (others => '0');
    signal rq_go     : std_logic := '0';                                   -- QNICE clock
    signal rq_go_s   : std_logic_vector(2 downto 0) := (others => '0');    -- core clock
    signal rd_done   : std_logic := '0';                                   -- core clock
@@ -204,7 +204,7 @@ architecture synthesis of mac_sdram is
    attribute async_reg : string;
    attribute async_reg of rq_go_s : signal is "true";
    attribute async_reg of rd_done_s : signal is "true";
-   signal rd_addr_c : std_logic_vector(24 downto 1) := (others => '0');   -- core clock copy (read after the go crossed)
+   signal rd_addr_c : std_logic_vector(25 downto 1) := (others => '0');   -- core clock copy (read after the go crossed)
    signal flprd_unused  : std_logic_vector(15 downto 0);
    signal flpack_unused : std_logic;
 
@@ -330,7 +330,7 @@ begin
 
    -- the chipset port: the writer's word (bank 0, the first MB), the read window's address
    -- (a read: strobes on, the port's write enable off) or idle
-   c_addr <= rd_addr_c when m_state = M_READ or m_state = M_RDWAIT else "00000" & m_addr;
+   c_addr <= rd_addr_c when m_state = M_READ or m_state = M_RDWAIT else "000000" & m_addr;
    c_data <= m_data;
    c_u    <= '0' when m_active = '1' or m_state = M_READ or m_state = M_RDWAIT else '1';
    c_l    <= '0' when m_active = '1' or m_state = M_READ or m_state = M_RDWAIT else '1';
@@ -345,7 +345,7 @@ begin
          if qnice_rd_ce_i = '1' and qnice_we_i = '1' then
             case qnice_addr_i(3 downto 0) is
                when x"0"   => rq_addr(15 downto 1)  <= qnice_data_i(15 downto 1);   -- an SDRAM BYTE address, bit 0 ignored
-               when x"1"   => rq_addr(24 downto 16) <= qnice_data_i(8 downto 0);
+               when x"1"   => rq_addr(25 downto 16) <= qnice_data_i(9 downto 0);   -- (2026-11-06: bit 25 = the upper 32 MB; the Macintosh's RAM ends at SDRAM byte 61 MB)
                when x"2"   => rq_go <= not rq_go;
                when others => null;
             end case;

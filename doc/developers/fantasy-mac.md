@@ -3360,3 +3360,31 @@ allocation-during-store on the fixed copy in any configuration (board L2 of 256 
 1024 lines, no L2, no copyback, no prefetch, write-through, with and without interrupts and bus wait
 states; seeds 601-640). The mirror regressions with the first fix all passed (`run_dmastress.sh`,
 `run_pfstress.sh` 6/6, `run.sh`, `run_frag.sh`, `run_move16.sh`).
+
+### 2026-11-06: the fast port's constraint, and the RAM reader reaches all 64 MB (M5-fpcon-R6)
+
+**The constraint.** `CORE.xdc` gave every path from the CPU island into `sdram_ctrl` two 113.5 MHz
+clocks (17.62 ns) - Megamiga's rule for the 16-bit port, whose select is a 113.5 MHz register in
+front of the controller (`ram_cs`), so the write buffer uses address and data from the second fast
+edge on. The fast port has no such register: `sdram_ctrl` samples `fp_*` into `p_req/p_we/p_line/
+p_addr/p_be/p_wr` (and `p_sel` from the live request) on every fast clock, the island toggles
+`fp_req` on the same core edge that changes the others, and a request launched on the core edge that
+enters slot state 15 is used for the RAS decision one fast clock later. A bit slower than 8.81 ns is
+then taken stale with the new request. The stale-read search found such paths in routed builds (slow
+corner): M5-l2pace-R6 `fp_addr[4] -> p_addr[4]` 9.72 ns, M5-fpu3-R6 9.97 ns - one LUT each, routing
+detours the two-cycle allowance invited; fpu4 and later below 4 ns. No fault was ever traced to it
+(the slow corner overstates room-temperature silicon), but it is the same class as the L2 race: a
+silent, placement-dependent wrong address. Now the `-to` list of the two multicycle lines excludes
+`i_sdram_ctrl/p_*_reg*`. Checked on the routed checkpoint (`~/megamac-builds/fpcon_check.tcl`): 64
+island -> p_* paths, requirement 8.811 ns, worst 3.84 ns (`fp_we`), hold requirement 0 with +0.043;
+the write buffer keeps 17.621 ns (worst 7.80 ns). The search's report had put the 16-bit port in the
+same class; reading `mac_sdram.vhd` (`p_ram_cs`) says it is not.
+
+**The reader.** The firmware's `R` window used the controller's chipset port, 24 address bits = the
+first 32 MB of the SDRAM = the Macintosh's first 31 MB; Speedometer's heap and stack at 58 MB could
+not be dumped on 2026-11-05. `sdram_ctrl.v chipAddr` is `[25:1]` now (bit 25 = column bit 9, as on the
+CPU ports), `mac_sdram.vhd` carries 25 bits (`rq_addr`, `rd_addr_c`, `c_addr`; register 1 takes 10
+bits). The firmware already wrote the whole high word, so `ramdump.py` needs nothing.
+
+Build M5-fpcon-R6: REF=M5-l2inv-R6, 99.1 % of the nets reused, WNS +0.360, WHS +0.008, hr_rwds hold
+0.238 ns (`~/megamac-builds/M5-fpcon-R6`: bit, fw/, runs).

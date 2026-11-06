@@ -3353,3 +3353,10 @@ every ping - 39 of 39 from Steve's MacBook over Wi-Fi (6.5 to 194 ms, a sawtooth
 22 ms a ping and wraps every ~104 ms: the MacBook's Wi-Fi power save delivering at the 102.4 ms
 beacon, not the Mac), 15 of 15 from the wired PC at 3.8 to 8.7 ms (one 19 ms). The multi-second
 pings of the earlier builds are gone; which of today's two fixes did that was not established.
+
+**The PC batch, final (2026-11-06):** 652 runs, 648 passed; the 4 failures are the red runs on the
+unfixed RTL (the minimal program on board14, board15 and l2s6, and p302 on l2s6). No failure and no
+allocation-during-store on the fixed copy in any configuration (board L2 of 256 and 512 KB, 64/256/
+1024 lines, no L2, no copyback, no prefetch, write-through, with and without interrupts and bus wait
+states; seeds 601-640). The mirror regressions with the first fix all passed (`run_dmastress.sh`,
+`run_pfstress.sh` 6/6, `run.sh`, `run_frag.sh`, `run_move16.sh`).

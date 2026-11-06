@@ -3395,3 +3395,25 @@ block of master pointers into $03A8xxxx (`03a833d2 03a8294a 03a82a3a ...`: a hea
 test's $6DB6DB6D pattern, and `1F00000` (SDRAM byte 32 MB, which the old 24-bit window folded onto
 the ROM's first bytes) no longer equals `FFF00000` (= SDRAM 0, the ROM). The reader reaches all of
 the Macintosh's memory.
+
+### 2026-11-06: M6.2 has never run on the board - the card holds the M6.1 extension
+
+Back at M6.2 after the L2 fixes. Read out of the running Mac (M5-fpcon-R6, the reader's whole range;
+`scratchpad/scanheap.py` scans the system heap $2000..bkLim for 'MMqd', 8.5 minutes for 1.9 MB): the
+extension's state block is at $0015738C, version 1, enabled, installed (`exitWhy` 5), and it is NOT
+the 2026-11-02 18:49 build: the M6.2 fields behind the log (`oldBitBlt`, `bbCalls`) are 0 followed by
+code bytes, the block sits at another offset of the image and only 10 % of `build/QDInit.flt`'s bytes
+match the memory at that base. So the extension on Steve's card is an M6.1 build without the `_BitBlt`
+hook; the notes of 2026-11-04 that named "the QDAccel INIT with the `_BitBlt` hook" as the suspect
+were wrong about what was installed (the conclusion stands: the fault was the L2). The M6.2
+extension is in `CORE/sdtool/megamac-tools.iso` (built 2026-11-04 23:58, the flat image found in it
+whole) and waits for the card.
+
+What the M6.1 counters say after a boot and a little Finder use (8 bit, 640x480): StdRect 939 calls,
+204 on the blitter; the rest by reason - verb 314 (frame 422 calls in all, erase 359, fill 144,
+paint 14), region 221, not a colour port 120, not the screen 120, empty 13, pattern 6. StdBits 127
+calls, none on the blitter: source not the screen 77, mask 4, and the 120 old-port/off-screen ones.
+The last 16 blits are scroll bar and title bar pieces (14 pixels wide or high, pixel values $F5,
+$F7, $00, $FF). So the Finder's drawing is mostly frames, region-clipped fills and copies FROM
+off-screen or 1-bit sources (icons, text) - none of which M6.1 takes, and of which the M6.2 hook
+takes only what reaches `_BitBlt` as a solid fill or a screen-to-screen copy.

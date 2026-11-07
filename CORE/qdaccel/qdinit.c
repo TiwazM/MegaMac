@@ -81,7 +81,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-static Ctx acc = { QD_MAGIC, 2, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 2, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}} };
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
@@ -445,11 +445,33 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     return 0;
 }
 
+/* The hook's own stack (2026-11-07): QuickDraw enters _BitBlt at its deepest point, and Disk Copy
+   6 runs its image work in Thread Manager threads with small stacks - with the INIT the mount
+   bombed with a bus error (type 1), with the switch off too, so the hook's mere presence on the
+   stack path was enough. Now the C code runs on a private 8 KB stack in this block (the system
+   heap, locked): the entry saves the caller's SP, switches, and restores it on the way out. One
+   level only: a nested call (an interrupt handler drawing while the hook runs, the ROM's
+   procedure called from PatchRect on the private stack entering BitBltHook again) sees `nest`
+   set and runs on the current stack. Interrupt frames land on whatever stack is current, so the
+   private one has headroom for them. */
+unsigned long pstack[2048] = { 0, 0, 1 };   /* 8 KB, grows down from pstack + 2048; initialised data, not
+                                               BSS (a flat resource has none): [0] = nest, [1] = the
+                                               caller's SP, [2] nonzero so that the array is data */
+
 /* the trap's entry: registers kept (A0 is scratch), the frame and the four pointers to C */
 __asm__(
     "    .text\n"
     "    .globl BitBltHook\n"
     "BitBltHook:\n"
+    "    tst.l acc+8\n"                    /* switched off: straight to the ROM, no stack used */
+    "    bne.s 0f\n"
+    "    movea.l acc+788,%a0\n"
+    "    jmp (%a0)\n"
+    "0:  tst.l pstack\n"
+    "    bne.s 2f\n"                       /* nested: on the current stack */
+    "    move.l #1,pstack\n"
+    "    move.l %sp,pstack+4\n"
+    "    lea pstack+8192,%sp\n"
     "    movem.l %d0-%d7/%a1-%a6,-(%sp)\n"
     "    move.l %a5,-(%sp)\n"
     "    move.l %a4,-(%sp)\n"
@@ -460,11 +482,78 @@ __asm__(
     "    lea (20,%sp),%sp\n"
     "    movea.l %d0,%a0\n"
     "    movem.l (%sp)+,%d0-%d7/%a1-%a6\n"
+    "    movea.l pstack+4,%sp\n"
+    "    clr.l pstack\n"
     "    tst.l %a0\n"
     "    beq.s 1f\n"
     "    jmp (%a0)\n"
-    "1:  rts\n");
+    "1:  rts\n"
+    "2:  movem.l %d0-%d7/%a1-%a6,-(%sp)\n"
+    "    move.l %a5,-(%sp)\n"
+    "    move.l %a4,-(%sp)\n"
+    "    move.l %a3,-(%sp)\n"
+    "    move.l %a2,-(%sp)\n"
+    "    move.l %a6,-(%sp)\n"
+    "    jsr BitBltC\n"
+    "    lea (20,%sp),%sp\n"
+    "    movea.l %d0,%a0\n"
+    "    movem.l (%sp)+,%d0-%d7/%a1-%a6\n"
+    "    tst.l %a0\n"
+    "    beq.s 1b\n"
+    "    jmp (%a0)\n");
 extern void BitBltHook(void);
+
+/* the StdRect / StdBits entries (Pascal: the arguments on the caller's stack, popped by the
+   callee): with the switch off straight to the ROM's procedures; else the arguments are copied
+   onto the private stack, the C procedure called there (it pops its copy), and the caller's
+   arguments are removed on the way back. Nested: on the current stack. */
+__asm__(
+    "    .text\n"
+    "    .globl RectEntry\n"
+    "RectEntry:\n"
+    "    tst.l acc+8\n"
+    "    bne.s 0f\n"
+    "    movea.l acc+16,%a0\n"
+    "    jmp (%a0)\n"
+    "0:  tst.l pstack\n"
+    "    bne PATCHRECT\n"
+    "    move.l #1,pstack\n"
+    "    movea.l %sp,%a0\n"               /* a0 = caller's SP: (a0) return, 4(a0) r, 8(a0) verb */
+    "    move.l %sp,pstack+4\n"
+    "    lea pstack+8192,%sp\n"
+    "    move.w 8(%a0),-(%sp)\n"
+    "    move.l 4(%a0),-(%sp)\n"
+    "    jsr PATCHRECT\n"
+    "    movea.l pstack+4,%sp\n"
+    "    clr.l pstack\n"
+    "    movea.l (%sp)+,%a0\n"
+    "    addq.l #6,%sp\n"
+    "    jmp (%a0)\n"
+    "    .globl BitsEntry\n"
+    "BitsEntry:\n"
+    "    tst.l acc+8\n"
+    "    bne.s 0f\n"
+    "    movea.l acc+20,%a0\n"
+    "    jmp (%a0)\n"
+    "0:  tst.l pstack\n"
+    "    bne PATCHBITS\n"
+    "    move.l #1,pstack\n"
+    "    movea.l %sp,%a0\n"               /* (a0) return, 4 mask, 8 mode, 10 dstR, 14 srcR, 18 src */
+    "    move.l %sp,pstack+4\n"
+    "    lea pstack+8192,%sp\n"
+    "    move.l 18(%a0),-(%sp)\n"
+    "    move.l 14(%a0),-(%sp)\n"
+    "    move.l 10(%a0),-(%sp)\n"
+    "    move.w 8(%a0),-(%sp)\n"
+    "    move.l 4(%a0),-(%sp)\n"
+    "    jsr PATCHBITS\n"
+    "    movea.l pstack+4,%sp\n"
+    "    clr.l pstack\n"
+    "    movea.l (%sp)+,%a0\n"
+    "    lea 18(%sp),%sp\n"
+    "    jmp (%a0)\n");
+extern void RectEntry(void);
+extern void BitsEntry(void);
 
 /* ------------------------------------------------------------------- the installation */
 static void SetToolTrap(unsigned short trap, void *addr)
@@ -598,8 +687,8 @@ void _start(void)
     MARK(0x0006, acc.oldRect);
     MARK(0x0007, acc.oldBits);
     MARK(0x0008, PatchRect);
-    SetToolTrap(_StdRect, (void *)PatchRect);
-    SetToolTrap(_StdBits, (void *)PatchBits);
+    SetToolTrap(_StdRect, (void *)RectEntry);
+    SetToolTrap(_StdBits, (void *)BitsEntry);
     acc.oldBitBlt = (unsigned long)GetToolTrap(0x0300);          /* _BitBlt $AB00 */
     SetToolTrap(0x0300, (void *)BitBltHook);
     MARK(0x0009, GetToolTrap(_StdRect));

@@ -265,6 +265,12 @@ _DP_SHD         MOVE    2, R7
                 OR      SCSI_FL_CDROM, R1
 _DP_FLG         MOVE    R1, @R8
 
+                ; 4b. the floppy target (2026-11-07): with the disk comes a removable drive that
+                ;     has, for now, only its virtual blocks (the disk's driver loads for it at boot)
+                CMP     0, R6
+                RBRA    _DP_NOFLP, !Z
+                RSUB    FLOP_BASE, 1
+_DP_NOFLP
                 ; 5. the handle to its end: the Shell reads EOF at once
                 MOVE    R0, R8
                 MOVE    R0, R9
@@ -315,9 +321,16 @@ _DP_RET         MOVE    @SP++, R12
 ; (FLOP_VBLOCK): block 0 the driver descriptor record, 1 the map's own entry,
 ; 2 the driver's entry (the disk's, patched), 3 the HFS entry (blocks 128.. of
 ; the floppy target = the image), 64.. the driver's code (the disk's blocks
-; ddBlock..). The Mac's own HD driver then mounts the image at boot like any
-; disk, read and write. Needs the disk mounted (its driver), both images on one
-; card (one engine unit), the driver at most 64 blocks.
+; ddBlock..). The Mac's own HD driver then mounts the image like any disk, read
+; and write. Needs the disk mounted (its driver), both images on one card (one
+; engine unit), the driver at most 64 blocks.
+; Like the CD, no restart (2026-11-07 evening): the target is a REMOVABLE drive
+; (INQUIRY RMB) that exists from the disk's mount on with its virtual blocks only
+; (FLOP_BASE: the driver loads for it at boot, the HFS entry has 0 blocks), and a
+; floppy mount gives it a medium: the sectors change, mac_scsi raises "medium
+; changed", the Mac's driver re-reads the map and mounts the volume; the Finder's
+; Eject takes it away (mac_scsi's ejected state), the next mount brings it back
+; (the sectors go through 128 first, so that the same image counts as new).
 ;
 ; FLOP_PREP: mount the open handle R8 (the Shell's) as the floppy. Output as
 ; DISK_PREP: R8 = 0 or an error code with R9 = the message; R10..R12 kept.
@@ -362,11 +375,14 @@ _FP_SZOK        MOVE    R2, R4                  ; R5:R4 = the floppy's sectors
                 MOVE    R4, @R1++
                 MOVE    R5, @R1
 
-                ; the floppy goes away while it changes; the disk's driver is read
-                RSUB    FLOP_AWAY, 1
-                RSUB    FLOP_DRIVER, 1          ; R8: 0 or an error (R9 the message)
-                CMP     0, R8
-                RBRA    _FP_RET, !Z
+                MOVE    FLP_ON, R1              ; the target is there since the disk's mount
+                CMP     0, @R1                  ; (FLOP_BASE); else the disk has no usable driver
+                RBRA    _FP_NODISK, Z
+                MOVE    2, R8                   ; the medium goes (sectors = the virtual blocks
+                RSUB    SCSI_UNIT, 1            ; only) while the map changes, and so that the
+                ADD     1, R8                   ; same image mounted again counts as new
+                MOVE    128, @R8++
+                MOVE    0, @R8
 
                 ; unit 0's map: the floppy's extents behind the disk's (FILE_MAP's count word
                 ; lands on the disk's last word - the disk's map is written again, which
@@ -432,30 +448,28 @@ _FP_SZOK        MOVE    R2, R4                  ; R5:R4 = the floppy's sectors
                 MOVE    R4, @R8++               ; sectors lo, hi = the virtual blocks' start
                 MOVE    R5, @R8
 
-                ; the SCSI target: sectors (128 + the image), the two bases, then the flags
+                ; the SCSI target: the two bases, then the sectors (128 + the image): the
+                ; medium arrives, the Mac's driver mounts it (no restart)
                 MOVE    2, R8
                 RSUB    SCSI_UNIT, 1            ; R8: flags, sectors lo, hi (window 0)
                 MOVE    R8, R1
-                MOVE    FLP_SECTS, R2
-                MOVE    @R2++, R3
-                MOVE    @R2, R6
-                ADD     128, R3
-                ADDC    0, R6
-                ADD     1, R1
-                MOVE    R3, @R1++
-                MOVE    R6, @R1++               ; (word 9) then 10/11 vbase, 12/13 ibase
+                ADD     3, R1                   ; words 10/11 vbase, 12/13 ibase
                 MOVE    R4, @R1++
                 MOVE    R5, @R1++
                 MOVE    FLP_IBASE, R2
                 MOVE    @R2++, @R1++
                 MOVE    @R2, @R1
-                MOVE    SCSI_FL_PRESENT, @R8
-                MOVE    DISK_UNITS, R1
-                OR      0x0004, @R1
-                MOVE    FLP_ON, R1
-                MOVE    1, @R1
+                MOVE    FLP_SECTS, R2
+                MOVE    @R2++, R3
+                MOVE    @R2, R6
+                ADD     128, R3
+                ADDC    0, R6
+                MOVE    R8, R1
+                ADD     1, R1
+                MOVE    R3, @R1++
+                MOVE    R6, @R1
 
-                ; the handle to its end (the Shell streams nothing), the Macintosh starts over
+                ; the handle to its end (the Shell streams nothing)
                 MOVE    R0, R8
                 MOVE    R0, R9
                 ADD     FAT32$FDH_SIZE_LO, R9
@@ -464,7 +478,6 @@ _FP_SZOK        MOVE    R2, R4                  ; R5:R4 = the floppy's sectors
                 ADD     FAT32$FDH_SIZE_HI, R10
                 MOVE    @R10, R10
                 RSUB    FAT32$FILE_SEEK, 1
-                RSUB    MAC_RESET, 1
                 XOR     R8, R8
                 XOR     R9, R9
                 RBRA    _FP_RET, 1
@@ -500,6 +513,65 @@ FLOP_AWAY       INCRB
                 MOVE    0, @R0
                 MOVE    DISK_UNITS, R0
                 AND     0xFFFB, @R0
+                DECRB
+                RET
+
+; FLOP_BASE (2026-11-07): with the disk mounted (DISK0_*), the floppy target comes
+; up as a removable drive with its virtual blocks only: the disk's driver is read
+; (FLOP_DRIVER; without one the target stays away), FLP_SECTS = 0 (the HFS entry
+; has no blocks), ibase = vbase = the disk's sectors rounded up to a cluster
+; (beyond the engine's count: the firmware serves them), SCSI unit 2 present with
+; 128 sectors. Registers preserved.
+FLOP_BASE       INCRB
+                MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    R10, @--SP
+                MOVE    R11, @--SP
+                MOVE    R12, @--SP
+                RSUB    FLOP_DRIVER, 1
+                CMP     0, R8
+                RBRA    _FB_RET, !Z
+                MOVE    FLP_SECTS, R1
+                MOVE    0, @R1++
+                MOVE    0, @R1
+                MOVE    DISK0_FDH, R1
+                MOVE    @R1, R1                 ; the device handle
+                ADD     FAT32$DEV_SECT_PER_CLUS, R1
+                MOVE    @R1, R2                 ; R2: sectors per cluster
+                SUB     1, R2                   ; R2: the mask
+                MOVE    DISK0_SECTS, R1
+                MOVE    @R1++, R4               ; R5:R4 = the disk's sectors + mask, masked
+                MOVE    @R1, R5
+                ADD     R2, R4
+                ADDC    0, R5
+                NOT     R2, R2
+                AND     R2, R4
+                MOVE    FLP_IBASE, R1
+                MOVE    R4, @R1++
+                MOVE    R5, @R1
+                MOVE    FLP_VBASE, R1
+                MOVE    R4, @R1++
+                MOVE    R5, @R1
+                MOVE    2, R8
+                RSUB    SCSI_UNIT, 1            ; R8: flags, sectors lo, hi, vbase lo, hi, ibase lo, hi
+                MOVE    R8, R1
+                ADD     1, R1
+                MOVE    128, @R1++
+                MOVE    0, @R1++
+                MOVE    R4, @R1++
+                MOVE    R5, @R1++
+                MOVE    R4, @R1++
+                MOVE    R5, @R1
+                MOVE    SCSI_FL_PRESENT, @R8
+                MOVE    DISK_UNITS, R1
+                OR      0x0004, @R1
+                MOVE    FLP_ON, R1
+                MOVE    1, @R1
+_FB_RET         MOVE    @SP++, R12
+                MOVE    @SP++, R11
+                MOVE    @SP++, R10
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
                 DECRB
                 RET
 

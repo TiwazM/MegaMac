@@ -202,6 +202,8 @@ architecture synthesis of mac_scsi is
    signal u_cdrom, u_wprot : std_logic := '0';
    signal u_sects   : unsigned(31 downto 0) := (others => '0');
    signal u_vbase, u_ibase : unsigned(31 downto 0) := (others => '0');   -- the floppy's two pieces in unit 0
+   signal u_rmb     : std_logic := '0';                           -- the floppy: a removable disk (INQUIRY RMB), so the
+                                                                  -- Mac's driver watches it for a medium like a cartridge drive
    signal u_shift   : natural range 0 to 2 := 0;
 
    -- generated data: a 256-byte buffer
@@ -547,6 +549,7 @@ begin
                   else
                      u_cdrom <= '0'; u_wprot <= u2_wprot_i; u_sects <= unsigned(u2_sects_i);
                   end if;
+                  if tgt = 2 then u_rmb <= '1'; else u_rmb <= '0'; end if;
                   u_vbase <= unsigned(u2_vbase_i);
                   u_ibase <= unsigned(u2_ibase_i);
                   u_shift <= bs_shift(v_u);
@@ -689,7 +692,7 @@ begin
                      when K_INQ =>
                         if inq_lun = '1' and b_i = 0 then v_byte := x"7F";
                         elsif b_i = 0 then if u_cdrom = '1' then v_byte := x"05"; else v_byte := x"00"; end if;
-                        elsif b_i = 1 then v_byte := u_cdrom & "0000000";
+                        elsif b_i = 1 then v_byte := (u_cdrom or u_rmb) & "0000000";   -- RMB: the CD and the floppy (a removable disk, 2026-11-07)
                         elsif b_i = 2 then v_byte := x"02";
                         elsif b_i = 3 then v_byte := x"02";
                         elsif b_i = 4 then v_byte := x"1F";

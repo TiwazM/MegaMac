@@ -454,9 +454,10 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
    procedure called from PatchRect on the private stack entering BitBltHook again) sees `nest`
    set and runs on the current stack. Interrupt frames land on whatever stack is current, so the
    private one has headroom for them. */
-unsigned long pstack[2048] = { 0, 0, 1 };   /* 8 KB, grows down from pstack + 2048; initialised data, not
+unsigned long pstack[2048] = { 0, 0, 1, 0 }; /* 8 KB, grows down from pstack + 2048; initialised data, not
                                                BSS (a flat resource has none): [0] = nest, [1] = the
-                                               caller's SP, [2] nonzero so that the array is data */
+                                               caller's SP, [2] nonzero so that the array is data,
+                                               [3] = StkLowPt while the sniffer is off */
 
 /* the trap's entry: registers kept (A0 is scratch), the frame and the four pointers to C */
 __asm__(
@@ -472,6 +473,8 @@ __asm__(
     "    move.l #1,pstack\n"
     "    move.l %sp,pstack+4\n"
     "    lea pstack+8192,%sp\n"
+    "    move.l 0x110,pstack+12\n"         /* the stack sniffer (StkLowPt, a VBL task: SysError 28 when SP is below */
+    "    clr.l 0x110\n"                    /* the application heap) is off while we are on the private stack (2026-11-07) */
     "    movem.l %d0-%d7/%a1-%a6,-(%sp)\n"
     "    move.l %a5,-(%sp)\n"
     "    move.l %a4,-(%sp)\n"
@@ -482,6 +485,7 @@ __asm__(
     "    lea (20,%sp),%sp\n"
     "    movea.l %d0,%a0\n"
     "    movem.l (%sp)+,%d0-%d7/%a1-%a6\n"
+    "    move.l pstack+12,0x110\n"
     "    movea.l pstack+4,%sp\n"
     "    clr.l pstack\n"
     "    tst.l %a0\n"
@@ -521,9 +525,12 @@ __asm__(
     "    movea.l %sp,%a0\n"               /* a0 = caller's SP: (a0) return, 4(a0) r, 8(a0) verb */
     "    move.l %sp,pstack+4\n"
     "    lea pstack+8192,%sp\n"
+    "    move.l 0x110,pstack+12\n"         /* the stack sniffer (StkLowPt, a VBL task: SysError 28 when SP is below */
+    "    clr.l 0x110\n"                    /* the application heap) is off while we are on the private stack (2026-11-07) */
     "    move.w 8(%a0),-(%sp)\n"
     "    move.l 4(%a0),-(%sp)\n"
     "    jsr PATCHRECT\n"
+    "    move.l pstack+12,0x110\n"
     "    movea.l pstack+4,%sp\n"
     "    clr.l pstack\n"
     "    movea.l (%sp)+,%a0\n"
@@ -541,12 +548,15 @@ __asm__(
     "    movea.l %sp,%a0\n"               /* (a0) return, 4 mask, 8 mode, 10 dstR, 14 srcR, 18 src */
     "    move.l %sp,pstack+4\n"
     "    lea pstack+8192,%sp\n"
+    "    move.l 0x110,pstack+12\n"         /* the stack sniffer (StkLowPt, a VBL task: SysError 28 when SP is below */
+    "    clr.l 0x110\n"                    /* the application heap) is off while we are on the private stack (2026-11-07) */
     "    move.l 18(%a0),-(%sp)\n"
     "    move.l 14(%a0),-(%sp)\n"
     "    move.l 10(%a0),-(%sp)\n"
     "    move.w 8(%a0),-(%sp)\n"
     "    move.l 4(%a0),-(%sp)\n"
     "    jsr PATCHBITS\n"
+    "    move.l pstack+12,0x110\n"
     "    movea.l pstack+4,%sp\n"
     "    clr.l pstack\n"
     "    movea.l (%sp)+,%a0\n"

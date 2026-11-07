@@ -3681,6 +3681,10 @@ driver agree. "The image is not a whole number of 512-byte sectors" for the DC42
 header + tags) and for a Disk Copy 6 NDIF `.img` (AppleShare Client 3.7.4: compressed chunks, the
 map in the resource fork - not a floppy image at all; Disk Copy 6 mounts those). Steve wants no
 restart on a mount: the removable-drive version (INQUIRY RMB, the target from the disk's mount on,
-the medium arriving like a CD's) is building as **M6-flp2-R6** (REF M6-flp-R6), untested. Next
+the medium arriving like a CD's) is built: **M6-flp2-R6** (REF M6-flp-R6, WNS +0.305, WHS +0.008; `~/megamac-builds/M6-flp2-R6`,
+its bitstream with the newest firmware patched in: the DC42 / not-a-floppy messages and the
+floppy code in bank 3), untested. (`patch_firmware.sh save` wants the firmware the checkpoint
+was built with: rebuild that commit's firmware, date its .rom files before the bitstream, save,
+then assemble the new one and patch.) Next
 firmware step: strip DC42 headers on the card (the write layer), so Apple's DISKnn.IMG mount as
 they come. Then the OT hang (the SR in the trace) first thing.

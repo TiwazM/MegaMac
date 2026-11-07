@@ -86,7 +86,7 @@ static Ctx acc = { QD_MAGIC, 2, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
-#define rgnRect(h) ((**(h)).rgnSize == 10)
+#define rgnRect(h) ((h) != NULL && *(h) != NULL && (**(h)).rgnSize == 10)   /* a port without a region reads through 0 otherwise (review 2026-11-07) */
 
 typedef struct Scr { unsigned long off; short rowBytes; short bpp; Rect bounds; } Scr;
 
@@ -147,8 +147,8 @@ static void PatSample(unsigned char verb, PixPatHandle pp, CGrafPtr port, const 
     m[0] = (unsigned long)pp;
     if (pp == NULL || *pp == NULL) { m[1] = 0; return; }
     CopyLongs(m + 1, *pp, 6);
-    if ((**pp).patXData != NULL && *(**pp).patXData != NULL) CopyLongs(m + 7, *(**pp).patXData, 16);
-    if ((**pp).patXMap != NULL && *(**pp).patXMap != NULL) CopyLongs(m + 23, *(**pp).patXMap, 9);
+    if ((**pp).patXData != NULL && *(**pp).patXData != NULL && GetHandleSize((**pp).patXData) >= 64) CopyLongs(m + 7, *(**pp).patXData, 16);
+    if ((**pp).patXMap != NULL && *(**pp).patXMap != NULL && GetHandleSize((**pp).patXMap) >= 36) CopyLongs(m + 23, *(**pp).patXMap, 9);
 }
 
 /* The cursor's VBL task draws and saves-under at any moment; QuickDraw's own drawing shields
@@ -399,7 +399,8 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         prow = FR_W(fp, FR_PATROW);
         n = FR_W(fp, FR_PATVMASK) + 1;
         if (prow == 0) { prow = 4; if (n < 4) n = 4; }   /* PATROW 0 = "one longword per row": the rows repeat within 4 bytes (gray, ltGray, dkGray at 8 bit); PatCheck confirmed it 2026-11-07 */
-        if (xp == NULL || n < ds.bpp || n > 512) why = B_PATTERN;
+        if (xp == NULL || (unsigned long)xp < 0x1000UL || (unsigned long)xp + n > *(unsigned long *)0x108 /* MemTop */ ||
+            n < ds.bpp || n > 512) why = B_PATTERN;
         else {
             for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { solid = 0; break; }
             if (solid) { pix = (ds.bpp == 1) ? xp[0] : (((unsigned long)xp[0] << 8) | xp[1]);
@@ -418,7 +419,7 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     if (mode == 8 && !solid) {
         int ok = PatFill(&ds, &mr, xp, n, prow, &pwhy);
         CopyLongs(acc.psm[ok], (const char *)fp - 152, 9);
-        CopyLongs(acc.psm[ok] + 9, xp, 16);
+        CopyLongs(acc.psm[ok] + 9, xp, n >= 64 ? 16 : (n + 3) / 4);   /* never past the expansion (review 2026-11-07) */
         if (!ok) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }
     } else if (mode == 8) {
         LOGOP(3, dst, w, h, pat);

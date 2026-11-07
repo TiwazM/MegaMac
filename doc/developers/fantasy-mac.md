@@ -3599,3 +3599,56 @@ SysError 28 for an SP below the application heap) was the reading that fixed it.
 QDBench on it (nothing should be slower; the entries cost a few instructions more).
 Also on the card now: the SD Card Tool with a working scroll bar (its scroll bar was tracked as a
 plain control instead of handed to the List Manager).
+
+### 2026-11-07 (late): the Floppy: line - a floppy image as a small writable SCSI disk
+
+Steve, after Disk Copy: "nearly want to make a virtual floppy img mounter like on the 486 core"
+(where he writes floppies). The Mac's floppy chip (the SWIM) is bit-level - the driver does
+GCR/MFM in software - so an emulation is weeks; the 486's 82077 takes sector commands. The
+way here is Megamiga's virtual-RDB trick on the SCSI side: the image becomes a small hard disk
+with a synthetic Apple partition map, mounted at boot by the Mac's own HD driver, read AND write.
+
+**How it is built:**
+- `mac_scsi.vhd`: a third target, SCSI ID 1 ("the floppy"), served from UNIT 0's address space
+  behind the hard disk's image - unit 0 = [the disk image][the floppy image][128 virtual blocks].
+  The floppy target's blocks 0..127 map to unit 0 LBA `u2_vbase + block`, its blocks 128.. to
+  `u2_ibase + block - 128` (a transfer never spans the two: the Mac reads the map and the driver
+  block by block, the HFS partition starts at 128). Per-target sense, block size, medium state
+  (arrays 0..2). The engine and the board are untouched. `C_DEV_MAC_SCSI` words 7..13 (flags,
+  sectors, vbase, ibase); `tb_scsi` has the case.
+- The virtual blocks lie BEYOND the engine's sector count of unit 0, so the engine hands them to
+  the firmware's ATA server (the M4 bench server, now with the 28-bit LBA and the unit from the
+  device/head register), which answers them from `FLOP_VBLOCK`: block 0 = the disk image's
+  driver descriptor record with sbBlkCount = 128 + the image, one driver at block 64 (ddSize,
+  ddType copied); 1 = the map's own entry ("Apple", Apple_partition_map, blocks 1..63); 2 = the
+  disk's driver entry (its `Apple_Driver43` entry, found as the one whose pmPyPartStart is
+  ddBlock, with pmMapBlkCnt 3, start 64, count 64 patched - pmBootSize/Addr/Entry/Cksum and the
+  processor string as they are); 3 = the HFS entry ("MacOS", Apple_HFS, start 128, count = the
+  image, status $40000033); 64.. = the driver's code read out of the disk image (blocks
+  ddBlock..) through a kept copy of the disk's file handle; the rest zeros. Writes to the
+  virtual blocks are swallowed.
+- Firmware `FLOP_PREP` (menu line " Floppy:%s", manual load 3, device `C_DEV_MAC_IDE2`
+  $010E; `/megamac/floppy.img` auto-mounted at start after the disk and the CD): the disk must
+  be mounted and the image on the same card (one engine unit, one cluster base); the image a
+  whole number of sectors; the floppy's extents go into unit 0's map behind the disk's
+  (FILE_MAP's count word lands on the disk's last word - the disk's map is written once more
+  from the kept handle copy `DISK0_FDH`, which restores it; word 0 = both counts); ibase = the
+  disk's sectors rounded up to a cluster, vbase = ibase + the image, the engine's unit-0 sector
+  count = vbase; SCSI unit 2 = present, 128 + the image, the two bases; the Mac is reset (the
+  ROM scans the bus again, like a Disk: mount). A disk mount drops a mounted floppy. Unmounting
+  on its own: none yet (mount another image, or restart the core). `DISK_PREP` (unit 0) now
+  keeps the handle copy, the extent count and the size. Variables +31 words, MENU_HEAP 768
+  (demand 757), HEAP_SIZE -64 (HEAP $AB6B + 19296 = $F6CB, 2053 words to VAR$STACK_START).
+- v1 takes RAW images (1440 KB = 45 clusters of 32 KB, 800 KB = 25: whole clusters, as the
+  concatenation needs). Disk Copy 4.2 files (Apple's DISKnn.IMG) carry an 84-byte header and
+  their data is not sector-aligned in the file: strip it first (`dd if=DISK01.IMG of=disk01.raw
+  bs=84 skip=1 count=17555` on the Mac gives the 1474560 data bytes - or `tail -c +85 | head -c
+  1474560`). A firmware conversion is the next step.
+- **M2M exception 26 `typematic-time`**: `M2M/rom/keyboard.asm` measures the OSM's cursor
+  auto-repeat against `IO$CYC_MID` (65536 QNICE cycles = 1.31 ms) instead of counting main-loop
+  iterations: `sysdef.asm` `M2M$TYPEMATIC_DLY` 305 ticks (0.4 s), `SPD` 38 (20/s). The old
+  counts (0x8000 / 0x1000 iterations, "~0.5 s / ~12 per sec" on the template's loop) crawled
+  in a core whose loop also runs an ATA server, a shared folder and a PRAM saver - Steve's "the
+  help menu key press repeat while holding it down is too slow", Megamiga too.
+
+Build M6-flp-R6 (REF M5-sonic10-R6), the result below.

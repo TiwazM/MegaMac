@@ -185,6 +185,14 @@ verbatim so upstream merges stay easy:
   name-server row must be domain "." + Default. Open: the ROM's Ethernet driver fails to open on some
   boots (AppleTalk falls back to LocalTalk, the network extension gets an X); the trace filter
   `f50F0A000FFFFE000` confines the ring to the SONIC's registers to catch a failed open.
+- **Floppy: line (2026-11-07, build M6-flp-R6, untested):** a raw floppy image as a small WRITABLE
+  SCSI disk (ID 1, `mac_scsi.vhd`'s third target) in unit 0's address space behind the disk image:
+  [disk][floppy][128 virtual blocks beyond the engine's sector count, answered by the firmware's ATA
+  server with a synthetic DDR/partition map and the disk's own driver (`FLOP_VBLOCK`)]; mounted at
+  boot by the Mac's HD driver. Menu line 4 (manual load 3, `C_DEV_MAC_IDE2`), `/megamac/floppy.img`
+  auto; needs the Disk: mounted on the same card; raw images only (DC42 headers stripped first).
+  **M2M exception 26 `typematic-time`**: the OSM key repeat is time-based (`IO$CYC_MID`;
+  `sysdef.asm` DLY 305 / SPD 38 ticks) - the iteration counts crawled with the busy main loop.
 - **sonic-cdc (2026-11-07, board-confirmed):** EtherTalk failed to start on ~2 of 5 boots ("the
   built-in LocalTalk port will be used instead", the network extension with an X): the Sonic driver's
   open runs a LOOPBACK SELF-TEST (RCR LB bits 0x200/0x400/0x600, a 0x53-byte frame to itself, 50 ms,

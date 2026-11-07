@@ -3520,3 +3520,52 @@ the ROM, `bbWhy2[stride]`), patterns with more than 64 rows, and the not-modes (
 patBic: `INVERTFLAG`/mode, still the ROM's). The blitter's copy rate (26.6 Mpixel/s against the
 fill's 50 MB/s and the HyperRAM's ~160 MB/s) is the next lever for scrolls and the scratch-copy
 patterns.
+
+### 2026-11-07 (night): the EtherTalk start failure is the Sonic driver's loopback self-test, failing on a clock crossing of the model (sonic-cdc)
+
+The ring, confined to the SONIC's register page (`f50F0A000FFFFE000`), holds whole boots - the
+driver polls little - and the driver's code was read out of the Mac's RAM and disassembled
+(capstone; Apple's "Sonic 32 Ethernet Driver v1.2.3" of the Ethernet (Built-In) extension, the
+registers accessed as longwords at base + reg * 4, the trace recording the first (high, zero)
+half of each). What its open does: reset, the descriptor areas (TDA, CDA + a one-entry RRA, RDA,
+the RBA ring with `RWP` = 0), RRRA, start, IMR, the station address into the CAM (LCAM), and then
+**a loopback self-test** (`E60B4`): RCR's LB bits set to 0x200, 0x400 and 0x600 in turn (MAC,
+ENDEC, transceiver loopback), for each a protocol handler for type 0x809B attached, a read
+posted, a 0x53-byte packet (the driver's own version string) written to its own address, **3 ticks
+(50 ms)** waited for the read, and the payload compared byte for byte; any of the three failing
+(timeout, write error, mismatch) fails the open with -1 - the X on the extension in the parade
+and "An error occurred while trying to start up your AppleTalk connection". The good boot: the
+three tests each a transmit and the echo; the failed boots: one transmit, the echo (a PKTRX in
+the same interrupt as its TXDN, or just after) and the close - so the echo came back WRONG, or
+not at all within 50 ms. (Before that: a 10 Hz broadcast flood from the MacBook, long and
+minimum-size frames, 5 boots without a failure - received frames are not the trigger; the
+PC's Docker is a VM without the LAN, the Wi-Fi AP does not forward AppleTalk's EtherTypes, so
+no wire capture.)
+
+The model's part: `ES_TX_SEND` set `t_len`, `t_loop` and toggled `t_req` in ONE core clock, and
+`p_mac` (50 MHz) takes the toggle through three stages (`e_req1..3`, the detect on 2 vs 3) but
+the length and the flag through two (`e_len1/e_len`, `e_loop1/e_loop`): consistent only when one
+50 MHz edge samples all three paths alike; whenever the edge fell between their delays the MAC
+side used the PREVIOUS frame's length and loopback flag. For the self-test's first loopback
+frame of a boot that means: sent to the wire (no echo, the 50 ms timeout) or copied with the
+length of the last frame of the previous session (`e_len` is not reset; the compare fails). A
+race per frame decided by clock phase - intermittent, two of five boots, indifferent to traffic.
+The same race can give a wire frame the previous frame's length (a changed length only: pings of
+one size never show it; TCP segments of varying size do, and iCab's page loads were sluggish).
+Fix: `ES_TX_SEND2` toggles `t_req` one core clock after the data (stable for a full clock before
+the toggle, two 50 MHz periods by the detect). `tb_sonic` passes. Build M5-sonic10-R6 (REF
+M5-fpcon-R6). Not proven on the board yet; the proof is boots without the dialog and the
+Network control panel's EtherTalk switch a dozen times.
+
+Also tonight: **Disk Copy 6.3.3** bombs with "error of type 1" (a bus error) with the QDAccel INIT
+loaded and fails with its own -8819 ("image damaged", a checksum) without it - so the image on
+the card is damaged either way (where it came from and how it reached the card is open), and the
+INIT makes a failing mount a crash. A code review (subagent) found no certain bus-error line but
+four unbounded/unchecked reads, now closed (commit 56ee6fb: the expansion sample never past n,
+EXPAT within $1000..MemTop, `rgnRect` on a NULL region handle, PatSample by GetHandleSize), and
+one structural suspect: the hook adds ~360 bytes of stack on QuickDraw's deepest path, and Disk
+Copy 6 does its image work in Thread Manager threads with small stacks. The separating test: the
+monitor's switch off, then the mount again - type 1 still = presence (stack), -8819 = a blit path.
+And "This disk is unreadable by this Macintosh ... Macintosh 2,047.9 GB" at some boots: a SCSI
+target answering READ CAPACITY with all ones - a slot without an image when the ROM's scan comes
+by (three targets on the card: System7, Apps, the CD). Always Eject. An M4 engine item.

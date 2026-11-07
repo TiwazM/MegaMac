@@ -207,7 +207,7 @@ architecture synthesis of mac_sonic is
                  ES_LC_F0, ES_LC_F1, ES_LC_F2, ES_LC_F3, ES_LC_NEXT, ES_LC_CE, ES_LC_DONE,
                  ES_RR_F0, ES_RR_F1, ES_RR_F2, ES_RR_F3, ES_RR_DONE,
                  ES_TX_START, ES_TX_F1, ES_TX_F2, ES_TX_F3, ES_TX_F4, ES_TX_F5, ES_TX_F6, ES_TX_FRAG, ES_TX_BYTE,
-                 ES_TX_NEXTF0, ES_TX_NEXTF1, ES_TX_NEXTF2, ES_TX_SEND, ES_TX_SENT, ES_TX_STAT, ES_TX_LINK, ES_TX_LINKRD, ES_TX_DONE,
+                 ES_TX_NEXTF0, ES_TX_NEXTF1, ES_TX_NEXTF2, ES_TX_SEND, ES_TX_SEND2, ES_TX_SENT, ES_TX_STAT, ES_TX_LINK, ES_TX_LINKRD, ES_TX_DONE,
                  ES_RX_HDR, ES_RX_HDR2, ES_RX_FILTER, ES_RX_EOL, ES_RX_EOL2, ES_RX_INUSE0, ES_RX_COPY, ES_RX_COPY2, ES_RX_COPY3,
                  ES_RX_FLUSH, ES_RX_D0, ES_RX_D1, ES_RX_D2, ES_RX_D3, ES_RX_D4, ES_RX_LINK, ES_RX_LINK2,
                  ES_RX_INUSE, ES_RX_END, ES_RX_DROP);
@@ -695,9 +695,19 @@ begin
                   else
                      t_loop <= '0';
                   end if;
-                  t_req <= not t_req;
-                  es <= ES_TX_SENT;
+                  es <= ES_TX_SEND2;
                end if;
+            when ES_TX_SEND2 =>
+               -- sonic-cdc (2026-11-07): the request toggle one core clock AFTER the length and the
+               -- loopback flag. They used to change in one clock, and p_mac takes the toggle through
+               -- three stages but the data through two: whenever the 50 MHz edge fell between the
+               -- paths' delays, the MAC side acted on the PREVIOUS frame's length and flag - the
+               -- Sonic driver's loopback self-test at open (a frame to itself, 50 ms) then failed on
+               -- some boots (the frame went to the wire, or came back with the wrong length) and
+               -- AppleTalk fell back to LocalTalk; a wire frame could go out with the previous
+               -- frame's length. Now the data is stable for a full core clock before the toggle.
+               t_req <= not t_req;
+               es <= ES_TX_SENT;
             when ES_TX_SENT =>
                if t_ack2 = t_req then
                   n_tx <= n_tx + 1;

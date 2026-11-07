@@ -3651,4 +3651,6 @@ with a synthetic Apple partition map, mounted at boot by the Mac's own HD driver
   in a core whose loop also runs an ATA server, a shared folder and a PRAM saver - Steve's "the
   help menu key press repeat while holding it down is too slow", Megamiga too.
 
-Build M6-flp-R6 (REF M5-sonic10-R6), the result below.
+**M6-flp-R6** (REF M5-sonic10-R6, a full synthesis - mega65.vhd changed - on sonic10's placement:
+WNS +0.305, WHS +0.008; `~/megamac-builds/M6-flp-R6` with fw/ and the runs). Untested on the board.
+A blank raw 1440 KB HFS test image: `CORE/sdtool/floppy-blank.img` (for `/megamac/floppy.img`).

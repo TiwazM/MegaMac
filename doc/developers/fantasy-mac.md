@@ -3555,7 +3555,14 @@ one size never show it; TCP segments of varying size do, and iCab's page loads w
 Fix: `ES_TX_SEND2` toggles `t_req` one core clock after the data (stable for a full clock before
 the toggle, two 50 MHz periods by the detect). `tb_sonic` passes. **M5-sonic10-R6** (REF
 M5-fpcon-R6, incremental: WNS +0.360, WHS +0.008; `~/megamac-builds/M5-sonic10-R6` with fw/ and
-the runs) is the build to load. Not proven on the board yet; the proof is boots without the dialog and the
+the runs) is the build to load.
+
+**On the board (2026-11-07, 20:50): M5-sonic10-R6 boots; EtherTalk started 10-12 times in a row
+(Special > Restart and the Network control panel's LocalTalk -> EtherTalk switch, which runs the
+same self-test) without the dialog** - before the fix two of five boots failed, so a run of ten
+clean ones had under one percent chance by luck. The fix holds; M5-sonic10-R6 is the next REF.
+Still to look at: whether iCab's page loads got faster (the wire frames with the previous
+frame's length). Not proven on the board yet; the proof is boots without the dialog and the
 Network control panel's EtherTalk switch a dozen times.
 
 Also tonight: **Disk Copy 6.3.3** bombs with "error of type 1" (a bus error) with the QDAccel INIT

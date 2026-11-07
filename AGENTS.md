@@ -185,6 +185,18 @@ verbatim so upstream merges stay easy:
   name-server row must be domain "." + Default. Open: the ROM's Ethernet driver fails to open on some
   boots (AppleTalk falls back to LocalTalk, the network extension gets an X); the trace filter
   `f50F0A000FFFFE000` confines the ring to the SONIC's registers to catch a failed open.
+- **sonic-cdc (2026-11-07, board-confirmed):** EtherTalk failed to start on ~2 of 5 boots ("the
+  built-in LocalTalk port will be used instead", the network extension with an X): the Sonic driver's
+  open runs a LOOPBACK SELF-TEST (RCR LB bits 0x200/0x400/0x600, a 0x53-byte frame to itself, 50 ms,
+  byte compare), and `mac_sonic.vhd` set the frame length and loopback flag in the same core clock as
+  the request toggle while `p_mac` synchronises the toggle in 3 stages and the data in 2 - the MAC side
+  could act on the PREVIOUS frame's length and flag. Fixed (`ES_TX_SEND2`: the data a clock before the
+  toggle). M5-sonic10-R6 (+0.360) = the REF. Tools for the next network question: the trace filter
+  `f50F0A000FFFFE000` confines the ring to the SONIC's registers (whole boots fit); the driver's code is
+  readable from RAM (its base from the ring's PCs) and disassembles with capstone; the trace records the
+  high half of the driver's longword register accesses (always 0). Open: Disk Copy 6.3.3 bombs (type 1)
+  with the QDAccel INIT, -8819 without; "unreadable disk, 2,047.9 GB" at some boots (an imageless SCSI
+  target at the ROM's scan) - always Eject.
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

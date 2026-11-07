@@ -3652,7 +3652,8 @@ with a synthetic Apple partition map, mounted at boot by the Mac's own HD driver
   help menu key press repeat while holding it down is too slow", Megamiga too.
 
 **M6-flp-R6** (REF M5-sonic10-R6, a full synthesis - mega65.vhd changed - on sonic10's placement:
-WNS +0.305, WHS +0.008; `~/megamac-builds/M6-flp-R6` with fw/ and the runs). Untested on the board.
+WNS +0.305, WHS +0.008; `~/megamac-builds/M6-flp-R6` with fw/ and the runs). On the board 2026-11-07
+22:40: boots; **the key repeat in the help menu: "great" (Steve)**. The Floppy: line not yet tried.
 A blank raw 1440 KB HFS test image: `CORE/sdtool/floppy-blank.img` (for `/megamac/floppy.img`).
 
 **2026-11-07, 22:30, Open Transport (OT 1.1.2 + AppleShare Client 3.7.4 + 7.5.5 installed by

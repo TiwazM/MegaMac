@@ -3674,3 +3674,13 @@ netatalk 3 needs `uam list = uams_dhx.so uams_dhx2.so uams_clrtxt.so uams_randnu
 AppleShare Client 3.7.4 ("does not use a recognizable log on sequence" = the TCP path works).
 The parked bench finding (`x_lvl <= irq_lvl` at entry with a withdrawn request: the mask NOT
 raised) is the opposite case, not this one by itself.
+
+**The Floppy: line's first evening (2026-11-07, 23:00):** System 7.5.5 Update Disk 1 (a raw
+copy) mounts on M6-flp-R6 and reads - the synthetic map, the borrowed driver and the Mac's HD
+driver agree. "The image is not a whole number of 512-byte sectors" for the DC42 files (84-byte
+header + tags) and for a Disk Copy 6 NDIF `.img` (AppleShare Client 3.7.4: compressed chunks, the
+map in the resource fork - not a floppy image at all; Disk Copy 6 mounts those). Steve wants no
+restart on a mount: the removable-drive version (INQUIRY RMB, the target from the disk's mount on,
+the medium arriving like a CD's) is building as **M6-flp2-R6** (REF M6-flp-R6), untested. Next
+firmware step: strip DC42 headers on the card (the write layer), so Apple's DISKnn.IMG mount as
+they come. Then the OT hang (the SR in the trace) first thing.

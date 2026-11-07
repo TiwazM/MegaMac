@@ -499,9 +499,9 @@ signal main_pram_secs         : std_logic_vector(31 downto 0);
 signal main_pram_dirty        : std_logic;
 
 -- M4: the SCSI targets' configuration (C_DEV_MAC_SCSI -> mac_scsi.vhd)
-signal qnice_scsi_cfg         : std_logic_vector(69 downto 0) := (others => '0');
+signal qnice_scsi_cfg         : std_logic_vector(168 downto 0) := (others => '0');
 signal qnice_scsi_data        : std_logic_vector(15 downto 0);
-signal main_scsi_cfg          : std_logic_vector(69 downto 0);
+signal main_scsi_cfg          : std_logic_vector(168 downto 0);
 signal main_scsi_state        : std_logic_vector(5 downto 0);    -- the units: locked, medium, ejected
 signal qnice_scsi_state       : std_logic_vector(5 downto 0);    -- (word 6 of the device)
 -- M5: the boot picture's register (C_DEV_MAC_SPLASH -> main -> mac_dafb.vhd)
@@ -1035,7 +1035,8 @@ begin
    ---------------------------------------------------------------------------------------------
    -- M4: the SCSI targets' configuration, QNICE device C_DEV_MAC_SCSI (window 0, word
    -- addresses): 0 unit 0 flags (bit 0 present, 1 CD-ROM, 2 write-protected), 1/2 unit 0
-   -- sectors lo/hi (512-byte sectors of the image), 3..5 the same for unit 1. The firmware
+   -- sectors lo/hi (512-byte sectors of the image), 3..5 the same for unit 1, 7..9 the floppy
+   -- target, 10..13 its two bases in unit 0 (2026-11-07). The firmware
    -- writes the sectors first and the flags last (the flags first when it removes a unit);
    -- the words cross into the core clock through cdc_stable. mac_io.vhd / mac_scsi.vhd.
    ---------------------------------------------------------------------------------------------
@@ -1052,6 +1053,16 @@ begin
                when x"3" => qnice_scsi_cfg(69 downto 67) <= qnice_dev_data_i(2 downto 0);
                when x"4" => qnice_scsi_cfg(50 downto 35) <= qnice_dev_data_i;
                when x"5" => qnice_scsi_cfg(66 downto 51) <= qnice_dev_data_i;
+               -- the floppy target (2026-11-07): 7 flags (bit 0 present, 2 write-protected), 8/9 its
+               -- sectors lo/hi (128 virtual blocks + the image), 10/11 the unit-0 LBA of its virtual
+               -- block 0 (beyond the engine: the firmware's ATA server), 12/13 that of its image
+               when x"7" => qnice_scsi_cfg(104 downto 102) <= qnice_dev_data_i(2 downto 0);
+               when x"8" => qnice_scsi_cfg(85 downto 70)   <= qnice_dev_data_i;
+               when x"9" => qnice_scsi_cfg(101 downto 86)  <= qnice_dev_data_i;
+               when x"A" => qnice_scsi_cfg(120 downto 105) <= qnice_dev_data_i;
+               when x"B" => qnice_scsi_cfg(136 downto 121) <= qnice_dev_data_i;
+               when x"C" => qnice_scsi_cfg(152 downto 137) <= qnice_dev_data_i;
+               when x"D" => qnice_scsi_cfg(168 downto 153) <= qnice_dev_data_i;
                when others => null;
             end case;
          end if;
@@ -1071,6 +1082,13 @@ begin
          when x"4"   => qnice_scsi_data <= qnice_scsi_cfg(50 downto 35);
          when x"5"   => qnice_scsi_data <= qnice_scsi_cfg(66 downto 51);
          when x"6"   => qnice_scsi_data <= x"00" & "00" & qnice_scsi_state;   -- read only: 1..0 locked, 3..2 medium, 5..4 ejected
+         when x"7"   => qnice_scsi_data <= x"000" & '0' & qnice_scsi_cfg(104 downto 102);
+         when x"8"   => qnice_scsi_data <= qnice_scsi_cfg(85 downto 70);
+         when x"9"   => qnice_scsi_data <= qnice_scsi_cfg(101 downto 86);
+         when x"A"   => qnice_scsi_data <= qnice_scsi_cfg(120 downto 105);
+         when x"B"   => qnice_scsi_data <= qnice_scsi_cfg(136 downto 121);
+         when x"C"   => qnice_scsi_data <= qnice_scsi_cfg(152 downto 137);
+         when x"D"   => qnice_scsi_data <= qnice_scsi_cfg(168 downto 153);
          when others => qnice_scsi_data <= (others => '0');
       end case;
    end process p_scsi_rd;
@@ -1089,7 +1107,7 @@ begin
 
    i_cdc_scsi_cfg : entity work.cdc_stable
       generic map (
-         G_DATA_SIZE    => 70,
+         G_DATA_SIZE    => 169,
          G_REGISTER_SRC => false              -- qnice_scsi_cfg is a register
       )
       port map (

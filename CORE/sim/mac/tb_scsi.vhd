@@ -175,6 +175,11 @@ architecture sim of tb_scsi is
    constant C_U1_SECTS : natural := 8192;      -- 4 MB CD = 2048 blocks of 2048
    signal u1_sects   : std_logic_vector(31 downto 0) := std_logic_vector(to_unsigned(C_U1_SECTS, 32));
    signal ustate     : std_logic_vector(5 downto 0);
+   -- the floppy target (2026-11-07): its virtual blocks and its image in unit 0 behind the disk
+   constant C_FLP_SECTS : natural := 3008;     -- 128 virtual blocks + a 1440 KB image
+   signal u2_present : std_logic := '0';
+   constant C_FLP_IBASE : natural := 20000;    -- (the bench's ATA model serves sectors below $10000: the
+   constant C_FLP_VBASE : natural := 20000 + 2880;   -- bases are small here; on the board they follow the disk)
 begin
    clk <= not clk after T/2 when not done;
 
@@ -191,6 +196,10 @@ begin
       port map (clk_i => clk, rst_i => rst,
                 u0_present_i => u0_present, u0_cdrom_i => '0', u0_wprot_i => '0', u0_sects_i => std_logic_vector(to_unsigned(C_U0_SECTS, 32)),
                 u1_present_i => u1_present, u1_cdrom_i => '1', u1_wprot_i => '0', u1_sects_i => u1_sects, state_o => ustate,
+                u2_present_i => u2_present, u2_wprot_i => '0',
+                u2_sects_i => std_logic_vector(to_unsigned(C_FLP_SECTS, 32)),
+                u2_vbase_i => std_logic_vector(to_unsigned(C_FLP_VBASE, 32)),
+                u2_ibase_i => std_logic_vector(to_unsigned(C_FLP_IBASE, 32)),
                 sel_stb_i => sel_stb, sel_id_i => sel_id, sel_atn_i => sel_atn, sel_ok_o => sel_ok, bsy_o => bsy,
                 phase_o => phase, tx_stb_i => tx_stb, tx_data_i => tx_data, tx_rdy_o => tx_rdy,
                 rx_valid_o => rx_valid, rx_data_o => rx_data, rx_ack_i => rx_ack, msgacc_i => msgacc, busrst_i => busrst,
@@ -624,6 +633,43 @@ begin
       rdr(x"4", v); check(v(2 downto 0) = "011", "non-DMA: status phase");
       rdr(x"7", v); check(v = x"00", "non-DMA: FIFO drained");
       finish(x"00", "non-DMA TUR");
+
+      ---------------------------------------------------------------- the floppy target (ID 1)
+      u2_present <= '1'; wait for 3*T;
+      cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
+      select_cmd(1, cdb6, "011");                                       -- TUR: UNIT ATTENTION first (a medium arrived)
+      finish(x"02", "floppy: first command CHECK CONDITION");
+      select_cmd(1, cdb6, "011");
+      finish(x"00", "floppy TUR");
+      cdb10 := (x"25", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00");
+      select_cmd(1, cdb10, "001");
+      data_in(8);
+      check(unsigned(std_logic_vector'(buf(0) & buf(1) & buf(2) & buf(3))) = C_FLP_SECTS - 1 and buf(6) = x"02", "READ CAPACITY floppy: its own size");
+      finish(x"00", "READ CAPACITY floppy");
+      cdb10 := (x"28", x"00", x"00", x"00", x"00", x"05", x"00", x"00", x"01", x"00");   -- virtual block 5 -> unit 0 LBA vbase + 5
+      select_cmd(1, cdb10, "001");
+      data_in(512);
+      ok := true;
+      for i in 0 to 255 loop
+         w := std_logic_vector(to_unsigned(((C_FLP_VBASE + 5) * 256 + i) mod 65536, 16));
+         if buf(2 * i) /= w(15 downto 8) or buf(2 * i + 1) /= w(7 downto 0) then ok := false; end if;
+      end loop;
+      check(ok, "READ(10) floppy block 5: unit 0's sector vbase + 5");
+      finish(x"00", "READ(10) floppy virtual");
+      cdb10 := (x"28", x"00", x"00", x"00", x"00", x"82", x"00", x"00", x"01", x"00");   -- block 130 -> image block 2 -> unit 0 LBA ibase + 2
+      select_cmd(1, cdb10, "001");
+      data_in(512);
+      ok := true;
+      for i in 0 to 255 loop
+         w := std_logic_vector(to_unsigned(((C_FLP_IBASE + 2) * 256 + i) mod 65536, 16));
+         if buf(2 * i) /= w(15 downto 8) or buf(2 * i + 1) /= w(7 downto 0) then ok := false; end if;
+      end loop;
+      check(ok, "READ(10) floppy block 130: unit 0's sector ibase + 2");
+      finish(x"00", "READ(10) floppy image");
+      cdb10 := (x"28", x"00", x"00", x"00", x"0B", x"C0", x"00", x"00", x"01", x"00");   -- block 3008: out of range
+      select_cmd(1, cdb10, "011");
+      finish(x"02", "READ(10) floppy past its end: CHECK CONDITION");
+      u2_present <= '0'; wait for 3*T;
 
       ---------------------------------------------------------------- a bus reset while connected
       cdb6 := (x"12", x"00", x"00", x"00", x"24", x"00");

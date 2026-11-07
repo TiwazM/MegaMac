@@ -105,7 +105,7 @@ entity main is
       shr_data_i              : in  std_logic_vector(15 downto 0);
       shr_ready_i             : in  std_logic;
       -- M4: the SCSI targets' configuration (mega65.vhd's C_DEV_MAC_SCSI; mac_io.vhd)
-      scsi_cfg_i              : in  std_logic_vector(69 downto 0) := (others => '0');
+      scsi_cfg_i              : in  std_logic_vector(168 downto 0) := (others => '0');
       scsi_state_o            : out std_logic_vector(5 downto 0);   -- the units: locked, medium, ejected
 
       -- RTG framebuffer registers (-> the framework's fb_* ports)

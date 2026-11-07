@@ -103,7 +103,7 @@ entity mac_io is
       -- M4: the SCSI targets (mac_scsi.vhd): their configuration and the ATA host port
       -- to the IDE board in the parent; bits 31..0 unit 0 sectors, 34..32 unit 0 flags
       -- (present, CD-ROM, write-protected), 66..35 / 69..67 the same for unit 1
-      scsi_cfg_i     : in  std_logic_vector(69 downto 0) := (others => '0');
+      scsi_cfg_i     : in  std_logic_vector(168 downto 0) := (others => '0');
       ata_sel_o      : out std_logic;
       ata_rw_o       : out std_logic;
       ata_addr_o     : out std_logic_vector(18 downto 1);
@@ -416,6 +416,11 @@ begin
          u1_cdrom_i   => scsi_cfg_i(68),
          u1_wprot_i   => scsi_cfg_i(69),
          u1_sects_i   => scsi_cfg_i(66 downto 35),
+         u2_present_i => scsi_cfg_i(102),
+         u2_wprot_i   => scsi_cfg_i(104),
+         u2_sects_i   => scsi_cfg_i(101 downto 70),
+         u2_vbase_i   => scsi_cfg_i(136 downto 105),
+         u2_ibase_i   => scsi_cfg_i(168 downto 137),
          sel_stb_i    => scsi_sel_stb,
          sel_id_i     => scsi_sel_id,
          sel_atn_i    => scsi_sel_atn,

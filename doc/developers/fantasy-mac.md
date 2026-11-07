@@ -3457,3 +3457,28 @@ verified, the log ring holds only the last 16 operations.
 11.205 s 1.212**, average 0.782. M6.1 (fphand) had 0.929 / 0.884 at 8 / 16 bit, no extension
 0.873 / 0.824: the hook adds ~30 % on top of M6.1 and both colour rows now pass the Quadra
 605. The low depths are unchanged (Speedometer draws them off screen).
+
+### 2026-11-07: the first web page, and an intermittent EtherTalk start
+
+**17:48: iCab shows http://amiga-news.de/ on MegaMac** - the first web page, text, links and
+the logo, over MacTCP 2.0.6 and the SONIC. Before that, `Network error #-23044` (noNameServer):
+MacTCP's name-server table had one row "Asgard -> 192.168.50.1" and no default, so MacTCP had
+no server for any other domain; the row is now domain "." (every domain), the router's address,
+Default on - a MacTCP setting, read at boot. Google needs HTTPS, which iCab on 7.5 has not;
+sites served over plain HTTP work.
+
+**The AppleTalk start fails on some boots:** "An error occurred while trying to start up your
+AppleTalk connection. The built-in LocalTalk port will be used instead" at boot, and the
+network extension's icon with an X in the parade (so the failure is the extension's open of the
+Ethernet driver at INIT time). Seen after a Special > Restart and after a cold start (JTAG
+load), not seen on two other cold starts: intermittent, not the warm restart. The SONIC after
+such a boot (trace words): `isr=1080 scr=00A4 lnk=0007` - link up, CAM loaded (LCD) and the
+watchdog's TC, the chip reset again with ST still set: the driver started it, hit something,
+and reset it on its way out. Set up for the next failure: the trace's include filter on the
+SONIC's register page (`f50F0A000FFFFE000`, 'f' = value 31..0 then mask 31..0; the firmware
+re-applies it after a Mac reset) so the ring holds only the driver's register accesses. With the
+filter armed, the Network control panel's switch to EtherTalk succeeded (702 accesses on the
+ring, the chip then RXEN|ST and receiving) - the reference sequence; a failed open leaves the
+ring un-overrun with the whole sequence. Note the ring shows 0000 as the data of most of the
+driver's longword register accesses (the 16-bit registers sit in the low half; which half the
+trace samples is to be checked in mac_trace before the data is read into a theory).

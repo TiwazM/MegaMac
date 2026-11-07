@@ -70,6 +70,9 @@ typedef struct Ctx {
     unsigned long bbPatFill, bbPatCopy, bbWhy2[4];
     unsigned long pcN, pcRow, pcWb, pcScr;
     unsigned char pc[512];
+    /* the pattern locals of the ROM's frame (-152..-117, 9 longs) and the expansion's first
+       64 bytes of the last pattern fill refused (psm[0]) and the last one done (psm[1]) */
+    unsigned long psm[2][25];
 } Ctx;
 
 enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
@@ -79,7 +82,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
 static Ctx acc = { QD_MAGIC, 2, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
-                   0, 0, {0}, 0, 0, 0, 0, {0} };
+                   0, 0, {0}, 0, 0, 0, 0, {0}, {{0}} };
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
@@ -394,7 +397,8 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     if (why < 0 && mode == 8) {                          /* a fill: one pixel value in the expansion? */
         xp = (const unsigned char *)FR_L(fp, FR_EXPAT);
         prow = FR_W(fp, FR_PATROW);
-        n = prow ? FR_W(fp, FR_PATVMASK) + 1 : 4;
+        n = FR_W(fp, FR_PATVMASK) + 1;
+        if (prow == 0) { prow = 4; if (n < 4) n = 4; }   /* "one longword per row" (the rows repeat within 4 bytes) - a reading of the frame to be confirmed by PatCheck (2026-11-07) */
         if (xp == NULL || n < ds.bpp || n > 512) why = B_PATTERN;
         else {
             for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { solid = 0; break; }
@@ -412,7 +416,10 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     h = (short)(mr.bottom - mr.top);
     dst = ds.off + (unsigned long)(mr.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(mr.left - ds.bounds.left) * ds.bpp;
     if (mode == 8 && !solid) {
-        if (!PatFill(&ds, &mr, xp, n, prow, &pwhy)) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }
+        int ok = PatFill(&ds, &mr, xp, n, prow, &pwhy);
+        CopyLongs(acc.psm[ok], (const char *)fp - 152, 9);
+        CopyLongs(acc.psm[ok] + 9, xp, 16);
+        if (!ok) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }
     } else if (mode == 8) {
         LOGOP(3, dst, w, h, pat);
         BltFill(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp);

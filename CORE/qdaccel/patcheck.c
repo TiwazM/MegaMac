@@ -12,6 +12,9 @@
 #include <Multiverse.h>
 
 typedef struct { unsigned long magic; long version; long enabled; } QDState;
+#define CTX_L(off) (*(unsigned long *)((char *)st + (off)))
+#define PATFILL 836          /* the state block's pattern counters (qdinit.c Ctx): strided fills, scratch copies */
+#define PATCOPY 840
 static QDState *st;
 static WindowPtr win;
 static GDHandle gd;
@@ -71,6 +74,7 @@ static void RunPattern(const char *name, const Pattern *pat, PixPatHandle pp)
     Rect r;
     int dx, dy, n = 0, ok = 1;
     char msg[200], line[250];
+    unsigned long f0 = CTX_L(PATFILL), c0 = CTX_L(PATCOPY);
     msg[0] = 0;
     for (dy = 0; dy <= 8 && ok; dy++)
         for (dx = 0; dx <= 8 && ok; dx++) {
@@ -79,7 +83,11 @@ static void RunPattern(const char *name, const Pattern *pat, PixPatHandle pp)
         }
     if (ok) { SetRect(&r, 21, 121, 21 + 397, 121 + 203); ok = CheckOne(&r, pat, pp, msg); n++; }   /* a wide one: the scratch rows */
     { char *q = line; const char *s = name; while (*s) *q++ = *s++; *q++ = ':'; *q++ = ' ';
-      if (ok) { Num(q, n); while (*q) q++; BlockMoveData(" rects ok", q, 9); q += 9; *q = 0; }
+      if (ok) { Num(q, n); while (*q) q++; BlockMoveData(" rects ok: ", q, 11); q += 11;
+                Num(q, (long)(CTX_L(PATFILL) - f0)); while (*q) q++; BlockMoveData(" fills, ", q, 8); q += 8;
+                Num(q, (long)(CTX_L(PATCOPY) - c0)); while (*q) q++; BlockMoveData(" copies, ", q, 9); q += 9;
+                Num(q, (long)(n - (CTX_L(PATFILL) - f0) - (CTX_L(PATCOPY) - c0))); while (*q) q++;
+                BlockMoveData(" ROM", q, 4); q += 4; *q = 0; }
       else { BlockMoveData("FAIL", q, 4); q += 4; s = msg; while (*s) *q++ = *s++; *q = 0; } }
     Say(line);
 }

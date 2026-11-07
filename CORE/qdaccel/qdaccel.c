@@ -25,6 +25,7 @@ typedef struct Ctx {
     unsigned long starts, exitWhy, logN;
     unsigned long log[16][4];
     unsigned long oldBitBlt, bbCalls, bbFill, bbCopy, bbWhy[8];   /* the _BitBlt hook (M6.2) */
+    unsigned long bbPatFill, bbPatCopy, bbWhy2[4];                 /* pattern fills (M6.3): strided fills, scratch copies; to the ROM: shape, stride, room, width */
 } Ctx;
 
 #define QD_GESTALT 0x4D4D7164UL   /* 'MMqd' */
@@ -79,6 +80,13 @@ static void DrawWindow(void)
         MoveTo(240, 234); DrawString("\pto ROM: ");
         for (i = 0; i < 8; i++) { NumToString((long)ctx->bbWhy[i], s); DrawString(s); DrawString("\p "); }
         MoveTo(240, 246); DrawString("\p(off inv mode dst depth pat src size)");
+        if (ctx->version >= 2) {
+            MoveTo(240, 258); DrawString("\ppatterns: fills "); NumToString((long)ctx->bbPatFill, s); DrawString(s);
+            DrawString("\p  copies "); NumToString((long)ctx->bbPatCopy, s); DrawString(s);
+            DrawString("\p  to ROM ");
+            for (i = 0; i < 4; i++) { NumToString((long)ctx->bbWhy2[i], s); DrawString(s); DrawString("\p "); }
+            DrawString("\p(shape stride room width)");
+        }
         MoveTo(240, 210); DrawString("\pstarts "); NumToString((long)ctx->starts, s); DrawString(s);
         DrawString("\p  exit "); NumToString((long)ctx->exitWhy, s); DrawString(s);
         DrawString("\p  blits "); NumToString((long)ctx->logN, s); DrawString(s);

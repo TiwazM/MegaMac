@@ -19,6 +19,8 @@
  * two places of the screen at the same depth; after a blit the data cache is flushed
  * (_HWPriv 2 = FlushDataCache, found at install the way BlitTest finds it).
  *
+ * M6.3 (2026-11-07): dithered and colour patterns too, at the _BitBlt hook (PatFill below).
+ *
  * Gestalt 'MMqd' answers the address of the state block (counters, the reasons, the
  * `enabled` switch the monitor flips, so a benchmark can run with and without the blitter
  * without a reboot). Escape hatch: the mouse button held while the extension loads skips
@@ -62,6 +64,12 @@ typedef struct Ctx {
        after clipping and pattern expansion): the ROM's routine, calls, fills and copies
        done, the reasons the rest went to the ROM (B_*) */
     unsigned long oldBitBlt, bbCalls, bbFill, bbCopy, bbWhy[8];
+    /* M6.3: pattern fills - rows done as strided fills (bbPatFill: fills whose rows repeat
+       within four bytes) or as copies from the pattern rows laid out behind the screen
+       (bbPatCopy); the scratch cache: the expansion it holds, its size, its row stride, where */
+    unsigned long bbPatFill, bbPatCopy, bbWhy2[4];
+    unsigned long pcN, pcRow, pcWb, pcScr;
+    unsigned char pc[512];
 } Ctx;
 
 enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
@@ -70,7 +78,8 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-static Ctx acc = { QD_MAGIC, 1, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0} };
+static Ctx acc = { QD_MAGIC, 2, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+                   0, 0, {0}, 0, 0, 0, 0, {0} };
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
@@ -286,15 +295,91 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
 #define FR_INVERTFLAG   (-456)    /* long: the not- modes */
 
 enum { B_OFF, B_INVERT, B_MODE, B_DST, B_DEPTH, B_PATTERN, B_SRC, B_SIZE };
+enum { P_SHAPE, P_STRIDE, P_ROOM, P_WIDTH };   /* bbWhy2: why a pattern fill went to the ROM */
+
+/* ---------------------------------------------------------- pattern fills (M6.3, 2026-11-07) */
+/* The ROM's expansion (EXPAT): `rows` rows of `prow` bytes, a row = the pattern's pixels at
+   the screen's depth, repeating every prow bytes; the ROM takes row (y & (rows - 1)) for the
+   device row y and starts it at byte (x * bpp) & (prow - 1) of the device row - the pattern is
+   aligned to the PixMap's origin, so the desktop is seamless across windows. The blitter has
+   no pattern-row fill (its fill pattern is ONE pixel, cycled by BPP bytes), so a pattern fill
+   is `rows` commands, one per pattern row, each a strided fill over every rows-th line:
+   - a row that repeats within 4 bytes (gray, ltGray, dkGray at 8 bit; gray at 16 bit) is a
+     fill with BPP told as 4: the engine then cycles all four pattern bytes, byte 0 at the
+     fill's first byte, whatever the alignment (rtg_blitter.vhd `pnext`);
+   - any other expansion (period-8 rows, colour desktop patterns) is written once, each row
+     repeated across the width plus one period, into a scratch area of the VRAM behind the
+     screen (the cache `pc*`: the same expansion and width skip the writes), and each pattern
+     row is a copy from there with a source stride of 0.
+   The destination stride rows*rowBytes must fit the blitter's signed 16-bit stride. */
+static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n, int prow, int *why)
+{
+    int rows, i, j, k, w, dbx, top, bot, y, cnt, fits = 1;
+    unsigned long dst, stride, pat, wb, need, scr, end;
+
+    if (prow < 4 || (prow & (prow - 1)) != 0 || n < prow || (n & (prow - 1)) != 0) { *why = P_SHAPE; return 0; }
+    rows = n / prow;
+    if ((rows & (rows - 1)) != 0 || rows > 64) { *why = P_SHAPE; return 0; }
+    stride = (unsigned long)rows * ds->rowBytes;
+    if (stride > 32767) { *why = P_STRIDE; return 0; }
+    w = (mr->right - mr->left) * ds->bpp;
+    dbx = (mr->left - ds->bounds.left) * ds->bpp;
+    top = mr->top - ds->bounds.top;
+    bot = mr->bottom - ds->bounds.top;
+
+    for (i = 0; i < rows && fits; i++)
+        for (j = 4; j < prow; j++) if (xp[i * prow + j] != xp[i * prow + (j & 3)]) { fits = 0; break; }
+
+    if (!fits) {                                    /* the scratch rows behind the screen */
+        wb = ((unsigned long)w + prow + 15) & ~15UL;
+        end = ds->off + (unsigned long)ds->rowBytes * (ds->bounds.bottom - ds->bounds.top);
+        if (acc.pcN == (unsigned long)n && acc.pcRow == (unsigned long)prow && acc.pcWb >= wb && acc.pcScr >= end) {
+            for (k = 0; k < n; k++) if (acc.pc[k] != xp[k]) break;
+            if (k == n) { wb = acc.pcWb; scr = acc.pcScr; goto cached; }
+        }
+        need = (unsigned long)rows * wb;
+        if (w > 8000) { *why = P_WIDTH; return 0; }
+        if (need > 0x1F0000UL || 0x1F0000UL - need < end) { *why = P_ROOM; return 0; }   /* $1F0000: BlitTest's scratch line */
+        scr = (0x1F0000UL - need) & ~15UL;
+        for (i = 0; i < rows; i++) {
+            volatile unsigned long *vp = (volatile unsigned long *)(VRAM_BASE + scr + (unsigned long)i * wb);
+            const unsigned char *row = xp + i * prow;
+            for (j = 0; j < (int)wb; j += 4)
+                *vp++ = ((unsigned long)row[j & (prow - 1)] << 24) | ((unsigned long)row[(j + 1) & (prow - 1)] << 16) |
+                        ((unsigned long)row[(j + 2) & (prow - 1)] << 8) | row[(j + 3) & (prow - 1)];
+        }
+        for (k = 0; k < n; k++) acc.pc[k] = xp[k];
+        acc.pcN = (unsigned long)n; acc.pcRow = (unsigned long)prow; acc.pcWb = wb; acc.pcScr = scr;
+    cached: ;
+    }
+
+    for (i = 0; i < rows; i++) {
+        y = top + ((i - top) & (rows - 1));         /* the first line of the rect with this pattern row */
+        if (y >= bot) continue;
+        cnt = (bot - y + rows - 1) / rows;
+        dst = ds->off + (unsigned long)y * ds->rowBytes + (unsigned long)dbx;
+        if (fits) {
+            const unsigned char *row = xp + i * prow;
+            pat = ((unsigned long)row[dbx & (prow - 1)] << 24) | ((unsigned long)row[(dbx + 1) & (prow - 1)] << 16) |
+                  ((unsigned long)row[(dbx + 2) & (prow - 1)] << 8) | row[(dbx + 3) & (prow - 1)];
+            BltFill(dst, (short)stride, (unsigned short)w, (unsigned short)cnt, pat, 4);
+        } else
+            BltCopy(scr + (unsigned long)i * wb + (unsigned long)(dbx & (prow - 1)), 0, dst, (short)stride,
+                    (unsigned short)w, (unsigned short)cnt);
+    }
+    LOGOP(fits ? 5 : 6, ds->off + (unsigned long)top * ds->rowBytes + dbx, w, bot - top, ((unsigned long)rows << 16) | prow);
+    if (fits) acc.bbPatFill++; else acc.bbPatCopy++;
+    return 1;
+}
 
 unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap *sp, const PixMap *dp)
 {
     Scr ds, ss;
     Rect mr;
     short mode, dshift, w, h, st, sl;
-    int i, n, why = -1;
+    int i, n = 0, why = -1, prow = 0, solid = 1, pwhy = 0;
     unsigned long pix = 0, pat = 0, dst, src;
-    const unsigned char *xp;
+    const unsigned char *xp = NULL;
 
     acc.bbCalls++;
     mode = FR_W(fp, FR_LOCMODE);
@@ -308,12 +393,13 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     else if (mr.right <= mr.left || mr.bottom <= mr.top || mr.right - mr.left > 4000) why = B_SIZE;
     if (why < 0 && mode == 8) {                          /* a fill: one pixel value in the expansion? */
         xp = (const unsigned char *)FR_L(fp, FR_EXPAT);
-        n = FR_W(fp, FR_PATROW) ? FR_W(fp, FR_PATVMASK) + 1 : 4;
+        prow = FR_W(fp, FR_PATROW);
+        n = prow ? FR_W(fp, FR_PATVMASK) + 1 : 4;
         if (xp == NULL || n < ds.bpp || n > 512) why = B_PATTERN;
         else {
-            for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { why = B_PATTERN; break; }
-            if (why < 0) { pix = (ds.bpp == 1) ? xp[0] : (((unsigned long)xp[0] << 8) | xp[1]);
-                           pat = (ds.bpp == 1) ? (pix << 24) : (pix << 16); }
+            for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { solid = 0; break; }
+            if (solid) { pix = (ds.bpp == 1) ? xp[0] : (((unsigned long)xp[0] << 8) | xp[1]);
+                         pat = (ds.bpp == 1) ? (pix << 24) : (pix << 16); }
         }
     }
     if (why < 0 && mode == 0) {                          /* a copy: screen to screen, same depth */
@@ -325,7 +411,9 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     w = (short)((mr.right - mr.left) * ds.bpp);
     h = (short)(mr.bottom - mr.top);
     dst = ds.off + (unsigned long)(mr.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(mr.left - ds.bounds.left) * ds.bpp;
-    if (mode == 8) {
+    if (mode == 8 && !solid) {
+        if (!PatFill(&ds, &mr, xp, n, prow, &pwhy)) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }
+    } else if (mode == 8) {
         LOGOP(3, dst, w, h, pat);
         BltFill(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp);
         acc.bbFill++;

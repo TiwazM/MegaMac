@@ -655,7 +655,9 @@ static void DoMouse(EventRecord *ev)
             SetPort(w);
             p = ev->where;
             GlobalToLocal(&p);
-            if (FindControl(p, w, &c) && c) {
+            if (FindControl(p, w, &c) && c == (*list)->vScroll) {
+                LClick(p, ev->modifiers, list);   /* the list's own scroll bar: the List Manager scrolls (2026-11-07: it was tracked as a plain control and scrolled nothing) */
+            } else if (c) {
                 if (TrackControl(c, p, NULL)) {
                     if (c == btnOpen) DoAction(1);
                     else if (c == btnUp) DoAction(2);

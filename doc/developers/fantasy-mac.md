@@ -3451,3 +3451,9 @@ update-region arithmetic. The next lever for scrolling is the blitter's copy thr
 HyperRAM's ~160 MB/s, not the software path. The 214 not-mode and 112 other-mode `_BitBlt`s of a
 QDBench run are most likely its DrawString test (text is drawn through `_BitBlt` in srcOr) - not
 verified, the log ring holds only the last 16 operations.
+
+**Speedometer 4.02 Color Benchmarks with M6.2 (Steve, 2026-11-07, Quadra 605 = 1.0):** mono
+12.337 s 0.560, 2-bit 14.922 s 0.511, 4-bit 20.143 s 0.431, **8-bit 8.850 s 1.197, 16-bit
+11.205 s 1.212**, average 0.782. M6.1 (fphand) had 0.929 / 0.884 at 8 / 16 bit, no extension
+0.873 / 0.824: the hook adds ~30 % on top of M6.1 and both colour rows now pass the Quadra
+605. The low depths are unchanged (Speedometer draws them off screen).

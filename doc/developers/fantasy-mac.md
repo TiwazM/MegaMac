@@ -3654,3 +3654,22 @@ with a synthetic Apple partition map, mounted at boot by the Mac's own HD driver
 **M6-flp-R6** (REF M5-sonic10-R6, a full synthesis - mega65.vhd changed - on sonic10's placement:
 WNS +0.305, WHS +0.008; `~/megamac-builds/M6-flp-R6` with fw/ and the runs). Untested on the board.
 A blank raw 1440 KB HFS test image: `CORE/sdtool/floppy-blank.img` (for `/megamac/floppy.img`).
+
+**2026-11-07, 22:30, Open Transport (OT 1.1.2 + AppleShare Client 3.7.4 + 7.5.5 installed by
+Steve): the Mac hangs when OT loads TCP/IP** - twice: the AFP-over-TCP connection to netatalk
+on the MacBook, and the TCP/IP control panel's close after unticking "Load only when needed" (the
+"save changes" alert half drawn). The state both times: not halted; the CPU spins at $0009AEBA
+in the Device Manager's synchronous wait (`move.w $10(a0),d0; bgt` on ioResult); the fp counter
+frozen - NO memory traffic at all, so not even the VBL runs: every interrupt is masked while
+the call waits for an interrupt; the SONIC with `isr=14C0` (PKTRX + RDE + TC pending, its line
+asserted), the ring (filter on its registers) ending with a normal receive-handler pass (the
+classic Sonic driver at $126xxx: OT uses it through its ENET shim) that returned. So after that
+handler's RTE the mask stayed raised, or the caller was at interrupt level already. What is
+missing is the SR at the spin: **next: the SR next to the PC in the trace status (mac_trace / the
+island's debug view)**, then this scenario again (reproducible: the TCP/IP panel's close with
+the option change, or the Chooser's Server IP Address connect). OT 1.1 note: "Load only when
+needed" unloads TCP/IP shortly after the last client closes - pings fail then (not the core).
+netatalk 3 needs `uam list = uams_dhx.so uams_dhx2.so uams_clrtxt.so uams_randnum.so` for
+AppleShare Client 3.7.4 ("does not use a recognizable log on sequence" = the TCP path works).
+The parked bench finding (`x_lvl <= irq_lvl` at entry with a withdrawn request: the mask NOT
+raised) is the opposite case, not this one by itself.

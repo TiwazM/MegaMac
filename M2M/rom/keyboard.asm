@@ -105,9 +105,22 @@ _KEYB_TYPEMATIC INCRB
                 MOVE    M2M$TYPEMATIC_DLY, R6   ; no: choose delay speed
                 RBRA    _KEYB_TYPEM_C, 1
 _KEYB_TYPEM_T   MOVE    M2M$TYPEMATIC_SPD, R6   ; repeat speed     
-_KEYB_TYPEM_C   ADD     1, @R10                 ; inc speed/delay counter
-                CMP     R6, @R10                ; speed/delay reached?      
-                RBRA    _KEYB_TYPEM_RET, !Z     ; no: return
+                ; M2M-UPSTREAM typematic-time (MegaMac, 2026-11-07): the delay and the repeat
+                ; are measured against the cycle counter (IO$CYC_MID ticks), the counter
+                ; variable holds the tick the interval started at (0 = not started), so
+                ; the repeat rate does not depend on what else the main loop does
+_KEYB_TYPEM_C   MOVE    IO$CYC_MID, R1
+                MOVE    @R1, R1                 ; R1: now (never 0: see below)
+                OR      0x8000, R1
+                CMP     0, @R10                 ; the interval's start known?
+                RBRA    _KEYB_TYPEM_E, !Z
+                MOVE    R1, @R10                ; no: it starts now
+                RBRA    _KEYB_TYPEM_RET, 1
+_KEYB_TYPEM_E   MOVE    R1, R2
+                SUB     @R10, R2                ; R2: ticks since the start (mod 2^15)
+                AND     0x7FFF, R2
+                CMP     R6, R2                  ; speed/delay reached?
+                RBRA    _KEYB_TYPEM_RET, N      ; no (R2 < R6): return
 
                 MOVE    R8, R0                  ; yes: unpress key
                 NOT     R0, R0

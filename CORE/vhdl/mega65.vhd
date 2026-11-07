@@ -331,20 +331,20 @@ signal main_rst               : std_logic;
 -- On-screen menu: bit = line number in config.vhd OPTM_ITEMS (make_rom.sh exports these)
 ---------------------------------------------------------------------------------------------
 
-constant C_MENU_HDMI_720_60   : natural := 7;
-constant C_MENU_HDMI_720_50   : natural := 8;
-constant C_MENU_HDMI_640_60   : natural := 9;
-constant C_MENU_HDMI_800_60   : natural := 10;
-constant C_MENU_HDMI_1024_60  : natural := 11;
-constant C_MENU_HDMI_DVI      : natural := 13;
-constant C_MENU_RTG_NATIVE    : natural := 14;
-constant C_MENU_MON_VGA       : natural := 19;   -- (20 is the "800x600: Mac Options" text line)
-constant C_MENU_MON_16IN      : natural := 21;
-constant C_MENU_MON_19IN      : natural := 22;
-constant C_MENU_MON_21IN      : natural := 23;
-constant C_MENU_MON_12IN      : natural := 24;
-constant C_MENU_MON_HIRES     : natural := 25;
-constant C_MENU_ETHERNET      : natural := 29;   -- M5 sonic: the PHY on/off (a static level into mac_eth)
+constant C_MENU_HDMI_720_60   : natural := 8;
+constant C_MENU_HDMI_720_50   : natural := 9;
+constant C_MENU_HDMI_640_60   : natural := 10;
+constant C_MENU_HDMI_800_60   : natural := 11;
+constant C_MENU_HDMI_1024_60  : natural := 12;
+constant C_MENU_HDMI_DVI      : natural := 14;
+constant C_MENU_RTG_NATIVE    : natural := 15;
+constant C_MENU_MON_VGA       : natural := 20;   -- (21 is the "800x600: Mac Options" text line)
+constant C_MENU_MON_16IN      : natural := 22;
+constant C_MENU_MON_19IN      : natural := 23;
+constant C_MENU_MON_21IN      : natural := 24;
+constant C_MENU_MON_12IN      : natural := 25;
+constant C_MENU_MON_HIRES     : natural := 26;
+constant C_MENU_ETHERNET      : natural := 30;   -- M5 sonic: the PHY on/off (a static level into mac_eth)
 
 ---------------------------------------------------------------------------------------------
 -- Core clock domain
@@ -1749,8 +1749,8 @@ begin
                qnice_dev_wait_o <= qnice_rom_wait;
             end if;
 
-         -- (C_DEV_MAC_IDE1 is the same board: the "CD:" menu line's device, M4)
-         when C_DEV_MAC_IDE | C_DEV_MAC_IDE1 =>
+         -- (C_DEV_MAC_IDE1 / IDE2 are the same board: the "CD:" and "Floppy:" lines' devices)
+         when C_DEV_MAC_IDE | C_DEV_MAC_IDE1 | C_DEV_MAC_IDE2 =>
             qnice_ide_ce     <= qnice_dev_ce_i;
             qnice_dev_data_o <= qnice_ide_data;
             qnice_dev_wait_o <= qnice_ide_wait;

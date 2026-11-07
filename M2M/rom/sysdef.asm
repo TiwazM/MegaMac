@@ -160,9 +160,14 @@ M2M$KEYBOARD        .EQU 0xFFE8
 ; Typematic delay (DLY) and typematic repeat (SPD)
 ; DLY: How long needs the key to be pressed, until the typematic repeat starts
 ; SPD: How fast will the pressed key be repeated
-; IMPORTANT: These values are empiric and relative to QNICE V1.61
-M2M$TYPEMATIC_DLY   .EQU 0x8000             ; ~0.5sec in QNICE V1.61
-M2M$TYPEMATIC_SPD   .EQU 0x1000             ; ~12 per sec
+; M2M-UPSTREAM typematic-time (MegaMac, 2026-11-07): in ticks of IO$CYC_MID (65536
+; QNICE cycles = 1.31 ms at 50 MHz), measured by keyboard.asm against the cycle
+; counter instead of counted in main-loop iterations - a core whose main loop does
+; more per iteration (an ATA server, a shared folder, a PRAM saver) otherwise gets
+; a slower and slower repeat. Before: 0x8000 / 0x1000 iterations ("~0.5 s" / "~12
+; per sec" on the template's loop).
+M2M$TYPEMATIC_DLY   .EQU 305                ; 0.4 s
+M2M$TYPEMATIC_SPD   .EQU 38                 ; 20 per second
 
 ; Definition of the bits in M2M$KEYBOARD
 M2M$KEY_UP          .EQU 0x0001

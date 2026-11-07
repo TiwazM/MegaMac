@@ -3417,3 +3417,37 @@ The last 16 blits are scroll bar and title bar pieces (14 pixels wide or high, p
 $F7, $00, $FF). So the Finder's drawing is mostly frames, region-clipped fills and copies FROM
 off-screen or 1-bit sources (icons, text) - none of which M6.1 takes, and of which the M6.2 hook
 takes only what reaches `_BitBlt` as a solid fill or a screen-to-screen copy.
+
+### 2026-11-07: M6.2 on the board - the `_BitBlt` hook runs, takes 1,740 fills and 529 copies, QDBench unchanged
+
+Steve put the tools ISO on the card and the 2026-11-02 17:49 "QDAccel INIT" (12,259 bytes) into
+the Extensions folder; the Mac (M5-fpcon-R6, JTAG-loaded again after a power cycle) boots with it,
+no bomb, the Finder and both tools run. The monitor shows the M6.2 line: `BitBlt 2458 fills 1218
+copies ...`, `to ROM: 0 214 7 28 0 435 27 0` (off inv mode dst depth pat src size). Read from the
+memory a few minutes later (the block is at the resource base $0015500C + `nm acc` $2A20 =
+$00157A2C; the base = the monitor's "StdRect at $00155F54" - `PATCHRECT` $F48): `bbCalls` 3660,
+`bbFill` 1740, `bbCopy` 529; to the ROM: invert 644, pattern 442 (dithers), mode 113, src 97, dst
+95. StdRect 3125 calls / 1960 on the blitter (M6.1 after a boot: 939 / 204), StdBits 1295 / 666
+(was 127 / 0: QDBench's CopyBits). So the hook takes 62 % of what reaches `_BitBlt`; what it does
+not: the not-modes (`INVERTFLAG`, selection hiliting and notSrcCopy), the dithered patterns and
+copies from off-screen sources, in that order.
+
+QDBench, 8 bit, QDAccel ON, M6.2: EraseRect 2384, PaintRect 2388, FillRect gray/dkGray 6944,
+ScrollRect by 1 / by 16 **5725 / 5618** (M6.1: 16129 / 16667, so 2.8x), CopyBits 300x200 2252,
+DrawString 40 chars 1981, MoveTo/LineTo 400 px 157 us. The solid fills and the window copy were
+already M6.1's, the dithers are expected (pattern 442 to the ROM), ScrollRect is the hook's gain. (A
+first reading of the screen as "every number the same as M6.1's" was wrong: it compared against
+the M6.1 fill and copy numbers, not the 16 ms scroll.)
+
+The controlled run (the state block before and after one QDBench, read at $00157A2C): StdRect
++2045 calls / +1318 on the blitter, pattern +436 (the dithers) and verb +173 the rest; StdBits
++1229 / +666 (the CopyBits test), **mask +529**; `_BitBlt` +2235 calls, fills +823, **copies +529**,
+to the ROM pattern +435, invert +214, mode +112, src +87, dst +35. So ScrollRect's CopyBits comes to
+StdBits WITH the ROM's mask region (the M6.1 hook passes it on, "mask"), the ROM's StdBits reduces
+the rect-shaped mask to one `_BitBlt` call, and the hook takes every one of those 529 copies. The
+5.7 ms a scroll is then the blitter's own rate: 400x300 at 8 bit = 120 KB moved, the CopyBits test
+moves 60 KB in 2.25 ms (26.6 Mpixel/s a copy, a fill writes 120 KB in 2.38 ms = 50 MB/s), plus the
+update-region arithmetic. The next lever for scrolling is the blitter's copy throughput against the
+HyperRAM's ~160 MB/s, not the software path. The 214 not-mode and 112 other-mode `_BitBlt`s of a
+QDBench run are most likely its DrawString test (text is drawn through `_BitBlt` in srcOr) - not
+verified, the log ring holds only the last 16 operations.

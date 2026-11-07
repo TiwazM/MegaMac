@@ -3577,3 +3577,25 @@ monitor's switch off, then the mount again - type 1 still = presence (stack), -8
 And "This disk is unreadable by this Macintosh ... Macintosh 2,047.9 GB" at some boots: a SCSI
 target answering READ CAPACITY with all ones - a slot without an image when the ROM's scan comes
 by (three targets on the card: System7, Apps, the CD). Always Eject. An M4 engine item.
+
+**Disk Copy, resolved (2026-11-07, 21:30):** the "error of type 1" is a bus error while the Finder
+LAUNCHES Disk Copy for a double-clicked image (the dialog names the application "unknown": it died
+before it had a name), with the INIT present whether switched on or off - and with the switch off
+the INIT's entries are three instructions each (the assembly bypasses), so the crash is a side effect
+of the INIT's presence on Disk Copy's launch with a bad image, not of its code. The images in
+question are raw data-fork `.img` files (copied without type and resource fork); the same image
+decoded from its MacBinary `.bin` with StuffIt Expander mounts fine, INIT on. So Disk Copy is not
+the way to those files at all: **the Floppy: line in the help menu** (a raw floppy image mounted by
+the firmware as a small writable SCSI disk behind a synthetic partition map, the Megamiga vrdb way;
+read-only through a second CD-ROM target as the fallback) goes into the next core build, together
+with the OSM key-repeat speed Steve asked for.
+
+The INIT keeps what the hunt produced, board-tested (the Finder, the monitor's counters, patterns):
+the switch off = assembly bypasses with no stack use; the switch on = the C code on a private 8 KB
+stack inside the resource (BitBltHook, the Pascal trampolines RectEntry/BitsEntry; one level, nested
+calls on the current stack) with the stack sniffer (StkLowPt $110) off meanwhile - the first
+private-stack build halted the Finder's start with a double fault, and the sniffer (a VBL task,
+SysError 28 for an SP below the application heap) was the reading that fixed it. Still to do: a
+QDBench on it (nothing should be slower; the entries cost a few instructions more).
+Also on the card now: the SD Card Tool with a working scroll bar (its scroll bar was tracked as a
+plain control instead of handed to the List Manager).

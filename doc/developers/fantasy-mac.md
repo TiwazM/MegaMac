@@ -3482,3 +3482,41 @@ ring, the chip then RXEN|ST and receiving) - the reference sequence; a failed op
 ring un-overrun with the whole sequence. Note the ring shows 0000 as the data of most of the
 driver's longword register accesses (the 16-bit registers sit in the low half; which half the
 trace samples is to be checked in mac_trace before the data is read into a theory).
+
+### 2026-11-07 (evening): M6.3 - dithered and colour patterns on the blitter
+
+The blitter has no pattern-row fill: its fill pattern is ONE pixel, cycled by BPP bytes
+(`rtg_blitter.vhd pnext`), so a QuickDraw pattern (8 rows, each `PATROW` bytes of the ROM's
+expansion `EXPAT`, aligned to the PixMap's origin: row `y & (rows-1)`, start byte
+`(x * bpp) & (PATROW-1)` of the device row) is `rows` commands, one per pattern row, each a
+strided fill over every rows-th line (`DSTRIDE = rows * rowBytes`, which must fit the signed
+16-bit stride). Two ways (`PatFill` in qdinit.c):
+- a row that repeats within four bytes is a fill with BPP told as 4: the engine then cycles all
+  four pattern bytes, byte 0 at the fill's first byte whatever the alignment (`pidx` starts at
+  the last byte for an odd address). Gray, ltGray, dkGray at 8 bit, gray at 16 bit, MakeRGBPat's
+  dithers;
+- any other expansion (period-8 rows: diagonals, crosses; the colour desktop patterns) is written
+  once by the CPU, each row repeated across the width plus one period, into a scratch area of the
+  VRAM below $1F0000 (BlitTest's scratch line) and behind the screen, and each row is a copy from
+  there with a source stride of 0; the cache `pc*` (the expansion, 512 bytes, its row width,
+  the area) skips the writes for the same pattern and width.
+The frame: `PATROW` is 0 when the rows fit a longword ("one longword per row"; the expansion is
+then `PATVMASK + 1` bytes of 4-byte rows) - the first build refused exactly those (gray, ltGray,
+dkGray and the red gray: 763 fills of the first run, `bbWhy2[shape]`), and PatCheck passed them
+anyway because a refused fill IS the ROM's. PatCheck now reports per pattern how many fills the
+blitter did (the state block's `bbPatFill`/`bbPatCopy` before and after), and the hook records the
+frame's pattern locals (-152..-117) and the expansion's first 64 bytes of the last refused and
+the last done fill (`psm`).
+
+**Board (M5-fpcon-R6, 8 bit): PatCheck 8/8 patterns, 82 rects each at every alignment 0..8 plus
+a 397x203 one, pixel-exact against the ROM, 0 to the ROM** - gray, ltGray, dkGray, gray-red and
+the RGB dither by the strided fills, diagonal, cross, cross-red by the scratch copies. QDBench:
+**FillRect gray 6944 -> 2868 us, dkGray 6944 -> 2873** (2.4x; a solid fill is 2384: the same
+120 KB written, plus eight command setups), the rest as M6.2 (EraseRect 2388, PaintRect 2384,
+ScrollRect 5814 / 5725, CopyBits 2252, DrawString 1978, lines 155).
+
+Left for the pattern path: 16x16 and larger ppats at 16 bit on the wide modes (stride > 32767 ->
+the ROM, `bbWhy2[stride]`), patterns with more than 64 rows, and the not-modes (patOr, patXor,
+patBic: `INVERTFLAG`/mode, still the ROM's). The blitter's copy rate (26.6 Mpixel/s against the
+fill's 50 MB/s and the HyperRAM's ~160 MB/s) is the next lever for scrolls and the scratch-copy
+patterns.

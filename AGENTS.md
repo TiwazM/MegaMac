@@ -175,6 +175,16 @@ verbatim so upstream merges stay easy:
   ($00100AF0 = DSErrCode). `CORE/fputest` = FPU Test, the self-checking stress app (on the tools
   ISO). History: fantasy-mac.md "2026-11-04".** `ramdump.py`
   reads all of the Macintosh's 60 MB since M5-fpcon-R6 (2026-11-06; before: the first 31 MB). History: fantasy-mac.md "M6".
+- **M6.3 pattern fills (2026-11-07, board-confirmed):** dithered and colour patterns at the `_BitBlt`
+  hook (`PatFill` in `qdinit.c`): eight strided fills, one per pattern row - a row that repeats within
+  four bytes as a fill with BPP told as 4 (the engine cycles all four bytes), the rest as copies from
+  the rows laid out behind the screen (VRAM below $1F0000, cached). The ROM's frame: `PATROW` 0 =
+  4-byte rows. `PatCheck` (on the tools ISO) compares the blitter's fills with the ROM's at every
+  alignment AND reports who did them (a refused fill matches the ROM for free). QDBench FillRect
+  gray/dkGray 6944 -> 2868 us. Also 2026-11-07: the first web page (iCab, amiga-news.de); MacTCP's
+  name-server row must be domain "." + Default. Open: the ROM's Ethernet driver fails to open on some
+  boots (AppleTalk falls back to LocalTalk, the network extension gets an X); the trace filter
+  `f50F0A000FFFFE000` confines the ring to the SONIC's registers to catch a failed open.
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

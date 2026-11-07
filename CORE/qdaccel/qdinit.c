@@ -398,7 +398,7 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         xp = (const unsigned char *)FR_L(fp, FR_EXPAT);
         prow = FR_W(fp, FR_PATROW);
         n = FR_W(fp, FR_PATVMASK) + 1;
-        if (prow == 0) { prow = 4; if (n < 4) n = 4; }   /* "one longword per row" (the rows repeat within 4 bytes) - a reading of the frame to be confirmed by PatCheck (2026-11-07) */
+        if (prow == 0) { prow = 4; if (n < 4) n = 4; }   /* PATROW 0 = "one longword per row": the rows repeat within 4 bytes (gray, ltGray, dkGray at 8 bit); PatCheck confirmed it 2026-11-07 */
         if (xp == NULL || n < ds.bpp || n > 512) why = B_PATTERN;
         else {
             for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { solid = 0; break; }

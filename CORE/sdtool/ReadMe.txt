@@ -32,3 +32,12 @@ QuickDraw on the blitter (M6, 2026-11-01; sources in CORE/qdaccel):
 - QDAccel: the accelerator. Leave it running (an alias in the Startup Items folder
   starts it with the system); its window counts the calls it took over and why the
   others went to the ROM. Click it to remove the patches and quit.
+
+The Floppy: line (2026-11-08; sources in CORE/flpdrv):
+- MegaMac Floppy: an extension - drag it into the System Folder (it goes
+  to Extensions) and restart. It is the driver for the help menu's "Floppy:"
+  line: a raw floppy image (.img, .image, .dsk; whole sectors, no Disk Copy
+  header) you pick there appears on the desktop a second later like an
+  inserted disk, read and write; drag it to the Trash to eject it, then pick
+  the next one. Without the extension the line mounts nothing visible.
+  The Disk: image must be mounted and the floppy image on the same SD card.

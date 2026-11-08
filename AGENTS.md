@@ -185,12 +185,21 @@ verbatim so upstream merges stay easy:
   name-server row must be domain "." + Default. Open: the ROM's Ethernet driver fails to open on some
   boots (AppleTalk falls back to LocalTalk, the network extension gets an X); the trace filter
   `f50F0A000FFFFE000` confines the ring to the SONIC's registers to catch a failed open.
-- **Floppy: line (2026-11-07, build M6-flp-R6, untested):** a raw floppy image as a small WRITABLE
-  SCSI disk (ID 1, `mac_scsi.vhd`'s third target) in unit 0's address space behind the disk image:
-  [disk][floppy][128 virtual blocks beyond the engine's sector count, answered by the firmware's ATA
-  server with a synthetic DDR/partition map and the disk's own driver (`FLOP_VBLOCK`)]; mounted at
-  boot by the Mac's HD driver. Menu line 4 (manual load 3, `C_DEV_MAC_IDE2`), `/megamac/floppy.img`
-  auto; needs the Disk: mounted on the same card; raw images only (DC42 headers stripped first).
+- **Floppy: line (2026-11-07/08, builds M6-flp-R6, M6-flp2-R6):** a raw floppy image as a small
+  WRITABLE REMOVABLE SCSI disk (ID 1, `mac_scsi.vhd`'s third target, INQUIRY RMB) in unit 0's
+  address space behind the disk image: [disk][floppy][128 virtual blocks beyond the engine's sector
+  count, served by the firmware's ATA server as zeros]; on the target the virtual blocks come first
+  (0..127), the image behind them. Menu line 4 (manual load 3, `C_DEV_MAC_IDE2`), `/megamac/floppy.img`
+  auto; needs the Disk: mounted on the same card; raw images only (DC42 and NDIF files are refused
+  with an explanation). **The Mac side is the Floppy driver extension `CORE/flpdrv/flpinit.c`**
+  ("MegaMac Floppy" on the tools ISO, Extensions folder): a DRVR for ID 1 that polls the target each
+  second, posts the disk-inserted event (the Finder shows the image a second after the mount), reads
+  and writes through the old SCSI Manager API and ejects with START STOP UNIT - because the disk's
+  Apple HD driver never looks at a target after boot (2026-11-08 trace: it polls ID 3 = the CD-ROM
+  driver, never ID 1; the first design with a borrowed driver + synthetic map needed a restart). The
+  target has NO medium until a mount (FLOP_BASE 0 sectors; FLOP_PREP 0 then 128 + image, the 0 -> n
+  step is what raises mac_scsi's medium-changed). Gap: `state_o` lacks unit 2 (the firmware cannot
+  see a Finder eject). History: `fantasy-mac.md` 2026-11-07 (late) and 2026-11-08.
   **M2M exception 26 `typematic-time`**: the OSM key repeat is time-based (`IO$CYC_MID`;
   `sysdef.asm` DLY 305 / SPD 38 ticks) - the iteration counts crawled with the busy main loop.
 - **sonic-cdc (2026-11-07, board-confirmed):** EtherTalk failed to start on ~2 of 5 boots ("the

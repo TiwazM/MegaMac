@@ -14,6 +14,7 @@ if [ -f ../sonictest/build/SONICTest.bin ]; then             # the SONIC loopbac
     hcopy -m ../sonictest/build/SONICTest.bin ":SONIC Test"
 fi
 if [ -f ../qdaccel/build/QDInit.bin ]; then hcopy -m ../qdaccel/build/QDInit.bin ":QDAccel INIT"; fi   # the extension itself (Extensions folder, restart)
+if [ -f ../flpdrv/build/FlpInit.bin ]; then hcopy -m ../flpdrv/build/FlpInit.bin ":MegaMac Floppy"; fi   # the Floppy: driver extension (CORE/flpdrv; Extensions folder, restart)
 for t in BlitTest QDBench QDAccel PatCheck; do                   # the blitter test, the QuickDraw bench, the accelerator, the pattern check (CORE/qdaccel)
     if [ -f ../qdaccel/build/$t.bin ]; then hcopy -m ../qdaccel/build/$t.bin ":$t"; fi
 done

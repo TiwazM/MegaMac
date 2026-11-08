@@ -3688,3 +3688,56 @@ was built with: rebuild that commit's firmware, date its .rom files before the b
 then assemble the new one and patch.) Next
 firmware step: strip DC42 headers on the card (the write layer), so Apple's DISKnn.IMG mount as
 they come. Then the OT hang (the SR in the trace) first thing.
+
+### 2026-11-08: the removable floppy on the board - the Apple HD driver never looks again; the Floppy driver extension (CORE/flpdrv)
+
+M6-flp2-R6 loaded (the core also boots from the back-slot card alone: the firmware's home card is
+the back card first, Steve's test). Two faults, one cause:
+
+1. **"Disk initialization failed!" at boot.** The floppy target had a medium from the disk's mount
+   on (128 virtual blocks) whose synthetic map carried an Apple_HFS entry of 0 blocks (the image
+   comes later); the ROM loaded the borrowed driver for ID 1, the driver posted that partition, the
+   Finder found no volume in it and initialized it (the writes to firmware-served blocks are taken
+   and dropped, nothing reached the card). First fix: no HFS entry while no image is mounted.
+2. **A mount shows no icon.** The sector count went 128 -> 128 + image: `mac_scsi`'s "medium
+   arrived" (UNIT ATTENTION 06/28) needs a 0 -> n step (`medium` = present AND sectors /= 0 AND not
+   ejected). Second fix: FLOP_PREP sets 0 first. Patched, loaded - **still no icon**. The trace ring
+   on the SCSI chip's registers (`f50F10000FFFF0000`; the 53C96 at $50F10000, registers at a $10
+   stride, the data at $50F10100) fills in 8 s with polls - every one of them `Select ID 3`, the
+   Apple CD-ROM driver's TEST UNIT READY / REQUEST SENSE ("medium not present", the empty CD) -
+   **and not one to ID 1**: the Apple HD driver of the disk installs the partitions it finds at
+   boot and never touches the target again. No transition, however shaped, can reach the Finder
+   through it; CDs mount live only because the CD-ROM driver polls (and that one is read-only).
+
+So the Mac side gets a driver of its own: **the Floppy driver extension**, `CORE/flpdrv/flpinit.c`
+(Retro68, a flat INIT like QDAccel's; on the tools ISO as "MegaMac Floppy", into the Extensions
+folder). What it does: a DRVR ".MegaMacFloppy" built in the system heap at INIT time (header + five
+`JMP abs.l` into the resident code resource), installed in unit 33 (the ROM's slot for SCSI ID 1,
+free now that the firmware serves no driver descriptor; else the first free unit from 48),
+`_DrvrInstall` then the old fix-up (dCtlDriver = the handle, dRAMBased, the flags, the delay),
+`OpenDriver`. Open adds ONE drive (the first free number after the queue's highest) flagged "no
+disk" and asks for accRun every 60 ticks. accRun = the poll: TEST UNIT READY to ID 1; GOOD with
+no disk known -> READ CAPACITY (the image = the blocks behind the 128 virtual ones), MODE SENSE
+header bit 7 = write protected, drive size and flags, `_PostEvent diskEvt` with the drive number
+(the system mounts, the Finder shows); CHECK CONDITION -> REQUEST SENSE: UNIT ATTENTION = the
+medium changed (a known disk departs: `UnmountVol` of the VCB on this drive) and ask again; NOT
+READY = no medium. Prime: READ(10)/WRITE(10) of `dCtlPosition`/512 + 128, through the old SCSI
+Manager API (`_SCSIDispatch` selectors Get 1 / Select 2 / Cmd 3 / Complete 4 / Read 5 / Write 6,
+a two-entry TIB scInc + scStop; Multiverse has no SCSI.h, so inline asm), wPrErr on a protected
+medium, ioErr otherwise. Control: 7 eject = START STOP UNIT LoEj (mac_scsi's ejected state, the
+medium gone until the next mount), 21/22 = our floppy icon + "MegaMac Floppy (SD card image)",
+23 = $0401 (removable, external), 5 verify, 65 accRun; Status 8 = DrvSts. The entry stubs return
+through JIODone ($8FC) for queued calls, RTS for immediate ones (noQueueBit), killCode and accRun.
+No `PostEvent`/`GetDCtlEntry` glue in Multiverse either: `_PostEvent` $A02F inline, the DCE from
+the unit table. Gestalt 'MMfd' = the state block (counters, the last error/status/sense/opcode,
+the last Prime).
+
+Firmware for it (same commit): FLOP_BASE brings the target up with NO medium (0 sectors), no
+disk driver needed any more; the virtual blocks read as zeros (so the ROM's scan at boot skips ID
+1 and the HD driver never claims it, also when `/megamac/floppy.img` is mounted before the start);
+the bank-3 map/driver code (B3_FLOP_DRIVER, B3_FLOP_VBLOCK, FLOP_PMSTR, the strings, FLP_DD*) and
+the "no usable driver" / "driver larger than 64 blocks" messages are gone (ROM 32158 words).
+Still required: the Disk: mounted on the same card (the floppy's extents sit behind it in engine
+unit 0's map). Known gap: `mac_scsi.state_o` exports locked/medium/ejected for units 0 and 1 only,
+so the firmware cannot see a Finder eject of the floppy (the menu line keeps the name) - a 3-bit
+widening at the next core build. Untested on the board as of this entry.

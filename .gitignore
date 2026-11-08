@@ -53,3 +53,6 @@ CORE/sonictest/build/
 CORE/sim/mac/work/
 CORE/sim/mac/move16_asm/*.bin
 CORE/sim/mac/move16_asm/*.hex
+CORE/flpdrv/build/
+CORE/fputest/build/
+CORE/qdaccel/build/

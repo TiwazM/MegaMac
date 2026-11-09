@@ -25,13 +25,20 @@ hfsutils and mount it on the core's CD: line like a CD (read-only):
   hcopy -t notes.txt :       (a text file)
   humount
 
-QuickDraw on the blitter (M6, 2026-11-01; sources in CORE/qdaccel):
-- BlitTest: the blitter driven from the application, checks and timings. Run it first.
-- QDBench: QuickDraw calls timed in a window, microseconds each. Run it before and
-  after QDAccel.
-- QDAccel: the accelerator. Leave it running (an alias in the Startup Items folder
-  starts it with the system); its window counts the calls it took over and why the
-  others went to the ROM. Click it to remove the patches and quit.
+QuickDraw on the blitter (M6, 2026-11-01 .. 11-09; sources in CORE/qdaccel):
+- QDAccel INIT: the accelerator, an extension - drag it into the System
+  Folder (it goes to Extensions) and restart. Fills, pattern fills, screen
+  copies and (new) text go to the MEGA65's blitter. The mouse button held
+  during the start skips it.
+- QDAccel: its monitor - the calls it took over and why the others went to
+  the ROM. Click: everything on/off. t: text on/off. + and -: the shortest
+  string the blitter takes (8). q: quit.
+- TextCheck: draws 17 kinds of text with the ROM and with the blitter and
+  compares the screen. Run it once after installing a new extension.
+- QDBench: QuickDraw calls timed, microseconds each, with the ROM and with
+  the blitter side by side.
+- PatCheck: the same comparison for pattern fills. BlitTest: the blitter
+  alone, checks and timings.
 
 The Floppy: line (2026-11-08; sources in CORE/flpdrv):
 - MegaMac Floppy: an extension - drag it into the System Folder (it goes

@@ -3760,3 +3760,87 @@ as "the medium is gone": `hasDisk` 0, `stale` 1, offLinErr; the poll unmounts th
 (not Prime: it runs inside a File Manager call) and mounts the new one. A hot swap still drops
 what the Mac had not yet written to the old image (its UnmountVol gets offLinErr): Trash first is
 the clean way. The extension on the ISO is the fixed one (12160 bytes); not yet on the board.
+
+### 2026-11-09: M6.4 - text on the blitter (`_StdText` + the template command), untested on the board
+
+The question after M6.3 was where text and inverts could join the fills and copies. Two
+findings in the code first:
+
+- **The blitter has no raster operation but "store".** `rtg_blitter.vhd` fills, copies and
+  expands a 1-bit template (CMD 1/2/3) under a plane mask; there is no XOR, OR or AND with the
+  destination. Inverts (InvertRect, the menu bar's flash, text selection, the `hilite` mode)
+  therefore need new HDL - a job for the next core build, with `mac_scsi.state_o` unit 2.
+  Until then the `_BitBlt` hook counts what it refuses ON THE SCREEN by transfer mode
+  (`bbModes[64]`) and keeps the last 16 such calls (`bbRing`: reason, source shift, mode, the
+  invert flag, the source PixMap, the caller's return address, the size), so the choice of
+  operations for that build comes from what System 7.5 really asks for.
+- **Text does not come through `_BitBlt` as a 1-bit source at 8 or 16 bit.** The ROM's text
+  path renders and colours the glyphs on its own way to the screen; the hook never sees a
+  1-bit strike it could hand to the template command. But `_StdText` ($A882) goes through the
+  trap table like `_StdRect` and `_StdBits`, so it can be patched - by the extension alone,
+  no core build.
+
+**The text path (`PatchText`, qdinit.c).** The ROM's own StdText is called with a 1-bit
+offscreen port current (`txs.port`: an old-style GrafPort opened once at install, 1280 x 48,
+its regions in the system heap; device, font, face and size copied from the caller's port, so
+the Font Manager picks the same strike and the pen advances by the same amount). The pen
+starts at (m, ascent + 1), m = widMax + half the line height + 2 (an italic's slant, a kerned
+glyph at either end). The lines the call used are copied as longwords to a staging area of
+the VRAM behind the screen ($1F8000; CPU writes only, the data cache is write-through there
+and nothing is read back) and ONE template blit lays the set bits onto the screen in fgColor
+(srcOr) or bkColor (srcBic), clipped to clip region, visible region and screen; the cursor is
+shielded, the data cache flushed afterwards as for every blit. The caller's pen moves by the
+advance the ROM measured; the buffer is cleared again (only what was used).
+
+Taken: a colour port on the 8/16-bit screen, txMode srcOr or srcBic, no scaling, no
+outline/shadow, no chExtra/spExtra, no fractional pen (FractEnable 0, pnLocHFrac $8000), a
+Roman font, rectangular clip and visible regions, `textMin`..255 characters, a strike of at
+most 46 lines, at most 1280 pixels with the margins (the bound is widMax times the count;
+when that is too much the string is measured with TextWidth). Everything else goes to the
+ROM as before, counted by reason (`textWhy[16]`, `T_*` in the new `qdctx.h`); a string that
+is entirely clipped only moves the pen (`T_EMPTY`, counted as done). Re-entry is refused
+(`txs.busy`). The entry (`TextEntry`) runs on the CALLER's stack, not the extension's private
+one: the ROM's text path may load a font.
+
+**The template command had never run on MegaMac** (Megamiga's Picasso96 driver uses it), so
+the extension tests it at install (`TemplateCheck`, blit.h): a 2-line bitmap staged in the
+VRAM, blitted into two scratch lines for four cases (8 and 16 bit, even and odd source and
+destination bytes, bit offsets 0/3/5/7), every byte compared with the model. On a mismatch
+text stays with the ROM (`tplTest` = -(1 + case * 256 + byte), -100000 = the offscreen port
+could not be opened) and the monitor says so.
+
+**What it may NOT gain.** A string on the blitter pays a fixed price: GetFontInfo, the ROM's
+rendering into the 1-bit buffer, the staging copy, the blit, and the cache flush (CPUSHA).
+The ROM draws a character at 8 bit in roughly 46 us, so a short string is likely SLOWER on
+the blitter; hence `textMin` (default 8 characters, + and - in the monitor). Whether the
+long strings win is a board measurement, not a claim.
+
+**State block** (`qdctx.h`, shared by the extension and the tools; version 3): `oldText`
+1588, `textOn` 1592, `textMin` 1596, `tplTest` 1600, `textCalls`/`textDone`/`textChars`
+1604.., `textWhy[16]` 1616, `bbModes[64]` 1680, `bbRingN` 1936, `bbRing[16][5]` 1940. Fields
+are only appended; the entry code's offsets are asserted at compile time (`CTX_AT`).
+
+**Tools** (all on `megamac-tools.iso`):
+- **TextCheck** (new, `textcheck.c`): 17 cases - Chicago 12, Geneva 9, Geneva 12 bold, Monaco
+  9, Times 14 italic, Helvetica 18 underline, Helvetica 24 bold italic, Courier 12 condensed,
+  Geneva 10 extended, colours, white on navy, srcBic, clipped left/right, "Wjf" in a large
+  italic, spaces only - each drawn by the ROM and by the blitter at five x and two y
+  positions; the screen bytes and the pens are compared. A line a case: how many matched, how
+  many the blitter really did, and why the ROM kept the rest (a refused string matches for
+  free, as in PatCheck).
+- **QDBench**: with the extension installed every case runs twice, extension off (ROM) and on
+  (blitter), with the gain - no restart. New cases: EraseRect 60x16 and DrawText of 1, 5, 10
+  and 43 characters (Chicago 12) and 43 in Geneva 9; the blitter column runs with `textMin` 1,
+  so the columns show where the limit belongs.
+- **QDAccel** (the monitor): the text lines (self-test, calls, done, characters, the reasons),
+  the transfer modes `_BitBlt` refused on the screen, the state block's address; keys t (text
+  on/off), + and - (shortest string), q.
+
+Known limits, to be looked at with TextCheck's result: a glyph that overshoots the font's
+ascent/descent is cut at the buffer's edge; a font with a colour strike for the screen's depth
+would be drawn from its 1-bit strike; the install-time tests write a few bytes at VRAM
+$1F0000/$1F8000, which is ON the screen in a mode larger than 1.94 MB (832x624 at 32 bit: a
+few pixels near the bottom until the desktop is redrawn - the flush probe did that before).
+
+Built (Retro68, no warnings), not run: the board decides. To try: the new ISO on the card,
+"QDAccel INIT" over the old one in Extensions, restart, TextCheck, then QDBench.

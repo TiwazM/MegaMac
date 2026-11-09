@@ -21,6 +21,16 @@
  *
  * M6.3 (2026-11-07): dithered and colour patterns too, at the _BitBlt hook (PatFill below).
  *
+ * M6.4 (2026-11-09): text. At 8 and 16 bit the ROM never hands text to _BitBlt as a 1-bit
+ * source (its text routine expands and blits the glyphs itself), so text is taken a level
+ * higher, at _StdText: the ROM renders the string into a 1-bit offscreen port of the
+ * extension's (same font, face and size: the same glyphs and the same pen advance), and the
+ * blitter's TEMPLATE command lays those bits onto the screen in the port's foreground
+ * colour (srcOr) or background colour (srcBic). PatchText below has the conditions; the
+ * template command is checked against its model at install and text stays with the ROM
+ * when it differs. The _BitBlt hook also records which modes it refuses on the screen (the
+ * inverts and XORs the blitter has no raster operation for yet).
+ *
  * Gestalt 'MMqd' answers the address of the state block (counters, the reasons, the
  * `enabled` switch the monitor flips, so a benchmark can run with and without the blitter
  * without a reboot). Escape hatch: the mouse button held while the extension loads skips
@@ -28,10 +38,14 @@
  */
 #include <Multiverse.h>
 #include <Retro68Runtime.h>
+#include <stddef.h>
 #include "blit.h"
+#include "qdctx.h"
 
-typedef pascal void (*StdRectProc)(GrafVerb verb, const Rect *r);
-typedef pascal void (*StdBitsProc)(const BitMap *src, const Rect *srcR, const Rect *dstR, INTEGER mode, RgnHandle mask);
+/* the entry code below addresses these by offset */
+#define CTX_AT(f, n) typedef char ctx_at_##f[(offsetof(Ctx, f) == (n)) ? 1 : -1]
+CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 788);
+CTX_AT(bbPatFill, 836); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 
 /* boot diagnostics (2026-11-01): three 16-bit writes into blitter registers no blit is using
    (SRC hi/lo, BG hi) - the trace ring's filter on the blitter window records them with the PC */
@@ -39,41 +53,7 @@ typedef pascal void (*StdBitsProc)(const BitMap *src, const Rect *srcR, const Re
     BLT_REG(BLT_SRC_HI) = (unsigned short)(tag); BLT_REG(BLT_SRC_LO) = (unsigned short)(_v >> 16); \
     BLT_REG(BLT_BG_HI) = (unsigned short)(_v & 0xFFFF); } while (0)
 
-#define QD_MAGIC  0x4D4D7164UL   /* 'MMqd' */
-#define QD_GESTALT 0x4D4D7164UL
-
-typedef struct Ctx {
-    unsigned long magic;
-    long          version;
-    long          enabled;         /* 0 = everything to the ROM (the monitor's switch) */
-    long          flushSel;        /* 1 + the flush candidate (0 _FlushCodeCache, 2/1 _HWPriv selectors); 0 = none */
-    StdRectProc   oldRect;
-    StdBitsProc   oldBits;
-    unsigned long rectCalls, rectDone, bitsCalls, bitsDone;
-    unsigned long why[16];         /* why a call went to the ROM (W_*) */
-    unsigned long verbs[8];        /* StdRect calls by verb */
-    unsigned long smp[3][32];      /* the last pattern refused for paint / erase / fill on a rect of
-                                      QDBench's size, COPIED here (the serial RAM reader stops at 32 MB,
-                                      application heaps sit above): [0] the handle, [1..6] the PixPat
-                                      record (24 bytes), [7..22] the expanded data's first 64 bytes,
-                                      [23..31] the expanded PixMap's first 36 bytes */
-    unsigned long starts, exitWhy; /* _start entries; where the last one ended (X_*) */
-    unsigned long logN;            /* blits done, the log holds the last 16: kind, dst, w:h, src/pattern */
-    unsigned long log[16][4];
-    /* M6.2: the _BitBlt hook (QuickDraw's one blit routine for rectangular cases, entered
-       after clipping and pattern expansion): the ROM's routine, calls, fills and copies
-       done, the reasons the rest went to the ROM (B_*) */
-    unsigned long oldBitBlt, bbCalls, bbFill, bbCopy, bbWhy[8];
-    /* M6.3: pattern fills - rows done as strided fills (bbPatFill: fills whose rows repeat
-       within four bytes) or as copies from the pattern rows laid out behind the screen
-       (bbPatCopy); the scratch cache: the expansion it holds, its size, its row stride, where */
-    unsigned long bbPatFill, bbPatCopy, bbWhy2[4];
-    unsigned long pcN, pcRow, pcWb, pcScr;
-    unsigned char pc[512];
-    /* the pattern locals of the ROM's frame (-152..-117, 9 longs) and the expansion's first
-       64 bytes of the last pattern fill refused (psm[0]) and the last one done (psm[1]) */
-    unsigned long psm[2][25];
-} Ctx;
+/* the state block `Ctx`: qdctx.h (shared with the monitor, TextCheck and QDBench) */
 
 enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 
@@ -81,8 +61,9 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 2, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
-                   0, 0, {0}, 0, 0, 0, 0, {0}, {{0}} };
+Ctx acc = { QD_MAGIC, 3, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+                   0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
+                   NULL, 0, 8 };      /* oldText, textOn (set at install), textMin */
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
@@ -274,6 +255,147 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     acc.bitsDone++;
 }
 
+/* ---------------------------------------------------------------------- StdText (M6.4) */
+/* Text on the blitter. The ROM draws the string twice as fast into a 1-bit bitmap as onto
+   the 8-bit screen, and the blitter's template command expands a 1-bit bitmap at its own
+   speed; so the call is redirected: the ROM's own StdText runs with an offscreen 1-bit
+   port current (`txs.port`, an old-style GrafPort opened once at install; the same device,
+   font, face and size as the caller's port, so the Font Manager picks the same strike and
+   the pen advances by the same amount), the bits are copied to a staging area of the VRAM
+   behind the screen and a template blit lays them onto the screen in one colour.
+
+   Taken: a colour port on the 8/16-bit screen, txMode srcOr (set bits = fgColor) or srcBic
+   (set bits = bkColor), no scaling, no outline/shadow, no extra spacing or fractional pen,
+   a Roman font, rectangular clip and visible regions, textMin..255 characters, a strike of
+   at most 46 lines. Everything else is the ROM's as before, counted by reason (T_*).
+
+   The offscreen bitmap: 1280 x 48, the pen starts at (m, ascent + 1) with m = widMax +
+   half the line height + 2 (room for an italic's slant and a kerned glyph at both ends).
+   The buffer is all zeros between calls: each call clears what it used.
+
+   Runs on the CALLER's stack, not the private one: the ROM's text path may load a font. */
+#define TB_W     1280
+#define TB_ROWS  48
+#define TB_LONGS (TB_W / 32)
+#define TX_STAGE 0x1F8000UL        /* the staging area: at most 48 lines x 160 bytes */
+#define TX_TEST  0x1F0100UL        /* the template self-test's two scratch lines */
+
+/* initialised data, not bss (the magic keeps it there) */
+struct TxState { long magic; long busy; GrafPort port; unsigned long buf[TB_ROWS * TB_LONGS]; };
+struct TxState txs = { 0x4D4D7478L, 0 };   /* 'MMtx' */
+
+static void TxClear(short rows, short longs)
+{
+    short y, i;
+    for (y = 0; y < rows; y++) {
+        unsigned long *row = txs.buf + y * TB_LONGS;
+        for (i = 0; i < longs; i++) row[i] = 0;
+    }
+}
+
+pascal void PatchText(short count, Ptr textAddr, Point numer, Point denom)
+{
+    GrafPtr gp, tp = &txs.port;
+    CGrafPtr port;
+    Scr scr;
+    FontInfo fi;
+    Rect ink, d;
+    Point p0;
+    short rows = 0, base = 0, m = 0, adv, wpx, h, bx0, by0, l0, nl, y, i, usedl;
+    long west;
+    unsigned long any = 0, pix, pat, dst;
+    int why = -1;
+
+    acc.textCalls++;
+    GetPort(&gp);
+    port = (CGrafPtr)gp;
+    if (txs.busy) why = T_BUSY;
+    else if (!PortColor(gp)) why = T_NOTCOLOR;
+    else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &scr) ||
+             scr.off + (unsigned long)scr.rowBytes * (unsigned long)(scr.bounds.bottom - scr.bounds.top) > 0x1F0000UL) why = T_NOTSCREEN;
+    else if (port->picSave != NULL || port->rgnSave != NULL || port->polySave != NULL || port->pnVis < 0) why = T_RECORD;
+    else if (port->txMode != 1 && port->txMode != 3) why = T_MODE;                 /* srcOr, srcBic */
+    else if (numer.h != denom.h || numer.v != denom.v) why = T_SCALE;
+    else if (port->txFace & 0x18) why = T_STYLE;                                   /* outline, shadow */
+    else if (port->chExtra != 0 || port->spExtra != 0 || (unsigned short)port->pnLocHFrac != 0x8000 ||
+             *(unsigned char *)0xBF4 != 0 /* FractEnable */) why = T_SPACING;
+    else if ((unsigned short)port->txFont >= 0x4000) why = T_FONT;                 /* another script's font */
+    else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = T_REGION;
+    else if (count < 1 || count < acc.textMin || count > 255) why = T_COUNT;
+    if (why >= 0) { acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return; }
+
+    txs.busy = 1;
+    tp->device = port->device;
+    tp->txFont = port->txFont;
+    tp->txFace = port->txFace;
+    tp->txSize = port->txSize;
+    tp->txMode = 1;
+    tp->spExtra = 0;
+    SetPort(tp);
+    GetFontInfo(&fi);
+    if (fi.ascent <= 0 || fi.descent < 0 || fi.widMax <= 0 || fi.ascent + fi.descent + 2 > TB_ROWS) why = T_HEIGHT;
+    else {
+        rows = fi.ascent + fi.descent + 2;
+        base = fi.ascent + 1;
+        m = fi.widMax + ((fi.ascent + fi.descent) >> 1) + 2;
+        west = 2L * m + (long)count * (fi.widMax + 2);
+        if (west > TB_W) {                           /* the widest glyph times the count is too much: measure */
+            west = 2L * m + TextWidth(textAddr, 0, count);
+            if (west > TB_W) why = T_WIDTH;
+        }
+    }
+    if (why >= 0) {
+        SetPort(gp); txs.busy = 0;
+        acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return;
+    }
+    (**tp->clipRgn).rgnBBox.bottom = rows;          /* nothing below the lines cleared afterwards */
+    tp->pnLoc.h = m; tp->pnLoc.v = base;
+    acc.oldText(count, textAddr, numer, denom);      /* the ROM, into the 1-bit bitmap */
+    adv = tp->pnLoc.h - m;
+    SetPort(gp);
+    if (adv < 0 || adv + 2 * m > TB_W) {             /* not where the bound said: the ROM does it again, for real */
+        TxClear(TB_ROWS, TB_LONGS); txs.busy = 0;
+        acc.textWhy[T_OVERFLOW]++; acc.oldText(count, textAddr, numer, denom); return;
+    }
+    usedl = (short)((adv + 2 * m + 31) >> 5);
+
+    p0 = port->pnLoc;
+    ink.left = p0.h - m;            ink.top = p0.v - base;
+    ink.right = ink.left + adv + 2 * m; ink.bottom = ink.top + rows;
+    port->pnLoc.h = p0.h + adv;                      /* the pen moves whether or not anything is visible */
+    d = ink;
+    if (SectRect(&d, &(**port->clipRgn).rgnBBox, &d) && SectRect(&d, &(**port->visRgn).rgnBBox, &d) &&
+        SectRect(&d, &scr.bounds, &d)) {
+        volatile unsigned long *vp = (volatile unsigned long *)(VRAM_BASE + TX_STAGE);
+        bx0 = d.left - ink.left;    by0 = d.top - ink.top;
+        wpx = d.right - d.left;     h = d.bottom - d.top;
+        l0 = bx0 >> 5;              nl = (short)(((bx0 + wpx + 31) >> 5) - l0);
+        for (y = 0; y < h; y++) {                    /* CPU writes only: nothing of the stage is ever read back */
+            const unsigned long *row = txs.buf + (by0 + y) * TB_LONGS + l0;
+            for (i = 0; i < nl; i++) { unsigned long v = row[i]; any |= v; *vp++ = v; }
+        }
+        if (any) {                                   /* all blanks: only the pen moved */
+            pix = (unsigned long)((port->txMode == 3) ? port->bkColor : port->fgColor);
+            pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
+            dst = scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes
+                  + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
+            LOGOP(7, dst, wpx * scr.bpp, h, ((unsigned long)count << 16) | (unsigned short)adv);
+            ShieldRect(&d, &scr);
+            BltTemplate(TX_STAGE + (unsigned long)((bx0 & 31) >> 3), (short)(nl * 4),
+                        (unsigned short)(((bx0 & 7) + wpx + 7) >> 3), (unsigned short)(bx0 & 7),
+                        dst, scr.rowBytes, (unsigned short)(wpx * scr.bpp), (unsigned short)h, pat, scr.bpp);
+            BltWait();
+            FlushBy(acc.flushSel - 1);
+            ShowCursor();
+        }
+    } else
+        acc.textWhy[T_EMPTY]++;
+    TxClear(rows, usedl);
+    txs.busy = 0;
+    acc.textDone++;
+    acc.textChars += (unsigned long)count;
+}
+
 
 /* ------------------------------------------------------------ the _BitBlt hook (M6.2) */
 /* QuickDraw draws every rectangular fill and copy through one internal routine, _BitBlt
@@ -411,7 +533,22 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         if (!PixScreen(sp, &ss)) why = B_SRC;
         else if (FR_W(fp, FR_SRCSHIFT) != dshift || ss.bpp != ds.bpp) why = B_DEPTH;
     }
-    if (why >= 0) { acc.bbWhy[why]++; return acc.oldBitBlt; }
+    if (why >= 0) {
+        acc.bbWhy[why]++;
+        if (why == B_INVERT || why == B_MODE || why == B_SRC || why == B_DEPTH) {   /* on the screen: what a raster operation would win */
+            Scr t;
+            if (PixScreen(dp, &t)) {
+                unsigned long *q = acc.bbRing[acc.bbRingN++ & 15];
+                acc.bbModes[mode & 63]++;
+                q[0] = ((unsigned long)why << 24) | (((unsigned long)FR_W(fp, FR_SRCSHIFT) & 0xFF) << 16) | (unsigned short)mode;
+                q[1] = (unsigned long)FR_L(fp, FR_INVERTFLAG);
+                q[2] = (unsigned long)sp;
+                q[3] = *(unsigned long *)((char *)fp + 4);
+                q[4] = ((unsigned long)(unsigned short)(mr.right - mr.left) << 16) | (unsigned short)(mr.bottom - mr.top);
+            }
+        }
+        return acc.oldBitBlt;
+    }
 
     w = (short)((mr.right - mr.left) * ds.bpp);
     h = (short)(mr.bottom - mr.top);
@@ -561,9 +698,21 @@ __asm__(
     "    clr.l pstack\n"
     "    movea.l (%sp)+,%a0\n"
     "    lea 18(%sp),%sp\n"
+    "    jmp (%a0)\n"
+    /* StdText: on the caller's stack (the ROM's text path may load a font); PatchText is a
+       Pascal procedure and pops the 14 bytes of arguments itself */
+    "    .globl TextEntry\n"
+    "TextEntry:\n"
+    "    tst.l acc+8\n"
+    "    beq.s 0f\n"
+    "    tst.l acc+1592\n"
+    "    beq.s 0f\n"
+    "    bra PATCHTEXT\n"
+    "0:  movea.l acc+1588,%a0\n"
     "    jmp (%a0)\n");
 extern void RectEntry(void);
 extern void BitsEntry(void);
+extern void TextEntry(void);
 
 /* ------------------------------------------------------------------- the installation */
 static void SetToolTrap(unsigned short trap, void *addr)
@@ -601,6 +750,27 @@ static long DetectFlush(void)
     for (i = 0; i < 3; i++)
         if (FlushCheck(cands[i], 0x1F0000UL, ramProbe) == 1) return cands[i] + 1;   /* stored +1: 0 = none */
     return 0;
+}
+
+/* the offscreen 1-bit port of the text path: opened once, its two regions in the system heap */
+static int TextPort(void)
+{
+    GrafPtr save, tp = &txs.port;
+    THz z;
+    GetPort(&save);
+    z = GetZone();
+    SetZone(*(THz *)0x2A6);                 /* SysZone */
+    OpenPort(tp);
+    SetZone(z);
+    SetPort(save);
+    if (tp->visRgn == NULL || tp->clipRgn == NULL) return 0;
+    tp->portBits.baseAddr = (Ptr)txs.buf;
+    tp->portBits.rowBytes = TB_LONGS * 4;
+    SetRect(&tp->portBits.bounds, 0, 0, TB_W, TB_ROWS);
+    tp->portRect = tp->portBits.bounds;
+    RectRgn(tp->visRgn, &tp->portRect);
+    RectRgn(tp->clipRgn, &tp->portRect);
+    return rgnRect(tp->visRgn) && rgnRect(tp->clipRgn);
 }
 
 pascal OSErr GestaltQD(OSType selector, long *response)
@@ -701,6 +871,13 @@ void _start(void)
     SetToolTrap(_StdBits, (void *)BitsEntry);
     acc.oldBitBlt = (unsigned long)GetToolTrap(0x0300);          /* _BitBlt $AB00 */
     SetToolTrap(0x0300, (void *)BitBltHook);
+    /* text: only when the template command does here what its model says */
+    acc.tplTest = TemplateCheck(acc.flushSel - 1, TX_STAGE, TX_TEST);
+    if (acc.tplTest == 1 && !TextPort()) acc.tplTest = -100000;
+    acc.textOn = (acc.tplTest == 1);
+    MARK(0x000E, acc.tplTest);
+    acc.oldText = (StdTextProc)GetToolTrap(_StdText);
+    SetToolTrap(_StdText, (void *)TextEntry);
     MARK(0x0009, GetToolTrap(_StdRect));
     MARK(0x000A, NewGestaltSel(QD_GESTALT, (void *)GestaltQD));
     resp = 0;

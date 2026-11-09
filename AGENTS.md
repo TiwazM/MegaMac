@@ -185,6 +185,13 @@ verbatim so upstream merges stay easy:
   name-server row must be domain "." + Default. Open: the ROM's Ethernet driver fails to open on some
   boots (AppleTalk falls back to LocalTalk, the network extension gets an X); the trace filter
   `f50F0A000FFFFE000` confines the ring to the SONIC's registers to catch a failed open.
+- **M6.4 text (2026-11-09, built, NOT yet on the board):** `_StdText` patched (`PatchText`): the ROM
+  renders into a 1-bit offscreen port, the bits are staged in the VRAM at $1F8000 and ONE template
+  blit (CMD 3) draws them in fgColor/bkColor; an install-time `TemplateCheck` leaves text with the
+  ROM on a mismatch; `textMin` 8 (short strings may be slower: flush + double render). State block =
+  `qdctx.h` (version 3). `TextCheck` compares with the ROM, QDBench shows ROM | blitter columns in
+  one run. Inverts/XOR/hilite need a blitter ROP = next core build; the hook's `bbModes`/`bbRing`
+  record which modes the screen really gets. History: fantasy-mac.md "M6.4".
 - **Floppy: line (2026-11-07/08, builds M6-flp-R6, M6-flp2-R6):** a raw floppy image as a small
   WRITABLE REMOVABLE SCSI disk (ID 1, `mac_scsi.vhd`'s third target, INQUIRY RMB) in unit 0's
   address space behind the disk image: [disk][floppy][128 virtual blocks beyond the engine's sector

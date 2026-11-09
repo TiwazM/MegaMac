@@ -4,7 +4,10 @@
  * shows the counters - the StdRect/StdBits calls taken by the blitter, the reasons the
  * others went to the ROM, the calls by verb - once a second. A click in the window flips
  * the extension's `enabled` switch (every call goes to the ROM while it is off), so QDBench
- * can run with and without the blitter in one session; a key quits.
+ * can run with and without the blitter in one session. M6.4 (2026-11-09): the text path's
+ * lines (the template self-test, StdText calls and the reasons the ROM kept them, the
+ * transfer modes the _BitBlt hook refuses on the screen); t switches text on the blitter
+ * on and off, + and - set the shortest string it takes, q quits.
  *
  * History: until 2026-11-01 this application installed the patches itself and found out
  * that the Process Manager keeps an application's trap patches private to it.
@@ -12,23 +15,7 @@
 #include <Multiverse.h>
 #include "blit.h"
 
-typedef struct Ctx {
-    unsigned long magic;
-    long          version;
-    long          enabled;
-    long          flushSel;
-    void         *oldRect, *oldBits;
-    unsigned long rectCalls, rectDone, bitsCalls, bitsDone;
-    unsigned long why[16];
-    unsigned long verbs[8];
-    unsigned long smp[3][32];      /* the last pattern refused (qdinit.c PatSample), read from RAM */
-    unsigned long starts, exitWhy, logN;
-    unsigned long log[16][4];
-    unsigned long oldBitBlt, bbCalls, bbFill, bbCopy, bbWhy[8];   /* the _BitBlt hook (M6.2) */
-    unsigned long bbPatFill, bbPatCopy, bbWhy2[4];                 /* pattern fills (M6.3): strided fills, scratch copies; to the ROM: shape, stride, room, width */
-} Ctx;
-
-#define QD_GESTALT 0x4D4D7164UL   /* 'MMqd' */
+#include "qdctx.h"                /* the extension's state block */
 
 static Ctx *ctx;
 static WindowPtr win;
@@ -90,10 +77,30 @@ static void DrawWindow(void)
         MoveTo(240, 210); DrawString("\pstarts "); NumToString((long)ctx->starts, s); DrawString(s);
         DrawString("\p  exit "); NumToString((long)ctx->exitWhy, s); DrawString(s);
         DrawString("\p  blits "); NumToString((long)ctx->logN, s); DrawString(s);
-
+        if (ctx->version >= 3) {                 /* M6.4: text, and what the _BitBlt hook refuses on the screen */
+            int n = 0;
+            MoveTo(16, 296); DrawString("\ptext: ");
+            if (ctx->tplTest != 1) { DrawString("\pwith the ROM, the template self-test said "); NumToString(ctx->tplTest, s); DrawString(s); }
+            else DrawString(ctx->textOn ? "\pON THE BLITTER (t: off)" : "\poff (t: on)");
+            DrawString("\p   strings of "); NumToString(ctx->textMin, s); DrawString(s); DrawString("\p characters and more (+/-)");
+            MoveTo(16, 308); DrawString("\pStdText calls "); NumToString((long)ctx->textCalls, s); DrawString(s);
+            DrawString("\p   on the blitter "); NumToString((long)ctx->textDone, s); DrawString(s);
+            DrawString("\p   characters "); NumToString((long)ctx->textChars, s); DrawString(s);
+            MoveTo(16, 320); DrawString("\pto ROM: ");
+            for (i = 1; i < 15; i++) { NumToString((long)ctx->textWhy[i], s); DrawString(s); DrawString("\p "); }
+            DrawString("\p  nothing visible: "); NumToString((long)ctx->textWhy[T_EMPTY], s); DrawString(s);
+            MoveTo(16, 332); DrawString("\p(busy port screen recording mode scaled style spacing font region count height width overflow)");
+            MoveTo(16, 348); DrawString("\pBitBlt refused on the screen, mode:calls  ");
+            for (i = 0; i < 64 && n < 10; i++)
+                if (ctx->bbModes[i]) {
+                    NumToString(i, s); DrawString(s); DrawString("\p:"); NumToString((long)ctx->bbModes[i], s); DrawString(s); DrawString("\p  ");
+                    n++;
+                }
+            MoveTo(16, 360); DrawString("\pstate block at $"); HexStr((unsigned long)ctx, s); DrawString(s);
+        }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 306); DrawString("\pClick: on/off. Any key: quit.");
+    MoveTo(16, 384); DrawString("\pClick: on/off.  t: text.  +/-: shortest string.  q: quit.");
 }
 
 int main(void)
@@ -103,7 +110,7 @@ int main(void)
     long resp;
     InitGraf(&qd.thePort); InitFonts(); InitWindows(); InitMenus(); TEInit(); InitDialogs(NULL); InitCursor();
     ctx = (Gestalt(QD_GESTALT, &resp) == noErr && resp != 0 && ((Ctx *)resp)->magic == QD_GESTALT) ? (Ctx *)resp : NULL;
-    SetRect(&r, 60, 60, 60 + 420, 60 + 312);
+    SetRect(&r, 20, 44, 20 + 600, 44 + 396);
     win = NewCWindow(NULL, &r, "\pQDAccel", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();
@@ -113,7 +120,15 @@ int main(void)
                 case mouseDown:
                     if (ctx != NULL) { ctx->enabled = !ctx->enabled; DrawWindow(); }
                     break;
-                case keyDown: quitting = true; break;
+                case keyDown: {
+                    char c = (char)(ev.message & charCodeMask);
+                    if (c == 'q' || c == 'Q' || ctx == NULL || ctx->version < 3) quitting = true;
+                    else if (c == 't' || c == 'T') { if (ctx->tplTest == 1) ctx->textOn = !ctx->textOn; }
+                    else if (c == '+' || c == '=') { if (ctx->textMin < 255) ctx->textMin++; }
+                    else if (c == '-') { if (ctx->textMin > 1) ctx->textMin--; }
+                    DrawWindow();
+                    break;
+                }
                 case updateEvt:
                     if ((WindowPtr)ev.message == win) { BeginUpdate(win); DrawWindow(); EndUpdate(win); }
                     break;

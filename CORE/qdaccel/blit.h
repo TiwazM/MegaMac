@@ -33,6 +33,7 @@
 
 #define BLT_CMD_FILL 1
 #define BLT_CMD_COPY 2
+#define BLT_CMD_TEMPLATE 3
 
 static inline int BltPresent(void) { return BLT_REG(BLT_IDREG) == BLT_ID; }
 static inline int BltBusy(void)    { return BLT_REG(BLT_CMD) & 1; }
@@ -109,6 +110,78 @@ static inline int FlushCheck(long sel, unsigned long scratch, volatile unsigned 
     if (ram[0] != 0x600D0001UL || ram[1] != 0x600D0002UL) return -1;
     v = p[0];
     return (v == 0xCACACACAUL) ? 1 : 0;
+}
+
+/* a template (M6.4, 2026-11-09): a 1-bit-per-pixel bitmap in the VRAM, MSB first, expanded to
+   the destination's depth - a set bit writes the pixel `pat` (bpp bytes, memory order), a clear
+   bit leaves the destination alone (JAM1; TCTRL bit 3 would write BGPAT, bit 4 inverts the
+   bits). src = VRAM byte offset of the first line's first source byte, sstride = signed bytes
+   to the next source line, tbytes = source bytes a line, tbit = the bit (0 = MSB) of the first
+   source byte that is the first pixel; width = DESTINATION bytes a line, height in lines.
+   Megamiga's BlitTemplate (CORE/rtg/Megamiga.card.asm), the model in CORE/prism/test_megamiga.c. */
+static inline void BltTemplate(unsigned long src, short sstride, unsigned short tbytes, unsigned short tbit,
+                               unsigned long dst, short dstride, unsigned short width, unsigned short height,
+                               unsigned long pat, unsigned short bpp)
+{
+    BltWait();
+    BLT_REG(BLT_SRC_HI)  = (unsigned short)(src >> 16);
+    BLT_REG(BLT_SRC_LO)  = (unsigned short)src;
+    BLT_REG(BLT_DST_HI)  = (unsigned short)(dst >> 16);
+    BLT_REG(BLT_DST_LO)  = (unsigned short)dst;
+    BLT_REG(BLT_SSTRIDE) = (unsigned short)sstride;
+    BLT_REG(BLT_DSTRIDE) = (unsigned short)dstride;
+    BLT_REG(BLT_WIDTH)   = width;
+    BLT_REG(BLT_HEIGHT)  = height;
+    BLT_REG(BLT_PAT_HI)  = (unsigned short)(pat >> 16);
+    BLT_REG(BLT_PAT_LO)  = (unsigned short)pat;
+    BLT_REG(BLT_BPP)     = bpp;
+    BLT_REG(BLT_TBYTES)  = tbytes;
+    BLT_REG(BLT_TCTRL)   = (unsigned short)(tbit & 7);
+    BLT_REG(BLT_MASK)    = 0xFF;
+    BLT_REG(BLT_CMD)     = BLT_CMD_TEMPLATE;
+}
+
+/* Does the template command do on this core what the model says? MegaMac had never run it
+   before the text path (Megamiga's Picasso96 driver has). A 2-line bitmap is written to
+   `stage` (CPU writes only: nothing of it is ever read back, so no stale cache line), blitted
+   into `scratch` (2 lines of 64 bytes, filled with $11 by the blitter first) for four cases -
+   8 and 16 bit, even and odd source and destination bytes, bit offsets 0/3/5/7 - and every
+   byte of the scratch lines compared with the model after flush candidate `sel`.
+   Returns 1 = all right, else -(1 + case * 256 + the first wrong byte's index). */
+static inline long TemplateCheck(long sel, unsigned long stage, unsigned long scratch)
+{
+    static const unsigned char bits[2][8] = { { 0xA5, 0x3C, 0xF0, 0x0F, 0x81, 0x7E, 0x55, 0xAA },
+                                              { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF1 } };
+    static const unsigned char cs[4][5] = {    /* source byte, bit, destination byte, bpp, pixels */
+        { 0, 0, 0, 1, 21 }, { 1, 5, 1, 1, 37 }, { 0, 3, 2, 2, 13 }, { 3, 7, 0, 2, 9 } };
+    volatile unsigned long *sp = (volatile unsigned long *)(VRAM_BASE + stage);
+    volatile unsigned char *dp = (volatile unsigned char *)(VRAM_BASE + scratch);
+    int c, y, i;
+    for (y = 0; y < 2; y++)
+        for (i = 0; i < 2; i++)
+            sp[y * 2 + i] = ((unsigned long)bits[y][i * 4] << 24) | ((unsigned long)bits[y][i * 4 + 1] << 16) |
+                            ((unsigned long)bits[y][i * 4 + 2] << 8) | bits[y][i * 4 + 3];
+    for (c = 0; c < 4; c++) {
+        int soff = cs[c][0], tbit = cs[c][1], doff = cs[c][2], bpp = cs[c][3], wpx = cs[c][4];
+        int width = wpx * bpp;
+        unsigned long pat = (bpp == 1) ? 0xC3000000UL : 0xC35A0000UL;
+        BltFill(scratch, 64, 64, 2, 0x11111111UL, 1);
+        BltTemplate(stage + soff, 8, (unsigned short)((tbit + wpx + 7) >> 3), (unsigned short)tbit,
+                    scratch + doff, 64, (unsigned short)width, 2, pat, (unsigned short)bpp);
+        BltWait();
+        FlushBy(sel);
+        for (y = 0; y < 2; y++)
+            for (i = 0; i < 64; i++) {
+                unsigned char want = 0x11, got = dp[y * 64 + i];
+                int k = i - doff;
+                if (k >= 0 && k < width) {
+                    int bit = tbit + k / bpp;
+                    if ((bits[y][soff + bit / 8] >> (7 - bit % 8)) & 1) want = (unsigned char)(pat >> (24 - 8 * (k % bpp)));
+                }
+                if (got != want) return -(1L + c * 256 + y * 64 + i);
+            }
+    }
+    return 1;
 }
 
 #endif

@@ -3748,3 +3748,15 @@ folder, the first image picked on the Floppy: line ("System 7.5.5 Update - 1", 8
 543K available) appears on the desktop with the extension's own icon and opens, no restart, the
 CD (ID 3) mounted beside it. Open on the board: a write, the Trash eject, a second mount.
 The screen is read from the HDMI capture card now (MEGA65 Studio `--selftest-live`), no photos.
+
+**Same evening (Steve):** a write lands on the image and survives a remount; picking another
+image while the old one is still mounted swaps the volume on the desktop (FLOP_PREP's pass
+through 0 sectors = UNIT ATTENTION, the poll unmounts the old volume and posts the new disk).
+Reading the driver for that case found a hole (not hit in the test): an access of the File
+Manager that meets the UNIT ATTENTION before the poll does consumes it - Prime returned ioErr and
+the next poll found the target ready with `hasDisk` still set, so the OLD volume would have stayed
+mounted on the NEW image (later writes into the wrong file). Prime now takes sense key 6 (or 2)
+as "the medium is gone": `hasDisk` 0, `stale` 1, offLinErr; the poll unmounts the old volume
+(not Prime: it runs inside a File Manager call) and mounts the new one. A hot swap still drops
+what the Mac had not yet written to the old image (its UnmountVol gets offLinErr): Trash first is
+the clean way. The extension on the ISO is the fixed one (12160 bytes); not yet on the board.

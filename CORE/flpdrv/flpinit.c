@@ -65,6 +65,7 @@ typedef struct Ctx {
                                                                the status byte, key << 8 | ASC, the opcode */
     long          lastPrime[4];             /* the last Prime: position, count, write, result */
     unsigned long marks[8];
+    long          stale;                    /* Prime met a changed medium: the old volume has to go at the next poll */
 } Ctx;
 
 enum { X_BUTTON = 1, X_NOT32, X_UNIT, X_INSTALL, X_OPEN, X_INSTALLED };
@@ -233,6 +234,7 @@ static void Poll(void)
     unsigned char tur[6] = { 0, 0, 0, 0, 0, 0 };
     int round;
     flp.polls++;
+    if (flp.stale) { flp.stale = 0; Depart(); }       /* Prime saw the swap first: the old volume goes */
     for (round = 0; round < 3; round++) {
         if (Cmd(tur, 6, NULL, 0, 0) != 0) {           /* no target (selection timeout): no medium */
             if (flp.hasDisk) Depart();
@@ -347,7 +349,18 @@ short FlpPrime(IOParam *pb, DCtlPtr dce)
     err = Cmd(cdb, 10, pb->ioBuffer, cnt, out);
     if (err != 0 || flp.lastStatus != 0) {
         flp.errs++;
-        if (flp.lastStatus == 2 && (Sense() >> 8) == 7) { flp.lastPrime[3] = wPrErr; return wPrErr; }
+        if (flp.lastStatus == 2) {
+            long key = Sense() >> 8;
+            if (key == 7) { flp.lastPrime[3] = wPrErr; return wPrErr; }
+            /* the image was swapped (or taken away) under a mounted volume and this access met
+               the UNIT ATTENTION before the poll did - which is now consumed: the poll would find
+               the target ready and leave the OLD volume on the NEW image. No access goes through
+               until the poll has unmounted it (not here: this is a File Manager call). */
+            if (key == 6 || key == 2) {
+                flp.hasDisk = 0; flp.stale = 1;
+                flp.lastPrime[3] = offLinErr; return offLinErr;
+            }
+        }
         flp.lastPrime[3] = ioErr;
         return ioErr;
     }

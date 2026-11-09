@@ -4,7 +4,7 @@
  * resource's base + `nm acc`. Fields are only ever APPENDED: the entry code in qdinit.c
  * addresses some by offset (asserted there), PatCheck reads 836/840, and an older tool must
  * still find what it knows in a newer extension (`version` says how far the block goes:
- * 2 = up to psm, 3 = the text fields).
+ * 2 = up to psm, 3 = the text fields, 4 = the old-style port counters).
  */
 #ifndef MEGAMAC_QDCTX_H
 #define MEGAMAC_QDCTX_H
@@ -66,9 +66,33 @@ typedef struct Ctx {
     unsigned long bbModes[64];
     unsigned long bbRingN;
     unsigned long bbRing[16][5];
+    /* version 4 (2026-11-09): old-style GrafPorts (a plain BitMap in portBits) whose bitmap is
+       the screen are taken by StdRect and StdBits. Index 0 the rectangles, 1 the copies (2, 3
+       unused; text stays refused for old ports): calls that came from an old port, those of
+       them the blitter did, those whose bitmap is not the screen. opSmp: the last old port that
+       was not the screen - [0] the port, [1] portBits.baseAddr, [2] rowBytes, [3] bounds
+       top:left, [4] bounds bottom:right, [5] which call (0..1). opColor: classic colour values
+       the mapping refused (the inverse table stale, a search procedure, another device, a
+       copy with colours other than black on white). */
+    unsigned long opCalls[4], opDone[4], opOff[4];
+    unsigned long opSmp[6];
+    unsigned long opColor;
+    /* the _BitBlt hook's pattern gate (the expansion pointer must be RAM): the top of the
+       logical RAM (Gestalt 'lram', at least BufPtr; until version 3 the bound was MemTop, which
+       is $37E7C0 on a running System 7.5 - every application's pattern fill was refused), the
+       refusals by reason ([0] null or below $1000, [1] above ramTop, [2] shorter than a pixel,
+       [3] longer than 512 bytes) and the last one refused: the pointer, its size, PATROW */
+    unsigned long ramTop;
+    unsigned long bbGate[4];
+    unsigned long bbGateSmp[3];
+    /* the eight classic colours' pixel values on the 8-bit screen (Color2Index of QDColors),
+       valid for the device colour table of seed ocSeed */
+    unsigned long ocSeed, ocValid, ocPix[8];
 } Ctx;
 
-/* why a StdText call went to the ROM (textWhy) */
+/* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing
+   of the port visible (the ROM's, it clips at once) or the string outside the clip (done, only
+   the pen moved). */
 enum { T_OFF, T_BUSY, T_NOTCOLOR, T_NOTSCREEN, T_RECORD, T_MODE, T_SCALE, T_STYLE, T_SPACING, T_FONT,
        T_REGION, T_COUNT, T_HEIGHT, T_WIDTH, T_OVERFLOW, T_EMPTY };
 

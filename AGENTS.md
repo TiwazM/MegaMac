@@ -181,27 +181,37 @@ verbatim so upstream merges stay easy:
   the rows laid out behind the screen (VRAM below $1F0000, cached). The ROM's frame: `PATROW` 0 =
   4-byte rows. `PatCheck` (on the tools ISO) compares the blitter's fills with the ROM's at every
   alignment AND reports who did them (a refused fill matches the ROM for free). QDBench FillRect
-  gray/dkGray 6944 -> 2868 us. Also 2026-11-07: the first web page (iCab, amiga-news.de); MacTCP's
+  gray/dkGray 6944 -> 2868 us (lost again the same day to the MemTop gate, see M6.4 version 4). Also 2026-11-07: the first web page (iCab, amiga-news.de); MacTCP's
   name-server row must be domain "." + Default. Open: the ROM's Ethernet driver fails to open on some
   boots (AppleTalk falls back to LocalTalk, the network extension gets an X); the trace filter
   `f50F0A000FFFFE000` confines the ring to the SONIC's registers to catch a failed open.
-- **M6.4 text (2026-11-09, built, NOT yet on the board):** `_StdText` patched (`PatchText`): the ROM
-  renders into a 1-bit offscreen port, the bits are staged in the VRAM at $1F8000 and ONE template
-  blit (CMD 3) draws them in fgColor/bkColor; an install-time `TemplateCheck` leaves text with the
-  ROM on a mismatch; `textMin` 8 (short strings may be slower: flush + double render). State block =
-  `qdctx.h` (version 3). `TextCheck` compares with the ROM, QDBench shows ROM | blitter columns in
-  one run. Inverts/XOR/hilite need a blitter ROP = next core build; the hook's `bbModes`/`bbRing`
-  record which modes the screen really gets. History: fantasy-mac.md "M6.4".
-  **First board run: error 28 in TextCheck = the ROM's VBL stack sniffer (ROM $A296) caught the
-  extension on its private stack** in the one instruction where StkLowPt ($110) was already
-  restored and the SP not yet (a bug since 2026-11-07, not M6.4's). Fixed in `qdinit.c`, not yet
-  re-run: $110 is cleared BEFORE the stack switch and restored AFTER the switch back, and a refusal
-  no longer calls the ROM from C on the private stack (`PatchRect`/`PatchBits` answer through
-  `long *rom`, the entry jumps to the ROM on the caller's stack). Rule: only the extension's own C
-  code runs on `pstack`, never a ROM procedure. The ROM is readable at `FFF00000 + offset`
-  (`ramdump.py`). Open: 99 % of the `_StdText` calls come from old-style GrafPorts, which the
-  extension refuses (`T_NOTCOLOR`; the same `PortColor` test gates the rectangles: 279 of 57,292
-  done) - the next piece of M6.
+- **M6.4 text (2026-11-09; correct on the board, but SLOWER than the ROM, so off by default):**
+  `_StdText` patched (`PatchText`): the ROM renders into a 1-bit offscreen port, the bits are staged
+  in the VRAM at $1F8000 and ONE template blit (CMD 3) draws them in fgColor/bkColor; an install-time
+  `TemplateCheck` leaves text with the ROM on a mismatch. TextCheck on the board: all 17 cases match
+  the ROM. QDBench at 8 bit: 1 char 308 -> 771 us, 10 chars 669 -> 1072, 43 chars 1988 -> 2040 (a
+  fixed ~460 us a call, break-even beyond 46 characters), so `acc.textOn` is 0 after a start (the
+  monitor's `t`, TextCheck and QDBench's blitter column switch it on). Text needs a glyph cache in
+  the VRAM (no ROM rendering) and a cheaper blit to win. Inverts/XOR/hilite need a blitter ROP =
+  next core build; the hook's `bbModes`/`bbRing` record which modes the screen really gets.
+  **Error 28 (first board run) = the ROM's VBL stack sniffer (ROM $A296)** caught the extension on
+  its private stack in the one instruction where StkLowPt ($110) was restored and the SP not yet;
+  fixed and board-confirmed (b3f6b74): $110 is cleared BEFORE the stack switch and restored AFTER the
+  switch back. Rule: only the extension's own C code runs on `pstack`, never a ROM drawing procedure
+  (refusals answer through `long *rom`, the entry jumps to the ROM on the caller's stack). The ROM
+  is readable at `FFF00000 + offset` (`ramdump.py`); the state block of a running Mac is found by
+  scanning a RAM dump for `MMqd`.
+  **Version 4 (2026-11-09 late, built, NOT yet on the board):** (1) the `_BitBlt` hook's pattern gate
+  was bounded by MemTop ($108 = $37E7C0 on a running System 7.5, far below the application heaps):
+  every application's dither went to the ROM since the 2026-11-07 review (QDBench FillRect gray
+  6944 us with and without the extension); now `acc.ramTop` (BufPtr / Gestalt 'lram'), refusals
+  counted in `bbGate`. A refused fill matches the ROM, so read PatCheck's "on the blitter" COUNTS.
+  (2) `PatchRect`/`PatchBits` take old-style GrafPorts whose `portBits.baseAddr` is the main
+  device's (classic colours through QDColors $8B0 + Color2Index, cached per ctSeed; copies only
+  black on white); text stays refused there. That saves only the ROM's front end (the hook did
+  these blits already) and old ports were 2.4 % of the rectangle calls on the measured boot.
+  Counters `opCalls/opDone/opOff`, PatCheck and QDBench have old-port cases. `qdctx.h` = the block.
+  History: fantasy-mac.md "M6.4" and the three 2026-11-09 entries.
 - **Floppy: line (2026-11-07/08, builds M6-flp-R6, M6-flp2-R6):** a raw floppy image as a small
   WRITABLE REMOVABLE SCSI disk (ID 1, `mac_scsi.vhd`'s third target, INQUIRY RMB) in unit 0's
   address space behind the disk image: [disk][floppy][128 virtual blocks beyond the engine's sector

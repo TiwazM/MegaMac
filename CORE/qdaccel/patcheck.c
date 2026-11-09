@@ -8,6 +8,11 @@
  * scratch-copy path), the same with a red foreground, and an RGB dither pattern (MakeRGBPat:
  * several pixel values). A failure says which pattern, rect and the first differing pixel.
  * The extension's switch is its state block's `enabled` (Gestalt 'MMqd'), as the monitor flips it.
+ *
+ * 2026-11-09: three lines for an OLD-STYLE GrafPort on the screen (OpenPort, drawn over this
+ * window in global coordinates), which the extension takes since its version 4: PaintRect and
+ * EraseRect in the eight classic colours, screen-to-screen CopyBits - each against the ROM,
+ * with the number the blitter did (a refused call matches the ROM for free).
  */
 #include <Multiverse.h>
 
@@ -24,6 +29,11 @@ static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
 static Str255 report[16];
 static int nrep = 0;
+#define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
+#define OPDONE_C 2280
+static GrafPort oldPort;     /* an old-style GrafPort on the screen (OpenPort: portBits = screenBits, global coordinates) */
+static Point worg;           /* the window's origin on the screen */
+static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintRect, 2 EraseRect */
 
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
@@ -38,35 +48,130 @@ static unsigned char *ScreenAt(short lx, short ly)
     return base + (long)(g.v - bounds.top) * rb + (long)(g.h - bounds.left) * bpp;
 }
 
-/* fill r with pat (type: 0 = Pattern, 1 = PixPat) with the extension off, then on; compare */
-static int CheckOne(const Rect *r, const Pattern *pat, PixPatHandle pp, char *msg)
+static char *Cat(char *q, const char *s) { while (*s) *q++ = *s++; *q = 0; return q; }
+static char *CatN(char *q, long v) { Num(q, v); while (*q) q++; return q; }
+
+/* the screen's bytes under r: copied away (Keep), compared with the copy (Same: 0 and a message
+   at the first difference) */
+static void Keep(const Rect *r)
 {
     short w = (r->right - r->left) * bpp, h = r->bottom - r->top, y, x;
     unsigned char *p;
-    if ((long)w * h > 256L * 1024) return 1;
-    st->enabled = 0;
-    if (pp) FillCRect(r, pp); else FillRect(r, pat);
     for (y = 0; y < h; y++) { p = ScreenAt(r->left, r->top + y); for (x = 0; x < w; x++) saved[(long)y * w + x] = p[x]; }
-    st->enabled = 1;
-    EraseRect(r);                     /* so that a fill that does nothing is seen */
-    if (pp) FillCRect(r, pp); else FillRect(r, pat);
+}
+
+static int Same(const Rect *r, char *msg)
+{
+    static const char hx[] = "0123456789ABCDEF";
+    short w = (r->right - r->left) * bpp, h = r->bottom - r->top, y, x;
+    unsigned char *p;
     for (y = 0; y < h; y++) {
         p = ScreenAt(r->left, r->top + y);
         for (x = 0; x < w; x++)
             if (p[x] != saved[(long)y * w + x]) {
-                char *q = msg;
-                BlockMoveData(" rect ", q, 6); q += 6; Num(q, r->left); while (*q) q++; *q++ = ',';
-                Num(q, r->top); while (*q) q++; BlockMoveData(" at +", q, 5); q += 5;
-                Num(q, x / bpp); while (*q) q++; *q++ = ','; Num(q, y); while (*q) q++;
-                BlockMoveData(" got $", q, 6); q += 6;
-                { static const char hx[] = "0123456789ABCDEF"; *q++ = hx[p[x] >> 4]; *q++ = hx[p[x] & 15]; }
-                BlockMoveData(" ROM $", q, 6); q += 6;
-                { static const char hx[] = "0123456789ABCDEF"; unsigned char v = saved[(long)y * w + x]; *q++ = hx[v >> 4]; *q++ = hx[v & 15]; }
-                *q = 0;
+                unsigned char v = saved[(long)y * w + x];
+                char *q = Cat(msg, " rect ");
+                q = CatN(q, r->left); *q++ = ','; q = CatN(q, r->top); q = Cat(q, " at +");
+                q = CatN(q, x / bpp); *q++ = ','; q = CatN(q, y);
+                q = Cat(q, " got $"); *q++ = hx[p[x] >> 4]; *q++ = hx[p[x] & 15];
+                q = Cat(q, " ROM $"); *q++ = hx[v >> 4]; *q++ = hx[v & 15]; *q = 0;
                 return 0;
             }
     }
     return 1;
+}
+
+static void DrawIt(const Rect *r, const Pattern *pat, PixPatHandle pp)
+{
+    if (verbMode == 1) PaintRect(r);
+    else if (verbMode == 2) EraseRect(r);
+    else if (pp) FillCRect(r, pp);
+    else FillRect(r, pat);
+}
+
+/* draw r (a fill with pat or the PixPat, or the port's paint / erase: verbMode) with the
+   extension off, then on; compare */
+static int CheckOne(const Rect *r, const Pattern *pat, PixPatHandle pp, char *msg)
+{
+    short w = (r->right - r->left) * bpp, h = r->bottom - r->top;
+    if ((long)w * h > 256L * 1024) return 1;
+    st->enabled = 0;
+    DrawIt(r, pat, pp);
+    Keep(r);
+    st->enabled = 1;
+    if (verbMode) InvertRect(r); else EraseRect(r);   /* so that a fill that does nothing is seen */
+    DrawIt(r, pat, pp);
+    return Same(r, msg);
+}
+
+/* a screen-to-screen CopyBits of the current (old-style) port, the extension off, then on; the
+   source and what is under the destination are drawn afresh with the ROM before each */
+static int CheckCopy(const Rect *s, const Rect *d, char *msg)
+{
+    short w = (d->right - d->left) * bpp, h = d->bottom - d->top;
+    int pass;
+    Rect k;
+    if ((long)w * h > 256L * 1024) return 1;
+    for (pass = 0; pass < 2; pass++) {
+        st->enabled = 0;
+        FillRect(d, &qd.gray); FillRect(s, &cross);
+        SetRect(&k, s->left + 13, s->top + 7, s->left + 60, s->top + 30); PaintRect(&k);
+        st->enabled = pass;
+        CopyBits(&oldPort.portBits, &oldPort.portBits, s, d, srcCopy, NULL);
+        if (pass == 0) Keep(d);
+    }
+    return Same(d, msg);
+}
+
+/* version 4: an old-style GrafPort on the screen. PaintRect in each of the eight classic
+   colours (ForeColor), EraseRect in each (BackColor), three CopyBits (apart, overlapping down
+   and right, overlapping up and left); the lines say how many of them the blitter did */
+static void RunOld(void)
+{
+    static const long classic[8] = { blackColor, whiteColor, redColor, greenColor, blueColor, cyanColor, magentaColor, yellowColor };
+    static const short cp[3][4] = { { 20, 120, 220, 150 }, { 20, 120, 57, 143 }, { 57, 143, 20, 120 } };
+    Rect r, s, d;
+    int i, v, ok, n;
+    char msg[200], line[250], *q;
+    unsigned long d0;
+    Boolean v4 = st->version >= 4;
+    SetPort(&oldPort);
+    for (v = 1; v <= 2; v++) {
+        verbMode = v; ok = 1; n = 0; msg[0] = 0;
+        d0 = v4 ? CTX_L(OPDONE_R) : 0;
+        for (i = 0; i < 8 && ok; i++) {
+            SetRect(&r, worg.h + 20 + i, worg.v + 120 + i, worg.h + 20 + i + 97 + i, worg.v + 120 + i + 61);
+            if (v == 1) ForeColor(classic[i]); else BackColor(classic[i]);
+            ok = CheckOne(&r, NULL, NULL, msg); n++;
+        }
+        if (ok) {
+            SetRect(&r, worg.h + 21, worg.v + 121, worg.h + 21 + 397, worg.v + 121 + 203);
+            if (v == 1) ForeColor(blueColor); else BackColor(yellowColor);
+            ok = CheckOne(&r, NULL, NULL, msg); n++;
+        }
+        ForeColor(blackColor); BackColor(whiteColor);
+        q = Cat(line, v == 1 ? "old port, paint: " : "old port, erase: ");
+        if (ok) { q = CatN(q, n); q = Cat(q, " rects ok, ");
+                  if (v4) { q = CatN(q, (long)(CTX_L(OPDONE_R) - d0)); q = Cat(q, " on the blitter"); }
+                  else q = Cat(q, "the extension is older than version 4"); }
+        else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
+        Say(line);
+    }
+    verbMode = 0; ok = 1; n = 0; msg[0] = 0;
+    d0 = v4 ? CTX_L(OPDONE_C) : 0;
+    for (i = 0; i < 3 && ok; i++) {
+        short cw = i ? 300 : 150, ch = i ? 200 : 100;
+        SetRect(&s, worg.h + cp[i][0], worg.v + cp[i][1], worg.h + cp[i][0] + cw, worg.v + cp[i][1] + ch);
+        SetRect(&d, worg.h + cp[i][2], worg.v + cp[i][3], worg.h + cp[i][2] + cw, worg.v + cp[i][3] + ch);
+        ok = CheckCopy(&s, &d, msg); n++;
+    }
+    q = Cat(line, "old port, CopyBits: ");
+    if (ok) { q = CatN(q, n); q = Cat(q, " copies ok, ");
+              if (v4) { q = CatN(q, (long)(CTX_L(OPDONE_C) - d0)); q = Cat(q, " on the blitter"); }
+              else q = Cat(q, "the extension is older than version 4"); }
+    else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
+    Say(line);
+    SetPort(win);
 }
 
 static void RunPattern(const char *name, const Pattern *pat, PixPatHandle pp)
@@ -122,6 +227,7 @@ int main(void)
     SetRect(&r, 30, 40, 30 + 460, 40 + 440);
     win = NewCWindow(NULL, &r, "\pPatCheck", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
+    worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
     saved = (unsigned char *)NewPtr(256L * 1024);
     st = (Gestalt(0x4D4D7164UL, &resp) == noErr && resp != 0 && ((QDState *)resp)->magic == 0x4D4D7164UL) ? (QDState *)resp : NULL;
     if (st == NULL) Say("no QDAccel extension");
@@ -142,6 +248,9 @@ int main(void)
         MakeRGBPat(pp, &dith);
         RunPattern("RGB dither", NULL, pp);
         DisposePixPat(pp);
+        OpenPort(&oldPort);
+        RunOld();
+        ClosePort(&oldPort);
         st->enabled = 1;
         ShowCursor();
     }

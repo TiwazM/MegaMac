@@ -11,31 +11,51 @@
  * into the 1-bit buffer, the staging, the cache flush) that only a longer string earns
  * back; the blitter column is run with the extension's shortest-string limit at 1, so it
  * shows where that limit belongs. A small EraseRect asks the same of the fills.
+ *
+ * 2026-11-09: the extension leaves text with the ROM after a start (the board's numbers: the
+ * blitter column lost in every text row at 8 bit); the blitter column here still switches it
+ * on, so the rows keep showing what the text path costs. Three rows draw through an old-style
+ * GrafPort (OpenPort: a plain BitMap on the screen, global coordinates), which the extension
+ * takes since its version 4.
  */
 #include <Multiverse.h>
 #include "qdctx.h"
 
 enum { B_ERASE, B_PAINT, B_FILLGRAY, B_FILLDKGRAY, B_SMALL, B_SCROLL1, B_SCROLL16, B_COPY,
-       B_TEXT1, B_TEXT5, B_TEXT10, B_TEXT43, B_TEXTG9, B_LINES, B_N };
+       B_TEXT1, B_TEXT5, B_TEXT10, B_TEXT43, B_TEXTG9, B_LINES, B_OLDERASE, B_OLDSMALL, B_OLDCOPY, B_N };
 static const void *names[B_N] = {
     "\pEraseRect 400x300", "\pPaintRect 400x300", "\pFillRect gray 400x300", "\pFillRect dkGray 400x300",
     "\pEraseRect 60x16", "\pScrollRect 400x300 by 1", "\pScrollRect 400x300 by 16", "\pCopyBits 300x200 in the window",
     "\pDrawText 1 char, Chicago 12", "\pDrawText 5 chars, Chicago 12", "\pDrawText 10 chars, Chicago 12",
-    "\pDrawText 43 chars, Chicago 12", "\pDrawText 43 chars, Geneva 9", "\pMoveTo/LineTo 400 px" };
+    "\pDrawText 43 chars, Chicago 12", "\pDrawText 43 chars, Geneva 9", "\pMoveTo/LineTo 400 px",
+    "\pEraseRect 400x300, old-style port", "\pEraseRect 60x16, old-style port", "\pCopyBits 300x200, old-style port" };
 static const char fox[] = "The quick brown fox jumps over the lazy dog";
 static unsigned long us[2][B_N];
 static int done = 0, npass = 1;
 static WindowPtr win;
 static Boolean quitting = false;
 static Rect area;                        /* the drawing area in the window */
+static Rect garea;                       /* the same in global coordinates: the old-style port's */
+static GrafPort oldPort;                 /* an old-style GrafPort on the screen (OpenPort: portBits = screenBits) */
 static short depth;
 static Ctx *ctx;                         /* the QDAccel extension's state block, NULL = not installed */
+static long wasOn = 0, wasText = 0, wasMin = 0;
 
 static void Body(int which)
 {
     Rect r = area, s, d;
     RgnHandle upd;
     switch (which) {
+        case B_OLDERASE:   SetPort(&oldPort); EraseRect(&garea); SetPort(win); break;
+        case B_OLDSMALL:
+            SetRect(&s, garea.left + 33, garea.top + 21, garea.left + 93, garea.top + 37);
+            SetPort(&oldPort); EraseRect(&s); SetPort(win);
+            break;
+        case B_OLDCOPY:
+            SetRect(&s, garea.left, garea.top, garea.left + 300, garea.top + 200);
+            SetRect(&d, garea.left + 50, garea.top + 50, garea.left + 350, garea.top + 250);
+            SetPort(&oldPort); CopyBits(&oldPort.portBits, &oldPort.portBits, &s, &d, srcCopy, NULL); SetPort(win);
+            break;
         case B_ERASE:      EraseRect(&r); break;
         case B_PAINT:      PaintRect(&r); break;
         case B_FILLGRAY:   FillRect(&r, &qd.gray); break;
@@ -85,10 +105,10 @@ static void DrawWindow(void)
     MoveTo(16, 36); DrawString("\pdepth "); NumToString(depth, s); DrawString(s);
     if (ctx == NULL) DrawString("\p   no QDAccel extension");
     else {
-        DrawString("\p   QDAccel extension, version "); NumToString(ctx->version, s); DrawString(s);
+        DrawString("\p   QDAccel version "); NumToString(ctx->version, s); DrawString(s);
         if (ctx->version >= 3) {
-            DrawString(ctx->tplTest == 1 ? "\p, text on the blitter" : "\p, text with the ROM (self-test ");
-            if (ctx->tplTest != 1) { NumToString(ctx->tplTest, s); DrawString(s); DrawString("\p)"); }
+            if (ctx->tplTest != 1) { DrawString("\p; text with the ROM (self-test "); NumToString(ctx->tplTest, s); DrawString(s); DrawString("\p)"); }
+            else DrawString(wasText ? "\p; text on the blitter" : "\p; text is switched off, ON here for the blitter column");
         }
         MoveTo(220, 50); DrawString("\pROM");
         MoveTo(290, 50); DrawString("\pblitter");
@@ -110,7 +130,7 @@ static void DrawWindow(void)
         }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 240); DrawString(done < npass * B_N ? "\pRunning..." : "\pClick or press a key to quit.");
+    MoveTo(16, 276); DrawString(done < npass * B_N ? "\pRunning..." : "\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -118,7 +138,8 @@ int main(void)
     EventRecord ev;
     Rect r;
     GDHandle gd;
-    long resp, wasOn = 0, wasText = 0, wasMin = 0;
+    long resp;
+    Point o;
     InitGraf(&qd.thePort); InitFonts(); InitWindows(); InitMenus(); TEInit(); InitDialogs(NULL); InitCursor();
     gd = GetMainDevice();
     depth = (**(**gd).gdPMap).pixelSize;
@@ -128,10 +149,13 @@ int main(void)
         wasOn = ctx->enabled;
         if (ctx->version >= 3) { wasText = ctx->textOn; wasMin = ctx->textMin; }
     }
-    SetRect(&r, 30, 40, 30 + 460, 40 + 564);
+    SetRect(&r, 30, 40, 30 + 460, 40 + 600);
     win = NewCWindow(NULL, &r, "\pQDBench", true, documentProc, (WindowPtr)-1L, true, 0);
+    OpenPort(&oldPort);                          /* the whole screen, origin 0,0; never drawn outside the window's area */
     SetPort(win);
-    SetRect(&area, 20, 254, 20 + 400, 254 + 300);
+    SetRect(&area, 20, 290, 20 + 400, 290 + 300);
+    o.h = 0; o.v = 0; LocalToGlobal(&o);
+    garea = area; OffsetRect(&garea, o.h, o.v);
     DrawWindow();
     while (done < npass * B_N) {
         int pass = done / B_N;
@@ -158,5 +182,6 @@ int main(void)
             }
         }
     }
+    ClosePort(&oldPort);
     return 0;
 }

@@ -7,7 +7,9 @@
  * can run with and without the blitter in one session. M6.4 (2026-11-09): the text path's
  * lines (the template self-test, StdText calls and the reasons the ROM kept them, the
  * transfer modes the _BitBlt hook refuses on the screen); t switches text on the blitter
- * on and off, + and - set the shortest string it takes, q quits.
+ * on and off (it is off after a start since 2026-11-09: at 8 bit the ROM is faster), + and -
+ * set the shortest string it takes, q quits. Version 4: the old-style ports' counters and the
+ * _BitBlt hook's pattern gate.
  *
  * History: until 2026-11-01 this application installed the patches itself and found out
  * that the Process Manager keeps an application's trap patches private to it.
@@ -38,7 +40,7 @@ static void ShowCount(short y, const void *label, unsigned long v)
 
 static void DrawWindow(void)
 {
-    static const void *whyNames[] = { "\pnot a colour port", "\pnot the screen", "\pdepth", "\pverb", "\pmode/pen",
+    static const void *whyNames[] = { "\pold port's colours", "\pnot the screen", "\pdepth", "\pverb", "\pmode/pen",
         "\ppattern not solid", "\pregion not a rect", "\precording", "\pempty", "\pmask", "\psource", "\psize", "\ptoo big", "\pswitched off" };
     Str255 s;
     int i;
@@ -98,9 +100,25 @@ static void DrawWindow(void)
                 }
             MoveTo(16, 360); DrawString("\pstate block at $"); HexStr((unsigned long)ctx, s); DrawString(s);
         }
+        if (ctx->version >= 4) {                 /* old-style ports on the screen, the _BitBlt hook's pattern gate */
+            MoveTo(16, 376); DrawString("\pold-style ports, calls / on the blitter / not the screen:  rects ");
+            NumToString((long)ctx->opCalls[0], s); DrawString(s); DrawString("\p / "); NumToString((long)ctx->opDone[0], s); DrawString(s);
+            DrawString("\p / "); NumToString((long)ctx->opOff[0], s); DrawString(s);
+            DrawString("\p   copies "); NumToString((long)ctx->opCalls[1], s); DrawString(s); DrawString("\p / ");
+            NumToString((long)ctx->opDone[1], s); DrawString(s); DrawString("\p / "); NumToString((long)ctx->opOff[1], s); DrawString(s);
+            DrawString("\p   colours refused "); NumToString((long)ctx->opColor, s); DrawString(s);
+            MoveTo(16, 388); DrawString("\ppattern gate: RAM up to $"); HexStr(ctx->ramTop, s); DrawString(s);
+            DrawString("\p   refused ");
+            for (i = 0; i < 4; i++) { NumToString((long)ctx->bbGate[i], s); DrawString(s); DrawString("\p "); }
+            DrawString("\p(null, above, short, long)");
+            if (ctx->bbGate[0] + ctx->bbGate[1] + ctx->bbGate[2] + ctx->bbGate[3] != 0) {
+                DrawString("\p   last $"); HexStr(ctx->bbGateSmp[0], s); DrawString(s);
+                DrawString("\p, "); NumToString((long)ctx->bbGateSmp[1], s); DrawString(s); DrawString("\p bytes");
+            }
+        }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 384); DrawString("\pClick: on/off.  t: text.  +/-: shortest string.  q: quit.");
+    MoveTo(16, 412); DrawString("\pClick: on/off.  t: text.  +/-: shortest string.  q: quit.");
 }
 
 int main(void)
@@ -110,7 +128,7 @@ int main(void)
     long resp;
     InitGraf(&qd.thePort); InitFonts(); InitWindows(); InitMenus(); TEInit(); InitDialogs(NULL); InitCursor();
     ctx = (Gestalt(QD_GESTALT, &resp) == noErr && resp != 0 && ((Ctx *)resp)->magic == QD_GESTALT) ? (Ctx *)resp : NULL;
-    SetRect(&r, 20, 44, 20 + 600, 44 + 396);
+    SetRect(&r, 20, 44, 20 + 600, 44 + 424);
     win = NewCWindow(NULL, &r, "\pQDAccel", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();

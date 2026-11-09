@@ -27,18 +27,21 @@ hfsutils and mount it on the core's CD: line like a CD (read-only):
 
 QuickDraw on the blitter (M6, 2026-11-01 .. 11-09; sources in CORE/qdaccel):
 - QDAccel INIT: the accelerator, an extension - drag it into the System
-  Folder (it goes to Extensions) and restart. Fills, pattern fills, screen
-  copies and (new) text go to the MEGA65's blitter. The mouse button held
-  during the start skips it.
+  Folder (it goes to Extensions) and restart. Fills, pattern fills and
+  screen copies go to the MEGA65's blitter, from old-style (black and white)
+  ports too. Text stays with the ROM after a start: on the blitter it is
+  correct but slower (QDBench shows by how much). The mouse button held
+  during the start skips the extension.
 - QDAccel: its monitor - the calls it took over and why the others went to
-  the ROM. Click: everything on/off. t: text on/off. + and -: the shortest
-  string the blitter takes (8). q: quit.
+  the ROM. Click: everything on/off. t: text on the blitter on/off. + and -:
+  the shortest string the blitter takes (8). q: quit.
 - TextCheck: draws 17 kinds of text with the ROM and with the blitter and
   compares the screen. Run it once after installing a new extension.
 - QDBench: QuickDraw calls timed, microseconds each, with the ROM and with
-  the blitter side by side.
-- PatCheck: the same comparison for pattern fills. BlitTest: the blitter
-  alone, checks and timings.
+  the blitter side by side (the blitter column always includes text).
+- PatCheck: the same comparison for pattern fills and for an old-style
+  port's rectangles and copies; each line says how many the blitter did.
+  BlitTest: the blitter alone, checks and timings.
 
 The Floppy: line (2026-11-08; sources in CORE/flpdrv):
 - MegaMac Floppy: an extension - drag it into the System Folder (it goes

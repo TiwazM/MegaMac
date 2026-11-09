@@ -46,6 +46,7 @@
 #define CTX_AT(f, n) typedef char ctx_at_##f[(offsetof(Ctx, f) == (n)) ? 1 : -1]
 CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 788);
 CTX_AT(bbPatFill, 836); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
+CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 
 /* boot diagnostics (2026-11-01): three 16-bit writes into blitter registers no blit is using
    (SRC hi/lo, BG hi) - the trace ring's filter on the blitter window records them with the PC */
@@ -61,9 +62,9 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 3, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 4, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
-                   NULL, 0, 8 };      /* oldText, textOn (set at install), textMin */
+                   NULL, 0, 8 };      /* oldText, textOn (off; the monitor's switch), textMin */
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
@@ -150,6 +151,103 @@ static void ShieldRect(const Rect *r, const Scr *s)
 
 static int PortColor(GrafPtr p) { return (((CGrafPtr)p)->portVersion & 0xC000) == 0xC000; }
 
+/* ------------------------------------------------------------ old-style GrafPorts (version 4) */
+/* An old-style port carries a plain BitMap. The ROM's rule for "this bitmap is the screen"
+   (ROM $2EFA4): its baseAddr is the MAIN device PixMap's baseAddr; it then draws through the
+   device's PixMap with the bitmap's bounds (the port's origin). The same here; the bitmap's
+   rowBytes says nothing (the ROM ignores it too). Everything in the GrafPort that PatchRect and
+   PatchBits read besides - regions, pen, the saves, fgColor/bkColor - sits at the offsets of the
+   CGrafPort's fields. No trap is called here. */
+#define LM_MAINDEVICE (*(GDHandle *)0x8A4)
+#define LM_THEGDEVICE (*(GDHandle *)0xCC8)
+#define LM_QDCOLORS   (*(const unsigned short **)0x8B0)     /* a POINTER: eight entries of value, R, G, B words */
+
+static int BitScreen(const BitMap *bm, Scr *s)
+{
+    GDHandle gd = LM_MAINDEVICE;
+    PixMapHandle ph;
+    const PixMap *pm;
+    short w, h;
+    if (bm->rowBytes & 0x8000) return 0;                    /* a PixMap or a port's handle form */
+    if (gd == NULL || *gd == NULL) return 0;
+    ph = (**gd).gdPMap;
+    if (ph == NULL || *ph == NULL) return 0;
+    pm = *ph;
+    if (bm->baseAddr != pm->baseAddr || !PixScreen(pm, s)) return 0;
+    w = pm->bounds.right - pm->bounds.left;
+    h = pm->bounds.bottom - pm->bounds.top;
+    s->bounds = bm->bounds;
+    if (s->bounds.right - s->bounds.left > w) s->bounds.right = s->bounds.left + w;
+    if (s->bounds.bottom - s->bounds.top > h) s->bounds.bottom = s->bounds.top + h;
+    return 1;
+}
+
+static int PortScreen(GrafPtr gp, Scr *s)
+{
+    if (PortColor(gp)) { CGrafPtr cp = (CGrafPtr)gp; return cp->portPixMap != NULL && PixScreen(*cp->portPixMap, s); }
+    return BitScreen(&gp->portBits, s);
+}
+
+static void OldOff(GrafPtr gp, int which)                   /* an old port that is not the screen: count, keep the last */
+{
+    acc.opOff[which]++;
+    acc.opSmp[0] = (unsigned long)gp;
+    acc.opSmp[1] = (unsigned long)gp->portBits.baseAddr;
+    acc.opSmp[2] = (unsigned long)(unsigned short)gp->portBits.rowBytes;
+    acc.opSmp[3] = ((unsigned long)(unsigned short)gp->portBits.bounds.top << 16) | (unsigned short)gp->portBits.bounds.left;
+    acc.opSmp[4] = ((unsigned long)(unsigned short)gp->portBits.bounds.bottom << 16) | (unsigned short)gp->portBits.bounds.right;
+    acc.opSmp[5] = (unsigned long)which;
+}
+
+/* An old port's fgColor/bkColor hold the classic colour values (blackColor 33, whiteColor 30,
+   redColor 205 ...). The ROM's mapping: bit 0 clear = white, else bits 6..8 index QDColors
+   (0 black, 1 yellow, 2 magenta, 3 red, 4 cyan, 5 green, 6 blue, 7 white), whose RGB goes
+   through Color2Index. */
+static int OldIndex(long c) { return (c & 1) ? (int)((c >> 6) & 7) : 7; }
+
+/* The pixel value of a classic colour on the main screen. 16 bit: the RGB's top five bits, as
+   Color2Index answers for a direct device. 8 bit: Color2Index itself, eight calls kept for the
+   device colour table's seed - and only while the inverse table is current (same seed), no
+   search procedure is installed and the main device is the current one: then the trap is a
+   table lookup (this runs on the private stack; a stale inverse table would be rebuilt with the
+   Memory Manager). Anything else: 0, the call goes to the ROM. */
+static int OldPix(long c, int bpp, unsigned long *pix)
+{
+    GDHandle gd = LM_MAINDEVICE;
+    const unsigned short *q = LM_QDCOLORS;
+    PixMapHandle ph;
+    CTabHandle ct;
+    ITabHandle it;
+    long seed;
+    int i, idx = OldIndex(c);
+
+    if (gd == NULL || *gd == NULL || gd != LM_THEGDEVICE || (**gd).gdSearchProc != NULL || q == NULL) return 0;
+    if (bpp == 2) {
+        q += idx * 4 + 1;
+        *pix = ((unsigned long)(q[0] >> 11) << 10) | ((unsigned long)(q[1] >> 11) << 5) | (q[2] >> 11);
+        return 1;
+    }
+    ph = (**gd).gdPMap;
+    it = (**gd).gdITable;
+    if (ph == NULL || *ph == NULL || it == NULL || *it == NULL) return 0;
+    ct = (**ph).pmTable;
+    if (ct == NULL || *ct == NULL) return 0;
+    seed = (**ct).ctSeed;
+    if (!acc.ocValid || (long)acc.ocSeed != seed) {
+        if ((**it).iTabSeed != seed) return 0;
+        acc.ocValid = 0;
+        for (i = 0; i < 8; i++) {
+            RGBColor rgb;
+            rgb.red = q[i * 4 + 1]; rgb.green = q[i * 4 + 2]; rgb.blue = q[i * 4 + 3];
+            acc.ocPix[i] = (unsigned long)Color2Index(&rgb) & 0xFF;
+        }
+        acc.ocSeed = (unsigned long)seed;
+        acc.ocValid = 1;
+    }
+    *pix = acc.ocPix[idx];
+    return 1;
+}
+
 /* ---------------------------------------------------------------------------- StdRect */
 /* *rom (cleared by the entry) = 1: not ours - the entry hands the call to the ROM's procedure on
    the CALLER's stack (2026-11-09; until then it was called from here, on the private stack) */
@@ -161,28 +259,37 @@ pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
     PixPatHandle pp;
     Rect d;
     unsigned long pix, pat, dst;
-    int why = -1;
+    int why = -1, old;
 
     acc.rectCalls++;
     acc.verbs[(unsigned char)verb & 7]++;
     GetPort(&gp);
     port = (CGrafPtr)gp;
+    old = !PortColor(gp);
+    acc.opCalls[0] += old;
     if (acc.rectCalls <= 6) { MARK(0xA000 + acc.rectCalls, gp); MARK(0xA100 + acc.rectCalls, acc.oldRect); }
     if (!acc.enabled) why = W_OFF;
-    else if (!PortColor(gp)) why = W_NOTCOLOR;
-    else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &scr)) why = W_NOTSCREEN;
+    else if (!PortScreen(gp, &scr)) { why = W_NOTSCREEN; if (old) OldOff(gp, 0); }
     else if (port->picSave != NULL || port->rgnSave != NULL || port->polySave != NULL) why = W_RECORD;
     else if (verb != paint && verb != erase && verb != fill) why = W_VERB;
     else if (verb == paint && (port->pnMode != patCopy || port->pnVis < 0)) why = W_MODE;
     else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = W_REGION;
     if (why >= 0) { acc.why[why]++; *rom = 1; return; }
 
-    pp = (verb == paint) ? port->pnPixPat : (verb == erase) ? port->bkPixPat : port->fillPixPat;
-    if (!SolidPat(pp, port, scr.bpp, &pix)) { acc.why[W_PATTERN]++; PatSample((unsigned char)verb, pp, port, r); *rom = 1; return; }
+    if (old) {                                              /* the 8-byte pattern: all 0 bits = bkColor, all 1 bits = fgColor */
+        const unsigned char *p = (const unsigned char *)((verb == paint) ? &gp->pnPat : (verb == erase) ? &gp->bkPat : &gp->fillPat);
+        int i;
+        for (i = 1; i < 8; i++) if (p[i] != p[0]) break;
+        if (i < 8 || (p[0] != 0x00 && p[0] != 0xFF)) { acc.why[W_PATTERN]++; *rom = 1; return; }
+        if (!OldPix(p[0] ? gp->fgColor : gp->bkColor, scr.bpp, &pix)) { acc.opColor++; acc.why[W_NOTCOLOR]++; *rom = 1; return; }
+    } else {
+        pp = (verb == paint) ? port->pnPixPat : (verb == erase) ? port->bkPixPat : port->fillPixPat;
+        if (!SolidPat(pp, port, scr.bpp, &pix)) { acc.why[W_PATTERN]++; PatSample((unsigned char)verb, pp, port, r); *rom = 1; return; }
+    }
 
     d = *r;
     if (!SectRect(&d, &(**port->clipRgn).rgnBBox, &d) || !SectRect(&d, &(**port->visRgn).rgnBBox, &d) ||
-        !SectRect(&d, &scr.bounds, &d)) { acc.why[W_EMPTY]++; acc.rectDone++; return; }
+        !SectRect(&d, &scr.bounds, &d)) { acc.why[W_EMPTY]++; acc.rectDone++; acc.opDone[0] += old; return; }
     if (d.right - d.left > 4000) { acc.why[W_BIG]++; *rom = 1; return; }
 
     pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
@@ -195,6 +302,7 @@ pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
     FlushBy(acc.flushSel - 1);
     ShowCursor();
     acc.rectDone++;
+    acc.opDone[0] += old;
 }
 
 /* ---------------------------------------------------------------------------- StdBits */
@@ -206,23 +314,29 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     Rect d, s;
     unsigned long so, dof;
     short h, w;
-    int why = -1;
+    int why = -1, old;
 
     acc.bitsCalls++;
     GetPort(&gp);
     port = (CGrafPtr)gp;
+    old = !PortColor(gp);
+    acc.opCalls[1] += old;
     if (!acc.enabled) why = W_OFF;
     else if (mask != NULL) why = W_MASK;
     else if (mode != srcCopy) why = W_MODE;
-    else if (!PortColor(gp)) why = W_NOTCOLOR;
-    else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &ds)) why = W_NOTSCREEN;
+    else if (!PortScreen(gp, &ds)) { why = W_NOTSCREEN; if (old) OldOff(gp, 1); }
     else if (port->picSave != NULL) why = W_RECORD;
     else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = W_REGION;
+    else if (old && (OldIndex(gp->fgColor) != 0 || OldIndex(gp->bkColor) != 7)) { why = W_NOTCOLOR; acc.opColor++; }   /* srcCopy colourises with other colours */
     else {
-        const PixMap *sp = NULL;
-        if ((src->rowBytes & 0xC000) == 0xC000) { PixMapHandle hh = (PixMapHandle)src->baseAddr; if (hh != NULL) sp = *hh; }
-        else if (src->rowBytes & 0x8000) sp = (const PixMap *)src;
-        if (sp == NULL || !PixScreen(sp, &ss)) why = W_SRC;
+        int sok;
+        if ((src->rowBytes & 0xC000) == 0xC000) {           /* a colour port's portBits: the PixMap handle */
+            PixMapHandle hh = (PixMapHandle)src->baseAddr;
+            sok = (hh != NULL && *hh != NULL && PixScreen(*hh, &ss));
+        }
+        else if (src->rowBytes & 0x8000) sok = PixScreen((const PixMap *)src, &ss);
+        else sok = BitScreen(src, &ss);                     /* a plain BitMap on the screen: an old port's portBits, screenBits */
+        if (!sok) why = W_SRC;
         else if (ss.bpp != ds.bpp) why = W_DEPTH;
         else if (srcR->right - srcR->left != dstR->right - dstR->left ||
                  srcR->bottom - srcR->top != dstR->bottom - dstR->top) why = W_SIZE;
@@ -231,7 +345,7 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
 
     d = *dstR;
     if (!SectRect(&d, &(**port->clipRgn).rgnBBox, &d) || !SectRect(&d, &(**port->visRgn).rgnBBox, &d) ||
-        !SectRect(&d, &ds.bounds, &d)) { acc.why[W_EMPTY]++; acc.bitsDone++; return; }
+        !SectRect(&d, &ds.bounds, &d)) { acc.why[W_EMPTY]++; acc.bitsDone++; acc.opDone[1] += old; return; }
     s.left = srcR->left + (d.left - dstR->left);   s.top = srcR->top + (d.top - dstR->top);
     s.right = s.left + (d.right - d.left);          s.bottom = s.top + (d.bottom - d.top);
     if (s.left < ss.bounds.left || s.top < ss.bounds.top || s.right > ss.bounds.right || s.bottom > ss.bounds.bottom) {
@@ -255,6 +369,7 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     ShowCursor();
     ShowCursor();
     acc.bitsDone++;
+    acc.opDone[1] += old;
 }
 
 /* ---------------------------------------------------------------------- StdText (M6.4) */
@@ -504,7 +619,7 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     Scr ds, ss;
     Rect mr;
     short mode, dshift, w, h, st, sl;
-    int i, n = 0, why = -1, prow = 0, solid = 1, pwhy = 0;
+    int i, n = 0, why = -1, prow = 0, solid = 1, pwhy = 0, g;
     unsigned long pix = 0, pat = 0, dst, src;
     const unsigned char *xp = NULL;
 
@@ -523,9 +638,18 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         prow = FR_W(fp, FR_PATROW);
         n = FR_W(fp, FR_PATVMASK) + 1;
         if (prow == 0) { prow = 4; if (n < 4) n = 4; }   /* PATROW 0 = "one longword per row": the rows repeat within 4 bytes (gray, ltGray, dkGray at 8 bit); PatCheck confirmed it 2026-11-07 */
-        if (xp == NULL || (unsigned long)xp < 0x1000UL || (unsigned long)xp + n > *(unsigned long *)0x108 /* MemTop */ ||
-            n < ds.bpp || n > 512) why = B_PATTERN;
-        else {
+        /* the expansion must be readable RAM. The bound was MemTop ($108) from the review of
+           2026-11-07 until 2026-11-09: on a running System 7.5 that is $37E7C0, far below the
+           application heaps ($038Fxxxx here), so every application's dither went back to the
+           ROM (QDBench FillRect gray 6944 us with and without the extension) and only the
+           system heap's patterns passed. Now the top of the logical RAM, taken at install. */
+        g = (xp == NULL || (unsigned long)xp < 0x1000UL) ? 0 : ((unsigned long)xp + n > acc.ramTop) ? 1 :
+            (n < ds.bpp) ? 2 : (n > 512) ? 3 : -1;
+        if (g >= 0) {
+            why = B_PATTERN;
+            acc.bbGate[g]++;
+            acc.bbGateSmp[0] = (unsigned long)xp; acc.bbGateSmp[1] = (unsigned long)n; acc.bbGateSmp[2] = (unsigned long)prow;
+        } else {
             for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { solid = 0; break; }
             if (solid) { pix = (ds.bpp == 1) ? xp[0] : (((unsigned long)xp[0] << 8) | xp[1]);
                          pat = (ds.bpp == 1) ? (pix << 24) : (pix << 16); }
@@ -907,12 +1031,18 @@ void _start(void)
     MARK(0x0008, PatchRect);
     SetToolTrap(_StdRect, (void *)RectEntry);
     SetToolTrap(_StdBits, (void *)BitsEntry);
+    acc.ramTop = *(unsigned long *)0x10C;                        /* BufPtr; the logical RAM's size when Gestalt knows more */
+    if (Gestalt(0x6C72616DL /* 'lram' */, &resp) == noErr && (unsigned long)resp > acc.ramTop) acc.ramTop = (unsigned long)resp;
     acc.oldBitBlt = (unsigned long)GetToolTrap(0x0300);          /* _BitBlt $AB00 */
     SetToolTrap(0x0300, (void *)BitBltHook);
-    /* text: only when the template command does here what its model says */
+    /* text: the template self-test and the offscreen port are prepared, the switch stays OFF.
+       The board's QDBench (2026-11-09, 8 bit): 1 char 308 us with the ROM, 771 on this path;
+       43 chars 1988 / 2040 - the ROM's whole StdText into the 1-bit port plus stage copy,
+       shield, blit and cache flush cost ~460 us a call and save ~10 us a character. The
+       monitor's `t`, TextCheck and QDBench switch it on (tplTest == 1 allows it). */
     acc.tplTest = TemplateCheck(acc.flushSel - 1, TX_STAGE, TX_TEST);
     if (acc.tplTest == 1 && !TextPort()) acc.tplTest = -100000;
-    acc.textOn = (acc.tplTest == 1);
+    acc.textOn = 0;
     MARK(0x000E, acc.tplTest);
     acc.oldText = (StdTextProc)GetToolTrap(_StdText);
     SetToolTrap(_StdText, (void *)TextEntry);

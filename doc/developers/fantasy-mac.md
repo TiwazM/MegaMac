@@ -3899,3 +3899,107 @@ same `PortColor` test `PatchRect` and `PatchBits` (rectDone 279 of 57,292, bitsD
 Outside the test tools M6.4 therefore hardly engages; taking old-style ports whose portBits
 is the screen (colours from the port's fgColor/bkColor fields = the eight classic colours,
 mapped through the device's table) is the piece that would make it count.
+
+### 2026-11-09 (late night): the fix on the board, QDBench says text loses - text back to the ROM, the pattern gate, old-style ports (version 4)
+
+**The error 28 fix holds.** Steve's run with the b3f6b74 extension: TextCheck at 8 bit,
+template self-test passed, all 17 cases "10 match, 10 on the blitter", ALL CASES MATCH THE
+ROM, no error 28. M6.4's text path is correct on the board.
+
+**QDBench on the same boot** (8 bit, extension version 3, microseconds a call):
+
+| case | ROM | blitter | gain |
+|---|---|---|---|
+| EraseRect 400x300 | 5780 | 2386 | 2.4 |
+| PaintRect 400x300 | 5714 | 2386 | 2.3 |
+| FillRect gray 400x300 | 6756 | 6944 | 0.9 |
+| FillRect dkGray 400x300 | 6756 | 6944 | 0.9 |
+| EraseRect 60x16 | 448 | 285 | 1.5 |
+| ScrollRect 400x300 by 1 | 16129 | 5747 | 2.8 |
+| ScrollRect 400x300 by 16 | 16667 | 5814 | 2.8 |
+| CopyBits 300x200 | 10309 | 2267 | 4.5 |
+| DrawText 1 char, Chicago 12 | 308 | 771 | 0.3 |
+| DrawText 5 chars | 463 | 923 | 0.5 |
+| DrawText 10 chars | 669 | 1072 | 0.6 |
+| DrawText 43 chars, Chicago 12 | 1988 | 2040 | 0.9 |
+| DrawText 43 chars, Geneva 9 | 1526 | 1733 | 0.8 |
+| MoveTo/LineTo 400 px | 159 | 159 | 1.0 |
+
+Two things are wrong in it.
+
+**1. Text on the blitter is slower than the ROM at every length.** The design renders twice:
+the ROM's StdText into the 1-bit buffer, then staging + flush + one template blit. From the
+rows: a fixed extra cost of about 460 us a call, and about 30 us a character against the
+ROM's 40 - break-even beyond 46 characters, which no ordinary string reaches. The 8-bit
+screen is the ROM's best case (its 1-to-8 expansion is fast); the blit's fixed cost (about
+265 us: the data-cache flush is the main suspect) is what a short string cannot earn back.
+Consequence: **`acc.textOn` is 0 after a start** (the patch, the self-test and the tools stay;
+the monitor's `t`, TextCheck and QDBench's blitter column still switch it on). Text needs another
+design to win: a glyph cache in the VRAM and template blits straight from it, without the
+ROM's rendering - and a cheaper blit (a core change: invalidate the VRAM lines in the data
+cache after a blit instead of the flush trap).
+
+**2. FillRect gray/dkGray lost its gain (2868 us on 2026-11-07).** The state block of the
+running Mac (`ramdump.py`, found by scanning for `MMqd`; $00251264): `bbWhy[B_PATTERN]` 2608,
+`bbPatFill` 63. 2462 of those refusals came from the hook's own gate, the "expansion pointer
+must be RAM" test added in the review of 2026-11-07 (56ee6fb) with **MemTop ($108) as the
+bound: on a running System 7.5 MemTop is $0037E7C0** (BufPtr $03AC4790, application heaps at
+$038Fxxxx..$03ACxxxx), so every application's expanded pattern was "not RAM" and only the
+system heap's passed. PatCheck cannot fail on it: a refused fill matches the ROM for free,
+only its "who did it" count shows the refusal. Fix: the bound is `acc.ramTop`, set
+at install from BufPtr and Gestalt 'lram' (the larger); the gate counts its refusals by
+reason (`bbGate[4]`: null, above, short, long) and keeps the last one (`bbGateSmp`).
+
+**The other counters of that boot** (the Finder, TextCheck, QDBench):
+rectCalls 9813 / done 5723; bitsCalls 2420 / done 681; refused: not the screen 2489, mask
+region 1200, verb 1114, region 383, empty 351, pattern 298, old port 235, source 95, mode 15.
+`_BitBlt` hook: 11856 calls, fills 2253, copies 678; refused: destination 4789, pattern 2608,
+source 697, invert 570, mode 198; modes refused on the screen: 0 (srcCopy from elsewhere) 697,
+1 (srcOr) 88, 14 (patXor: the inverts) 570. Text: 8077 calls, 5384 done, 88462 characters;
+refused: count 1359, mode 714, not the screen 370, region 140, old port 73, spacing 37.
+**The 2026-11-09 (night) entry's "99 % old-style ports" was one boot's picture**: in this
+one old ports are 2.4 % of the rectangle calls and 0.9 % of the text calls. Which programs
+draw through old ports, and how much, is not known yet; the version 4 counters will say.
+
+**Old-style ports (version 4).** `PatchRect` and `PatchBits` take a GrafPort whose `portBits`
+is the screen. What the ROM does, read from its code:
+- "is this bitmap the screen": `portBits.baseAddr` equals the MAIN DEVICE PixMap's `baseAddr`
+  ($F9001000 here); the bitmap's `bounds` give the origin, the device's PixMap the row bytes
+  and the depth (`BitScreen`, `PortScreen`).
+- the colours: `fgColor`/`bkColor` hold the classic values (blackColor 33 .. whiteColor 30);
+  the index into QDColors ($8B0 -> a table of 8 entries: value, R, G, B words - black,
+  yellow, magenta, red, cyan, green, blue, white) is `(c & 1) ? (c >> 6) & 7 : 7`, and the
+  RGB goes through Color2Index. `OldPix`: at 16 bit the RGB is packed to 555 directly; at
+  8 bit Color2Index is called (a shallow trap, allowed on the private stack) only when the
+  current device is the main one, has no search procedure and its inverse table is current
+  (`iTabSeed == ctSeed`), and the eight results are cached per colour-table seed (`ocPix`).
+  Anything else is refused and counted (`opColor`).
+- patterns: `pnPat`/`bkPat`/`fillPat` are 8-byte Patterns in the port; all 0 or all 1 bits
+  = solid in bkColor/fgColor, the rest to the ROM (whose `_BitBlt` call the hook then takes
+  as a pattern fill).
+- copies: source and destination the screen, fgColor black and bkColor white (the ROM
+  colourises otherwise), srcCopy, same size, no mask region.
+Text stays refused for old ports (`T_NOTCOLOR`). Counters: `opCalls/opDone/opOff[0..1]`
+(rectangles, copies), `opSmp` (the last old port that was not the screen), `opColor`.
+**What it buys:** the `_BitBlt` hook already did these fills and copies after the ROM's
+front end; taking them at StdRect/StdBits saves that front end and nothing more (QDBench's
+old-port rows will give the number). It is a small gain on a small share of the calls.
+
+**Tools.** PatCheck draws through an old-style port of its own (OpenPort, the screen): eight
+classic colours painted and erased at shifting alignments, a large rectangle, three CopyBits
+(apart, overlapping down-right, overlapping up-left), each compared with the ROM's result,
+each line with the number the blitter did (`opDone` by offset 2276/2280). QDBench has three
+old-port rows and says in its header that the blitter column switches text on. The monitor
+shows the old-port counters and the pattern gate (the RAM bound, refusals, the last one).
+
+**Checked in the build:** offsets asserted (`opDone` 2276, `ramTop` 2336), no warnings;
+`PatchRect` frame 56 bytes, `PatchBits` 108, the traps in them are GetPort, SectRect,
+ShieldCursor/ShowCursor, GetHandleSize, the flush and one Color2Index; the two indirect
+calls in `PatchBits` are `ShieldRect`. **Nothing of this section's code has run on the
+board**; to check there: PatCheck (the pattern lines must name the blitter, the old-port
+lines must match), QDBench (FillRect gray near 2868 us again), TextCheck (still passes; it
+switches text on itself).
+
+**For the next core build** (the list so far): a blitter ROP for XOR/invert (570 patXor
+refusals = every selection and caret), OR for srcOr; a D-cache invalidation of the lines a
+blit wrote instead of the flush trap; `mac_scsi.state_o` unit 2 + a clean floppy hot swap.

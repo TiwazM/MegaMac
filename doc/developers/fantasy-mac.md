@@ -3741,3 +3741,10 @@ Still required: the Disk: mounted on the same card (the floppy's extents sit beh
 unit 0's map). Known gap: `mac_scsi.state_o` exports locked/medium/ejected for units 0 and 1 only,
 so the firmware cannot see a Finder eject of the floppy (the menu line keeps the name) - a 3-bit
 widening at the next core build. Untested on the board as of this entry.
+
+**2026-11-09, on the board (M6-flp2-R6 + this firmware = `fw/patched.bit`, Steve):** the Mac
+boots with no "Disk initialization failed!" dialog; with "MegaMac Floppy" in the Extensions
+folder, the first image picked on the Floppy: line ("System 7.5.5 Update - 1", 872K in disk,
+543K available) appears on the desktop with the extension's own icon and opens, no restart, the
+CD (ID 3) mounted beside it. Open on the board: a write, the Trash eject, a second mount.
+The screen is read from the HDMI capture card now (MEGA65 Studio `--selftest-live`), no photos.

@@ -198,7 +198,9 @@ verbatim so upstream merges stay easy:
   Apple HD driver never looks at a target after boot (2026-11-08 trace: it polls ID 3 = the CD-ROM
   driver, never ID 1; the first design with a borrowed driver + synthetic map needed a restart). The
   target has NO medium until a mount (FLOP_BASE 0 sectors; FLOP_PREP 0 then 128 + image, the 0 -> n
-  step is what raises mac_scsi's medium-changed). Gap: `state_o` lacks unit 2 (the firmware cannot
+  step is what raises mac_scsi's medium-changed). **Board-confirmed 2026-11-09** (flp2 + the patched
+  firmware: the first image mounts without a restart; write/eject/re-mount still to be tried).
+  Gap: `state_o` lacks unit 2 (the firmware cannot
   see a Finder eject). History: `fantasy-mac.md` 2026-11-07 (late) and 2026-11-08.
   **M2M exception 26 `typematic-time`**: the OSM key repeat is time-based (`IO$CYC_MID`;
   `sysdef.asm` DLY 305 / SPD 38 ticks) - the iteration counts crawled with the busy main loop.

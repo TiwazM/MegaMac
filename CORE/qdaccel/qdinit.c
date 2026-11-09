@@ -151,7 +151,9 @@ static void ShieldRect(const Rect *r, const Scr *s)
 static int PortColor(GrafPtr p) { return (((CGrafPtr)p)->portVersion & 0xC000) == 0xC000; }
 
 /* ---------------------------------------------------------------------------- StdRect */
-pascal void PatchRect(GrafVerb verb, const Rect *r)
+/* *rom (cleared by the entry) = 1: not ours - the entry hands the call to the ROM's procedure on
+   the CALLER's stack (2026-11-09; until then it was called from here, on the private stack) */
+pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
 {
     GrafPtr gp;
     CGrafPtr port;
@@ -173,15 +175,15 @@ pascal void PatchRect(GrafVerb verb, const Rect *r)
     else if (verb != paint && verb != erase && verb != fill) why = W_VERB;
     else if (verb == paint && (port->pnMode != patCopy || port->pnVis < 0)) why = W_MODE;
     else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = W_REGION;
-    if (why >= 0) { acc.why[why]++; acc.oldRect(verb, r); return; }
+    if (why >= 0) { acc.why[why]++; *rom = 1; return; }
 
     pp = (verb == paint) ? port->pnPixPat : (verb == erase) ? port->bkPixPat : port->fillPixPat;
-    if (!SolidPat(pp, port, scr.bpp, &pix)) { acc.why[W_PATTERN]++; PatSample((unsigned char)verb, pp, port, r); acc.oldRect(verb, r); return; }
+    if (!SolidPat(pp, port, scr.bpp, &pix)) { acc.why[W_PATTERN]++; PatSample((unsigned char)verb, pp, port, r); *rom = 1; return; }
 
     d = *r;
     if (!SectRect(&d, &(**port->clipRgn).rgnBBox, &d) || !SectRect(&d, &(**port->visRgn).rgnBBox, &d) ||
         !SectRect(&d, &scr.bounds, &d)) { acc.why[W_EMPTY]++; acc.rectDone++; return; }
-    if (d.right - d.left > 4000) { acc.why[W_BIG]++; acc.oldRect(verb, r); return; }
+    if (d.right - d.left > 4000) { acc.why[W_BIG]++; *rom = 1; return; }
 
     pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
     dst = scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes
@@ -196,7 +198,7 @@ pascal void PatchRect(GrafVerb verb, const Rect *r)
 }
 
 /* ---------------------------------------------------------------------------- StdBits */
-pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INTEGER mode, RgnHandle mask)
+pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INTEGER mode, RgnHandle mask, long *rom)
 {
     GrafPtr gp;
     CGrafPtr port;
@@ -225,7 +227,7 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
         else if (srcR->right - srcR->left != dstR->right - dstR->left ||
                  srcR->bottom - srcR->top != dstR->bottom - dstR->top) why = W_SIZE;
     }
-    if (why >= 0) { acc.why[why]++; acc.oldBits(src, srcR, dstR, mode, mask); return; }
+    if (why >= 0) { acc.why[why]++; *rom = 1; return; }
 
     d = *dstR;
     if (!SectRect(&d, &(**port->clipRgn).rgnBBox, &d) || !SectRect(&d, &(**port->visRgn).rgnBBox, &d) ||
@@ -233,11 +235,11 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     s.left = srcR->left + (d.left - dstR->left);   s.top = srcR->top + (d.top - dstR->top);
     s.right = s.left + (d.right - d.left);          s.bottom = s.top + (d.bottom - d.top);
     if (s.left < ss.bounds.left || s.top < ss.bounds.top || s.right > ss.bounds.right || s.bottom > ss.bounds.bottom) {
-        acc.why[W_SRC]++; acc.oldBits(src, srcR, dstR, mode, mask); return;
+        acc.why[W_SRC]++; *rom = 1; return;
     }
     w = (short)((d.right - d.left) * ds.bpp);
     h = (short)(d.bottom - d.top);
-    if (w > 8000 || w <= 0 || h <= 0) { acc.why[W_BIG]++; acc.oldBits(src, srcR, dstR, mode, mask); return; }
+    if (w > 8000 || w <= 0 || h <= 0) { acc.why[W_BIG]++; *rom = 1; return; }
     so = ss.off + (unsigned long)(s.top - ss.bounds.top) * ss.rowBytes + (unsigned long)(s.left - ss.bounds.left) * ss.bpp;
     dof = ds.off + (unsigned long)(d.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(d.left - ds.bounds.left) * ds.bpp;
     LOGOP(2, dof, w, h, so);
@@ -587,10 +589,18 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
    bombed with a bus error (type 1), with the switch off too, so the hook's mere presence on the
    stack path was enough. Now the C code runs on a private 8 KB stack in this block (the system
    heap, locked): the entry saves the caller's SP, switches, and restores it on the way out. One
-   level only: a nested call (an interrupt handler drawing while the hook runs, the ROM's
-   procedure called from PatchRect on the private stack entering BitBltHook again) sees `nest`
+   level only: a nested call (an interrupt handler drawing while the hook runs) sees `nest`
    set and runs on the current stack. Interrupt frames land on whatever stack is current, so the
-   private one has headroom for them. */
+   private one has headroom for them.
+   2026-11-09 (TextCheck died with error 28): the VBL handler's stack sniffer (ROM $A2AC: StkLowPt
+   nonzero and SP below the application zone's end = SysError 28) must never see the private
+   stack with StkLowPt set. The exits restored StkLowPt one instruction BEFORE they switched the
+   stack back, the entries switched one instruction before they cleared it: a VBL in that gap
+   killed the application (the frame on the private stack: PC = the instruction after the
+   restore). Now the sniffer goes off before the switch and comes back after it. And only this
+   file's C code runs on the private stack: a call the patches refuse goes to the ROM's procedure
+   from the entry, on the caller's stack (QuickDraw measures its stack room against the
+   application heap and sets StkLowPt itself when it borrows a heap block as a stack, ROM $3796A). */
 unsigned long pstack[2048] = { 0, 0, 1, 0 }; /* 8 KB, grows down from pstack + 2048; initialised data, not
                                                BSS (a flat resource has none): [0] = nest, [1] = the
                                                caller's SP, [2] nonzero so that the array is data,
@@ -608,10 +618,10 @@ __asm__(
     "0:  tst.l pstack\n"
     "    bne.s 2f\n"                       /* nested: on the current stack */
     "    move.l #1,pstack\n"
+    "    move.l 0x110,pstack+12\n"         /* the stack sniffer (StkLowPt, the VBL handler: SysError 28 when SP is below the */
+    "    clr.l 0x110\n"                    /* application heap's end) goes off BEFORE the switch and comes back AFTER it */
     "    move.l %sp,pstack+4\n"
     "    lea pstack+8192,%sp\n"
-    "    move.l 0x110,pstack+12\n"         /* the stack sniffer (StkLowPt, a VBL task: SysError 28 when SP is below */
-    "    clr.l 0x110\n"                    /* the application heap) is off while we are on the private stack (2026-11-07) */
     "    movem.l %d0-%d7/%a1-%a6,-(%sp)\n"
     "    move.l %a5,-(%sp)\n"
     "    move.l %a4,-(%sp)\n"
@@ -622,8 +632,8 @@ __asm__(
     "    lea (20,%sp),%sp\n"
     "    movea.l %d0,%a0\n"
     "    movem.l (%sp)+,%d0-%d7/%a1-%a6\n"
-    "    move.l pstack+12,0x110\n"
     "    movea.l pstack+4,%sp\n"
+    "    move.l pstack+12,0x110\n"
     "    clr.l pstack\n"
     "    tst.l %a0\n"
     "    beq.s 1f\n"
@@ -645,31 +655,44 @@ __asm__(
 extern void BitBltHook(void);
 
 /* the StdRect / StdBits entries (Pascal: the arguments on the caller's stack, popped by the
-   callee): with the switch off straight to the ROM's procedures; else the arguments are copied
-   onto the private stack, the C procedure called there (it pops its copy), and the caller's
-   arguments are removed on the way back. Nested: on the current stack. */
+   callee): with the switch off straight to the ROM's procedures; else the arguments and a
+   pointer to an answer are copied onto the private stack and the C procedure called there (it
+   pops its copy). Answer 0: done, the caller's arguments are removed on the way back; else the
+   ROM's procedure gets the call as it came, on the caller's stack. Nested: on the current stack. */
 __asm__(
     "    .text\n"
     "    .globl RectEntry\n"
     "RectEntry:\n"
     "    tst.l acc+8\n"
     "    bne.s 0f\n"
-    "    movea.l acc+16,%a0\n"
+    "9:  movea.l acc+16,%a0\n"            /* the ROM's StdRect, the caller's stack and arguments as they came */
     "    jmp (%a0)\n"
-    "0:  tst.l pstack\n"
-    "    bne PATCHRECT\n"
+    "0:  movea.l %sp,%a0\n"               /* a0 = caller's SP: (a0) return, 4(a0) r, 8(a0) verb */
+    "    tst.l pstack\n"
+    "    bne.s 2f\n"
     "    move.l #1,pstack\n"
-    "    movea.l %sp,%a0\n"               /* a0 = caller's SP: (a0) return, 4(a0) r, 8(a0) verb */
+    "    move.l 0x110,pstack+12\n"         /* the sniffer off, then the switch (see BitBltHook) */
+    "    clr.l 0x110\n"
     "    move.l %sp,pstack+4\n"
     "    lea pstack+8192,%sp\n"
-    "    move.l 0x110,pstack+12\n"         /* the stack sniffer (StkLowPt, a VBL task: SysError 28 when SP is below */
-    "    clr.l 0x110\n"                    /* the application heap) is off while we are on the private stack (2026-11-07) */
+    "    clr.l -(%sp)\n"                  /* the answer: 0 = done, else the ROM's */
     "    move.w 8(%a0),-(%sp)\n"
     "    move.l 4(%a0),-(%sp)\n"
+    "    pea 6(%sp)\n"
     "    jsr PATCHRECT\n"
+    "    move.l (%sp)+,%d0\n"
+    "    movea.l pstack+4,%sp\n"          /* the caller's stack first, then the sniffer */
     "    move.l pstack+12,0x110\n"
-    "    movea.l pstack+4,%sp\n"
     "    clr.l pstack\n"
+    "    bra.s 3f\n"
+    "2:  clr.l -(%sp)\n"                  /* nested: on the current stack */
+    "    move.w 8(%a0),-(%sp)\n"
+    "    move.l 4(%a0),-(%sp)\n"
+    "    pea 6(%sp)\n"
+    "    jsr PATCHRECT\n"
+    "    move.l (%sp)+,%d0\n"
+    "3:  tst.l %d0\n"
+    "    bne.w 9b\n"
     "    movea.l (%sp)+,%a0\n"
     "    addq.l #6,%sp\n"
     "    jmp (%a0)\n"
@@ -677,25 +700,40 @@ __asm__(
     "BitsEntry:\n"
     "    tst.l acc+8\n"
     "    bne.s 0f\n"
-    "    movea.l acc+20,%a0\n"
+    "9:  movea.l acc+20,%a0\n"
     "    jmp (%a0)\n"
-    "0:  tst.l pstack\n"
-    "    bne PATCHBITS\n"
+    "0:  movea.l %sp,%a0\n"               /* (a0) return, 4 mask, 8 mode, 10 dstR, 14 srcR, 18 src */
+    "    tst.l pstack\n"
+    "    bne.s 2f\n"
     "    move.l #1,pstack\n"
-    "    movea.l %sp,%a0\n"               /* (a0) return, 4 mask, 8 mode, 10 dstR, 14 srcR, 18 src */
+    "    move.l 0x110,pstack+12\n"
+    "    clr.l 0x110\n"
     "    move.l %sp,pstack+4\n"
     "    lea pstack+8192,%sp\n"
-    "    move.l 0x110,pstack+12\n"         /* the stack sniffer (StkLowPt, a VBL task: SysError 28 when SP is below */
-    "    clr.l 0x110\n"                    /* the application heap) is off while we are on the private stack (2026-11-07) */
+    "    clr.l -(%sp)\n"
     "    move.l 18(%a0),-(%sp)\n"
     "    move.l 14(%a0),-(%sp)\n"
     "    move.l 10(%a0),-(%sp)\n"
     "    move.w 8(%a0),-(%sp)\n"
     "    move.l 4(%a0),-(%sp)\n"
+    "    pea 18(%sp)\n"
     "    jsr PATCHBITS\n"
-    "    move.l pstack+12,0x110\n"
+    "    move.l (%sp)+,%d0\n"
     "    movea.l pstack+4,%sp\n"
+    "    move.l pstack+12,0x110\n"
     "    clr.l pstack\n"
+    "    bra.s 3f\n"
+    "2:  clr.l -(%sp)\n"
+    "    move.l 18(%a0),-(%sp)\n"
+    "    move.l 14(%a0),-(%sp)\n"
+    "    move.l 10(%a0),-(%sp)\n"
+    "    move.w 8(%a0),-(%sp)\n"
+    "    move.l 4(%a0),-(%sp)\n"
+    "    pea 18(%sp)\n"
+    "    jsr PATCHBITS\n"
+    "    move.l (%sp)+,%d0\n"
+    "3:  tst.l %d0\n"
+    "    bne.w 9b\n"
     "    movea.l (%sp)+,%a0\n"
     "    lea 18(%sp),%sp\n"
     "    jmp (%a0)\n"

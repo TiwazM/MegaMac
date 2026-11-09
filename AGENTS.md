@@ -192,6 +192,16 @@ verbatim so upstream merges stay easy:
   `qdctx.h` (version 3). `TextCheck` compares with the ROM, QDBench shows ROM | blitter columns in
   one run. Inverts/XOR/hilite need a blitter ROP = next core build; the hook's `bbModes`/`bbRing`
   record which modes the screen really gets. History: fantasy-mac.md "M6.4".
+  **First board run: error 28 in TextCheck = the ROM's VBL stack sniffer (ROM $A296) caught the
+  extension on its private stack** in the one instruction where StkLowPt ($110) was already
+  restored and the SP not yet (a bug since 2026-11-07, not M6.4's). Fixed in `qdinit.c`, not yet
+  re-run: $110 is cleared BEFORE the stack switch and restored AFTER the switch back, and a refusal
+  no longer calls the ROM from C on the private stack (`PatchRect`/`PatchBits` answer through
+  `long *rom`, the entry jumps to the ROM on the caller's stack). Rule: only the extension's own C
+  code runs on `pstack`, never a ROM procedure. The ROM is readable at `FFF00000 + offset`
+  (`ramdump.py`). Open: 99 % of the `_StdText` calls come from old-style GrafPorts, which the
+  extension refuses (`T_NOTCOLOR`; the same `PortColor` test gates the rectangles: 279 of 57,292
+  done) - the next piece of M6.
 - **Floppy: line (2026-11-07/08, builds M6-flp-R6, M6-flp2-R6):** a raw floppy image as a small
   WRITABLE REMOVABLE SCSI disk (ID 1, `mac_scsi.vhd`'s third target, INQUIRY RMB) in unit 0's
   address space behind the disk image: [disk][floppy][128 virtual blocks beyond the engine's sector

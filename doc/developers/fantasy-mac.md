@@ -3844,3 +3844,58 @@ few pixels near the bottom until the desktop is redrawn - the flush probe did th
 
 Built (Retro68, no warnings), not run: the board decides. To try: the new ISO on the card,
 "QDAccel INIT" over the old one in Extensions, restart, TextCheck, then QDBench.
+
+### 2026-11-09 (night): M6.4 on the board - error 28 in TextCheck, the private stack and the stack sniffer
+
+First run on the board (M6-flp2-R6, the new extension from the ISO): TextCheck draws several
+of its font cases, then 'The application "unknown" has unexpectedly quit, because an error of
+type 28 occurred.' The Mac kept running, so the state could be read with `ramdump.py`.
+
+**Evidence.** The extension's state block: `textDone` 95, `textChars` 3376 - the text path
+had worked 95 times. The nest flag `pstack[0]` was stuck at 1: the application died while the
+extension was on its private stack. The top of that stack held an interrupt frame: SR $2000,
+PC = resource base + $FF0, vector offset $64 (level 1, the VBL); above it the ROM's handler,
+with the return address $4080A2C6 and the value 28. $FF0 in the old `RectEntry` is the
+instruction `movea.l pstack+4,%sp` - the one directly after `move.l pstack+12,0x110`.
+
+**Error 28 is the ROM's stack sniffer** (Quadra 800 ROM offset $A296.., in the VBL handler
+that counts Ticks): `move.l $110,d0 / beq skip / cmpa.l d0,a7 / bcc + / move.l a7,$110 /
+movea.l $2AA,a1 / cmpa.l (a1),a7 / bcc skip / moveq #28,d0 / _SysError` - with StkLowPt
+($110) nonzero, a stack pointer below the end of the application zone is "stack has moved
+into the heap". The private stack lies in the system heap, always below it; that is why the
+entries clear $110 while they are on it (2026-11-07). But the order was wrong at both ends:
+the entry switched the stack and THEN cleared $110, the exit restored $110 and THEN switched
+back. One instruction each with the sniffer armed and the SP in the system heap; a VBL
+interrupt in exactly that instruction kills the application that happens to be running. With
+57,292 `_StdRect` calls since boot a hit was a matter of time - TextCheck was the bystander,
+the text code (which runs on the caller's stack) was not involved. The bug is as old as the
+$110 handling (2026-11-07), not M6.4's.
+
+**The fix (`qdinit.c`).** All three entries (`RectEntry`, `BitsEntry`, `BitBltHook`): flag,
+save $110, clear $110, THEN the private stack; on the way out the caller's stack first, THEN
+$110 back, then the flag. And only this file's C code runs on the private stack now: a
+refusal used to call the ROM's StdRect/StdBits from C, on the private stack - the ROM writes
+$110 itself (`move.l a7,$110` at ROM $3796A after QuickDraw returns from a heap block it
+borrowed as a stack, `clr.l $110` at $379B0 when it borrows one; a `_StackSpace` check with
+`moveq #28 / _SysError` at $757C0), so a ROM procedure there could re-arm the sniffer.
+`PatchRect`/`PatchBits` got a third argument, `long *rom`: they set it to 1 to refuse, and
+the entry then jumps to the ROM's procedure on the caller's stack with the caller's
+arguments untouched (an answer slot below the copied arguments; nested calls the same way on
+the current stack).
+
+Checked in the disassembly: `clr.l $110` before `lea pstack+8192,%sp`, `movea.l pstack+4,%sp`
+before `move.l pstack+12,$110` in all three entries; `pea 6(%sp)` / `pea 18(%sp)` point at
+the answer slot; the C procedures return with `rtd #10` / `rtd #22`. Not yet run on the board.
+
+**Tool note.** The ROM is readable from the bench at `FFF00000 + offset` (`ramdump.py
+FFF00000 -n ...`; `4080xxxx` gives no answer), which is how the sniffer was found: search the
+dump for `moveq #28` followed by `_SysError` ($701C $A9C9).
+
+**Second finding, for the next step.** Of 57,258 `_StdText` calls on this system 56,793 were
+refused as `T_NOTCOLOR`: nearly everything on this system draws into OLD-STYLE GrafPorts
+(no CGrafPort, portBits a BitMap), which the text path - and through the
+same `PortColor` test `PatchRect` and `PatchBits` (rectDone 279 of 57,292, bitsDone 0 of
+11,388) - leaves to the ROM. The rest: T_MODE 303, T_REGION 32, T_NOTSCREEN 30, T_COUNT 6.
+Outside the test tools M6.4 therefore hardly engages; taking old-style ports whose portBits
+is the screen (colours from the port's fgColor/bkColor fields = the eight classic colours,
+mapped through the device's table) is the piece that would make it count.

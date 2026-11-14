@@ -4166,6 +4166,14 @@ InvertRect is assumed to complement the pixel values regardless of the port's co
 PatCheck now checks that too: "InvertRect, red on blue" (a colour port with RGBFore/
 BackColor set) and "old port, invert (colours set)" (ForeColor/BackColor pairs over a
 dither). If either line fails, the verb must be restricted to black-on-white ports.
+
+**On the board (2026-11-14, the same core):** PatCheck all lines ok - "InvertRect, red on
+blue" and "old port, invert (colours set)" match the ROM, so the ROM's invert ignores the
+port's colours and the verb is taken unconditionally. (The old-port lines said "18 on the
+blitter" for 9 rects: CheckOne's intermediate InvertRect between the two passes ran with
+the extension on and was counted; it runs with the extension off now.) QDBench: InvertRect
+60x16 514 -> 133 us (4.0x; 536 through the hook), InvertRect 400x300 16949 -> 4149 (4.1x),
+the rest as in the run above (EraseRect 60x16 167, CopyBits 2445, srcOr 5.4x).
  To check there, in this order: BlitTest (ROP register OK, XOR
 fill OK, "no flush: fresh after busy" OK - the sweep; then the fill without flush against
 the one with it), PatCheck (every line matching, the ROP lines "on the blitter"), QDBench

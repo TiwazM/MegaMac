@@ -105,8 +105,9 @@ static int CheckOne(const Rect *r, const Pattern *pat, PixPatHandle pp, char *ms
     st->enabled = 0;
     DrawIt(r, pat, pp);
     Keep(r);
+    if (verbMode) InvertRect(r); else EraseRect(r);   /* so that a fill that does nothing is seen (with the extension
+                                                         still off: the "on the blitter" counts must not include it) */
     st->enabled = 1;
-    if (verbMode) InvertRect(r); else EraseRect(r);   /* so that a fill that does nothing is seen */
     DrawIt(r, pat, pp);
     return Same(r, msg);
 }

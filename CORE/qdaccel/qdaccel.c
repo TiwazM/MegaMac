@@ -109,6 +109,11 @@ static void DrawWindow(void)
                     n++;
                 }
             MoveTo(16, 360); DrawString("\pstate block at $"); HexStr((unsigned long)ctx, s); DrawString(s);
+            if (ctx->version >= 6) {
+                DrawString("\p   glyph cache: blits "); NumToString((long)ctx->txBlits, s); DrawString(s);
+                DrawString("\p  rendered "); NumToString((long)ctx->txMiss, s); DrawString(s);
+                DrawString("\p  resets "); NumToString((long)ctx->txReset, s); DrawString(s);
+            }
         }
         if (ctx->version >= 4) {                 /* old-style ports on the screen, the _BitBlt hook's pattern gate */
             MoveTo(16, 376); DrawString("\pold-style ports, calls / on the blitter / not the screen:  rects ");

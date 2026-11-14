@@ -16,13 +16,16 @@
 #define VL(off)   ((volatile unsigned long *)(VRAM_BASE + SCRATCH + (off)))
 
 enum { R_ID, R_FILL1, R_FILL2, R_COPY, R_OVERLAP, R_ROP, R_XOR, R_SWEEP, R_FCC, R_FLUSH2, R_FLUSH1,
-       R_TFILLB, R_TFILLS, R_TFILLC, R_TCOPYB, R_TCOPYC, R_N };
+       R_TFILLB, R_TFILLS, R_TFILLC, R_TCOPYB, R_TCOPYC,
+       R_USHIELD, R_UREGS, R_UBUSY, R_ULINE, R_USMALL, R_UFLUSH, R_N };
 static const void *names[R_N] = {
     "\pblitter ID $B11B", "\pfill, 1 byte a pixel", "\pfill, 2 bytes a pixel", "\pcopy, odd alignment, other stride",
     "\pcopy 3 lines down (overlap)", "\pROP register (raster operations)", "\pXOR fill over a fill",
     "\pno flush: fresh after busy (sweep)", "\pFlushCodeCache: fresh + safe", "\pHWPriv 2: fresh + safe",
     "\pHWPriv 1: fresh + safe", "\pfill 256 KB, blitter + flush (ms)", "\pfill 256 KB, blitter, no flush (ms)",
-    "\pfill 256 KB, CPU move.l (ms)", "\pcopy 256 KB, blitter + flush (ms)", "\pcopy 256 KB, CPU move.l (ms)" };
+    "\pfill 256 KB, CPU move.l (ms)", "\pcopy 256 KB, blitter + flush (ms)", "\pcopy 256 KB, CPU move.l (ms)",
+    "\pShieldCursor + ShowCursor (us)", "\pfill registers written, no command (us)", "\pbusy read (us)",
+    "\pfill 64x1 + wait (us)", "\pfill 60x16 + wait (us)", "\pHWPriv 2 flush alone (us)" };
 static long result[R_N];       /* 1 ok / 0 bad / -1 not run; the timings in 1/100 ms */
 static int done = 0;
 static WindowPtr win;
@@ -161,6 +164,23 @@ static void TCopyCpu(long n)
     }
 }
 
+/* the fixed costs of one blit (2026-11-14): what a 60x16 EraseRect's 157 us is made of */
+static Rect shieldR;
+static void USHIELD(long n) { Point o; o.h = 0; o.v = 0; while (n-- > 0) { ShieldCursor(&shieldR, o); ShowCursor(); } }
+static void UREGS(long n)
+{
+    while (n-- > 0) {
+        BLT_REG(BLT_ROP) = 0; BLT_REG(BLT_DST_HI) = 0x18; BLT_REG(BLT_DST_LO) = 0; BLT_REG(BLT_DSTRIDE) = 512;
+        BLT_REG(BLT_WIDTH) = 64; BLT_REG(BLT_HEIGHT) = 1; BLT_REG(BLT_PAT_HI) = 0x5A5A; BLT_REG(BLT_PAT_LO) = 0x5A5A;
+        BLT_REG(BLT_BPP) = 1; BLT_REG(BLT_MASK) = 0xFF;
+    }
+}
+static void UBUSY(long n) { volatile unsigned short v; while (n-- > 0) v = BLT_REG(BLT_CMD); (void)v; }
+static void ULINE(long n) { while (n-- > 0) { BltFill(SCRATCH, 512, 64, 1, 0x5A5A5A5AUL, 1); BltWait(); } }
+static void USMALL(long n) { while (n-- > 0) { BltFill(SCRATCH, 1024, 60, 16, 0x5A5A5A5AUL, 1); BltWait(); } }
+static void UFLUSH(long n) { while (n-- > 0) FlushDCache(); }
+static long Micro(void (*f)(long), long n) { unsigned long t = TicksOf(f, n); return (long)(t * 16667UL / n); }
+
 static void RunAll(void)
 {
     unsigned long t;
@@ -182,6 +202,13 @@ static void RunAll(void)
     t = TicksOf(TFillCpu, 20);   result[R_TFILLC] = (long)(t * 100000UL / 60 / 20); done = 14;
     t = TicksOf(TCopyBlit, 20);  result[R_TCOPYB] = (long)(t * 100000UL / 60 / 20); done = 15;
     t = TicksOf(TCopyCpu, 20);   result[R_TCOPYC] = (long)(t * 100000UL / 60 / 20); done = 16;
+    SetRect(&shieldR, 100, 100, 160, 116);
+    result[R_USHIELD] = Micro(USHIELD, 2000); done = 17;
+    result[R_UREGS]   = Micro(UREGS, 4000); done = 18;
+    result[R_UBUSY]   = Micro(UBUSY, 8000); done = 19;
+    result[R_ULINE]   = Micro(ULINE, 2000); done = 20;
+    result[R_USMALL]  = Micro(USMALL, 2000); done = 21;
+    result[R_UFLUSH]  = Micro(UFLUSH, 1000); done = 22;
 }
 
 static void DrawWindow(void)
@@ -199,7 +226,8 @@ static void DrawWindow(void)
         MoveTo(16, y); DrawString((ConstStr255Param)names[i]);
         MoveTo(260, y);
         if (i < done) {
-            if (i >= R_TFILLB) {               /* a time in 1/100 ms: print ms with two decimals */
+            if (i >= R_USHIELD) { NumStr(result[i], s); DrawString(s); }
+            else if (i >= R_TFILLB) {          /* a time in 1/100 ms: print ms with two decimals */
                 NumStr(result[i] / 100, s); DrawString(s); DrawString("\p.");
                 NumStr(result[i] % 100 / 10, s); DrawString(s);
                 NumStr(result[i] % 10, s); DrawString(s);
@@ -211,7 +239,7 @@ static void DrawWindow(void)
         } else if (i == done) DrawString("\p...");
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 286); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 370); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -221,7 +249,7 @@ int main(void)
     long resp;
     InitGraf(&qd.thePort); InitFonts(); InitWindows(); InitMenus(); TEInit(); InitDialogs(NULL); InitCursor();
     can32 = (Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)) != 0;
-    SetRect(&r, 40, 40, 40 + 420, 40 + 306);
+    SetRect(&r, 40, 40, 40 + 420, 40 + 390);
     win = NewWindow(NULL, &r, "\pBlitTest", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();

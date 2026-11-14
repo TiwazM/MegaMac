@@ -5,7 +5,7 @@
  * addresses some by offset (asserted there), PatCheck reads 836/840, and an older tool must
  * still find what it knows in a newer extension (`version` says how far the block goes:
  * 2 = up to psm, 3 = the text fields, 4 = the old-style port counters, 5 = the raster
- * operations and the hardware sweep).
+ * operations and the hardware sweep, 6 = the glyph cache's counters).
  */
 #ifndef MEGAMAC_QDCTX_H
 #define MEGAMAC_QDCTX_H
@@ -98,6 +98,9 @@ typedef struct Ctx {
        PatchRect does itself as an XOR fill of all ones, counts in [2] too. */
     unsigned long hwRop;
     unsigned long bbRop[4];
+    /* version 6 (2026-11-15): the glyph cache - template blits done (one per glyph with ink),
+       glyphs rendered into the cache (the ROM, once per glyph of a strike), cache resets */
+    unsigned long txBlits, txMiss, txReset;
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

@@ -48,6 +48,7 @@ CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 
 CTX_AT(bbPatFill, 836); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
+CTX_AT(txBlits, 2428);
 
 /* boot diagnostics (2026-11-01): three 16-bit writes into blitter registers no blit is using
    (SRC hi/lo, BG hi) - the trace ring's filter on the blitter window records them with the PC */
@@ -63,9 +64,9 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 5, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 6, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
-                   NULL, 0, 8 };      /* oldText, textOn (off; the monitor's switch), textMin */
+                   NULL, 0, 1 };      /* oldText, textOn (off; the monitor's switch), textMin */
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
@@ -379,56 +380,200 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     acc.opDone[1] += old;
 }
 
-/* ---------------------------------------------------------------------- StdText (M6.4) */
-/* Text on the blitter. The ROM draws the string twice as fast into a 1-bit bitmap as onto
-   the 8-bit screen, and the blitter's template command expands a 1-bit bitmap at its own
-   speed; so the call is redirected: the ROM's own StdText runs with an offscreen 1-bit
-   port current (`txs.port`, an old-style GrafPort opened once at install; the same device,
-   font, face and size as the caller's port, so the Font Manager picks the same strike and
-   the pen advances by the same amount), the bits are copied to a staging area of the VRAM
-   behind the screen and a template blit lays them onto the screen in one colour.
+/* ------------------------------------------------- StdText (M6.4; the glyph cache, 2026-11-15) */
+/* Text on the blitter, glyph by glyph. The first time a glyph of a strike (font, size, face)
+   is needed, the ROM's own StdText draws that ONE character into an offscreen 1-bit port
+   (`txs.port`, opened once at install: the same device, font, face and size as the caller's
+   port, so the Font Manager picks the same strike and the pen advances by the same amount),
+   its ink box (the set bits, an underline included) is copied once into a cache in the VRAM
+   behind the screen, and its advance, bearing and box are recorded. A string is then one
+   cursor shield and one template blit per glyph with ink, at the pen plus the summed
+   advances - no rendering by the ROM, no staging. (M6.4's first design rendered the whole
+   string through the ROM for every call and lost against the ROM at every length: the
+   board's QDBench of 2026-11-09 and 11-14.)
 
    Taken: a colour port on the 8/16-bit screen, txMode srcOr (set bits = fgColor) or srcBic
    (set bits = bkColor), no scaling, no outline/shadow, no extra spacing or fractional pen,
-   a Roman font, rectangular clip and visible regions, textMin..255 characters, a strike of
-   at most 46 lines. Everything else is the ROM's as before, counted by reason (T_*).
+   a Roman font, rectangular clip and visible regions, 1..255 characters, a strike of at
+   most 46 lines whose widest glyph fits the offscreen port. Everything else is the ROM's as
+   before, counted by reason (T_*). A glyph whose advance or bearing does not fit a byte
+   sends the string to the ROM (T_OVERFLOW).
 
-   The offscreen bitmap: 1280 x 48, the pen starts at (m, ascent + 1) with m = widMax +
-   half the line height + 2 (room for an italic's slant and a kerned glyph at both ends).
-   The buffer is all zeros between calls: each call clears what it used.
+   The cache: GC_STRIKES strike records (the least recently used is replaced), GC_GLYPHS glyph
+   records, the bits in two VRAM arenas above the screens ($1F0200-$1F7FFF and
+   $1FA000-$1FFFFF: between the template self-test's lines, M6.4's old staging area and the
+   window's end). When the records or the arenas are full everything is forgotten and the
+   cache starts over (txReset). A strike is checked against the Font Manager once a second
+   (FMSwapFont's fontHandle): a font added or removed under it forgets its glyphs.
 
    Runs on the CALLER's stack, not the private one: the ROM's text path may load a font. */
-#define TB_W     1280
+#define TB_W     256
 #define TB_ROWS  48
 #define TB_LONGS (TB_W / 32)
-#define TX_STAGE 0x1F8000UL        /* the staging area: at most 48 lines x 160 bytes */
+#define TX_STAGE 0x1F8000UL        /* the template self-test's staging area (M6.4's old stage) */
 #define TX_TEST  0x1F0100UL        /* the template self-test's two scratch lines */
+#define GC_STRIKES 12
+#define GC_GLYPHS  1024
+#define GC_A0_LO 0x1F0200UL
+#define GC_A0_HI 0x1F8000UL
+#define GC_A1_LO 0x1FA000UL
+#define GC_A1_HI 0x200000UL
 
 /* initialised data, not bss (the magic keeps it there) */
 struct TxState { long magic; long busy; GrafPort port; unsigned long buf[TB_ROWS * TB_LONGS]; };
 struct TxState txs = { 0x4D4D7478L, 0 };   /* 'MMtx' */
+/* a glyph: its bits in the VRAM (tbytes a row, rows of them, the first pixel at bit tbit of the
+   first byte), the box relative to the pen (left, top from the strike's baseline row), the advance */
+struct Glyph  { unsigned long vram; unsigned char tbytes, tbit, rows, top; signed char left, adv; unsigned char width, pad; };
+struct Strike { short font, size, face, rows, base, m; unsigned long used, checked; long fontHandle; unsigned short idx[256]; };
+static struct Glyph  glyphs[GC_GLYPHS]   = { { 1 } };      /* [0] unused: idx 0 = not cached */
+static struct Strike strikes[GC_STRIKES] = { { -1 } };     /* size 0 = empty */
+static struct { long nglyph; unsigned long next, end; long arena; } gc = { 1, GC_A0_LO, GC_A0_HI, 0 };
 
-static void TxClear(short rows, short longs)
+static void TxClear(short rows)
 {
     short y, i;
     for (y = 0; y < rows; y++) {
         unsigned long *row = txs.buf + y * TB_LONGS;
-        for (i = 0; i < longs; i++) row[i] = 0;
+        for (i = 0; i < TB_LONGS; i++) row[i] = 0;
     }
+}
+
+static void GcReset(void)
+{
+    int i;
+    for (i = 0; i < GC_STRIKES; i++) strikes[i].size = 0;
+    gc.nglyph = 1; gc.next = GC_A0_LO; gc.end = GC_A0_HI; gc.arena = 0;
+    acc.txReset++;
+}
+
+static unsigned long GcAlloc(unsigned long bytes)          /* 0 = both arenas full */
+{
+    bytes = (bytes + 3) & ~3UL;
+    if (gc.next + bytes > gc.end) {
+        if (gc.arena != 0) return 0;
+        gc.arena = 1; gc.next = GC_A1_LO; gc.end = GC_A1_HI;
+        if (gc.next + bytes > gc.end) return 0;
+    }
+    gc.next += bytes;
+    return gc.next - bytes;
+}
+
+/* the strike record of the port's font, size and face: found, re-checked against the Font
+   Manager once a second, or set up in the least recently used slot (the offscreen port made
+   current for GetFontInfo). NULL with the reason when the strike is beyond the offscreen port. */
+static struct Strike *StrikeFor(CGrafPtr port, int *why)
+{
+    GrafPtr tp = &txs.port;
+    struct Strike *st = NULL, *old = NULL;
+    FontInfo fi;
+    FMInput in;
+    FMOutPtr out;
+    unsigned long now = TickCount();
+    short m;
+    int i;
+    for (i = 0; i < GC_STRIKES; i++) {
+        if (strikes[i].size == port->txSize && strikes[i].font == port->txFont && strikes[i].face == port->txFace) st = &strikes[i];
+        else if (old == NULL || (strikes[i].size == 0 && old->size != 0) || (old->size != 0 && strikes[i].used < old->used)) old = &strikes[i];
+    }
+    in.family = port->txFont; in.size = port->txSize; in.face = port->txFace; in.needBits = 1; in.device = port->device;
+    in.numer.h = in.numer.v = in.denom.h = in.denom.v = 1;
+    if (st != NULL && now - st->checked >= 60) {
+        out = FMSwapFont(&in);
+        st->checked = now;
+        if ((long)out->fontHandle != st->fontHandle) { st->size = 0; old = st; st = NULL; }
+    }
+    if (st == NULL) {
+        tp->device = port->device; tp->txFont = port->txFont; tp->txFace = port->txFace; tp->txSize = port->txSize;
+        tp->txMode = 1; tp->spExtra = 0;
+        SetPort(tp);
+        GetFontInfo(&fi);
+        out = FMSwapFont(&in);
+        SetPort((GrafPtr)port);
+        if (fi.ascent <= 0 || fi.descent < 0 || fi.widMax <= 0 || fi.ascent + fi.descent + 2 > TB_ROWS) { *why = T_HEIGHT; return NULL; }
+        m = fi.widMax + ((fi.ascent + fi.descent) >> 1) + 2;   /* room for an italic's slant and a kerned glyph at both ends */
+        if (2 * m + fi.widMax + 2 > TB_W) { *why = T_WIDTH; return NULL; }
+        st = old;
+        st->font = port->txFont; st->size = port->txSize; st->face = port->txFace;
+        st->rows = fi.ascent + fi.descent + 2; st->base = fi.ascent + 1; st->m = m;
+        st->fontHandle = (long)out->fontHandle; st->checked = now;
+        for (i = 0; i < 256; i++) st->idx[i] = 0;
+    }
+    st->used = now;
+    return st;
+}
+
+/* one glyph through the ROM into the offscreen port, its ink box into the cache: the record's
+   index, 0 when it does not fit a record (the string goes to the ROM), -1 when the cache was
+   full and has been reset (the strike is gone too: the caller starts over) */
+static int GlyphRender(struct Strike *st, CGrafPtr port, unsigned char c, Point numer, Point denom)
+{
+    GrafPtr tp = &txs.port;
+    struct Glyph *g;
+    short adv, y, i, b, x, minx = 32767, maxx = -1, miny = 32767, maxy = -1, left, width, tbit, tbytes, rows;
+    unsigned long vram;
+    volatile unsigned char *vp;
+    if (gc.nglyph >= GC_GLYPHS) { GcReset(); return -1; }
+    tp->device = port->device; tp->txFont = port->txFont; tp->txFace = port->txFace; tp->txSize = port->txSize;
+    tp->txMode = 1; tp->spExtra = 0;
+    (**tp->clipRgn).rgnBBox.bottom = st->rows;              /* nothing below the lines cleared afterwards */
+    SetPort(tp);
+    tp->pnLoc.h = st->m; tp->pnLoc.v = st->base;
+    acc.oldText(1, (Ptr)&c, numer, denom);                   /* the ROM, into the 1-bit bitmap */
+    adv = tp->pnLoc.h - st->m;
+    SetPort((GrafPtr)port);
+    for (y = 0; y < st->rows; y++) {
+        const unsigned long *row = txs.buf + y * TB_LONGS;
+        for (i = 0; i < TB_LONGS; i++)
+            if (row[i] != 0) {
+                unsigned long w = row[i];
+                if (y < miny) miny = y;
+                maxy = y;
+                for (b = 0; b < 32; b++) if (w & (0x80000000UL >> b)) break;
+                x = (short)(i * 32 + b); if (x < minx) minx = x;
+                for (b = 31; b >= 0; b--) if (w & (0x80000000UL >> b)) break;
+                x = (short)(i * 32 + b); if (x > maxx) maxx = x;
+            }
+    }
+    if (adv < 0 || adv > 127) { TxClear(st->rows); return 0; }
+    g = &glyphs[gc.nglyph];
+    g->adv = (signed char)adv;
+    if (maxx < 0) {                                          /* no ink: a space */
+        g->vram = 0; g->tbytes = 0; g->tbit = 0; g->rows = 0; g->top = 0; g->left = 0; g->width = 0;
+    } else {
+        left = minx - st->m; width = maxx - minx + 1; rows = maxy - miny + 1;
+        if (left < -128 || left > 127 || width > 255) { TxClear(st->rows); return 0; }
+        tbit = minx & 7; tbytes = (short)((tbit + width + 7) >> 3);
+        vram = GcAlloc((unsigned long)tbytes * rows);
+        if (vram == 0) { TxClear(st->rows); GcReset(); return -1; }
+        vp = (volatile unsigned char *)(VRAM_BASE + vram);   /* CPU writes only: nothing of the cache is ever read back */
+        for (y = miny; y <= maxy; y++) {
+            const unsigned char *src = (const unsigned char *)(txs.buf + y * TB_LONGS) + (minx >> 3);
+            for (i = 0; i < tbytes; i++) *vp++ = src[i];
+        }
+        g->vram = vram; g->tbytes = (unsigned char)tbytes; g->tbit = (unsigned char)tbit; g->rows = (unsigned char)rows;
+        g->top = (unsigned char)miny; g->left = (signed char)left; g->width = (unsigned char)width;
+    }
+    TxClear(st->rows);                                       /* the bitmap is all zeros between glyphs */
+    st->idx[c] = (unsigned short)gc.nglyph;
+    acc.txMiss++;
+    return (int)gc.nglyph++;
 }
 
 pascal void PatchText(short count, Ptr textAddr, Point numer, Point denom)
 {
-    GrafPtr gp, tp = &txs.port;
+    GrafPtr gp;
     CGrafPtr port;
     Scr scr;
-    FontInfo fi;
+    struct Strike *st;
+    struct Glyph *g;
     Rect ink, d;
     Point p0;
-    short rows = 0, base = 0, m = 0, adv, wpx, h, bx0, by0, l0, nl, y, i, usedl;
-    long west;
-    unsigned long any = 0, pix, pat, dst;
-    int why = -1;
+    unsigned short gidx[256];
+    const unsigned char *text = (const unsigned char *)textAddr;
+    short i, total, x, nb = 0, gl, gt, gr, gb, cl, ct, cr, cb, tb;
+    int why = -1, r, any = 0;
+    unsigned long pix, pat, dst, src;
 
     acc.textCalls++;
     GetPort(&gp);
@@ -449,72 +594,65 @@ pascal void PatchText(short count, Ptr textAddr, Point numer, Point denom)
     if (why >= 0) { acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return; }
 
     txs.busy = 1;
-    tp->device = port->device;
-    tp->txFont = port->txFont;
-    tp->txFace = port->txFace;
-    tp->txSize = port->txSize;
-    tp->txMode = 1;
-    tp->spExtra = 0;
-    SetPort(tp);
-    GetFontInfo(&fi);
-    if (fi.ascent <= 0 || fi.descent < 0 || fi.widMax <= 0 || fi.ascent + fi.descent + 2 > TB_ROWS) why = T_HEIGHT;
-    else {
-        rows = fi.ascent + fi.descent + 2;
-        base = fi.ascent + 1;
-        m = fi.widMax + ((fi.ascent + fi.descent) >> 1) + 2;
-        west = 2L * m + (long)count * (fi.widMax + 2);
-        if (west > TB_W) {                           /* the widest glyph times the count is too much: measure */
-            west = 2L * m + TextWidth(textAddr, 0, count);
-            if (west > TB_W) why = T_WIDTH;
+    st = StrikeFor(port, &why);
+    if (st == NULL) { txs.busy = 0; acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return; }
+again:
+    total = 0; any = 0;
+    for (i = 0; i < count; i++) {
+        unsigned char c = text[i];
+        r = st->idx[c];
+        if (r == 0) {
+            r = GlyphRender(st, port, c, numer, denom);
+            if (r < 0) {                                     /* the cache started over: the strike too */
+                st = StrikeFor(port, &why);
+                if (st == NULL) { txs.busy = 0; acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return; }
+                goto again;
+            }
+            if (r == 0) { txs.busy = 0; acc.textWhy[T_OVERFLOW]++; acc.oldText(count, textAddr, numer, denom); return; }
         }
+        gidx[i] = (unsigned short)r;
+        g = &glyphs[r];
+        if (g->width != 0) {
+            gl = port->pnLoc.h + total + g->left; gt = port->pnLoc.v - st->base + g->top;
+            gr = gl + g->width; gb = gt + g->rows;
+            if (!any) { ink.left = gl; ink.top = gt; ink.right = gr; ink.bottom = gb; any = 1; }
+            else { if (gl < ink.left) ink.left = gl; if (gt < ink.top) ink.top = gt; if (gr > ink.right) ink.right = gr; if (gb > ink.bottom) ink.bottom = gb; }
+        }
+        total += g->adv;
     }
-    if (why >= 0) {
-        SetPort(gp); txs.busy = 0;
-        acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return;
-    }
-    (**tp->clipRgn).rgnBBox.bottom = rows;          /* nothing below the lines cleared afterwards */
-    tp->pnLoc.h = m; tp->pnLoc.v = base;
-    acc.oldText(count, textAddr, numer, denom);      /* the ROM, into the 1-bit bitmap */
-    adv = tp->pnLoc.h - m;
-    SetPort(gp);
-    if (adv < 0 || adv + 2 * m > TB_W) {             /* not where the bound said: the ROM does it again, for real */
-        TxClear(TB_ROWS, TB_LONGS); txs.busy = 0;
-        acc.textWhy[T_OVERFLOW]++; acc.oldText(count, textAddr, numer, denom); return;
-    }
-    usedl = (short)((adv + 2 * m + 31) >> 5);
-
     p0 = port->pnLoc;
-    ink.left = p0.h - m;            ink.top = p0.v - base;
-    ink.right = ink.left + adv + 2 * m; ink.bottom = ink.top + rows;
-    port->pnLoc.h = p0.h + adv;                      /* the pen moves whether or not anything is visible */
-    d = ink;
-    if (SectRect(&d, &(**port->clipRgn).rgnBBox, &d) && SectRect(&d, &(**port->visRgn).rgnBBox, &d) &&
+    port->pnLoc.h = p0.h + total;                            /* the pen moves whether or not anything is visible */
+    if (any && SectRect(&ink, &(**port->clipRgn).rgnBBox, &d) && SectRect(&d, &(**port->visRgn).rgnBBox, &d) &&
         SectRect(&d, &scr.bounds, &d)) {
-        volatile unsigned long *vp = (volatile unsigned long *)(VRAM_BASE + TX_STAGE);
-        bx0 = d.left - ink.left;    by0 = d.top - ink.top;
-        wpx = d.right - d.left;     h = d.bottom - d.top;
-        l0 = bx0 >> 5;              nl = (short)(((bx0 + wpx + 31) >> 5) - l0);
-        for (y = 0; y < h; y++) {                    /* CPU writes only: nothing of the stage is ever read back */
-            const unsigned long *row = txs.buf + (by0 + y) * TB_LONGS + l0;
-            for (i = 0; i < nl; i++) { unsigned long v = row[i]; any |= v; *vp++ = v; }
+        pix = (unsigned long)((port->txMode == 3) ? port->bkColor : port->fgColor);
+        pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
+        ShieldRect(&d, &scr);
+        x = p0.h;
+        for (i = 0; i < count; i++) {
+            g = &glyphs[gidx[i]];
+            if (g->width != 0) {
+                gl = x + g->left; gt = p0.v - st->base + g->top; gr = gl + g->width; gb = gt + g->rows;
+                cl = gl > d.left ? gl : d.left;   ct = gt > d.top ? gt : d.top;
+                cr = gr < d.right ? gr : d.right; cb = gb < d.bottom ? gb : d.bottom;
+                if (cl < cr && ct < cb) {
+                    tb = (short)(g->tbit + (cl - gl));
+                    src = g->vram + (unsigned long)(ct - gt) * g->tbytes + (unsigned long)(tb >> 3);
+                    dst = scr.off + (unsigned long)(ct - scr.bounds.top) * scr.rowBytes + (unsigned long)(cl - scr.bounds.left) * scr.bpp;
+                    BltTemplate(src, g->tbytes, (unsigned short)(((tb & 7) + (cr - cl) + 7) >> 3), (unsigned short)(tb & 7),
+                                dst, scr.rowBytes, (unsigned short)((cr - cl) * scr.bpp), (unsigned short)(cb - ct), pat, scr.bpp);
+                    nb++;
+                }
+            }
+            x += g->adv;
         }
-        if (any) {                                   /* all blanks: only the pen moved */
-            pix = (unsigned long)((port->txMode == 3) ? port->bkColor : port->fgColor);
-            pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
-            dst = scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes
-                  + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
-            LOGOP(7, dst, wpx * scr.bpp, h, ((unsigned long)count << 16) | (unsigned short)adv);
-            ShieldRect(&d, &scr);
-            BltTemplate(TX_STAGE + (unsigned long)((bx0 & 31) >> 3), (short)(nl * 4),
-                        (unsigned short)(((bx0 & 7) + wpx + 7) >> 3), (unsigned short)(bx0 & 7),
-                        dst, scr.rowBytes, (unsigned short)(wpx * scr.bpp), (unsigned short)h, pat, scr.bpp);
-            BltWait();
-            FlushBy(acc.flushSel - 1);
-            ShowCursor();
-        }
+        BltWait();
+        FlushBy(acc.flushSel - 1);
+        ShowCursor();
+        LOGOP(7, scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes, (d.right - d.left) * scr.bpp, d.bottom - d.top,
+              ((unsigned long)count << 16) | (unsigned short)nb);
+        acc.txBlits += nb;
     } else
         acc.textWhy[T_EMPTY]++;
-    TxClear(rows, usedl);
     txs.busy = 0;
     acc.textDone++;
     acc.textChars += (unsigned long)count;

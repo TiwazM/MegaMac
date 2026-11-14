@@ -201,7 +201,8 @@ verbatim so upstream merges stay easy:
   (refusals answer through `long *rom`, the entry jumps to the ROM on the caller's stack). The ROM
   is readable at `FFF00000 + offset` (`ramdump.py`); the state block of a running Mac is found by
   scanning a RAM dump for `MMqd`.
-  **Version 4 (2026-11-09 late, built, NOT yet on the board):** (1) the `_BitBlt` hook's pattern gate
+  **Version 4 (2026-11-09, board-confirmed 2026-11-14: PatCheck all lines on the blitter and matching,
+  QDBench FillRect gray 6944 -> 3048 us, an old port's EraseRect 2564 vs 2597 for a colour port):** (1) the `_BitBlt` hook's pattern gate
   was bounded by MemTop ($108 = $37E7C0 on a running System 7.5, far below the application heaps):
   every application's dither went to the ROM since the 2026-11-07 review (QDBench FillRect gray
   6944 us with and without the extension); now `acc.ramTop` (BufPtr / Gestalt 'lram'), refusals

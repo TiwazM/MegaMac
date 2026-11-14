@@ -3995,10 +3995,41 @@ shows the old-port counters and the pattern gate (the RAM bound, refusals, the l
 **Checked in the build:** offsets asserted (`opDone` 2276, `ramTop` 2336), no warnings;
 `PatchRect` frame 56 bytes, `PatchBits` 108, the traps in them are GetPort, SectRect,
 ShieldCursor/ShowCursor, GetHandleSize, the flush and one Color2Index; the two indirect
-calls in `PatchBits` are `ShieldRect`. **Nothing of this section's code has run on the
-board**; to check there: PatCheck (the pattern lines must name the blitter, the old-port
-lines must match), QDBench (FillRect gray near 2868 us again), TextCheck (still passes; it
-switches text on itself).
+calls in `PatchBits` are `ShieldRect`.
+
+**On the board (2026-11-14, M6-flp2-R6 + the patched firmware, the version 4 extension from
+the ISO).** PatCheck: every pattern line "82 rects ok" with the blitter doing all of them
+(gray/ltGray/dkGray/gray-red/RGB dither as 82 fills, diagonal/cross/cross-red as 82 copies,
+0 ROM in every line - the gate is fixed); the old-port lines "paint: 9 rects ok, 9 on the
+blitter", "erase: 9 rects ok, 9 on the blitter", "CopyBits: 3 copies ok, 3 on the blitter".
+QDBench (8 bit, version 4, text switched on for the blitter column), ROM | blitter | gain:
+
+| case | ROM | blitter | gain |
+|---|---|---|---|
+| EraseRect 400x300 | 5848 | 2597 | 2.2 |
+| PaintRect 400x300 | 5814 | 2597 | 2.2 |
+| FillRect gray 400x300 | 6944 | 3048 | 2.2 |
+| FillRect dkGray 400x300 | 6944 | 3048 | 2.2 |
+| EraseRect 60x16 | 455 | 295 | 1.5 |
+| ScrollRect 400x300 by 1 | 16393 | 6060 | 2.7 |
+| ScrollRect 400x300 by 16 | 16949 | 5988 | 2.8 |
+| CopyBits 300x200 | 10309 | 2272 | 4.5 |
+| DrawText 1 char, Chicago 12 | 311 | 778 | 0.3 |
+| DrawText 5 chars | 461 | 921 | 0.5 |
+| DrawText 10 chars | 661 | 1066 | 0.6 |
+| DrawText 43 chars, Chicago 12 | 1988 | 2016 | 0.9 |
+| DrawText 43 chars, Geneva 9 | 1536 | 1754 | 0.8 |
+| MoveTo/LineTo 400 px | 164 | 164 | 1.0 |
+| EraseRect 400x300, old-style port | 5814 | 2564 | 2.2 |
+| EraseRect 60x16, old-style port | 422 | 265 | 1.5 |
+| CopyBits 300x200, old-style port | 10309 | 2304 | 4.4 |
+
+The pattern fills are back (6944 -> 3048 us; 2868 on 2026-11-07 - this whole run is a few
+per cent slower than the 11-09 one, EraseRect 2386 -> 2597 too, so the difference is the
+run, not the fill). Text loses exactly as before: the default off stands. The old-style
+port rows confirm the prediction: an old port's EraseRect costs 2564 us against the colour
+port's 2597, the small one 265 against 295 - the ROM's front end for an old port is about
+30 us, the blit itself is the same. The version 4 extension is the one on the card now.
 
 **For the next core build** (the list so far): a blitter ROP for XOR/invert (570 patXor
 refusals = every selection and caret), OR for srcOr; a D-cache invalidation of the lines a

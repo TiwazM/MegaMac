@@ -4118,8 +4118,46 @@ flush" and the 256 KB fill timed without the flush.
 
 **Status.** Built: `M6-rop-R6`, incremental from M6-flp2-R6's routed checkpoint, WNS +0.208,
 WHS +0.008 (saved in ~/megamac-builds with its fw/ patch directory); the tools on the ISO;
-NOT yet on the board. The island regressions on the changed sources: tb_dmacoh, the six
-`run_dmastress.sh` cases and `run_stale.sh race` all PASS. To check there, in this order: BlitTest (ROP register OK, XOR
+the island regressions on the changed sources: tb_dmacoh, the six `run_dmastress.sh`
+cases and `run_stale.sh race` all PASS.
+
+**On the board (2026-11-14 late, M6-rop-R6, the version 5 extension), all three tools.**
+BlitTest: every check OK - the ROP register, the XOR fill, "no flush: fresh after busy" (the
+sweep), the three flush candidates still fresh + safe; fill 256 KB 4.16 ms with and without
+the flush (against a 256 KB fill the flush never mattered; it mattered against a 60x16
+one), CPU 5.83; copy 256 KB 8.33, CPU 34.16. PatCheck: every pattern and old-port line as
+before, and the new lines all matching with every call on the blitter - InvertRect 16/16,
+PaintRect patOr/patXor/patBic 16/16 each, CopyBits srcOr/srcXor/srcBic 16/16 each: the
+bitwise reading of the boolean modes on indexed pixels is the ROM's. QDBench (8 bit), ROM |
+blitter | gain:
+
+| case | ROM | blitter | gain |
+|---|---|---|---|
+| EraseRect 400x300 | 5988 | 2512 | 2.3 |
+| PaintRect 400x300 | 5988 | 2518 | 2.3 |
+| FillRect gray / dkGray 400x300 | 7042 | 3134 | 2.2 |
+| EraseRect 60x16 | 449 | 157 | 2.8 |
+| ScrollRect 400x300 by 1 / 16 | 16393 / 16949 | 6024 / 5952 | 2.7 / 2.8 |
+| CopyBits 300x200 | 10309 | 2173 | 4.7 |
+| DrawText 1 / 5 / 10 chars, Chicago 12 | 309 / 469 / 661 | 680 / 823 / 974 | 0.4 / 0.5 / 0.6 |
+| DrawText 43 chars, Chicago 12 / Geneva 9 | 1988 / 1517 | 1934 / 1626 | 1.0 / 0.9 |
+| MoveTo/LineTo 400 px | 164 | 164 | 1.0 |
+| EraseRect 400x300 / 60x16, old-style port | 5848 / 416 | 2493 / 154 | 2.3 / 2.7 |
+| CopyBits 300x200, old-style port | 10416 | 2183 | 4.7 |
+| InvertRect 400x300 | 16949 | 4608 | 3.6 |
+| InvertRect 60x16 | 507 | 536 | 0.9 |
+| PaintRect patXor gray 400x300 | 16949 | 4717 | 3.5 |
+| CopyBits srcOr 300x200 | 17857 | 3105 | 5.7 |
+
+What the sweep bought: the small EraseRect 295 -> 157 us (the fixed cost of a blit is now
+~150 us: the two cursor traps, the register writes over the bus, the busy poll with the
+3 us sweep inside it, the ROM's front end), the large fills ~90 us each, text ~100 us a
+call (1 char 778 -> 680; 43 characters now break even). The inverts: a large one 3.6x, the
+small one still loses (536 against 507: the ROM's StdRect front end AND the hook's
+read-modify-write blit for a 60x16 rect) - the piece to take next is the invert verb in
+`PatchRect` itself (an XOR fill of $FF, no ROM front end), which should bring it to the
+EraseRect 60x16's 157 us. srcOr copies 5.7x.
+ To check there, in this order: BlitTest (ROP register OK, XOR
 fill OK, "no flush: fresh after busy" OK - the sweep; then the fill without flush against
 the one with it), PatCheck (every line matching, the ROP lines "on the blitter"), QDBench
 (the small EraseRect should fall well below 295 us; InvertRect; the text rows for the

@@ -213,7 +213,7 @@ verbatim so upstream merges stay easy:
   these blits already) and old ports were 2.4 % of the rectangle calls on the measured boot.
   Counters `opCalls/opDone/opOff`, PatCheck and QDBench have old-port cases. `qdctx.h` = the block.
   History: fantasy-mac.md "M6.4" and the three 2026-11-09 entries.
-- **M6.5 raster ops + cache sweep (2026-11-14, built as M6-rop-R6 at +0.208, NOT yet on the board):** `rtg_blitter.vhd`
+- **M6.5 raster ops + cache sweep (2026-11-14, M6-rop-R6 at +0.208, board-confirmed: BlitTest/PatCheck all OK, QDBench EraseRect 60x16 295 -> 157 us, InvertRect 400x300 3.6x, srcOr 5.7x; a small InvertRect still loses - the invert verb in PatchRect is next):** `rtg_blitter.vhd`
   register $26 `ROP` (1 OR, 2 XOR, 3 BIC with the old byte; reads back; the plane-mask read-modify-write
   path, every command) - the inverts (notPatXor = every selection/caret) and srcOr copies at the `_BitBlt`
   hook. And **blit-sweep**: when a command ends, the island's L1 data cache drops its VRAM-tagged lines

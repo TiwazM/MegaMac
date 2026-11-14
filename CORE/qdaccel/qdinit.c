@@ -272,12 +272,16 @@ pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
     if (!acc.enabled) why = W_OFF;
     else if (!PortScreen(gp, &scr)) { why = W_NOTSCREEN; if (old) OldOff(gp, 0); }
     else if (port->picSave != NULL || port->rgnSave != NULL || port->polySave != NULL) why = W_RECORD;
-    else if (verb != paint && verb != erase && verb != fill) why = W_VERB;
+    else if (verb != paint && verb != erase && verb != fill && !(verb == invert && acc.hwRop)) why = W_VERB;
     else if (verb == paint && (port->pnMode != patCopy || port->pnVis < 0)) why = W_MODE;
     else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = W_REGION;
     if (why >= 0) { acc.why[why]++; *rom = 1; return; }
 
-    if (old) {                                              /* the 8-byte pattern: all 0 bits = bkColor, all 1 bits = fgColor */
+    if (verb == invert) {                                   /* 2026-11-14: every pixel value complemented - an XOR fill of all
+                                                               ones on a core with the ROP (the ROM's front end + its notPatXor
+                                                               _BitBlt cost a 60x16 InvertRect 536 us through the hook) */
+        pix = 0xFFFFFFFFUL;
+    } else if (old) {                                       /* the 8-byte pattern: all 0 bits = bkColor, all 1 bits = fgColor */
         const unsigned char *p = (const unsigned char *)((verb == paint) ? &gp->pnPat : (verb == erase) ? &gp->bkPat : &gp->fillPat);
         int i;
         for (i = 1; i < 8; i++) if (p[i] != p[0]) break;
@@ -298,12 +302,14 @@ pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
           + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
     LOGOP(1, dst, (d.right - d.left) * scr.bpp, d.bottom - d.top, pat);
     ShieldRect(&d, &scr);
-    BltFill(dst, scr.rowBytes, (unsigned short)((d.right - d.left) * scr.bpp), (unsigned short)(d.bottom - d.top), pat, scr.bpp);
+    BltFillR(dst, scr.rowBytes, (unsigned short)((d.right - d.left) * scr.bpp), (unsigned short)(d.bottom - d.top), pat, scr.bpp,
+             (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
     BltWait();
     FlushBy(acc.flushSel - 1);
     ShowCursor();
     acc.rectDone++;
     acc.opDone[0] += old;
+    if (verb == invert) acc.bbRop[2]++;
 }
 
 /* ---------------------------------------------------------------------------- StdBits */

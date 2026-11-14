@@ -94,7 +94,8 @@ typedef struct Ctx {
        itself when a command ends (busy stays set until then) - then flushSel is 0 and nothing
        is flushed after a blit. bbRop[op]: the _BitBlt calls done with a raster operation, by
        QuickDraw's op (1 Or, 2 Xor, 3 Bic; [0] unused); the inverts (InvertRect, hilite, the
-       caret) are notPatXor = XOR with the inverted pattern. */
+       caret) are notPatXor = XOR with the inverted pattern - and StdRect's invert verb, which
+       PatchRect does itself as an XOR fill of all ones, counts in [2] too. */
     unsigned long hwRop;
     unsigned long bbRop[4];
 } Ctx;

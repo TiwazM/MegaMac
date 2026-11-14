@@ -4156,7 +4156,16 @@ call (1 char 778 -> 680; 43 characters now break even). The inverts: a large one
 small one still loses (536 against 507: the ROM's StdRect front end AND the hook's
 read-modify-write blit for a 60x16 rect) - the piece to take next is the invert verb in
 `PatchRect` itself (an XOR fill of $FF, no ROM front end), which should bring it to the
-EraseRect 60x16's 157 us. srcOr copies 5.7x.
+EraseRect 60x16's 157 us. srcOr copies 5.7x. Steve: windows and icon dragging fine.
+
+**The invert verb in PatchRect (2026-11-14, later; built, not yet on the board).** With
+`acc.hwRop` the invert verb is no longer refused (W_VERB): the rectangle is clipped as for
+paint/erase and filled with all ones through ROP XOR = every pixel value complemented,
+colour and old-style ports alike, no pattern involved; counted in `bbRop[2]`. The ROM's
+InvertRect is assumed to complement the pixel values regardless of the port's colours -
+PatCheck now checks that too: "InvertRect, red on blue" (a colour port with RGBFore/
+BackColor set) and "old port, invert (colours set)" (ForeColor/BackColor pairs over a
+dither). If either line fails, the verb must be restricted to black-on-white ports.
  To check there, in this order: BlitTest (ROP register OK, XOR
 fill OK, "no flush: fresh after busy" OK - the sweep; then the fill without flush against
 the one with it), PatCheck (every line matching, the ROP lines "on the blitter"), QDBench

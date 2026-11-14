@@ -39,7 +39,7 @@ static int nrep = 0;
 #define BBROP(op) (2412 + 4 * (op))
 static GrafPort oldPort;     /* an old-style GrafPort on the screen (OpenPort: portBits = screenBits, global coordinates) */
 static Point worg;           /* the window's origin on the screen */
-static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintRect, 2 EraseRect */
+static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintRect, 2 EraseRect, 3 InvertRect */
 
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
@@ -91,6 +91,7 @@ static void DrawIt(const Rect *r, const Pattern *pat, PixPatHandle pp)
 {
     if (verbMode == 1) PaintRect(r);
     else if (verbMode == 2) EraseRect(r);
+    else if (verbMode == 3) InvertRect(r);
     else if (pp) FillCRect(r, pp);
     else FillRect(r, pat);
 }
@@ -142,21 +143,23 @@ static void RunOld(void)
     unsigned long d0;
     Boolean v4 = st->version >= 4;
     SetPort(&oldPort);
-    for (v = 1; v <= 2; v++) {
+    for (v = 1; v <= 3; v++) {
         verbMode = v; ok = 1; n = 0; msg[0] = 0;
         d0 = v4 ? CTX_L(OPDONE_R) : 0;
         for (i = 0; i < 8 && ok; i++) {
             SetRect(&r, worg.h + 20 + i, worg.v + 120 + i, worg.h + 20 + i + 97 + i, worg.v + 120 + i + 61);
-            if (v == 1) ForeColor(classic[i]); else BackColor(classic[i]);
+            if (v == 1) ForeColor(classic[i]); else if (v == 2) BackColor(classic[i]);
+            else { ForeColor(classic[i]); BackColor(classic[7 - i]); FillRect(&r, &qd.gray); }   /* an invert over a dither, the colours set */
             ok = CheckOne(&r, NULL, NULL, msg); n++;
         }
         if (ok) {
             SetRect(&r, worg.h + 21, worg.v + 121, worg.h + 21 + 397, worg.v + 121 + 203);
-            if (v == 1) ForeColor(blueColor); else BackColor(yellowColor);
+            if (v == 1) ForeColor(blueColor); else if (v == 2) BackColor(yellowColor);
+            else { ForeColor(redColor); BackColor(greenColor); FillRect(&r, &qd.ltGray); }
             ok = CheckOne(&r, NULL, NULL, msg); n++;
         }
         ForeColor(blackColor); BackColor(whiteColor);
-        q = Cat(line, v == 1 ? "old port, paint: " : "old port, erase: ");
+        q = Cat(line, v == 1 ? "old port, paint: " : v == 2 ? "old port, erase: " : "old port, invert (colours set): ");
         if (ok) { q = CatN(q, n); q = Cat(q, " rects ok, ");
                   if (v4) { q = CatN(q, (long)(CTX_L(OPDONE_R) - d0)); q = Cat(q, " on the blitter"); }
                   else q = Cat(q, "the extension is older than version 4"); }
@@ -210,11 +213,13 @@ static void RunRop(void)
     int kind, m, dx, dy, ok, n;
     char msg[200], line[250], *q;
     unsigned long c0[4];
+    RGBColor red = { 0xFFFF, 0, 0 }, blue = { 0, 0, 0xFFFF }, blk = { 0, 0, 0 }, wht = { 0xFFFF, 0xFFFF, 0xFFFF };
     if (st->version < 5) { Say("raster operations: the extension is older than version 5"); return; }
     if (CTX_L(HWROP) == 0) Say("raster operations: this core's blitter has none (the lines below stay with the ROM)");
     for (kind = 0; kind < 3; kind++)
-        for (m = 0; m < (kind ? 3 : 1); m++) {
+        for (m = 0; m < (kind ? 3 : 2); m++) {        /* kind 0 twice: black on white, then red on blue */
             ok = 1; n = 0; msg[0] = 0;
+            if (kind == 0 && m == 1) { RGBForeColor(&red); RGBBackColor(&blue); }
             c0[1] = CTX_L(BBROP(1)); c0[2] = CTX_L(BBROP(2)); c0[3] = CTX_L(BBROP(3));
             for (dy = 0; dy <= 2 && ok; dy++)
                 for (dx = 0; dx <= 4 && ok; dx++) {
@@ -222,7 +227,8 @@ static void RunRop(void)
                     ok = CheckRop(&r, kind, kind == 1 ? pm[m] : sm[m], msg); n++;
                 }
             if (ok) { SetRect(&r, 161, 121, 161 + 257, 121 + 203); ok = CheckRop(&r, kind, kind == 1 ? pm[m] : sm[m], msg); n++; }
-            q = Cat(line, kind == 0 ? "InvertRect" : kind == 1 ? "PaintRect " : "CopyBits ");
+            if (kind == 0 && m == 1) { RGBForeColor(&blk); RGBBackColor(&wht); }
+            q = Cat(line, kind == 0 ? (m ? "InvertRect, red on blue" : "InvertRect") : kind == 1 ? "PaintRect " : "CopyBits ");
             if (kind) q = Cat(q, kind == 1 ? pn[m] : sn[m]);
             q = Cat(q, ": ");
             if (ok) {

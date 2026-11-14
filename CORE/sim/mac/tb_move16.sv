@@ -53,6 +53,7 @@ module tb_move16;
 		.busstate(busstate), .longword(longword), .ipl(3'b111),
 		.snoop_stb(1'b0), .snoop_addr(32'd0),
 		.dc_req(1'b0), .dc_we(1'b0), .dc_addr(32'd0), .dc_ack(),
+		.vinv_req(1'b0), .vinv_ack(),
 		.cache_z2_ena(1'b0), .cache_z3_base0(8'd0), .cache_z3_ena0(1'b0), .cache_z3_base1(7'd0), .cache_z3_ena1(1'b0),
 		.mac_bases(32'h0E0C0800), .cache_rom_ena(1'b0), .cache_slow_ena(1'b0), .mac_overlay(mac_overlay),
 		.fp_req(fp_req), .fp_we(fp_we), .fp_line(fp_line), .fp_walk(fp_walk), .l2_hits(l2_hits),

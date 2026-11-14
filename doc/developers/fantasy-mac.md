@@ -4034,3 +4034,93 @@ port's 2597, the small one 265 against 295 - the ROM's front end for an old port
 **For the next core build** (the list so far): a blitter ROP for XOR/invert (570 patXor
 refusals = every selection and caret), OR for srcOr; a D-cache invalidation of the lines a
 blit wrote instead of the flush trap; `mac_scsi.state_o` unit 2 + a clean floppy hot swap.
+
+### 2026-11-14: M6.5 - raster operations in the blitter, the cache sweep instead of the flush (blit-rop, blit-sweep)
+
+Steve: "right lets do that" - the two core-side pieces the QDBench numbers asked for.
+
+**Why.** (1) The `_BitBlt` hook refused 570 inverts on the measured boot (mode 14 = notPatXor:
+every selection, caret and highlighted menu title) and 88 srcOr copies: the blitter had no
+raster operation. (2) Every blit the extension does ends with `_HWPriv 2` = `CPUSHA DC`: the
+island's CINV/CPUSH sweep pushes EVERY dirty line of the data cache (4 KB, copyback RAM
+lines) and empties it, so the ROM continues with a cold cache - the ~265 us fixed cost that
+made a 60x16 EraseRect 295 us on the blitter against 455 with the ROM and sank the text path.
+The sweep of the 2026-11-02 design note ("a sweep of the VRAM-window lines when a command ends
+with busy held until it is done") is what was built.
+
+**The blitter's ROP** (`rtg_blitter.vhd`, register $26 `ROP`, bits 2:0: 0 the new byte
+replaces the old, 1 OR, 2 XOR, 3 old AND NOT new; reads back, so the extension can tell the
+core: an older one reads 0 and ignores the write). It reuses the plane-mask path: with
+ROP /= 0 or MASK /= $FF (`rmw`) each destination block is read first (`E_DRD_*`), the staging
+combines the old word with the new (fill pattern, copy source or template pixel), then the
+mask as before; every command, every alignment, JAM1 templates included (the clear bits stay
+unwritten, so an XOR template inverts only the set bits). A fill with ROP 0 and MASK $FF is
+bit-identical to before. Bench `CORE/sim/mac/tb_blitter.vhd` (nvc, in `run.sh`): an Avalon
+burst slave of 128 KB with a waitrequest that comes and goes, a byte model, 13 cases - plain
+fill, XOR/OR/BIC fills at odd starts and widths and bottom-up, XOR with a plane mask, 2 and 4
+bytes a pixel, XOR/OR/BIC copies in the three alignments, a plain masked copy, XOR and plain
+templates - and the hold below. PASS.
+
+**The sweep** (`blit-sweep`). When a command ends, the island's L1 data cache drops every
+line tagged inside the VRAM window ($F9000000-$F91FFFFF: tag bits 21:11 = $7C8; those lines
+are write-through since vramwt, never dirty, so nothing is pushed and RAM lines are not
+touched), and the CMD register's busy bit stays set until that is done - a program that
+waits for busy = 0 (BltWait) reads fresh pixels with no flush at all. The path:
+- `main.vhd` `p_sweep` (core clock): the blitter's busy falls -> `vs_req` toggles to the
+  island and `vs_pend` holds `blt_hold_o`; `vs_ack` toggles back -> released. A command
+  that ends while a sweep is pending gets its own sweep afterwards (`vs_again`). The hold
+  is `vs_pend or blt_busy_d`, so the clock in which the registered busy bit falls is
+  covered too. `rtg_blitter.vhd` got `m_hold_i` (default '0': Megamiga's instantiation is
+  unchanged), ORed into the CMD read's bit 0; `m_busy_o` itself is unchanged (vramfp's
+  read cache is still dropped by it). `mega65.vhd` wires `main_blt_busy` into main.vhd
+  and `main_blt_hold` back.
+- `mac_bus.v` -> `ap040_island.v` (`vinv_req` in, `vinv_ack` out, 2-FF synchronisers as the
+  sonic-coh toggles): `c_vi_pend` is the level to the compat's new `cache_vinv_req`,
+  `cache_vinv_done` clears it and toggles the answer back.
+- `ap040_cache.v`: `vinv_req`/`vinv_done`, a second flavour of `C_SWEEP` (`sweep_vram`): two
+  clocks a row over the 64 data rows - port A reads the row's tags at `sweep_cnt`, then
+  the valid bits of the VRAM-tagged, not-dirty ways are cleared (`vs_we`, a third writer
+  of `vb` behind the snoop/store invalidates: a snoop in the clear clock makes the clear
+  wait a clock, the row is re-read meanwhile). No tag write (`sweep_hit` is off for it: the
+  CINV sweep's row clear must not fire), no push. A pending sweep goes before every other
+  access (`rd_accept`, `wr_accept_upd`, `need_push` gated like `cinv_req`) and the data fast
+  path refuses hits while one is pending (a VRAM line may be stale until the sweep; the
+  main path then waits for idle). ~130 core clocks = 3 us: the bench measured 92..110 bus
+  clocks from toggle to ack. A fill in flight when the sweep is requested ends before it
+  (the FSM is not idle), so a line that was read before the blitter's last write is dropped
+  and one read after is harmless to drop; a request issued before the blit's last write
+  whose data arrives after the sweep cannot happen - the cache holds its FSM in the fill.
+- Bench `CORE/sim/mac/tb_vinv.sv` + `move16_asm/vinv.s` (in `run.sh`): the real island, the
+  SDRAM slot model and tb_move16's VRAM adapter model; the program caches VRAM lines and
+  dirties RAM lines, the bench rewrites the VRAM behind the cache, toggles and waits. Five
+  tests: a cached VRAM line fresh after the sweep; dirty RAM lines survive it; four DMA
+  writes (the dc_* handshake, as the SONIC) during the sweep - the snooped RAM line and the
+  VRAM line both fresh afterwards; lines in the window's second MB and at the end of the
+  row space; a read right behind the toggle (the fast path's refusal). PASS.
+- The existing benches: `tb_dmacoh` PASS (the ports added to the six island benches);
+  `run_dmastress.sh` and `run_stale.sh race` run after (below). Vivado's RTL elaboration of
+  the R6 project (`elab_check.tcl`) OK.
+
+**The extension (version 5).** `blit.h`: `BLT_ROP`, `BltFillR/BltCopyR` with a ROP (the
+plain ones pass 0; `BltTemplate` sets 0), `BltHasRop` (write 2, read back), `FlushBy(-1)` =
+nothing. `qdinit.c`: at install `acc.hwRop = BltHasRop()`, and with it `FlushCheck(-1, ...)`
+must say "fresh" with nothing flushed (then `flushSel` 0: no flush anywhere; else the old
+detection). The hook reads the mode's parts - bit 3 pattern/source, bit 2 "not" (the
+pattern inverted first; the ROM's INVERTFLAG must agree), bits 1:0 the operation = the
+ROP - and does pattern fills (solid: the pixel inverted; dithers: `PatFill` inverts the
+rows and passes the ROP) and same-depth screen copies with it; the notSrc* modes stay with
+the ROM (a source the blitter cannot invert). Counters `hwRop`, `bbRop[op]` (Or/Xor/Bic).
+The monitor says which core it runs on and the ROP counts; QDBench has InvertRect 400x300
+and 60x16, PaintRect patXor gray, CopyBits srcOr; PatCheck compares InvertRect, the three
+pattern pen modes and the three source modes with the ROM over a gray dither, with the
+counts; BlitTest has the ROP register, an XOR fill read back, "fresh after busy without a
+flush" and the 256 KB fill timed without the flush.
+
+**Status.** Built: `M6-rop-R6`, incremental from M6-flp2-R6's routed checkpoint, WNS +0.208,
+WHS +0.008 (saved in ~/megamac-builds with its fw/ patch directory); the tools on the ISO;
+NOT yet on the board. The island regressions on the changed sources: tb_dmacoh, the six
+`run_dmastress.sh` cases and `run_stale.sh race` all PASS. To check there, in this order: BlitTest (ROP register OK, XOR
+fill OK, "no flush: fresh after busy" OK - the sweep; then the fill without flush against
+the one with it), PatCheck (every line matching, the ROP lines "on the blitter"), QDBench
+(the small EraseRect should fall well below 295 us; InvertRect; the text rows for the
+record), then the Finder, a text selection and the caret.

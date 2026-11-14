@@ -4,8 +4,8 @@ set -e
 cd "$(dirname "$0")"
 R=../../
 W=$(mktemp -d)
-nvc --std=2008 --work=work:"$W"/work -a $R/../M2M/vhdl/tdp_ram.vhd $R/rtl_mac/via6522.vhd $R/vhdl/mac_rtc.vhd $R/vhdl/mac_adb.vhd $R/vhdl/mac_esp.vhd $R/vhdl/mac_scsi.vhd $R/vhdl/mac_dafb.vhd $R/vhdl/mac_mouse.vhd $R/vhdl/mac_keyboard.vhd $R/vhdl/mac_vexp.vhd $R/vhdl/mac_scc.vhd $R/vhdl/mac_asc.vhd $R/vhdl/mac_pram_bridge.vhd $R/vhdl/rtg_vram.vhd $R/vhdl/mac_vramfp.vhd $R/vhdl/mac_sonic.vhd tb_rtc.vhd tb_pram.vhd tb_adb.vhd tb_esp.vhd tb_scsi.vhd tb_dafb.vhd tb_vexp.vhd tb_scc.vhd tb_asc.vhd tb_vramfp.vhd tb_sonic.vhd
-for tb in tb_rtc tb_adb tb_esp tb_scsi tb_dafb tb_vexp tb_scc tb_asc tb_pram tb_vramfp tb_sonic; do
+nvc --std=2008 --work=work:"$W"/work -a $R/../M2M/vhdl/tdp_ram.vhd $R/vhdl/rtg_blitter.vhd tb_blitter.vhd $R/rtl_mac/via6522.vhd $R/vhdl/mac_rtc.vhd $R/vhdl/mac_adb.vhd $R/vhdl/mac_esp.vhd $R/vhdl/mac_scsi.vhd $R/vhdl/mac_dafb.vhd $R/vhdl/mac_mouse.vhd $R/vhdl/mac_keyboard.vhd $R/vhdl/mac_vexp.vhd $R/vhdl/mac_scc.vhd $R/vhdl/mac_asc.vhd $R/vhdl/mac_pram_bridge.vhd $R/vhdl/rtg_vram.vhd $R/vhdl/mac_vramfp.vhd $R/vhdl/mac_sonic.vhd tb_rtc.vhd tb_pram.vhd tb_adb.vhd tb_esp.vhd tb_scsi.vhd tb_dafb.vhd tb_vexp.vhd tb_scc.vhd tb_asc.vhd tb_vramfp.vhd tb_sonic.vhd
+for tb in tb_rtc tb_adb tb_esp tb_scsi tb_dafb tb_vexp tb_scc tb_asc tb_pram tb_vramfp tb_sonic tb_blitter; do
     nvc --std=2008 --work=work:"$W"/work -e $tb
     nvc --std=2008 --work=work:"$W"/work -r --stop-time=20ms $tb 2>&1 | grep -E 'PASS|FAIL' | sed 's/^.*Report //'
 done
@@ -14,5 +14,10 @@ iverilog -g2012 -o "$W"/tb_l2.vvp -I $R/rtl_mac/ap040 $R/rtl_mac/ap040/ap040_l2.
 # the DMA coherency handshake on the whole island (sonic-coh): the program needs vasmm68k_mot
 if command -v vasmm68k_mot > /dev/null; then
 	./run_move16.sh prep > /dev/null && python3 hoist_iverilog13.py iverilog -g2012 -I $R/rtl_mac/ap040 -o "$W"/tb_dmacoh.vvp tb_dmacoh.sv $R/rtl_mac/ap040/ap040_pipe_pkg.sv $(ls work/rtl/*.v) 2>&1 | { grep -E "error" || true; } ; timeout 600 vvp "$W"/tb_dmacoh.vvp | grep -E "^PASS|^FAIL"
+	# the blitter's VRAM sweep of the data cache (blit-sweep, 2026-11-14): the program vinv.s (move16_asm) must be assembled
+	( cd move16_asm && vasmm68k_mot -Fbin -m68040 -no-opt -quiet -o vinv.bin vinv.s && python3 -c "
+d = open('vinv.bin', 'rb').read(); d += bytes(-len(d) % 4)
+open('vinv.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') for i in range(0, len(d), 4)) + '\n')" )
+	python3 hoist_iverilog13.py iverilog -g2012 -I $R/rtl_mac/ap040 -o "$W"/tb_vinv.vvp tb_vinv.sv $R/rtl_mac/ap040/ap040_pipe_pkg.sv $(ls work/rtl/*.v) 2>&1 | { grep -E "error" || true; } ; timeout 600 vvp "$W"/tb_vinv.vvp | grep -E "^PASS|^FAIL"
 fi
 rm -rf "$W"

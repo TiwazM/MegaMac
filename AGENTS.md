@@ -213,6 +213,17 @@ verbatim so upstream merges stay easy:
   these blits already) and old ports were 2.4 % of the rectangle calls on the measured boot.
   Counters `opCalls/opDone/opOff`, PatCheck and QDBench have old-port cases. `qdctx.h` = the block.
   History: fantasy-mac.md "M6.4" and the three 2026-11-09 entries.
+- **M6.5 raster ops + cache sweep (2026-11-14, built as M6-rop-R6 at +0.208, NOT yet on the board):** `rtg_blitter.vhd`
+  register $26 `ROP` (1 OR, 2 XOR, 3 BIC with the old byte; reads back; the plane-mask read-modify-write
+  path, every command) - the inverts (notPatXor = every selection/caret) and srcOr copies at the `_BitBlt`
+  hook. And **blit-sweep**: when a command ends, the island's L1 data cache drops its VRAM-tagged lines
+  (write-through, never dirty; `ap040_cache.v` `C_SWEEP` with `sweep_vram`, 2 clocks a row, ~3 us) and the
+  CMD busy bit is held meanwhile (`main.vhd` `p_sweep` -> `vinv_req/vinv_ack` through mac_bus/island/
+  compat -> `rtg_blitter m_hold_i`), so the extension flushes NOTHING after a blit (the `_HWPriv` CPUSHA
+  pushed every dirty RAM line and emptied the cache: ~265 us a blit). Extension version 5 (`hwRop`,
+  `bbRop[]`, `flushSel` 0 = no flush); BlitTest/PatCheck/QDBench have ROP and sweep cases. Benches
+  `tb_blitter.vhd` (nvc) and `tb_vinv.sv` (the island; in `run.sh`); the six island benches got the
+  new ports. History: fantasy-mac.md "2026-11-14".
 - **Floppy: line (2026-11-07/08, builds M6-flp-R6, M6-flp2-R6):** a raw floppy image as a small
   WRITABLE REMOVABLE SCSI disk (ID 1, `mac_scsi.vhd`'s third target, INQUIRY RMB) in unit 0's
   address space behind the disk image: [disk][floppy][128 virtual blocks beyond the engine's sector

@@ -9,7 +9,8 @@
  * transfer modes the _BitBlt hook refuses on the screen); t switches text on the blitter
  * on and off (it is off after a start since 2026-11-09: at 8 bit the ROM is faster), + and -
  * set the shortest string it takes, q quits. Version 4: the old-style ports' counters and the
- * _BitBlt hook's pattern gate.
+ * _BitBlt hook's pattern gate. Version 5: the raster operations (the core's blitter ORs, XORs
+ * and BICs; the inverts) and whether the core sweeps the cache itself (no flush).
  *
  * History: until 2026-11-01 this application installed the patches itself and found out
  * that the Process Manager keeps an application's trap patches private to it.
@@ -55,6 +56,15 @@ static void DrawWindow(void)
     } else {
         MoveTo(16, 38); DrawString(ctx->enabled ? "\pextension installed, ENABLED - click to switch it off" : "\pextension installed, OFF - click to switch it on");
         ShowCount(56, "\pflush selector", (unsigned long)ctx->flushSel);
+        if (ctx->version >= 5) {
+            MoveTo(240, 56);
+            if (ctx->hwRop) {
+                DrawString("\pcore: raster ops + cache sweep (no flush)   ROP calls Or/Xor/Bic ");
+                NumToString((long)ctx->bbRop[1], s); DrawString(s); DrawString("\p/");
+                NumToString((long)ctx->bbRop[2], s); DrawString(s); DrawString("\p/");
+                NumToString((long)ctx->bbRop[3], s); DrawString(s);
+            } else DrawString("\pcore without raster ops: inverts and Or/Xor/Bic stay with the ROM");
+        }
         ShowCount(70, "\pStdRect calls / on the blitter", ctx->rectCalls); MoveTo(260, 70); NumToString((long)ctx->rectDone, s); DrawString(s);
         ShowCount(84, "\pStdBits calls / on the blitter", ctx->bitsCalls); MoveTo(260, 84); NumToString((long)ctx->bitsDone, s); DrawString(s);
         MoveTo(16, 102); DrawString("\pto the ROM because:");

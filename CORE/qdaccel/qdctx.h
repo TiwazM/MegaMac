@@ -4,7 +4,8 @@
  * resource's base + `nm acc`. Fields are only ever APPENDED: the entry code in qdinit.c
  * addresses some by offset (asserted there), PatCheck reads 836/840, and an older tool must
  * still find what it knows in a newer extension (`version` says how far the block goes:
- * 2 = up to psm, 3 = the text fields, 4 = the old-style port counters).
+ * 2 = up to psm, 3 = the text fields, 4 = the old-style port counters, 5 = the raster
+ * operations and the hardware sweep).
  */
 #ifndef MEGAMAC_QDCTX_H
 #define MEGAMAC_QDCTX_H
@@ -88,6 +89,14 @@ typedef struct Ctx {
     /* the eight classic colours' pixel values on the 8-bit screen (Color2Index of QDColors),
        valid for the device colour table of seed ocSeed */
     unsigned long ocSeed, ocValid, ocPix[8];
+    /* version 5 (2026-11-14, blit-rop / blit-sweep): hwRop = 1 when the core's blitter has the
+       ROP register (OR / XOR / BIC with the old byte) and drops the data cache's VRAM lines
+       itself when a command ends (busy stays set until then) - then flushSel is 0 and nothing
+       is flushed after a blit. bbRop[op]: the _BitBlt calls done with a raster operation, by
+       QuickDraw's op (1 Or, 2 Xor, 3 Bic; [0] unused); the inverts (InvertRect, hilite, the
+       caret) are notPatXor = XOR with the inverted pattern. */
+    unsigned long hwRop;
+    unsigned long bbRop[4];
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

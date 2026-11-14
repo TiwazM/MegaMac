@@ -468,6 +468,7 @@ signal main_blt_rs            : std_logic_vector(7 downto 1);
 signal main_blt_din           : std_logic_vector(15 downto 0);
 signal main_blt_dout          : std_logic_vector(15 downto 0);
 signal main_blt_busy          : std_logic;
+signal main_blt_hold          : std_logic;   -- (blit-sweep) busy held until the data cache dropped its VRAM lines
 
 -- the access trace (mac_trace.vhd)
 signal main_cpu_pc            : std_logic_vector(31 downto 0);   -- clk_cpu domain
@@ -870,6 +871,8 @@ begin
          blt_rs_o             => main_blt_rs,
          blt_din_o            => main_blt_din,
          blt_dout_i           => main_blt_dout,
+         blt_busy_i           => main_blt_busy,
+         blt_hold_o           => main_blt_hold,
          trace_stb_o          => main_trace_stb,
          trace_addr_o         => main_trace_addr,
          trace_data_o         => main_trace_data,
@@ -1523,6 +1526,7 @@ begin
          m_data_i              => main_blt_din,
          m_data_o              => main_blt_dout,
          m_busy_o              => main_blt_busy,
+         m_hold_i              => main_blt_hold,
          h_clk_i               => hr_clk_i,
          h_rst_i               => hr_rst_i,
          h_quiet_i             => hr_vram_quiet,

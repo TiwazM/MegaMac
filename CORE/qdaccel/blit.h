@@ -30,12 +30,28 @@
 #define BLT_BG_HI    0x20
 #define BLT_BG_LO    0x22
 #define BLT_MASK     0x24
+#define BLT_ROP      0x26        /* 2026-11-14: 0 copy, 1 OR, 2 XOR, 3 old AND NOT new; reads back (an older core reads 0) */
+
+#define BLT_ROP_COPY 0
+#define BLT_ROP_OR   1
+#define BLT_ROP_XOR  2
+#define BLT_ROP_BIC  3
 
 #define BLT_CMD_FILL 1
 #define BLT_CMD_COPY 2
 #define BLT_CMD_TEMPLATE 3
 
 static inline int BltPresent(void) { return BLT_REG(BLT_IDREG) == BLT_ID; }
+/* a core with the raster operations also drops the CPU's cached VRAM lines itself when a
+   command ends (the sweep, busy held meanwhile): no flush is needed after a blit there */
+static inline int BltHasRop(void)
+{
+    int r;
+    BLT_REG(BLT_ROP) = BLT_ROP_XOR;
+    r = (BLT_REG(BLT_ROP) & 7) == BLT_ROP_XOR;
+    BLT_REG(BLT_ROP) = BLT_ROP_COPY;
+    return r;
+}
 static inline int BltBusy(void)    { return BLT_REG(BLT_CMD) & 1; }
 static inline void BltWait(void)   { while (BltBusy()) ; }
 
@@ -52,15 +68,17 @@ static inline void FlushBoth(void)
 {
     __asm__ volatile(".word 0xA0BD" : : : "d0", "d1", "d2", "a0", "a1", "cc", "memory");
 }
-/* run flush candidate `sel` (0 = _FlushCodeCache, 1/2 = _HWPriv selectors) */
-static inline void FlushBy(long sel) { if (sel == 0) FlushBoth(); else HWPrivSel(sel); }
+/* run flush candidate `sel` (0 = _FlushCodeCache, 1/2 = _HWPriv selectors; < 0 = none: the
+   core sweeps the cache itself) */
+static inline void FlushBy(long sel) { if (sel < 0) return; if (sel == 0) FlushBoth(); else HWPrivSel(sel); }
 
 /* a fill: dst = VRAM byte offset of the first line, dstride = signed bytes to the next line,
    width in bytes, height in lines, pat = the four bytes in memory order, bpp = 1, 2 or 4 */
-static inline void BltFill(unsigned long dst, short dstride, unsigned short width, unsigned short height,
-                           unsigned long pat, unsigned short bpp)
+static inline void BltFillR(unsigned long dst, short dstride, unsigned short width, unsigned short height,
+                            unsigned long pat, unsigned short bpp, unsigned short rop)
 {
     BltWait();
+    BLT_REG(BLT_ROP)     = rop;
     BLT_REG(BLT_DST_HI)  = (unsigned short)(dst >> 16);
     BLT_REG(BLT_DST_LO)  = (unsigned short)dst;
     BLT_REG(BLT_DSTRIDE) = (unsigned short)dstride;
@@ -72,13 +90,19 @@ static inline void BltFill(unsigned long dst, short dstride, unsigned short widt
     BLT_REG(BLT_MASK)    = 0xFF;
     BLT_REG(BLT_CMD)     = BLT_CMD_FILL;
 }
+static inline void BltFill(unsigned long dst, short dstride, unsigned short width, unsigned short height,
+                           unsigned long pat, unsigned short bpp)
+{
+    BltFillR(dst, dstride, width, height, pat, bpp, BLT_ROP_COPY);
+}
 
 /* a copy: src/dst = VRAM byte offsets of the first line done, signed strides (negative:
    bottom-up, for a destination behind the source), width in bytes, height in lines */
-static inline void BltCopy(unsigned long src, short sstride, unsigned long dst, short dstride,
-                           unsigned short width, unsigned short height)
+static inline void BltCopyR(unsigned long src, short sstride, unsigned long dst, short dstride,
+                            unsigned short width, unsigned short height, unsigned short rop)
 {
     BltWait();
+    BLT_REG(BLT_ROP)     = rop;
     BLT_REG(BLT_SRC_HI)  = (unsigned short)(src >> 16);
     BLT_REG(BLT_SRC_LO)  = (unsigned short)src;
     BLT_REG(BLT_DST_HI)  = (unsigned short)(dst >> 16);
@@ -89,6 +113,11 @@ static inline void BltCopy(unsigned long src, short sstride, unsigned long dst, 
     BLT_REG(BLT_HEIGHT)  = height;
     BLT_REG(BLT_MASK)    = 0xFF;
     BLT_REG(BLT_CMD)     = BLT_CMD_COPY;
+}
+static inline void BltCopy(unsigned long src, short sstride, unsigned long dst, short dstride,
+                           unsigned short width, unsigned short height)
+{
+    BltCopyR(src, sstride, dst, dstride, width, height, BLT_ROP_COPY);
 }
 
 /* Does candidate `sel` do its job SAFELY? (1) a VRAM line read into the data cache, then
@@ -124,6 +153,7 @@ static inline void BltTemplate(unsigned long src, short sstride, unsigned short 
                                unsigned long pat, unsigned short bpp)
 {
     BltWait();
+    BLT_REG(BLT_ROP)     = BLT_ROP_COPY;
     BLT_REG(BLT_SRC_HI)  = (unsigned short)(src >> 16);
     BLT_REG(BLT_SRC_LO)  = (unsigned short)src;
     BLT_REG(BLT_DST_HI)  = (unsigned short)(dst >> 16);

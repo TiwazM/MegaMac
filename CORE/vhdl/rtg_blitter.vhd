@@ -23,6 +23,9 @@
 --   $1E      ID      read: $B11B
 --   $20/$22  BGPAT   template: background pattern, like PAT
 --   $24      MASK    bits 7:0: plane mask for every byte written (CLUT screens); $FF = none
+--   $26      ROP     (MegaMac 2026-11-14) bits 2:0: how a new byte meets the old one: 0 = it
+--                    replaces it, 1 = OR, 2 = XOR, 3 = old AND NOT new; every command, the
+--                    plane mask on top. Reads back (a core without it reads 0).
 --
 -- The driver sets the parameters, then CMD, and waits for busy = 0 before it touches any of them
 -- again and before the CPU accesses the board memory (Picasso96 calls WaitBlitter for that).
@@ -41,7 +44,11 @@
 --
 -- Plane mask: with MASK /= $FF each destination block is read before it is written, and only the
 -- bits set in MASK change: written byte = (old and not MASK) or (new and MASK). The AmigaOS console
--- draws with a mask on 256-colour screens.
+-- draws with a mask on 256-colour screens. A raster operation (ROP /= 0) takes the same path: the
+-- new byte is combined with the old one first (QuickDraw's patXor inverts, srcOr adds).
+--
+-- m_hold_i (MegaMac): while it is set the CMD register reads busy although the engine is done -
+-- the CPU's data cache is dropping the lines the command overwrote (main.vhd's sweep).
 --
 -- Ordering with the CPU's own writes: they travel rtg_vram -> avm_fifo -> rtg_wcomb. A start waits
 -- until that path has been quiet (quiet_i: FIFO output empty and the combiner holding nothing) for
@@ -72,6 +79,7 @@ entity rtg_blitter is
       m_data_i              : in  std_logic_vector(15 downto 0);
       m_data_o              : out std_logic_vector(15 downto 0);   -- valid the clock after m_sel_i
       m_busy_o              : out std_logic;     -- a command is pending or running (core clock)
+      m_hold_i              : in  std_logic := '0';   -- CMD reads busy while set too (MegaMac)
 
       -- engine (HyperRAM clock)
       h_clk_i               : in  std_logic;
@@ -109,6 +117,7 @@ architecture synthesis of rtg_blitter is
    signal m_par_tctrl  : std_logic_vector( 4 downto 0) := (others => '0');
    signal m_par_bgpat  : std_logic_vector(31 downto 0) := (others => '0');
    signal m_par_mask   : std_logic_vector( 7 downto 0) := (others => '1');
+   signal m_par_rop    : std_logic_vector( 2 downto 0) := (others => '0');
    signal m_req        : std_logic := '0';  -- toggles on every command
    signal m_ack_meta   : std_logic := '0';
    signal m_ack        : std_logic := '0';
@@ -145,6 +154,8 @@ architecture synthesis of rtg_blitter is
    signal bgpat        : std_logic_vector(31 downto 0) := (others => '0');
    signal mask         : std_logic_vector(7 downto 0) := (others => '1');
    signal masked       : std_logic := '0';
+   signal rop          : std_logic_vector(2 downto 0) := (others => '0');
+   signal rmw          : std_logic := '0';                          -- the old block is read first (mask or ROP)
 
    -- template: a 32-bit window over the source line in the line buffer: tcur = buffer word tw,
    -- the next word is buf_rdata (buf_raddr = tw + 1); tofs = template bit of the lane 0 pixel of
@@ -264,14 +275,16 @@ begin
                when 16 => m_par_bgpat(31 downto 16) <= m_data_i;
                when 17 => m_par_bgpat(15 downto 0)  <= m_data_i;
                when 18 => m_par_mask               <= m_data_i(7 downto 0);
+               when 19 => m_par_rop                <= m_data_i(2 downto 0);
                when others => null;
             end case;
          end if;
 
          m_dout <= (others => '0');
          case to_integer(unsigned(m_rs_i)) is
-            when 11     => m_dout(0) <= m_req xor m_ack;
+            when 11     => m_dout(0) <= (m_req xor m_ack) or m_hold_i;
             when 15     => m_dout    <= x"B11B";
+            when 19     => m_dout(2 downto 0) <= m_par_rop;
             when others => null;
          end case;
       end if;
@@ -342,10 +355,16 @@ begin
                   inv   <= m_par_tctrl(4);
                   bgpat <= m_par_bgpat;
                   mask  <= m_par_mask;
+                  rop   <= m_par_rop;
                   if m_par_mask = x"FF" then
                      masked <= '0';
                   else
                      masked <= '1';
+                  end if;
+                  if m_par_mask = x"FF" and m_par_rop = "000" then
+                     rmw <= '0';
+                  else
+                     rmw <= '1';
                   end if;
                   sline <= unsigned(m_par_src);
                   dline <= unsigned(m_par_dst);
@@ -461,7 +480,7 @@ begin
                   st_k      <= resize(wr_word - wr_first, 12) + ("00000000000" & d1) - 1;
                   buf_raddr <= resize(wr_word - wr_first, 12) + ("00000000000" & d1) - 1;
                end if;
-               if masked = '1' then
+               if rmw = '1' then
                   state  <= E_DRD_REQ;                   -- first the old contents of the block
                else
                   state  <= E_STAGE;
@@ -554,6 +573,12 @@ begin
                   if expd = '1' and jam2 = '0' then      -- JAM1: clear bits are not written
                      v_be := v_be and (v_b1 & v_b0);
                   end if;
+                  case rop is                            -- raster operation with the old block
+                     when "001"  => v_w := st_dd(v_i) or v_w;
+                     when "010"  => v_w := st_dd(v_i) xor v_w;
+                     when "011"  => v_w := st_dd(v_i) and not v_w;
+                     when others => null;
+                  end case;
                   if masked = '1' then                   -- plane mask: keep the other bits
                      v_w := (st_dd(v_i) and not (mask & mask)) or (v_w and (mask & mask));
                   end if;

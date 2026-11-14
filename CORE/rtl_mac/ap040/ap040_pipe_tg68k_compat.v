@@ -105,6 +105,10 @@ module ap040_pipe_tg68k_compat
 	input         cache_dma_pend,
 	input  [31:0] cache_dma_addr,
 	output        cache_dma_wait,
+	// MegaMac 2026-11-14 (blit-sweep): drop the data cache's VRAM lines (a level, answered
+	// by a one-clock cache_vinv_done; ap040_cache.v vinv_*)
+	input         cache_vinv_req,
+	output        cache_vinv_done,
 	input         cache_z2_ena,
 	// Megamiga, October 2026: A31..A24 of a 16 MB Zorro III board (was
 	// A31..A27, a 128 MB window: the RTG board next to the RAM board fell into
@@ -895,6 +899,8 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		.cinv_ic(cinv_ic),
 		.cinv_dc(cinv_dc),
 		.cinv_done(cinv_done),
+		.vinv_req(cache_vinv_req),      // MegaMac (blit-sweep)
+		.vinv_done(cache_vinv_done),
 
 		.c_req(mm_req),
 		.c_write(mm_write),
@@ -961,6 +967,7 @@ else begin : g_nocache
 	assign b_wline  = mm_wline;     // a line READ has no answer without the cache (unsupported here)
 	assign mm_rline = 96'd0;
 	assign cinv_done = 1'b1;
+	assign cache_vinv_done = 1'b1;   // MegaMac (blit-sweep): no cache, nothing to drop
 	assign ifp_hit   = 1'b0;    // no cache, no instruction read path
 	assign ifp_try   = 1'b0;
 	assign dfp_hit   = 1'b0;

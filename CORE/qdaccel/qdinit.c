@@ -47,6 +47,7 @@
 CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 788);
 CTX_AT(bbPatFill, 836); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
+CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
 
 /* boot diagnostics (2026-11-01): three 16-bit writes into blitter registers no blit is using
    (SRC hi/lo, BG hi) - the trace ring's filter on the blitter window records them with the PC */
@@ -62,7 +63,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 4, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 5, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 8 };      /* oldText, textOn (off; the monitor's switch), textMin */
 
@@ -554,10 +555,11 @@ enum { P_SHAPE, P_STRIDE, P_ROOM, P_WIDTH };   /* bbWhy2: why a pattern fill wen
      screen (the cache `pc*`: the same expansion and width skip the writes), and each pattern
      row is a copy from there with a source stride of 0.
    The destination stride rows*rowBytes must fit the blitter's signed 16-bit stride. */
-static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n, int prow, int *why)
+static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n, int prow, int *why, int rop, int inv)
 {
     int rows, i, j, k, w, dbx, top, bot, y, cnt, fits = 1;
     unsigned long dst, stride, pat, wb, need, scr, end;
+    unsigned char xr = inv ? 0xFF : 0;              /* 2026-11-14: a notPat* mode inverts the pattern first */
 
     if (prow < 4 || (prow & (prow - 1)) != 0 || n < prow || (n & (prow - 1)) != 0) { *why = P_SHAPE; return 0; }
     rows = n / prow;
@@ -576,7 +578,7 @@ static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n
         wb = ((unsigned long)w + prow + 15) & ~15UL;
         end = ds->off + (unsigned long)ds->rowBytes * (ds->bounds.bottom - ds->bounds.top);
         if (acc.pcN == (unsigned long)n && acc.pcRow == (unsigned long)prow && acc.pcWb >= wb && acc.pcScr >= end) {
-            for (k = 0; k < n; k++) if (acc.pc[k] != xp[k]) break;
+            for (k = 0; k < n; k++) if (acc.pc[k] != (unsigned char)(xp[k] ^ xr)) break;
             if (k == n) { wb = acc.pcWb; scr = acc.pcScr; goto cached; }
         }
         need = (unsigned long)rows * wb;
@@ -587,10 +589,10 @@ static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n
             volatile unsigned long *vp = (volatile unsigned long *)(VRAM_BASE + scr + (unsigned long)i * wb);
             const unsigned char *row = xp + i * prow;
             for (j = 0; j < (int)wb; j += 4)
-                *vp++ = ((unsigned long)row[j & (prow - 1)] << 24) | ((unsigned long)row[(j + 1) & (prow - 1)] << 16) |
-                        ((unsigned long)row[(j + 2) & (prow - 1)] << 8) | row[(j + 3) & (prow - 1)];
+                *vp++ = (((unsigned long)row[j & (prow - 1)] << 24) | ((unsigned long)row[(j + 1) & (prow - 1)] << 16) |
+                        ((unsigned long)row[(j + 2) & (prow - 1)] << 8) | row[(j + 3) & (prow - 1)]) ^ (inv ? 0xFFFFFFFFUL : 0);
         }
-        for (k = 0; k < n; k++) acc.pc[k] = xp[k];
+        for (k = 0; k < n; k++) acc.pc[k] = (unsigned char)(xp[k] ^ xr);
         acc.pcN = (unsigned long)n; acc.pcRow = (unsigned long)prow; acc.pcWb = wb; acc.pcScr = scr;
     cached: ;
     }
@@ -602,12 +604,12 @@ static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n
         dst = ds->off + (unsigned long)y * ds->rowBytes + (unsigned long)dbx;
         if (fits) {
             const unsigned char *row = xp + i * prow;
-            pat = ((unsigned long)row[dbx & (prow - 1)] << 24) | ((unsigned long)row[(dbx + 1) & (prow - 1)] << 16) |
-                  ((unsigned long)row[(dbx + 2) & (prow - 1)] << 8) | row[(dbx + 3) & (prow - 1)];
-            BltFill(dst, (short)stride, (unsigned short)w, (unsigned short)cnt, pat, 4);
+            pat = (((unsigned long)row[dbx & (prow - 1)] << 24) | ((unsigned long)row[(dbx + 1) & (prow - 1)] << 16) |
+                  ((unsigned long)row[(dbx + 2) & (prow - 1)] << 8) | row[(dbx + 3) & (prow - 1)]) ^ (inv ? 0xFFFFFFFFUL : 0);
+            BltFillR(dst, (short)stride, (unsigned short)w, (unsigned short)cnt, pat, 4, (unsigned short)rop);
         } else
-            BltCopy(scr + (unsigned long)i * wb + (unsigned long)(dbx & (prow - 1)), 0, dst, (short)stride,
-                    (unsigned short)w, (unsigned short)cnt);
+            BltCopyR(scr + (unsigned long)i * wb + (unsigned long)(dbx & (prow - 1)), 0, dst, (short)stride,
+                    (unsigned short)w, (unsigned short)cnt, (unsigned short)rop);
     }
     LOGOP(fits ? 5 : 6, ds->off + (unsigned long)top * ds->rowBytes + dbx, w, bot - top, ((unsigned long)rows << 16) | prow);
     if (fits) acc.bbPatFill++; else acc.bbPatCopy++;
@@ -619,7 +621,7 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     Scr ds, ss;
     Rect mr;
     short mode, dshift, w, h, st, sl;
-    int i, n = 0, why = -1, prow = 0, solid = 1, pwhy = 0, g;
+    int i, n = 0, why = -1, prow = 0, solid = 1, pwhy = 0, g, rop, inv;
     unsigned long pix = 0, pat = 0, dst, src;
     const unsigned char *xp = NULL;
 
@@ -627,13 +629,22 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     mode = FR_W(fp, FR_LOCMODE);
     dshift = FR_W(fp, FR_DSTSHIFT);
     mr = *(const Rect *)((const char *)fp + FR_MINRECT);
+    /* 2026-11-14: the transfer mode's parts - bit 3 pattern (else the source), bit 2 "not"
+       (the pattern or source inverted first: the board's inverts are notPatXor, mode 14),
+       bits 1:0 the operation (copy, Or, Xor, Bic) = the blitter's ROP on a core that has it.
+       The ROM's INVERTFLAG must agree with bit 2 (what else it could mean is unknown). A
+       source cannot be inverted by the blitter: the notSrc* modes stay with the ROM. */
+    rop = mode & 3;
+    inv = (mode & 4) != 0;
     if (!acc.enabled) why = B_OFF;
-    else if (FR_L(fp, FR_INVERTFLAG) != 0) why = B_INVERT;
-    else if (mode != 0 && mode != 8) why = B_MODE;
+    else if ((FR_L(fp, FR_INVERTFLAG) != 0) != inv) why = B_INVERT;
+    else if ((mode & ~15) != 0) why = B_MODE;
+    else if (!acc.hwRop && (rop != 0 || inv)) why = (inv ? B_INVERT : B_MODE);
+    else if (inv && !(mode & 8)) why = B_INVERT;
     else if (!PixScreen(dp, &ds)) why = B_DST;
     else if ((dshift == 3 ? 1 : dshift == 4 ? 2 : 0) != ds.bpp) why = B_DEPTH;
     else if (mr.right <= mr.left || mr.bottom <= mr.top || mr.right - mr.left > 4000) why = B_SIZE;
-    if (why < 0 && mode == 8) {                          /* a fill: one pixel value in the expansion? */
+    if (why < 0 && (mode & 8)) {                         /* a fill: one pixel value in the expansion? */
         xp = (const unsigned char *)FR_L(fp, FR_EXPAT);
         prow = FR_W(fp, FR_PATROW);
         n = FR_W(fp, FR_PATVMASK) + 1;
@@ -652,10 +663,11 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         } else {
             for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { solid = 0; break; }
             if (solid) { pix = (ds.bpp == 1) ? xp[0] : (((unsigned long)xp[0] << 8) | xp[1]);
+                         if (inv) pix ^= (ds.bpp == 1) ? 0xFF : 0xFFFF;
                          pat = (ds.bpp == 1) ? (pix << 24) : (pix << 16); }
         }
     }
-    if (why < 0 && mode == 0) {                          /* a copy: screen to screen, same depth */
+    if (why < 0 && !(mode & 8)) {                        /* a copy: screen to screen, same depth */
         if (!PixScreen(sp, &ss)) why = B_SRC;
         else if (FR_W(fp, FR_SRCSHIFT) != dshift || ss.bpp != ds.bpp) why = B_DEPTH;
     }
@@ -679,14 +691,14 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     w = (short)((mr.right - mr.left) * ds.bpp);
     h = (short)(mr.bottom - mr.top);
     dst = ds.off + (unsigned long)(mr.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(mr.left - ds.bounds.left) * ds.bpp;
-    if (mode == 8 && !solid) {
-        int ok = PatFill(&ds, &mr, xp, n, prow, &pwhy);
+    if ((mode & 8) && !solid) {
+        int ok = PatFill(&ds, &mr, xp, n, prow, &pwhy, rop, inv);
         CopyLongs(acc.psm[ok], (const char *)fp - 152, 9);
         CopyLongs(acc.psm[ok] + 9, xp, n >= 64 ? 16 : (n + 3) / 4);   /* never past the expansion (review 2026-11-07) */
         if (!ok) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }
-    } else if (mode == 8) {
+    } else if (mode & 8) {
         LOGOP(3, dst, w, h, pat);
-        BltFill(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp);
+        BltFillR(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp, (unsigned short)rop);
         acc.bbFill++;
     } else {
         st = (short)(mr.top + (srcR->top - dstR->top));   /* the source rect, clipped like the destination */
@@ -697,12 +709,13 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         src = ss.off + (unsigned long)(st - ss.bounds.top) * ss.rowBytes + (unsigned long)(sl - ss.bounds.left) * ss.bpp;
         LOGOP(4, dst, w, h, src);
         if (dst > src)
-            BltCopy(src + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
-                    dst + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h);
+            BltCopyR(src + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
+                    dst + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop);
         else
-            BltCopy(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h);
+            BltCopyR(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop);
         acc.bbCopy++;
     }
+    if (rop) acc.bbRop[rop]++;
     BltWait();
     FlushBy(acc.flushSel - 1);
     return 0;
@@ -1021,8 +1034,16 @@ void _start(void)
     if (Button()) { acc.exitWhy = X_BUTTON; return; }       /* the escape hatch */
     if (!((Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)))) { acc.exitWhy = X_NOT32; return; }
     if (!BltPresent()) { acc.exitWhy = X_NOBLITTER; return; }
-    acc.flushSel = DetectFlush();
-    if (acc.flushSel == 0) { acc.exitWhy = X_NOFLUSH; return; }   /* no candidate both fresh and safe */
+    /* 2026-11-14: a core with the ROP register sweeps the data cache's VRAM lines itself when a
+       command ends - checked the same way (fresh after busy alone, nothing flushed), then no
+       flush at all (flushSel 0 = FlushBy(-1)); an older core gets the flush trap as before */
+    acc.hwRop = BltHasRop();
+    if (acc.hwRop) {
+        unsigned long ramProbe[8];
+        if (FlushCheck(-1, 0x1F0000UL, ramProbe) == 1) acc.flushSel = 0;
+        else { acc.hwRop = 0; acc.flushSel = DetectFlush(); }
+    } else acc.flushSel = DetectFlush();
+    if (acc.flushSel == 0 && !acc.hwRop) { acc.exitWhy = X_NOFLUSH; return; }   /* no candidate both fresh and safe */
     MARK(0x0005, acc.flushSel);
     acc.oldRect = (StdRectProc)GetToolTrap(_StdRect);
     acc.oldBits = (StdBitsProc)GetToolTrap(_StdBits);

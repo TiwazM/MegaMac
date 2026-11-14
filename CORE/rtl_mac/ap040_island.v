@@ -126,6 +126,11 @@ module ap040_island
 	input             dc_we,
 	input      [31:0] dc_addr,
 	output reg        dc_ack,
+	// MegaMac 2026-11-14 (blit-sweep): vinv_req toggles (bus clock) when the blitter has
+	// finished a command; vinv_ack toggles back once the core's data cache has dropped
+	// every VRAM line it held (the blitter wrote behind them), ~130 core clocks
+	input             vinv_req,
+	output            vinv_ack,
 	input             cache_z2_ena,
 	input       [7:0] cache_z3_base0,
 	input             cache_z3_ena0,
@@ -310,6 +315,10 @@ reg  [31:0] c_dc_addr;
 reg         c_dc_pend;                    // to the compat: cache_dma_pend
 wire        c_dc_wait;                    // from the compat
 reg         c_dc_done_t;                  // toggles to the bus side
+// MegaMac (blit-sweep): the VRAM sweep request in the CPU clock
+(* ASYNC_REG = "TRUE" *) reg [1:0] c_vi_s;
+reg         c_vi_p, c_vi_pend, c_vi_done_t;
+wire        c_vi_done;
 wire        b_ack_t;                      // bus side: toggles once per answer
 wire [127:0] b_rdata;                     // a line for a fill, else bits 31:0
 wire        b_err;
@@ -418,6 +427,7 @@ always @(posedge clk_cpu) begin
 	c_ack_s  <= {c_ack_s[0], b_ack_t};
 	c_snp_s  <= {c_snp_s[0], b_snp_t};
 	c_dc_s   <= {c_dc_s[0], dc_req};
+	c_vi_s   <= {c_vi_s[0], vinv_req};    // MegaMac (blit-sweep)
 	c_pf_s   <= {c_pf_s[0], b_pf_t};
 	c_ovl_s  <= {c_ovl_s[0], mac_overlay};
 	c_rpg_s0 <= b_rpg;
@@ -452,6 +462,9 @@ always @(posedge clk_cpu) begin
 		c_dc_st   <= 0;
 		c_dc_pend <= 0;
 		c_dc_done_t <= 0;
+		c_vi_p    <= c_vi_s[1];
+		c_vi_pend <= 0;
+		c_vi_done_t <= 0;
 		c_lk      <= 0;
 		pf_req <= 0; pf_pend <= 0; pf_poison <= 0; pf_alloc <= 0; pf_last_v <= 0;
 		c_pf_p <= c_pf_s[1];
@@ -529,6 +542,13 @@ always @(posedge clk_cpu) begin
 			l2_iaddr   <= b_snp_addr[31:4];
 			if (l2_pend && b_snp_addr[31:4] == l2_paddr) l2_poison <= 1;
 			if ((pf_pend || pf_alloc) && b_snp_addr[31:4] == pf_paddr) pf_poison <= 1;   // (move16line)
+		end
+		// MegaMac (blit-sweep): the blitter is done - the data cache drops its VRAM lines
+		c_vi_p <= c_vi_s[1];
+		if (c_vi_s[1] != c_vi_p) c_vi_pend <= 1;
+		else if (c_vi_pend && c_vi_done) begin
+			c_vi_pend   <= 0;
+			c_vi_done_t <= ~c_vi_done_t;
 		end
 		// MegaMac (sonic-coh): a DMA agent's coherency request - the cache pushes the line
 		// if dirty (the compat's wk_* port), then a write's line is invalidated like a
@@ -690,6 +710,8 @@ ap040_pipe_tg68k_compat #(
 	.cache_dma_pend(c_dc_pend),      // MegaMac (sonic-coh)
 	.cache_dma_addr(c_dc_addr),
 	.cache_dma_wait(c_dc_wait),
+	.cache_vinv_req(c_vi_pend),      // MegaMac (blit-sweep)
+	.cache_vinv_done(c_vi_done),
 	.cache_z2_ena(c_win_s1[9]),
 	.cache_z3_base0(c_win_s1[7:0]),
 	.cache_z3_ena0(c_win_s1[8]),
@@ -804,6 +826,8 @@ reg  [31:0] b_snp_addr_r;
 // MegaMac (sonic-coh): the CPU side's "done" toggle, and the wait for the queue to drain
 (* ASYNC_REG = "TRUE" *) reg [2:0] b_dc_s;
 reg         b_dc_p, b_dc_wait;
+(* ASYNC_REG = "TRUE" *) reg [1:0] b_vi_s;   // MegaMac (blit-sweep): the sweep's done toggle
+assign      vinv_ack = b_vi_s[1];
 reg         b_brd;                        // a board entry runs (ids_rdy off)
 reg   [7:0] b_kn, b_kn_d;                 // board entries started; its value a clock ago
 (* ASYNC_REG = "TRUE" *) reg [SL:0] s_rpg_s0, s_rpg_s1;   // the CPU side's read pointer (Gray)
@@ -878,6 +902,7 @@ always @(posedge clk) begin
 	b_wpg_s0 <= c_wpg;
 	b_wpg_s1 <= b_wpg_s0;
 	b_dc_s   <= {b_dc_s[1:0], c_dc_done_t};
+	b_vi_s   <= {b_vi_s[0], c_vi_done_t};   // MegaMac (blit-sweep)
 	s_rpg_s0 <= s_rpg;
 	s_rpg_s1 <= s_rpg_s0;
 	b_kn_d   <= b_kn;

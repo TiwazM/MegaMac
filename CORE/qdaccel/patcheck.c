@@ -13,6 +13,10 @@
  * window in global coordinates), which the extension takes since its version 4: PaintRect and
  * EraseRect in the eight classic colours, screen-to-screen CopyBits - each against the ROM,
  * with the number the blitter did (a refused call matches the ROM for free).
+ *
+ * 2026-11-14: the raster operations of extension version 5 on a core whose blitter has the
+ * ROP register: InvertRect, PaintRect with the pen modes patOr / patXor / patBic (the cross
+ * pattern) and CopyBits srcOr / srcXor / srcBic, each over a gray dither, against the ROM.
  */
 #include <Multiverse.h>
 
@@ -27,10 +31,12 @@ static unsigned char *base;
 static short rb, bpp;
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static Str255 report[16];
+static Str255 report[24];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
+#define HWROP    2408        /* version 5: the core has the raster operations; the _BitBlt calls done with Or / Xor / Bic */
+#define BBROP(op) (2412 + 4 * (op))
 static GrafPort oldPort;     /* an old-style GrafPort on the screen (OpenPort: portBits = screenBits, global coordinates) */
 static Point worg;           /* the window's origin on the screen */
 static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintRect, 2 EraseRect */
@@ -38,7 +44,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 16) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 24) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -174,6 +180,60 @@ static void RunOld(void)
     SetPort(win);
 }
 
+/* version 5: one raster operation over a gray background, the extension off (the ROM), then on.
+   kind 0: InvertRect; 1: PaintRect with pen mode `mode` and the cross pattern; 2: CopyBits in
+   mode `mode` from a cross-filled source rect beside it */
+static int CheckRop(const Rect *r, int kind, short mode, char *msg)
+{
+    Rect bg = *r, s;
+    int pass;
+    InsetRect(&bg, -4, -4);
+    SetRect(&s, r->left - 120, r->top, r->right - 120, r->bottom);
+    for (pass = 0; pass < 2; pass++) {
+        st->enabled = 0;
+        FillRect(&bg, &qd.gray);
+        if (kind == 2) { Rect k; FillRect(&s, &cross); SetRect(&k, s.left + 9, s.top + 5, s.left + 40, s.top + 23); PaintRect(&k); }
+        st->enabled = pass;
+        if (kind == 0) InvertRect(r);
+        else if (kind == 1) { PenMode(mode); PenPat(&cross); PaintRect(r); PenNormal(); }
+        else CopyBits(&win->portBits, &win->portBits, &s, r, mode, NULL);
+        if (pass == 0) Keep(r);
+    }
+    return Same(r, msg);
+}
+
+static void RunRop(void)
+{
+    static const short pm[3] = { patOr, patXor, patBic }, sm[3] = { srcOr, srcXor, srcBic };
+    static const char *pn[3] = { "patOr", "patXor", "patBic" }, *sn[3] = { "srcOr", "srcXor", "srcBic" };
+    Rect r;
+    int kind, m, dx, dy, ok, n;
+    char msg[200], line[250], *q;
+    unsigned long c0[4];
+    if (st->version < 5) { Say("raster operations: the extension is older than version 5"); return; }
+    if (CTX_L(HWROP) == 0) Say("raster operations: this core's blitter has none (the lines below stay with the ROM)");
+    for (kind = 0; kind < 3; kind++)
+        for (m = 0; m < (kind ? 3 : 1); m++) {
+            ok = 1; n = 0; msg[0] = 0;
+            c0[1] = CTX_L(BBROP(1)); c0[2] = CTX_L(BBROP(2)); c0[3] = CTX_L(BBROP(3));
+            for (dy = 0; dy <= 2 && ok; dy++)
+                for (dx = 0; dx <= 4 && ok; dx++) {
+                    SetRect(&r, 160 + dx, 120 + dy, 160 + dx + 77 + dx, 120 + dy + 41 + dy);
+                    ok = CheckRop(&r, kind, kind == 1 ? pm[m] : sm[m], msg); n++;
+                }
+            if (ok) { SetRect(&r, 161, 121, 161 + 257, 121 + 203); ok = CheckRop(&r, kind, kind == 1 ? pm[m] : sm[m], msg); n++; }
+            q = Cat(line, kind == 0 ? "InvertRect" : kind == 1 ? "PaintRect " : "CopyBits ");
+            if (kind) q = Cat(q, kind == 1 ? pn[m] : sn[m]);
+            q = Cat(q, ": ");
+            if (ok) {
+                q = CatN(q, n); q = Cat(q, kind == 2 ? " copies ok, " : " rects ok, ");
+                q = CatN(q, (long)(CTX_L(BBROP(1)) - c0[1] + CTX_L(BBROP(2)) - c0[2] + CTX_L(BBROP(3)) - c0[3]));
+                q = Cat(q, " on the blitter");
+            } else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
+            Say(line);
+        }
+}
+
 static void RunPattern(const char *name, const Pattern *pat, PixPatHandle pp)
 {
     Rect r;
@@ -207,7 +267,7 @@ static void DrawReport(void)
     TextFont(4); TextSize(9);
     for (i = 0; i < nrep; i++) { MoveTo(16, 40 + 12 * i); DrawString(report[i]); }
     TextFont(0); TextSize(12);
-    MoveTo(16, 420); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 430); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -224,7 +284,7 @@ int main(void)
     rb = (**(**gd).gdPMap).rowBytes & 0x3FFF;
     bpp = (**(**gd).gdPMap).pixelSize / 8;
     bounds = (**(**gd).gdPMap).bounds;
-    SetRect(&r, 30, 40, 30 + 460, 40 + 440);
+    SetRect(&r, 30, 40, 30 + 460, 40 + 450);
     win = NewCWindow(NULL, &r, "\pPatCheck", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
@@ -251,6 +311,7 @@ int main(void)
         OpenPort(&oldPort);
         RunOld();
         ClosePort(&oldPort);
+        RunRop();
         st->enabled = 1;
         ShowCursor();
     }

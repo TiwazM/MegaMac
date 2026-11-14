@@ -80,6 +80,10 @@ module mac_bus
 	input             dc_we,
 	input      [31:0] dc_addr,
 	output            dc_ack,
+	// MegaMac 2026-11-14 (blit-sweep): the blitter is done (a toggle) -> the island's data
+	// cache drops its VRAM lines, vinv_ack toggles back (main.vhd holds the busy bit until then)
+	input             vinv_req,
+	output            vinv_ack,
 
 	// RTG registers and blitter
 	output            rtg_aen,
@@ -182,6 +186,7 @@ ap040_island #(
 	.snoop_stb(snoop_stb),
 	.snoop_addr(snoop_addr),
 	.dc_req(dc_req), .dc_we(dc_we), .dc_addr(dc_addr), .dc_ack(dc_ack),   // MegaMac (sonic-coh)
+	.vinv_req(vinv_req), .vinv_ack(vinv_ack),                              // MegaMac (blit-sweep)
 	.cache_z2_ena(1'b0),
 	.cache_z3_base0(8'd0),
 	.cache_z3_ena0(1'b0),

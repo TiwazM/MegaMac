@@ -4,7 +4,9 @@
  * checked (the byte order, the strides, an overlap), the data cache after a blit (the
  * HWPriv flush selector), and the speed of a fill and a copy against the CPU's own loops.
  * Everything happens in the upper VRAM that no screen uses (1.5 MB into the 2 MB window;
- * the screens end below 1.2 MB). Needs 32-bit addressing.
+ * the screens end below 1.2 MB). Needs 32-bit addressing. 2026-11-14: the ROP register (an
+ * XOR fill read back) and the cache sweep of a core with it (fresh after busy, no flush), and
+ * the fill timed without the flush.
  */
 #include <Multiverse.h>
 #include "blit.h"
@@ -13,12 +15,14 @@
 #define VP(off)   ((volatile unsigned char *)(VRAM_BASE + SCRATCH + (off)))
 #define VL(off)   ((volatile unsigned long *)(VRAM_BASE + SCRATCH + (off)))
 
-enum { R_ID, R_FILL1, R_FILL2, R_COPY, R_OVERLAP, R_FCC, R_FLUSH2, R_FLUSH1, R_TFILLB, R_TFILLC, R_TCOPYB, R_TCOPYC, R_N };
+enum { R_ID, R_FILL1, R_FILL2, R_COPY, R_OVERLAP, R_ROP, R_XOR, R_SWEEP, R_FCC, R_FLUSH2, R_FLUSH1,
+       R_TFILLB, R_TFILLS, R_TFILLC, R_TCOPYB, R_TCOPYC, R_N };
 static const void *names[R_N] = {
     "\pblitter ID $B11B", "\pfill, 1 byte a pixel", "\pfill, 2 bytes a pixel", "\pcopy, odd alignment, other stride",
-    "\pcopy 3 lines down (overlap)", "\pFlushCodeCache: fresh + safe", "\pHWPriv 2: fresh + safe",
-    "\pHWPriv 1: fresh + safe", "\pfill 256 KB, blitter (ms)", "\pfill 256 KB, CPU move.l (ms)",
-    "\pcopy 256 KB, blitter (ms)", "\pcopy 256 KB, CPU move.l (ms)" };
+    "\pcopy 3 lines down (overlap)", "\pROP register (raster operations)", "\pXOR fill over a fill",
+    "\pno flush: fresh after busy (sweep)", "\pFlushCodeCache: fresh + safe", "\pHWPriv 2: fresh + safe",
+    "\pHWPriv 1: fresh + safe", "\pfill 256 KB, blitter + flush (ms)", "\pfill 256 KB, blitter, no flush (ms)",
+    "\pfill 256 KB, CPU move.l (ms)", "\pcopy 256 KB, blitter + flush (ms)", "\pcopy 256 KB, CPU move.l (ms)" };
 static long result[R_N];       /* 1 ok / 0 bad / -1 not run; the timings in 1/100 ms */
 static int done = 0;
 static WindowPtr win;
@@ -97,6 +101,21 @@ static int CheckOverlap(void)
     return 1;
 }
 
+/* the raster operation: a plain fill of $11, an XOR fill of $FF over its middle rows */
+static int CheckXor(void)
+{
+    long i, j;
+    BltFill(SCRATCH + 0x50000, 64, 64, 8, 0x11111111UL, 1);
+    BltFillR(SCRATCH + 0x50000 + 2 * 64 + 3, 64, 50, 4, 0xFFFFFFFFUL, 1, BLT_ROP_XOR);
+    BltWait(); FlushBoth();
+    for (i = 0; i < 8; i++)
+        for (j = 0; j < 64; j++) {
+            unsigned char want = (i >= 2 && i < 6 && j >= 3 && j < 53) ? 0xEE : 0x11;
+            if (VP(0x50000 + i * 64 + j)[0] != want) return 0;
+        }
+    return 1;
+}
+
 /* the cache: for each flush candidate, does a VRAM line cached before a blit read fresh after
    it (the job), and does a dirty RAM longword survive it (the safety: a bare invalidate would
    throw copyback data away - the Finder bombed with error 28 on 2026-11-01 this way) */
@@ -113,6 +132,10 @@ static void CheckCache(void)
 static void TFillBlit(long n)
 {
     while (n-- > 0) { BltFill(SCRATCH, 512, 512, 512, 0x5A5A5A5AUL, 1); BltWait(); FlushBoth(); }
+}
+static void TFillSweep(long n)
+{
+    while (n-- > 0) { BltFill(SCRATCH, 512, 512, 512, 0x5A5A5A5AUL, 1); BltWait(); }
 }
 static void TFillCpu(long n)
 {
@@ -150,11 +173,15 @@ static void RunAll(void)
     result[R_FILL2] = CheckFill2(); done = 3;
     result[R_COPY] = CheckCopy(); done = 4;
     result[R_OVERLAP] = CheckOverlap(); done = 5;
-    CheckCache(); result[R_FCC] = flushRes[0]; result[R_FLUSH2] = flushRes[1]; result[R_FLUSH1] = flushRes[2]; done = 8;
-    t = TicksOf(TFillBlit, 20);  result[R_TFILLB] = (long)(t * 100000UL / 60 / 20); done = 9;    /* 1/100 ms a run... */
-    t = TicksOf(TFillCpu, 20);   result[R_TFILLC] = (long)(t * 100000UL / 60 / 20); done = 10;
-    t = TicksOf(TCopyBlit, 20);  result[R_TCOPYB] = (long)(t * 100000UL / 60 / 20); done = 11;
-    t = TicksOf(TCopyCpu, 20);   result[R_TCOPYC] = (long)(t * 100000UL / 60 / 20); done = 12;
+    result[R_ROP] = BltHasRop(); done = 6;
+    result[R_XOR] = result[R_ROP] ? CheckXor() : -2; done = 7;
+    result[R_SWEEP] = result[R_ROP] ? FlushCheck(-1, SCRATCH + 0x48000, ramProbe) : -2; done = 8;
+    CheckCache(); result[R_FCC] = flushRes[0]; result[R_FLUSH2] = flushRes[1]; result[R_FLUSH1] = flushRes[2]; done = 11;
+    t = TicksOf(TFillBlit, 20);  result[R_TFILLB] = (long)(t * 100000UL / 60 / 20); done = 12;   /* 1/100 ms a run... */
+    t = TicksOf(TFillSweep, 20); result[R_TFILLS] = (long)(t * 100000UL / 60 / 20); done = 13;
+    t = TicksOf(TFillCpu, 20);   result[R_TFILLC] = (long)(t * 100000UL / 60 / 20); done = 14;
+    t = TicksOf(TCopyBlit, 20);  result[R_TCOPYB] = (long)(t * 100000UL / 60 / 20); done = 15;
+    t = TicksOf(TCopyCpu, 20);   result[R_TCOPYC] = (long)(t * 100000UL / 60 / 20); done = 16;
 }
 
 static void DrawWindow(void)
@@ -177,13 +204,14 @@ static void DrawWindow(void)
                 NumStr(result[i] % 100 / 10, s); DrawString(s);
                 NumStr(result[i] % 10, s); DrawString(s);
             } else if (result[i] == 1) DrawString("\pOK");
-            else if (result[i] == 0) DrawString((i >= R_FCC && i <= R_FLUSH1) ? "\pstale (no flush)" : "\pBAD");
-            else if (result[i] == -1 && i >= R_FCC && i <= R_FLUSH1) DrawString("\pDESTROYS dirty data");
+            else if (result[i] == -2) DrawString("\p- (no ROP register on this core)");
+            else if (result[i] == 0) DrawString((i >= R_SWEEP && i <= R_FLUSH1) ? "\pstale" : (i == R_ROP) ? "\pnone" : "\pBAD");
+            else if (result[i] == -1 && i >= R_SWEEP && i <= R_FLUSH1) DrawString("\pDESTROYS dirty data");
             else DrawString("\p-");
         } else if (i == done) DrawString("\p...");
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 230); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 286); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -193,7 +221,7 @@ int main(void)
     long resp;
     InitGraf(&qd.thePort); InitFonts(); InitWindows(); InitMenus(); TEInit(); InitDialogs(NULL); InitCursor();
     can32 = (Gestalt(gestaltAddressingModeAttr, &resp) == noErr) && (resp & (1L << gestalt32BitAddressing)) != 0;
-    SetRect(&r, 40, 40, 40 + 420, 40 + 250);
+    SetRect(&r, 40, 40, 40 + 420, 40 + 306);
     win = NewWindow(NULL, &r, "\pBlitTest", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();

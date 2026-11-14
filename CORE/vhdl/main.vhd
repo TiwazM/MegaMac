@@ -132,6 +132,10 @@ entity main is
       blt_rs_o                : out std_logic_vector( 7 downto 1);
       blt_din_o               : out std_logic_vector(15 downto 0);
       blt_dout_i              : in  std_logic_vector(15 downto 0);
+      -- (blit-sweep, 2026-11-14) the blitter's busy; the hold the CMD register's busy bit
+      -- gets until the island's data cache has dropped its VRAM lines after a command
+      blt_busy_i              : in  std_logic := '0';
+      blt_hold_o              : out std_logic;
 
       -- the access trace (mac_trace.vhd in the parent)
       trace_stb_o             : out std_logic;
@@ -254,6 +258,8 @@ architecture synthesis of main is
          dc_we        : in  std_logic;
          dc_addr      : in  std_logic_vector(31 downto 0);
          dc_ack       : out std_logic;
+         vinv_req     : in  std_logic;                      -- blit-sweep
+         vinv_ack     : out std_logic;
          rtg_aen      : out std_logic;
          rtg_rd       : out std_logic;
          rtg_wr       : out std_logic;
@@ -332,6 +338,9 @@ architecture synthesis of main is
    signal sn_snoop_stb     : std_logic;
    signal sn_snoop_addr    : std_logic_vector(31 downto 0);
    signal sn_dc_req, sn_dc_we, sn_dc_ack : std_logic;        -- sonic-coh
+   -- (blit-sweep) the VRAM sweep: request toggle, its pending flag, a second command's end
+   -- seen meanwhile, the island's answer toggle, the blitter's busy a clock ago
+   signal vs_req, vs_pend, vs_again, vs_ack, blt_busy_d : std_logic := '0';
    signal sn_dc_addr       : std_logic_vector(31 downto 0);
    signal io_addr          : std_logic_vector(17 downto 1);
    signal io_din, io_dout  : std_logic_vector(15 downto 0);
@@ -415,6 +424,8 @@ begin
          dc_we        => sn_dc_we,
          dc_addr      => sn_dc_addr,
          dc_ack       => sn_dc_ack,
+         vinv_req     => vs_req,
+         vinv_ack     => vs_ack,
          rtg_aen      => rtg_aen,
          rtg_rd       => rtg_rd,
          rtg_wr       => rtg_wr,
@@ -620,6 +631,40 @@ begin
 
    blt_sel_o <= blt_sel;
    blt_wr_o  <= rtg_wr;
+
+   -- (blit-sweep, 2026-11-14) when a blitter command ends, the island's data cache drops
+   -- the VRAM lines it holds (they are write-through copies of what the blitter just
+   -- overwrote): vs_req toggles to the island, vs_ack toggles back ~3 us later, and the
+   -- CMD register's busy bit stays set meanwhile (blt_hold_o -> rtg_blitter m_hold_i), so
+   -- a program that waits for busy = 0 reads fresh pixels without flushing the cache. A
+   -- command that ends while a sweep is pending gets its own sweep afterwards (vs_again).
+   -- The hold covers the clock the registered busy bit falls (blt_busy_d).
+   p_sweep : process (clk_main_i)
+   begin
+      if rising_edge(clk_main_i) then
+         blt_busy_d <= blt_busy_i;
+         blt_hold_o <= vs_pend or blt_busy_d;
+         if cpu_reset_n = '0' then
+            vs_req   <= '0';
+            vs_pend  <= '0';
+            vs_again <= '0';
+         elsif blt_busy_d = '1' and blt_busy_i = '0' then
+            if vs_pend = '0' then
+               vs_req  <= not vs_req;
+               vs_pend <= '1';
+            else
+               vs_again <= '1';
+            end if;
+         elsif vs_pend = '1' and vs_ack = vs_req then
+            if vs_again = '1' then
+               vs_req   <= not vs_req;
+               vs_again <= '0';
+            else
+               vs_pend <= '0';
+            end if;
+         end if;
+      end if;
+   end process p_sweep;
    blt_rs_o  <= rtg_rs(7 downto 1);
    blt_din_o <= rtg_din;
    dbg_o     <= "000000" & dafb_dbg & io_dbg;

@@ -16,19 +16,22 @@
  * blitter column lost in every text row at 8 bit); the blitter column here still switches it
  * on, so the rows keep showing what the text path costs. Three rows draw through an old-style
  * GrafPort (OpenPort: a plain BitMap on the screen, global coordinates), which the extension
- * takes since its version 4.
+ * takes since its version 4. 2026-11-14: InvertRect, a patXor PaintRect and a srcOr CopyBits -
+ * the raster operations a core with the blitter's ROP register does (extension version 5).
  */
 #include <Multiverse.h>
 #include "qdctx.h"
 
 enum { B_ERASE, B_PAINT, B_FILLGRAY, B_FILLDKGRAY, B_SMALL, B_SCROLL1, B_SCROLL16, B_COPY,
-       B_TEXT1, B_TEXT5, B_TEXT10, B_TEXT43, B_TEXTG9, B_LINES, B_OLDERASE, B_OLDSMALL, B_OLDCOPY, B_N };
+       B_TEXT1, B_TEXT5, B_TEXT10, B_TEXT43, B_TEXTG9, B_LINES, B_OLDERASE, B_OLDSMALL, B_OLDCOPY,
+       B_INVERT, B_INVSMALL, B_XORPAT, B_ORCOPY, B_N };
 static const void *names[B_N] = {
     "\pEraseRect 400x300", "\pPaintRect 400x300", "\pFillRect gray 400x300", "\pFillRect dkGray 400x300",
     "\pEraseRect 60x16", "\pScrollRect 400x300 by 1", "\pScrollRect 400x300 by 16", "\pCopyBits 300x200 in the window",
     "\pDrawText 1 char, Chicago 12", "\pDrawText 5 chars, Chicago 12", "\pDrawText 10 chars, Chicago 12",
     "\pDrawText 43 chars, Chicago 12", "\pDrawText 43 chars, Geneva 9", "\pMoveTo/LineTo 400 px",
-    "\pEraseRect 400x300, old-style port", "\pEraseRect 60x16, old-style port", "\pCopyBits 300x200, old-style port" };
+    "\pEraseRect 400x300, old-style port", "\pEraseRect 60x16, old-style port", "\pCopyBits 300x200, old-style port",
+    "\pInvertRect 400x300", "\pInvertRect 60x16", "\pPaintRect patXor gray 400x300", "\pCopyBits srcOr 300x200" };
 static const char fox[] = "The quick brown fox jumps over the lazy dog";
 static unsigned long us[2][B_N];
 static int done = 0, npass = 1;
@@ -74,6 +77,14 @@ static void Body(int which)
         case B_TEXT43:
         case B_TEXTG9:     MoveTo(area.left + 10, area.top + 150); DrawText((Ptr)fox, 0, 43); break;
         case B_LINES:      MoveTo(area.left, area.top + 10); LineTo(area.left + 400, area.top + 10); break;
+        case B_INVERT:     InvertRect(&r); break;
+        case B_INVSMALL:   SetRect(&s, area.left + 33, area.top + 21, area.left + 93, area.top + 37); InvertRect(&s); break;
+        case B_XORPAT:     PenMode(patXor); PenPat(&qd.gray); PaintRect(&r); PenNormal(); break;
+        case B_ORCOPY:
+            SetRect(&s, area.left, area.top, area.left + 300, area.top + 200);
+            SetRect(&d, area.left + 50, area.top + 50, area.left + 350, area.top + 250);
+            CopyBits(&win->portBits, &win->portBits, &s, &d, srcOr, NULL);
+            break;
     }
 }
 
@@ -110,12 +121,16 @@ static void DrawWindow(void)
             if (ctx->tplTest != 1) { DrawString("\p; text with the ROM (self-test "); NumToString(ctx->tplTest, s); DrawString(s); DrawString("\p)"); }
             else DrawString(wasText ? "\p; text on the blitter" : "\p; text is switched off, ON here for the blitter column");
         }
-        MoveTo(220, 50); DrawString("\pROM");
-        MoveTo(290, 50); DrawString("\pblitter");
-        MoveTo(360, 50); DrawString("\pgain");
+        if (ctx->version >= 5) {
+            MoveTo(16, 48); DrawString(ctx->hwRop ? "\pcore with raster operations and the cache sweep (no flush after a blit)"
+                                                  : "\pcore without raster operations (inverts, Or/Xor/Bic with the ROM)");
+        }
+        MoveTo(220, 60); DrawString("\pROM");
+        MoveTo(290, 60); DrawString("\pblitter");
+        MoveTo(360, 60); DrawString("\pgain");
     }
     for (i = 0; i < B_N; i++) {
-        short y = 62 + 12 * i;
+        short y = 72 + 12 * i;
         MoveTo(16, y); DrawString((ConstStr255Param)names[i]);
         for (p = 0; p < npass; p++) {
             int k = p * B_N + i;
@@ -130,7 +145,7 @@ static void DrawWindow(void)
         }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 276); DrawString(done < npass * B_N ? "\pRunning..." : "\pClick or press a key to quit.");
+    MoveTo(16, 334); DrawString(done < npass * B_N ? "\pRunning..." : "\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -149,11 +164,11 @@ int main(void)
         wasOn = ctx->enabled;
         if (ctx->version >= 3) { wasText = ctx->textOn; wasMin = ctx->textMin; }
     }
-    SetRect(&r, 30, 40, 30 + 460, 40 + 600);
+    SetRect(&r, 30, 40, 30 + 460, 40 + 660);
     win = NewCWindow(NULL, &r, "\pQDBench", true, documentProc, (WindowPtr)-1L, true, 0);
     OpenPort(&oldPort);                          /* the whole screen, origin 0,0; never drawn outside the window's area */
     SetPort(win);
-    SetRect(&area, 20, 290, 20 + 400, 290 + 300);
+    SetRect(&area, 20, 348, 20 + 400, 348 + 300);
     o.h = 0; o.v = 0; LocalToGlobal(&o);
     garea = area; OffsetRect(&garea, o.h, o.v);
     DrawWindow();

@@ -64,6 +64,12 @@ module ap040_cache
 	input             cinv_ic,
 	input             cinv_dc,
 	output reg        cinv_done,
+	// MegaMac 2026-11-14 (blit-sweep): drop every data-bank line of the VRAM window
+	// ($F9000000-$F91FFFFF; write-through there, so never dirty) - the blitter wrote
+	// behind them. vinv_req is a level; vinv_done pulses for one clock when the sweep
+	// (two clocks a row, 64 rows) is over. Every other access waits for it.
+	input             vinv_req,
+	output reg        vinv_done,
 
 	// slave side (from the MMU)
 	input             c_req,
@@ -383,6 +389,8 @@ reg   [1:0] dr_size;
 reg   [2:0] dr_fc;
 reg   [6:0] sweep_cnt;
 reg         sweep_all;   // reset sweep clears both banks
+reg         sweep_vram;  // MegaMac (blit-sweep): this sweep drops the VRAM lines only
+reg         vs_ph;       // ... its phase: 0 the row's tags are being read, 1 the clear
 reg         winv_pend;   // a store still owes its second-line invalidate
 reg   [5:0] winv_set2;
 reg         store_inv_lost;  // a store invalidate that a snoop displaced
@@ -428,6 +436,14 @@ reg  [3:0] vq;
 reg  [1:0] rrb [0:127];
 reg  [1:0] rq;
 wire [3:0] vb_keep = ((COPYBACK != 0) && !inv_idx[6]) ? db[inv_idx[5:0]] : 4'd0;
+// MegaMac 2026-11-14 (blit-sweep): the VRAM sweep's clear of row sweep_cnt - the ways whose
+// tag lies in the VRAM window (address bits 31:21 = $7C8 = tag bits 21:11) and that are not
+// dirty; port A reads the row in the sweep's first phase (tag_ridx), the clear waits while a
+// snoop has the valid bits (inv_wren)
+wire        vs_we    = ce && (cst == C_SWEEP) && sweep_vram && vs_ph && !inv_wren;
+wire  [3:0] vs_match = {tag_q[87:77] == 11'h7C8, tag_q[65:55] == 11'h7C8,
+                        tag_q[43:33] == 11'h7C8, tag_q[21:11] == 11'h7C8} &
+                       ~((COPYBACK != 0) ? db[sweep_cnt[5:0]] : 4'd0);
 integer vbk;
 always @(posedge clk) begin
 	if (!nreset) begin
@@ -444,6 +460,7 @@ always @(posedge clk) begin
 			vb[inv_idx]  <= vb[inv_idx] & vb_keep;
 			rrb[inv_idx] <= 2'd0;
 		end
+		else if (vs_we) vb[sweep_cnt[5:0]] <= vb[sweep_cnt[5:0]] & ~vs_match;   // MegaMac (blit-sweep)
 	end
 	vq <= vb[tag_we ? tag_widx : tag_ridx];
 	rq <= rrb[tag_we ? tag_widx : tag_ridx];
@@ -738,33 +755,34 @@ assign      sweep_busy = (COPYBACK != 0) && (cst == C_SWEEP);
 wire  [3:0] c_d1     = db[c_addr[9:4]];
 wire  [3:0] c_d2     = db[c_set2];
 wire        bp_acc   = c_write ? !st_upd_ok : (bypass && !c_instr);
-wire        need_push = (COPYBACK != 0) && (cst == C_IDLE) && !(cinv_req && !cinv_done) &&
+wire        need_push = (COPYBACK != 0) && (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
                         c_req && !ack_r && !err_hold && !dr_active && !walk_busy && bp_acc &&
                         ((c_d1 != 4'd0) || (write_cross_line && (c_d2 != 4'd0)));
 wire  [5:0] np_set   = (c_d1 != 4'd0) ? c_addr[9:4] : c_set2;
 wire  [3:0] np_mask  = (c_d1 != 4'd0) ? c_d1 : c_d2;
 // CINV/CPUSH of the data cache: a row with dirty ways is pushed before the
 // sweep clears it (findings/copyback/plan.md revision 3: CINV as well)
-assign      sweep_push = (COPYBACK != 0) && (cst == C_SWEEP) && !sweep_all &&
+assign      sweep_push = (COPYBACK != 0) && (cst == C_SWEEP) && !sweep_all && !sweep_vram &&
                          !sweep_cnt[6] && cinv_dc &&
                          (db[sweep_cnt[5:0]] != 4'd0);
 
-assign rd_accept = (cst == C_IDLE) && !(cinv_req && !cinv_done) &&
+assign rd_accept = (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
                    c_req && !ack_r && !c_write && !bypass && !ci_inv_pend;
 // the FSM's acceptance of an update-path store, term for term: it must
 // name exactly the cycle the C_IDLE write branch takes that path
-assign wr_accept_upd = (cst == C_IDLE) && !(cinv_req && !cinv_done) &&
+assign wr_accept_upd = (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
                        c_req && !ack_r && !err_hold && !store_inv_lost &&
                        !dr_active && st_upd_ok;
 
 // a push reads its set's tags (the way's address) through port A
-assign tag_ridx  = ((cst == C_PUSH) || (cst == C_WLOOK)) ? {1'b0, p_set} : a_row;
+assign tag_ridx  = ((cst == C_PUSH) || (cst == C_WLOOK)) ? {1'b0, p_set} :
+                   ((cst == C_SWEEP) && sweep_vram) ? sweep_cnt : a_row;   // MegaMac (blit-sweep)
 wire [87:0] tags_next = (r_way == 2'd0) ? {tag_q[87:22], r_tag} :
                         (r_way == 2'd1) ? {tag_q[87:44], r_tag, tag_q[21:0]} :
                         (r_way == 2'd2) ? {tag_q[87:66], r_tag, tag_q[43:0]} :
                                           {r_tag, tag_q[65:0]};
 wire  [3:0] val_next  = vq | (4'd1 << r_way);
-wire        sweep_hit = sweep_all || (sweep_cnt[6] ? cinv_ic : cinv_dc);
+wire        sweep_hit = !sweep_vram && (sweep_all || (sweep_cnt[6] ? cinv_ic : cinv_dc));   // MegaMac (blit-sweep): no row clear
 assign tag_we    = ((cst == C_TAGW) && !fill_snooped && !snoop_fill_row) ||
                    ((cst == C_SWEEP) && sweep_hit && !sweep_push);
 assign tag_widx  = (cst == C_SWEEP) ? sweep_cnt : r_row;
@@ -914,6 +932,7 @@ always @(posedge clk) begin
 		cst <= C_SWEEP;
 		sweep_cnt <= 0;
 		sweep_all <= 1;
+		sweep_vram <= 0; vs_ph <= 0; vinv_done <= 0;   // MegaMac (blit-sweep)
 		winv_pend <= 0;
 		winv_set2 <= 0;
 		err_hold <= 0;
@@ -947,6 +966,7 @@ always @(posedge clk) begin
 	else if (ce) begin
 		ack_r <= 0;
 		cinv_done <= 0;
+		vinv_done <= 0;
 		post_err <= 0;
 		if (!wk_pend) wk_chk <= 1'b0;
 		if (ci_inv) ci_inv_pend <= 0;
@@ -990,6 +1010,16 @@ always @(posedge clk) begin
 				else if (cinv_req && !cinv_done && !((COPYBACK != 0) && walk_busy)) begin
 					sweep_cnt <= 0;
 					sweep_all <= 0;   // honour the cinv_ic/cinv_dc selects
+					sweep_vram <= 0;
+					cst <= C_SWEEP;
+				end
+				// MegaMac (blit-sweep): the blitter is done - drop the VRAM lines (nothing is
+				// pushed, so a walk in progress is no concern)
+				else if (vinv_req && !vinv_done) begin
+					sweep_cnt <= 0;
+					sweep_all <= 0;
+					sweep_vram <= 1;
+					vs_ph <= 0;
 					cst <= C_SWEEP;
 				end
 				// (COPYBACK) a bypassing access over a dirty set: push the
@@ -1235,7 +1265,22 @@ always @(posedge clk) begin
 			end
 
 			C_SWEEP: begin
-				if (sweep_push) begin
+				if (sweep_vram) begin
+					// MegaMac (blit-sweep): two clocks a row - the tags are read (port A at
+					// sweep_cnt), then the valid bits of the VRAM-tagged ways are cleared
+					// (vs_we; it waits while a snoop has the valid bits)
+					if (!vs_ph) vs_ph <= 1'b1;
+					else if (!inv_wren) begin
+						vs_ph <= 1'b0;
+						sweep_cnt <= sweep_cnt + 7'd1;
+						if (sweep_cnt == 7'd63) begin
+							sweep_vram <= 0;
+							vinv_done <= 1;
+							cst <= C_IDLE;
+						end
+					end
+				end
+				else if (sweep_push) begin
 					// (COPYBACK) the row has dirty ways: push them (once the
 					// drain is idle), then clear the row on the way back
 					if (!dr_active && !walk_busy) begin
@@ -1653,7 +1698,8 @@ if (IFP != 0) begin : g_dfp
 			g_off   <= dfp_addr[1:0];
 			g_col   <= (w_tag && tag_widx[5:0] == l_set) ||
 			           (w_inv && inv_idx[5:0] == l_set) ||
-			           (w_dat && cd_widx[7:2] == l_set);
+			           (w_dat && cd_widx[7:2] == l_set) ||
+			           (vs_we && sweep_cnt[5:0] == l_set);   // MegaMac (blit-sweep)
 		end
 	end
 	// the valid bits are the main lookup's (vb): the same writes
@@ -1674,7 +1720,8 @@ if (IFP != 0) begin : g_dfp
 	wire [3:0] dmask_prev = (dm_v && dm_set == g_set) ? (4'd1 << dm_way) : 4'd0;
 	wire       d_busy_now = (w_inv && inv_idx[5:0] == g_set) ||
 	                        (w_tag && tag_widx[5:0] == g_set) ||
-	                        (w_dat && cd_widx[7:2] == g_set);
+	                        (w_dat && cd_widx[7:2] == g_set) ||
+	                        (vs_we && sweep_cnt[5:0] == g_set);   // MegaMac (blit-sweep)
 	wire [3:0] dvv = vb[{1'b0, g_set}] & ~dmask_now & ~dmask_prev;
 	wire e0 = dvv[0] && (dtag_q[21:0]  == dfp_ptag);
 	wire e1 = dvv[1] && (dtag_q[43:22] == dfp_ptag);
@@ -1684,7 +1731,8 @@ if (IFP != 0) begin : g_dfp
 	// invalidate: its second line's (winv) or one a snoop displaced
 	// (store_inv_lost).  The data bank may hold the line the store changed.
 	assign dfp_thit  = (e0 | e1 | e2 | e3) && !g_col && !d_busy_now &&
-	                   !store_inv_lost && !winv_pend && (cst != C_WINV);
+	                   !store_inv_lost && !winv_pend && (cst != C_WINV) &&
+	                   !(vinv_req && !vinv_done);   // MegaMac (blit-sweep): a VRAM line may be stale until the sweep
 	assign dfp_rdata = lw_extract(e0 ? ddat_q0 : e1 ? ddat_q1 : e2 ? ddat_q2 : ddat_q3, g_size, g_off);
 end else begin : g_nodfp
 	assign dfp_thit  = 1'b0;

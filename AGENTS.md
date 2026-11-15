@@ -243,6 +243,21 @@ verbatim so upstream merges stay easy:
   see a Finder eject). History: `fantasy-mac.md` 2026-11-07 (late) and 2026-11-08.
   **M2M exception 26 `typematic-time`**: the OSM key repeat is time-based (`IO$CYC_MID`;
   `sysdef.asm` DLY 305 / SPD 38 ticks) - the iteration counts crawled with the busy main loop.
+- **M2M exception 27 `vga-from-hdmi` (2026-11-15, from z486 f8eb69a):** the VGA connector shows the
+  HDMI picture - `digital_pipeline.vhd`'s `VGA_OUT_HDMI` block registers the scaler's output with
+  the menu on the HDMI clock (black outside the picture, syncs in the mode's polarity, the DAC on
+  the HDMI clock, `pblock_vga` in the four board XDCs on it); the analog pipeline's VGA outputs are
+  open in `av_pipeline.vhd`. Before, the analog output carried only `mac_video_timing.vhd`'s
+  placeholder raster (the Mac's picture exists only as ascal's framebuffer). 1080p30 is no VGA
+  timing; the 60 Hz modes are. Build M6-vga-R6 (+0.249, 93.8k LUTs), not yet on the board. History:
+  fantasy-mac.md "2026-11-15".
+- **Glyph cache (extension version 6, 2026-11-14/15):** text through a cache of glyph bitmaps in the
+  VRAM (`GlyphRender`/`StrikeFor`/`PatchText` in `qdinit.c`): each glyph of a strike rendered once
+  by the ROM, a string = one shield + one template blit per glyph; `textMin` 1; counters
+  `txBlits/txMiss/txReset`. Two ROM quirks matter: a glyph's ink beyond its own bitmap is cut when
+  it ENDS a string (so a glyph is rendered alone AND followed by spaces, `wend` for the last glyph)
+  and the underline runs under the spaces (the underline rows come from the alone render).
+  TextCheck: 17/17 on the board (89072c2). History: fantasy-mac.md "2026-11-15".
 - **sonic-cdc (2026-11-07, board-confirmed):** EtherTalk failed to start on ~2 of 5 boots ("the
   built-in LocalTalk port will be used instead", the network extension with an X): the Sonic driver's
   open runs a LOOPBACK SELF-TEST (RCR LB bits 0x200/0x400/0x600, a 0x53-byte frame to itself, 50 ms,

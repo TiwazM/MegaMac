@@ -4179,3 +4179,68 @@ fill OK, "no flush: fresh after busy" OK - the sweep; then the fill without flus
 the one with it), PatCheck (every line matching, the ROP lines "on the blitter"), QDBench
 (the small EraseRect should fall well below 295 us; InvertRect; the text rows for the
 record), then the Finder, a text selection and the caret.
+
+### 2026-11-15: the glyph cache (extension version 6) on the board, and the VGA connector shows the HDMI picture
+
+**The glyph cache (commit a31362c, 2026-11-14 night).** M6.4's text path rendered the whole
+string through the ROM into the offscreen 1-bit port at every call and lost at every length
+(a fixed ~460 us a call). Version 6 renders each glyph of a strike (font, size, face) ONCE:
+the ROM draws the single character into the 256x48 1-bit port at pen (m, base), the ink box
+is scanned (set bits, the underline included) and copied byte-wise into a cache in the VRAM
+above the screens (two arenas, $1F0200-$1F7FFF and $1FA000-$1FFFFF) with its advance,
+bearing and top; a string is one ShieldRect and one template blit (CMD 3) per glyph at the
+pen plus the summed advances, each clipped to the port's clip, vis and the screen. 12 strike
+records (LRU by TickCount, re-checked against FMSwapFont's fontHandle once a second: a font
+added or removed under it forgets its glyphs), 1024 glyph records, everything forgotten and
+started over when a record or the arenas run out (`txReset`). `textMin` 1 (a single
+character wins now). Counters `txBlits/txMiss/txReset`, the monitor shows them. BlitTest got
+six rows timing a blit's fixed costs in microseconds (the cursor traps, the register writes,
+a busy read, a 64x1 and a 60x16 fill with the wait, the old flush alone), not yet run.
+
+**TextCheck, first run (M6-rop-R6, the same core):** 15 of 17 match; "Helvetica 24 bold
+italic" and "Times 18 italic, clipped" each one pixel short ($00 where the ROM has $FF) at the
+top right of a mid-string 'f' (x 176/-18 and 112/-11 from the pen). The ROM draws a string
+into a bitmap that ends at the last advance plus the style's slack and cuts the ink beyond it
+(an italic's slant, the hook of an f), but keeps it when another glyph follows. A glyph
+rendered ALONE gets the cut image. "Helvetica 24 italic, 3 chars" (Wjf) passed because its f
+is last, where the ROM cuts it on the screen too. **Fix (58cd3ce):** at a miss the glyph is
+rendered twice, alone (the ROM's end-of-string image, its width kept as `wend`) and followed
+by eight spaces (no ink of their own: the whole image, as inside a string); a string's last
+glyph is blitted with `wend`, every other with the full width.
+
+**Second run:** the two italic cases match, "Helvetica 18 underline" fails at the comma's
+tail (x 127, row 1 = the underline row: ink the ROM does not have). The eight trailing spaces
+are underlined too, so every glyph's image carried an underline running on under the next
+glyphs, and it filled the gap the ROM leaves around a descender. **Fix (89072c2):** a new
+strike with an underline face renders a lone space to learn the underline's rows (`ul0..ul1`,
+at most 4); at a miss those rows of the alone render are ANDed into the render with room, so
+the underline ends at the advance as the ROM's does. Not yet run on the board.
+
+Also seen: the lower half of "Times 18 italic, clipped" missing on the screen - that is the
+case's own clip rect (x 60..300, 18 to 3 pixels above the baseline); both clipped cases match.
+
+**VGA from the HDMI picture (M2M exception 27 `vga-from-hdmi`).** Steve put a VGA monitor on
+the MEGA65 and saw the placeholder: since M1 the analog output carries `mac_video_timing.vhd`'s
+PAL-like 50 Hz raster with the desktop-grey checkerboard and the menu on it, because the
+Macintosh picture exists only as the framebuffer ascal reads for HDMI and the analog pipeline
+has no framebuffer reader. z486 (Steve's 486 core, commit f8eb69a of 2026-11-06) solved the
+same question for a different reason (its core video on a 64 MHz clock with a clock enable
+shimmered on LCDs): the VGA DAC shows the digital pipeline's output - the scaler's picture with
+the menu on it, registered on the HDMI clock, black outside the picture, the syncs in the
+mode's polarity, the DAC clocked by the HDMI clock, the output registers in `pblock_vga` next
+to the VGA pins. Ported verbatim: `digital_pipeline.vhd` (the six VGA ports, the `VGA_OUT_HDMI`
+block after `i_vga_to_hdmi`), `av_pipeline.vhd` (the analog pipeline's VGA outputs open, the
+digital pipeline's on the pins; `vdac_sync_n/blank_n` stay the analog pipeline's), the pblock
+in the four board XDCs. So the VGA connector carries the HDMI mode: 640x480, 800x600 and
+1024x768 at 60 Hz are standard VGA timings a monitor takes; 1080p30 is not one (a monitor
+that refuses it is expected: HDMI stays the primary output). `mac_video_timing.vhd` stays
+(the framework still wants a core video for the OSM overlay and ascal's input syncs).
+**Build M6-vga-R6** (incremental from M6-rop-R6, 0.77 % of the cells new): WNS +0.249 / WHS
++0.008, 93,801 LUTs (M6-rop-R6: 95,297 - the analog pipeline's now-unconnected output half is
+pruned). Not yet on the board. The expected first sight on a VGA monitor: the Mac desktop in the
+HDMI mode's timing, the help menu on it; with the 1080p30 mode (Monitor: 1152x870) the monitor
+goes blank or complains, the HDMI stays.
+
+**TextCheck, third run (89072c2): ALL CASES MATCH THE ROM** - 17 of 17 on the blitter. The
+strings Steve saw "cut in half" are the two clipped cases, drawn by the ROM and the blitter
+alike inside their clip band.

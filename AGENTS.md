@@ -291,7 +291,9 @@ verbatim so upstream merges stay easy:
   the monitor's `n`; the fix = the blitter writing the shadow in the same command, DST2):**
   (continued below) **Copy from RAM (2026-11-16, ram-copy, build M6-ramcopy-R6 at +0.095 = the REF;
   board-confirmed: PatCheck "GWorld copy" 15/15, QDBench's GWorld row 10638 -> 6250 us, 1.7x - the
-  reader serialises the hand-over and the next read, a four-line FIFO built as M6-ramcopy2; Marathon
+  reader's four-line FIFO = M6-ramcopy2-R6 at +0.249 = the REF, 5747 us, 1.8x: the pace is the SDRAM's
+  two slots a line and the per-line coherency handshake; a one-time cpusha mode (RCTRL) would reach
+  ~3x; Marathon
   gains NOTHING - it copies its frame with its own loop, never CopyBits - Speedometer 16 bit 1.20 ->
   1.35 does):** `rtg_blitter.vhd` CMD 4 copies from the Macintosh RAM (RSRC $28/$2A, a 32-bit address,
   reads back) - a game's frame (CopyBits from an offscreen buffer; Marathon's 640x480 a frame ~40 of

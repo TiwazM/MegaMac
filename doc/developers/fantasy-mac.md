@@ -4714,3 +4714,16 @@ Acceleration" is the Quadra 630 family's Valkyrie pixel doubling). No QuickDraw-
 reaches it; its frame rate is its renderer's on a Quadra-800-class 68040, and the CPU's VRAM write
 path (a move.l loop, ~9 ms for 307 KB at 4-6 clocks a store) is a small part of its 85 ms. The copy
 from RAM pays where CopyBits is used (Speedometer 16 bit 1.197 -> 1.354).
+
+**M6-ramcopy2-R6 (the reader's four-line FIFO, +0.249, loaded 00:50): PatCheck GWorld 15/15, QDBench's
+GWorld row 6250 -> 5747 us (1.8x)** - 8 %, so the hand-over was not the wait. At ~0.75 us a 16-byte
+line the pace is set by the two transactions a line that run in parallel: the SDRAM read (the
+controller's slot cycle is 16 sysclk = 141 ns per `c_7m` period, a line is two consecutive fp/dm
+slots, plus the request's and the answer's trips through the arbiter and the front end: ~0.45 us)
+and the island's coherency handshake for the next line (the arbiter, the bus/CPU clock crossings,
+the cache lookup and the queue drain: ~0.5 us). The way out of the second: the extension pushes the
+data cache ONCE before the copy (`cpusha dc`, supervisor mode, pushes and invalidates the 4 KB L1;
+the L2 refills it) and sets a new register bit (RCTRL $2C bit 0, reading back = the capability), the
+reader then handshakes the first line only (the queue drain) and streams the rest: ~0.45 us a line,
+the row ~3.5 ms, ~3x the ROM. Not built; nothing but the benchmarks and Speedometer use the copy
+from RAM yet (Marathon copies by itself). M6-ramcopy2-R6 = the REF.

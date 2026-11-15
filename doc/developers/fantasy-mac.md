@@ -4437,3 +4437,25 @@ equals the Quadra 800's with an uneven profile (array and loop code well above: 
 Sieve, the sorts; call- and branch-heavy code below: Dhry, Permute, KWhet, Queens - the
 pipeline's call/return and taken-branch costs, and the FPU's hand-over), the FPU within 5 %, the
 disk 2.3x, 8 and 16 bit on a par, 1/2/4 bit and the "Graf" test (1-bit QuickDraw) at half.
+
+### 2026-11-15 (night): 4-bit screens on the blitter (extension version 7)
+
+Steve: "1 and 2 bit meh; 256 colours with old games is what matters" - "but yes, 4 bit might be
+worth fixing, it's 16-colour ops". Speedometer's 4-bit row stood at 0.44 of a Quadra 605 (8 bit
+1.2): every pixel a read-modify-write of the CPU through the VRAM port. **The catch:** below
+8 bit the scaler shows the expander's 8-bit shadow (`mac_vexp.vhd`: VRAM + $200000, one byte a
+pixel, rows at 1024 or 2048), which the expander fills from the CPU's writes only - a blit into
+the packed screen alone would be invisible. So the extension does every 4-bit operation twice,
+without a core build: the packed bytes (two pixels a byte, the left one in the high nibble; a
+whole byte = the pixel twice; a half byte at an odd edge through the blitter's plane mask, $0F
+the right pixel, $F0 the left; `BltFillM`/`BltCopyM` in blit.h set MASK) and the shadow (a plain
+8-bit fill or copy at the shadow's pitch). `Scr` got `nib` and `pitch` (PixScreen: pixelSize 4);
+`NibFill`/`NibCopy` in qdinit.c; PatchRect's solid fills and inverts (XOR with 15 on both),
+PatchBits' and the `_BitBlt` hook's copies when source and destination start at pixels of the
+same parity (a nibble shift is nothing the blitter has; `nibOdd` counts the refused ones under
+"depth"), the hook's solid fills with their raster operation (a bitwise operation on a nibble
+equals the one on the shadow's byte). Dithers (`PatFill`) and text stay the ROM's at 4 bit for
+now. Counters `nibFill/nibCopy/nibOdd` at the end of the block (version 7; the monitor shows
+them behind the glyph cache); PatCheck compares the packed bytes at 4 bit (`RowBytesOf`). Built,
+on the ISO, not yet on the board: QDBench and PatCheck at 16 colours decide, then Speedometer's
+4-bit row.

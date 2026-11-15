@@ -74,8 +74,10 @@ static inline void FlushBy(long sel) { if (sel < 0) return; if (sel == 0) FlushB
 
 /* a fill: dst = VRAM byte offset of the first line, dstride = signed bytes to the next line,
    width in bytes, height in lines, pat = the four bytes in memory order, bpp = 1, 2 or 4 */
-static inline void BltFillR(unsigned long dst, short dstride, unsigned short width, unsigned short height,
-                            unsigned long pat, unsigned short bpp, unsigned short rop)
+/* with a plane mask (2026-11-15: the half bytes at the odd edges of a 4-bit fill): only the bits
+   set in mask change, the rest of every destination byte is kept (a read-modify-write) */
+static inline void BltFillM(unsigned long dst, short dstride, unsigned short width, unsigned short height,
+                            unsigned long pat, unsigned short bpp, unsigned short rop, unsigned short mask)
 {
     BltWait();
     BLT_REG(BLT_ROP)     = rop;
@@ -87,8 +89,13 @@ static inline void BltFillR(unsigned long dst, short dstride, unsigned short wid
     BLT_REG(BLT_PAT_HI)  = (unsigned short)(pat >> 16);
     BLT_REG(BLT_PAT_LO)  = (unsigned short)pat;
     BLT_REG(BLT_BPP)     = bpp;
-    BLT_REG(BLT_MASK)    = 0xFF;
+    BLT_REG(BLT_MASK)    = mask;
     BLT_REG(BLT_CMD)     = BLT_CMD_FILL;
+}
+static inline void BltFillR(unsigned long dst, short dstride, unsigned short width, unsigned short height,
+                            unsigned long pat, unsigned short bpp, unsigned short rop)
+{
+    BltFillM(dst, dstride, width, height, pat, bpp, rop, 0xFF);
 }
 static inline void BltFill(unsigned long dst, short dstride, unsigned short width, unsigned short height,
                            unsigned long pat, unsigned short bpp)
@@ -98,8 +105,8 @@ static inline void BltFill(unsigned long dst, short dstride, unsigned short widt
 
 /* a copy: src/dst = VRAM byte offsets of the first line done, signed strides (negative:
    bottom-up, for a destination behind the source), width in bytes, height in lines */
-static inline void BltCopyR(unsigned long src, short sstride, unsigned long dst, short dstride,
-                            unsigned short width, unsigned short height, unsigned short rop)
+static inline void BltCopyM(unsigned long src, short sstride, unsigned long dst, short dstride,
+                            unsigned short width, unsigned short height, unsigned short rop, unsigned short mask)
 {
     BltWait();
     BLT_REG(BLT_ROP)     = rop;
@@ -111,8 +118,13 @@ static inline void BltCopyR(unsigned long src, short sstride, unsigned long dst,
     BLT_REG(BLT_DSTRIDE) = (unsigned short)dstride;
     BLT_REG(BLT_WIDTH)   = width;
     BLT_REG(BLT_HEIGHT)  = height;
-    BLT_REG(BLT_MASK)    = 0xFF;
+    BLT_REG(BLT_MASK)    = mask;
     BLT_REG(BLT_CMD)     = BLT_CMD_COPY;
+}
+static inline void BltCopyR(unsigned long src, short sstride, unsigned long dst, short dstride,
+                            unsigned short width, unsigned short height, unsigned short rop)
+{
+    BltCopyM(src, sstride, dst, dstride, width, height, rop, 0xFF);
 }
 static inline void BltCopy(unsigned long src, short sstride, unsigned long dst, short dstride,
                            unsigned short width, unsigned short height)

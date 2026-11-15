@@ -114,6 +114,11 @@ static void DrawWindow(void)
                 DrawString("\p  rendered "); NumToString((long)ctx->txMiss, s); DrawString(s);
                 DrawString("\p  resets "); NumToString((long)ctx->txReset, s); DrawString(s);
             }
+            if (ctx->version >= 7) {                     /* on the same line: 4-bit fills / copies / copies of odd parity (the ROM's) */
+                DrawString("\p   4 bit "); NumToString((long)ctx->nibFill, s); DrawString(s);
+                DrawString("\p/"); NumToString((long)ctx->nibCopy, s); DrawString(s);
+                DrawString("\p/"); NumToString((long)ctx->nibOdd, s); DrawString(s);
+            }
         }
         if (ctx->version >= 4) {                 /* old-style ports on the screen, the _BitBlt hook's pattern gate */
             MoveTo(16, 376); DrawString("\pold-style ports, calls / on the blitter / not the screen:  rects ");

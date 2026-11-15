@@ -28,7 +28,7 @@ static QDState *st;
 static WindowPtr win;
 static GDHandle gd;
 static unsigned char *base;
-static short rb, bpp;
+static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
 static Str255 report[24];
@@ -51,7 +51,17 @@ static unsigned char *ScreenAt(short lx, short ly)
 {
     Point g; g.h = lx; g.v = ly;
     LocalToGlobal(&g);
+    if (nib) return base + (long)(g.v - bounds.top) * rb + ((g.h - bounds.left) >> 1);
     return base + (long)(g.v - bounds.top) * rb + (long)(g.h - bounds.left) * bpp;
+}
+
+/* the bytes a rect's rows cover (4 bit: from the byte of the first pixel to the byte of the last) */
+static short RowBytesOf(const Rect *r)
+{
+    Point g; g.h = r->left; g.v = r->top;
+    if (!nib) return (short)((r->right - r->left) * bpp);
+    LocalToGlobal(&g);
+    return (short)((((g.h - bounds.left) + (r->right - r->left) + 1) >> 1) - ((g.h - bounds.left) >> 1));
 }
 
 static char *Cat(char *q, const char *s) { while (*s) *q++ = *s++; *q = 0; return q; }
@@ -61,7 +71,7 @@ static char *CatN(char *q, long v) { Num(q, v); while (*q) q++; return q; }
    at the first difference) */
 static void Keep(const Rect *r)
 {
-    short w = (r->right - r->left) * bpp, h = r->bottom - r->top, y, x;
+    short w = RowBytesOf(r), h = r->bottom - r->top, y, x;
     unsigned char *p;
     for (y = 0; y < h; y++) { p = ScreenAt(r->left, r->top + y); for (x = 0; x < w; x++) saved[(long)y * w + x] = p[x]; }
 }
@@ -69,7 +79,7 @@ static void Keep(const Rect *r)
 static int Same(const Rect *r, char *msg)
 {
     static const char hx[] = "0123456789ABCDEF";
-    short w = (r->right - r->left) * bpp, h = r->bottom - r->top, y, x;
+    short w = RowBytesOf(r), h = r->bottom - r->top, y, x;
     unsigned char *p;
     for (y = 0; y < h; y++) {
         p = ScreenAt(r->left, r->top + y);
@@ -78,7 +88,7 @@ static int Same(const Rect *r, char *msg)
                 unsigned char v = saved[(long)y * w + x];
                 char *q = Cat(msg, " rect ");
                 q = CatN(q, r->left); *q++ = ','; q = CatN(q, r->top); q = Cat(q, " at +");
-                q = CatN(q, x / bpp); *q++ = ','; q = CatN(q, y);
+                q = CatN(q, nib ? x * 2 : x / bpp); *q++ = ','; q = CatN(q, y);
                 q = Cat(q, " got $"); *q++ = hx[p[x] >> 4]; *q++ = hx[p[x] & 15];
                 q = Cat(q, " ROM $"); *q++ = hx[v >> 4]; *q++ = hx[v & 15]; *q = 0;
                 return 0;
@@ -100,7 +110,7 @@ static void DrawIt(const Rect *r, const Pattern *pat, PixPatHandle pp)
    extension off, then on; compare */
 static int CheckOne(const Rect *r, const Pattern *pat, PixPatHandle pp, char *msg)
 {
-    short w = (r->right - r->left) * bpp, h = r->bottom - r->top;
+    short w = RowBytesOf(r), h = r->bottom - r->top;
     if ((long)w * h > 256L * 1024) return 1;
     st->enabled = 0;
     DrawIt(r, pat, pp);
@@ -116,7 +126,7 @@ static int CheckOne(const Rect *r, const Pattern *pat, PixPatHandle pp, char *ms
    source and what is under the destination are drawn afresh with the ROM before each */
 static int CheckCopy(const Rect *s, const Rect *d, char *msg)
 {
-    short w = (d->right - d->left) * bpp, h = d->bottom - d->top;
+    short w = RowBytesOf(d), h = d->bottom - d->top;
     int pass;
     Rect k;
     if ((long)w * h > 256L * 1024) return 1;
@@ -290,6 +300,7 @@ int main(void)
     base = (unsigned char *)(**(**gd).gdPMap).baseAddr;
     rb = (**(**gd).gdPMap).rowBytes & 0x3FFF;
     bpp = (**(**gd).gdPMap).pixelSize / 8;
+    nib = ((**(**gd).gdPMap).pixelSize == 4);
     bounds = (**(**gd).gdPMap).bounds;
     SetRect(&r, 30, 40, 30 + 460, 40 + 450);
     win = NewCWindow(NULL, &r, "\pPatCheck", true, documentProc, (WindowPtr)-1L, true, 0);
@@ -299,7 +310,7 @@ int main(void)
     st = (Gestalt(0x4D4D7164UL, &resp) == noErr && resp != 0 && ((QDState *)resp)->magic == 0x4D4D7164UL) ? (QDState *)resp : NULL;
     if (st == NULL) Say("no QDAccel extension");
     else if (saved == NULL) Say("no memory");
-    else if (bpp == 0) Say("the screen is not 8 or 16 bit");
+    else if (bpp == 0 && !nib) Say("the screen is not 4, 8 or 16 bit");
     else {
         HideCursor();
         RunPattern("gray", &qd.gray, NULL);

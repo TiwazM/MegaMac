@@ -101,6 +101,8 @@ typedef struct Ctx {
     /* version 6 (2026-11-15): the glyph cache - template blits done (one per glyph with ink),
        glyphs rendered into the cache (the ROM, once per glyph of a strike), cache resets */
     unsigned long txBlits, txMiss, txReset;
+    /* version 7 (2026-11-15): 4-bit screens - fills and copies done (packed + shadow), copies refused (odd parity) */
+    unsigned long nibFill, nibCopy, nibOdd;
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

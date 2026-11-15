@@ -64,7 +64,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 6, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 7, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -72,7 +72,9 @@ enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_
 
 #define rgnRect(h) ((h) != NULL && *(h) != NULL && (**(h)).rgnSize == 10)   /* a port without a region reads through 0 otherwise (review 2026-11-07) */
 
-typedef struct Scr { unsigned long off; short rowBytes; short bpp; Rect bounds; } Scr;
+/* a screen: bpp = bytes a pixel (1 = 8 bit, 2 = 16 bit; 0 with nib = 4 bit, two pixels a byte, the
+   left one in the high nibble, pitch = the expander's shadow rows) */
+typedef struct Scr { unsigned long off; short rowBytes; short bpp; Rect bounds; short nib, pitch; } Scr;
 
 static int PixScreen(const PixMap *pm, Scr *s)
 {
@@ -83,11 +85,77 @@ static int PixScreen(const PixMap *pm, Scr *s)
     if ((pm->rowBytes & 0x8000) == 0) return 0;
     s->off = base - VRAM_BASE;
     s->rowBytes = pm->rowBytes & 0x3FFF;
+    s->nib = 0;
     if (pm->pixelSize == 8) s->bpp = 1;
     else if (pm->pixelSize == 16) s->bpp = 2;
+    else if (pm->pixelSize == 4) { s->bpp = 0; s->nib = 1; }
     else return 0;
     s->bounds = pm->bounds;
+    s->pitch = (pm->bounds.right - pm->bounds.left > 1024) ? 2048 : 1024;
     return 1;
+}
+
+/* ------------------------------------------------------- 4-bit screens (2026-11-15, version 7) */
+/* The packed 4-bit screen is what QuickDraw reads and writes; the scaler shows the expander's
+   8-bit shadow (VRAM + $200000, one byte a pixel = the palette index, rows at the shadow's
+   pitch; mac_vexp.vhd), which the expander fills from the CPU's writes ONLY. So the blitter
+   does every operation twice: the packed bytes (a whole byte = the pixel twice; a half byte at
+   an odd edge through the plane mask, $0F = the right pixel, $F0 = the left one) and the shadow.
+   A raster operation on a nibble is the same bitwise operation on the shadow's byte (values
+   0..15 stay 0..15), an invert is XOR with 15. Copies only when source and destination start at
+   pixels of the same parity (a byte-aligned copy); a nibble shift is nothing the blitter has.
+   Speedometer 4 bit stood at 0.44 of a Quadra 605 with every pixel a read-modify-write of the
+   CPU through the VRAM port, 8 bit at 1.2 (2026-11-15). */
+#define SHADOW_OFF 0x200000UL
+static unsigned long Shadow(const Scr *s, short x, short y)
+{
+    return SHADOW_OFF + (unsigned long)(y - s->bounds.top) * (unsigned long)s->pitch + (unsigned long)(x - s->bounds.left);
+}
+
+/* the pixels x0..x1-1 of the rows y0..y1-1 (screen coordinates) filled with the value c (0..15) */
+static void NibFill(const Scr *s, short x0, short y0, short x1, short y1, unsigned long c, unsigned short rop)
+{
+    unsigned short h = (unsigned short)(y1 - y0);
+    unsigned long row = s->off + (unsigned long)(y0 - s->bounds.top) * (unsigned long)s->rowBytes;
+    short px0 = (short)(x0 - s->bounds.left), px1 = (short)(x1 - s->bounds.left);
+    unsigned long pat = (((c & 15) << 4) | (c & 15)) << 24;
+    short bl = (short)((px0 + 1) >> 1), be = (short)(px1 >> 1);
+    if ((px0 & 1) && px1 == px0 + 1)
+        BltFillM(row + (px0 >> 1), s->rowBytes, 1, h, pat, 1, rop, 0x0F);
+    else {
+        if (px0 & 1) BltFillM(row + (px0 >> 1), s->rowBytes, 1, h, pat, 1, rop, 0x0F);
+        if (be > bl) BltFillR(row + bl, s->rowBytes, (unsigned short)(be - bl), h, pat, 1, rop);
+        if (px1 & 1) BltFillM(row + (px1 >> 1), s->rowBytes, 1, h, pat, 1, rop, 0xF0);
+    }
+    BltFillR(Shadow(s, x0, y0), s->pitch, (unsigned short)(x1 - x0), h, (c & 15) << 24, 1, rop);
+    acc.nibFill++;
+}
+
+/* w x h pixels from (sx, sy) of ss to (dx, dy) of ds, sx and dx of the same parity (the caller
+   checks); bottom-up when the destination lies behind the source, as the 8-bit copies */
+static void NibCopy(const Scr *ss, short sx, short sy, const Scr *ds, short dx, short dy, short w, short h, unsigned short rop)
+{
+    short spx = (short)(sx - ss->bounds.left), dpx = (short)(dx - ds->bounds.left);
+    short sst = ss->rowBytes, dst = ds->rowBytes, spt = ss->pitch, dpt = ds->pitch;
+    unsigned long so = ss->off + (unsigned long)(sy - ss->bounds.top) * (unsigned long)sst + (spx >> 1);
+    unsigned long dof = ds->off + (unsigned long)(dy - ds->bounds.top) * (unsigned long)dst + (dpx >> 1);
+    unsigned long sh = Shadow(ss, sx, sy), dh = Shadow(ds, dx, dy);
+    short px1 = (short)(dpx + w);                                     /* the destination's end pixel */
+    short bl = (short)(((dpx & 1) ? 1 : 0)), be = (short)((px1 >> 1) - (dpx >> 1));   /* whole bytes: [bl, be) from the first byte */
+    if (dof > so || (dof == so && dh > sh)) {
+        so += (unsigned long)(h - 1) * (unsigned long)sst; dof += (unsigned long)(h - 1) * (unsigned long)dst;
+        sh += (unsigned long)(h - 1) * (unsigned long)spt; dh += (unsigned long)(h - 1) * (unsigned long)dpt;
+        sst = (short)-sst; dst = (short)-dst; spt = (short)-spt; dpt = (short)-dpt;
+    }
+    if ((dpx & 1) && w == 1)
+        BltCopyM(so, sst, dof, dst, 1, (unsigned short)h, rop, 0x0F);
+    else {
+        if (dpx & 1) BltCopyM(so, sst, dof, dst, 1, (unsigned short)h, rop, 0x0F);
+        if (be > bl) BltCopyR(so + bl, sst, dof + bl, dst, (unsigned short)(be - bl), (unsigned short)h, rop);
+        if (px1 & 1) BltCopyM(so + be, sst, dof + be, dst, 1, (unsigned short)h, rop, 0xF0);
+    }
+    BltCopyR(sh, spt, dh, dpt, (unsigned short)w, (unsigned short)h, rop);
+    acc.nibCopy++;
 }
 
 /* A pattern that is one pixel value: a type 0 PixPat whose 1-bit pattern (patData; the
@@ -298,13 +366,18 @@ pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
         !SectRect(&d, &scr.bounds, &d)) { acc.why[W_EMPTY]++; acc.rectDone++; acc.opDone[0] += old; return; }
     if (d.right - d.left > 4000) { acc.why[W_BIG]++; *rom = 1; return; }
 
-    pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
-    dst = scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes
-          + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
-    LOGOP(1, dst, (d.right - d.left) * scr.bpp, d.bottom - d.top, pat);
     ShieldRect(&d, &scr);
-    BltFillR(dst, scr.rowBytes, (unsigned short)((d.right - d.left) * scr.bpp), (unsigned short)(d.bottom - d.top), pat, scr.bpp,
-             (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
+    if (scr.nib) {
+        LOGOP(1, Shadow(&scr, d.left, d.top), d.right - d.left, d.bottom - d.top, pix);
+        NibFill(&scr, d.left, d.top, d.right, d.bottom, (verb == invert) ? 15 : pix, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
+    } else {
+        pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
+        dst = scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes
+              + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
+        LOGOP(1, dst, (d.right - d.left) * scr.bpp, d.bottom - d.top, pat);
+        BltFillR(dst, scr.rowBytes, (unsigned short)((d.right - d.left) * scr.bpp), (unsigned short)(d.bottom - d.top), pat, scr.bpp,
+                 (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
+    }
     BltWait();
     FlushBy(acc.flushSel - 1);
     ShowCursor();
@@ -345,7 +418,8 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
         else if (src->rowBytes & 0x8000) sok = PixScreen((const PixMap *)src, &ss);
         else sok = BitScreen(src, &ss);                     /* a plain BitMap on the screen: an old port's portBits, screenBits */
         if (!sok) why = W_SRC;
-        else if (ss.bpp != ds.bpp) why = W_DEPTH;
+        else if (ss.bpp != ds.bpp || ss.nib != ds.nib) why = W_DEPTH;
+        else if (ds.nib && ((srcR->left ^ dstR->left) & 1)) { why = W_DEPTH; acc.nibOdd++; }   /* a nibble shift */
         else if (srcR->right - srcR->left != dstR->right - dstR->left ||
                  srcR->bottom - srcR->top != dstR->bottom - dstR->top) why = W_SIZE;
     }
@@ -359,19 +433,24 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     if (s.left < ss.bounds.left || s.top < ss.bounds.top || s.right > ss.bounds.right || s.bottom > ss.bounds.bottom) {
         acc.why[W_SRC]++; *rom = 1; return;
     }
-    w = (short)((d.right - d.left) * ds.bpp);
+    w = (short)(ds.nib ? (d.right - d.left) : (d.right - d.left) * ds.bpp);
     h = (short)(d.bottom - d.top);
     if (w > 8000 || w <= 0 || h <= 0) { acc.why[W_BIG]++; *rom = 1; return; }
-    so = ss.off + (unsigned long)(s.top - ss.bounds.top) * ss.rowBytes + (unsigned long)(s.left - ss.bounds.left) * ss.bpp;
-    dof = ds.off + (unsigned long)(d.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(d.left - ds.bounds.left) * ds.bpp;
-    LOGOP(2, dof, w, h, so);
     ShieldRect(&d, &ds);
     ShieldRect(&s, &ss);
-    if (dof > so)
-        BltCopy(so + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
-                dof + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h);
-    else
-        BltCopy(so, ss.rowBytes, dof, ds.rowBytes, (unsigned short)w, (unsigned short)h);
+    if (ds.nib) {
+        LOGOP(2, Shadow(&ds, d.left, d.top), w, h, Shadow(&ss, s.left, s.top));
+        NibCopy(&ss, s.left, s.top, &ds, d.left, d.top, w, h, BLT_ROP_COPY);
+    } else {
+        so = ss.off + (unsigned long)(s.top - ss.bounds.top) * ss.rowBytes + (unsigned long)(s.left - ss.bounds.left) * ss.bpp;
+        dof = ds.off + (unsigned long)(d.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(d.left - ds.bounds.left) * ds.bpp;
+        LOGOP(2, dof, w, h, so);
+        if (dof > so)
+            BltCopy(so + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
+                    dof + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h);
+        else
+            BltCopy(so, ss.rowBytes, dof, ds.rowBytes, (unsigned short)w, (unsigned short)h);
+    }
     BltWait();
     FlushBy(acc.flushSel - 1);
     ShowCursor();
@@ -622,7 +701,7 @@ pascal void PatchText(short count, Ptr textAddr, Point numer, Point denom)
     port = (CGrafPtr)gp;
     if (txs.busy) why = T_BUSY;
     else if (!PortColor(gp)) why = T_NOTCOLOR;
-    else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &scr) ||
+    else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &scr) || scr.nib ||
              scr.off + (unsigned long)scr.rowBytes * (unsigned long)(scr.bounds.bottom - scr.bounds.top) > 0x1F0000UL) why = T_NOTSCREEN;
     else if (port->picSave != NULL || port->rgnSave != NULL || port->polySave != NULL || port->pnVis < 0) why = T_RECORD;
     else if (port->txMode != 1 && port->txMode != 3) why = T_MODE;                 /* srcOr, srcBic */
@@ -748,6 +827,7 @@ static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n
     unsigned long dst, stride, pat, wb, need, scr, end;
     unsigned char xr = inv ? 0xFF : 0;              /* 2026-11-14: a notPat* mode inverts the pattern first */
 
+    if (ds->nib) { *why = P_SHAPE; return 0; }           /* 4 bit: the dithers stay the ROM's for now */
     if (prow < 4 || (prow & (prow - 1)) != 0 || n < prow || (n & (prow - 1)) != 0) { *why = P_SHAPE; return 0; }
     rows = n / prow;
     if ((rows & (rows - 1)) != 0 || rows > 64) { *why = P_SHAPE; return 0; }
@@ -842,11 +922,15 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
            ROM (QDBench FillRect gray 6944 us with and without the extension) and only the
            system heap's patterns passed. Now the top of the logical RAM, taken at install. */
         g = (xp == NULL || (unsigned long)xp < 0x1000UL) ? 0 : ((unsigned long)xp + n > acc.ramTop) ? 1 :
-            (n < ds.bpp) ? 2 : (n > 512) ? 3 : -1;
+            (n < (ds.nib ? 1 : ds.bpp)) ? 2 : (n > 512) ? 3 : -1;
         if (g >= 0) {
             why = B_PATTERN;
             acc.bbGate[g]++;
             acc.bbGateSmp[0] = (unsigned long)xp; acc.bbGateSmp[1] = (unsigned long)n; acc.bbGateSmp[2] = (unsigned long)prow;
+        } else if (ds.nib) {                               /* 4 bit: one pixel value = every byte the same nibble twice */
+            for (i = 0; i < n; i++) if (xp[i] != xp[0]) { solid = 0; break; }
+            if ((xp[0] >> 4) != (xp[0] & 15)) solid = 0;
+            if (solid) { pix = xp[0] & 15; if (inv) pix ^= 15; }
         } else {
             for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { solid = 0; break; }
             if (solid) { pix = (ds.bpp == 1) ? xp[0] : (((unsigned long)xp[0] << 8) | xp[1]);
@@ -856,7 +940,8 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     }
     if (why < 0 && !(mode & 8)) {                        /* a copy: screen to screen, same depth */
         if (!PixScreen(sp, &ss)) why = B_SRC;
-        else if (FR_W(fp, FR_SRCSHIFT) != dshift || ss.bpp != ds.bpp) why = B_DEPTH;
+        else if (FR_W(fp, FR_SRCSHIFT) != dshift || ss.bpp != ds.bpp || ss.nib != ds.nib) why = B_DEPTH;
+        else if (ds.nib && ((srcR->left ^ dstR->left) & 1)) { why = B_DEPTH; acc.nibOdd++; }   /* a nibble shift */
     }
     if (why >= 0) {
         acc.bbWhy[why]++;
@@ -885,7 +970,8 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         if (!ok) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }
     } else if (mode & 8) {
         LOGOP(3, dst, w, h, pat);
-        BltFillR(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp, (unsigned short)rop);
+        if (ds.nib) NibFill(&ds, mr.left, mr.top, mr.right, mr.bottom, pix, (unsigned short)rop);
+        else BltFillR(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp, (unsigned short)rop);
         acc.bbFill++;
     } else {
         st = (short)(mr.top + (srcR->top - dstR->top));   /* the source rect, clipped like the destination */
@@ -895,7 +981,9 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         }
         src = ss.off + (unsigned long)(st - ss.bounds.top) * ss.rowBytes + (unsigned long)(sl - ss.bounds.left) * ss.bpp;
         LOGOP(4, dst, w, h, src);
-        if (dst > src)
+        if (ds.nib)
+            NibCopy(&ss, sl, st, &ds, mr.left, mr.top, (short)(mr.right - mr.left), h, (unsigned short)rop);
+        else if (dst > src)
             BltCopyR(src + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
                     dst + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop);
         else

@@ -4539,3 +4539,23 @@ the operations that went to the ROM. Candidates: CopyBits from offscreen pixmaps
 (B_DEPTH: Speedometer's colour test is known to blit prepared images), odd-parity copies, text,
 ovals/regions/arcs (the ROM's own loops, never a BitBlt). Text at 4 bit stays 0.9x (the ~40 us
 refusal cost measured at 21:00, source unmeasured).
+
+**The monitor after the Speedometer run (21:40, counts since boot, which held three PatChecks, two
+QDBenches and two Speedometer colour runs): TEXT.** StdText 25060 calls, 0 on the blitter, 24978
+refused as "not the screen" (= the 4-bit refusal, T_NOTSCREEN), 92 "port"; against that 7054
+BitBlts in all (3832 fills, 833 copies, patterns 1514 fills + 294 copies, 0 patterns to the ROM),
+StdRect 18774 calls / 15588 on the blitter (verbs: frame 1172, paint 1005, erase 10272, invert
+4912, fill 1413), StdBits 1829 / 812. The hook's refusals: dst 299, src 280 (copies whose source is
+not the screen: Speedometer's prepared images from offscreen pixmaps - nothing the blitter can
+read, at any depth), depth 2; "BitBlt refused on the screen" srcCopy 217, srcOr 65. StdRect's: verb
+1172, pattern not solid 1131 (refused before the hook, which then took them as dithers), mask 604,
+region 460, empty 436, mode/pen 465, not the screen 274, source 95. So Speedometer's 4-bit second
+is text, and text at 4 bit needs what the blitter has not: a template mode that paints a NIBBLE per
+set bit (the template engine expands a bit to BPP bytes; the plane mask is per command, not per
+byte). The core change is contained - in `rtg_blitter.vhd`'s template expansion, a BPP of 0 (or a
+flag) meaning "two bits a byte": the byte's new value = PAT's nibble twice, its mask = (bit1 ? $F0 :
+0) | (bit0 ? $0F : 0), through the existing read-modify-write path (JAM1: a byte with both bits
+clear is skipped) - and the extension's glyph cache is depth-independent (1-bit glyph bitmaps in
+the VRAM), so PatchText at 4 bit = the same shield + template blit per glyph, twice (packed with
+the nibble mode, the shadow as an 8-bit template). A core build (~1 h) plus the bench
+`tb_blitter.vhd` case. The offscreen-source copies (280) stay the ROM's.

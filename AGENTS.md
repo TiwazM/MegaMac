@@ -281,8 +281,11 @@ verbatim so upstream merges stay easy:
   400x300, 3.5x its 8-bit time): `PatFillNib` = BPP-4 strided fills with masked edges on the packed
   screen, the shadow's rows from the expanded nibbles (a fill or scratch rows); board-confirmed
   2026-11-15 (PatCheck: every dither and ROP paint on the blitter and matching; QDBench FillRect gray
-  24206 -> 4366 us, patXor gray 4.0x; Speedometer's 4-bit row unchanged at 0.71 - what it draws is
-  the open question, the monitor's counters after a run tell). The ROM's BitBlt
+  24206 -> 4366 us, patXor gray 4.0x; Speedometer's 4-bit row unchanged at 0.71: the monitor says it
+  is TEXT - 25060 StdText calls, 24978 refused at 4 bit, against 7054 BitBlts - so text at 4 bit is
+  the next 4-bit gain, and it needs a NIBBLE TEMPLATE MODE in `rtg_blitter.vhd` (a set bit = one
+  nibble through the RMW path, mask from the bit pair), a core build; the glyph cache itself is
+  depth-independent). The ROM's BitBlt
   (ROM $2A87A) IGNORES PATVMASK when PATROW is 0: the expansion is 16 longwords, line y takes
   EXPAT[y & 15]; the hook takes n = 64 there (PATVMASK + 1 was 64 at 8 bit, 1 at 4 bit). The ROM
   is readable with capstone from `~/Desktop/megamac/quadra800.rom`: the writers/readers of a BitBlt

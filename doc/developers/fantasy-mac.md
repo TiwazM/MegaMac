@@ -4526,3 +4526,16 @@ gray, ltGray, dkGray, gray red and RGB dither "82 fills" (the shadow's row repea
 too), diagonal, cross and cross red "82 copies" (their shadow rows from the scratch), 0 ROM; the
 PaintRect patOr/patXor/patBic lines (the cross pattern with a raster operation) on the blitter and
 matching as well, all 16; the solid fills, inverts and copies unchanged.
+
+QDBench at 16 colours with the dithers (21:30): FillRect gray 24206 -> 4366 us (5.5x), dkGray 24206 ->
+4386, PaintRect patXor gray 27778 -> 6896 (4.0x); the rest as in the 21:00 run (EraseRect 400x300
+3610, CopyBits 3508, InvertRect 6172, text 0.9x, lines 1.0x). **Speedometer's 4-bit row did NOT
+move: 0.714 (12.17 s) against 0.717 before the dithers** - so its 12 seconds are spent on none of
+fills, inverts, same-parity copies and dithers. What it does draw at 4 bit is the next question:
+the monitor's counters right after a Speedometer colour run (bbWhy = the hook's refusals by reason,
+bbWhy2, bbModes/bbRing = the modes and source depths the screen really got, nibOdd = the
+odd-parity copies, textWhy = the text refusals, with T_NOTSCREEN = every string at 4 bit) name
+the operations that went to the ROM. Candidates: CopyBits from offscreen pixmaps of another depth
+(B_DEPTH: Speedometer's colour test is known to blit prepared images), odd-parity copies, text,
+ovals/regions/arcs (the ROM's own loops, never a BitBlt). Text at 4 bit stays 0.9x (the ~40 us
+refusal cost measured at 21:00, source unmeasured).

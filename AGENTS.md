@@ -280,7 +280,9 @@ verbatim so upstream merges stay easy:
   copies failed at the first byte, first board run). The dithers at 4 bit (the ROM's take 24 ms for
   400x300, 3.5x its 8-bit time): `PatFillNib` = BPP-4 strided fills with masked edges on the packed
   screen, the shadow's rows from the expanded nibbles (a fill or scratch rows); board-confirmed
-  2026-11-15 (PatCheck: every dither and ROP paint on the blitter and matching). The ROM's BitBlt
+  2026-11-15 (PatCheck: every dither and ROP paint on the blitter and matching; QDBench FillRect gray
+  24206 -> 4366 us, patXor gray 4.0x; Speedometer's 4-bit row unchanged at 0.71 - what it draws is
+  the open question, the monitor's counters after a run tell). The ROM's BitBlt
   (ROM $2A87A) IGNORES PATVMASK when PATROW is 0: the expansion is 16 longwords, line y takes
   EXPAT[y & 15]; the hook takes n = 64 there (PATVMASK + 1 was 64 at 8 bit, 1 at 4 bit). The ROM
   is readable with capstone from `~/Desktop/megamac/quadra800.rom`: the writers/readers of a BitBlt

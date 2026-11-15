@@ -107,6 +107,11 @@ typedef struct Ctx {
        text on it (0 = to the ROM: with two commands a glyph it loses from 10 characters on, QDBench
        2026-11-15 - until the blitter writes the shadow in the same command; the monitor's `n`) */
     unsigned long hwNib, nibText;
+    /* version 9 (2026-11-16): the blitter's copy from RAM (M6-ramcopy): hwRam = the core has it and the
+       Macintosh runs 32-bit clean without virtual memory; rcCopies = CopyBits from a RAM PixMap done
+       on it; rcWhy = refused: 0 not in RAM (or a BitMap), 1 another depth, 2 another colour table
+       (ctSeed), 3 a 4-bit screen */
+    unsigned long hwRam, rcCopies, rcWhy[4];
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

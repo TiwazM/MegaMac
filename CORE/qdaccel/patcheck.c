@@ -141,6 +141,50 @@ static int CheckCopy(const Rect *s, const Rect *d, char *msg)
     return Same(d, msg);
 }
 
+/* version 9 (2026-11-16): CopyBits from an offscreen GWorld (the screen's depth and colour table)
+   into the window at fifteen alignments, the ROM against the blitter's copy from RAM; the line
+   says how many the blitter did (the state block's rcCopies) */
+#define RCCOPIES 2464         /* the state block's rcCopies (qdinit.c checks the offset) */
+static void RunGWorld(void)
+{
+    GWorldPtr gw = NULL;
+    CGrafPtr savePort; GDHandle saveDev;
+    Rect gr, s, d, k;
+    int dx, dy, n = 0, ok = 1, pass;
+    long c0;
+    char msg[200], line[250], *q;
+    msg[0] = 0;
+    if (st->version < 9) { Say("GWorld copy: the extension is older than version 9"); return; }
+    SetRect(&gr, 0, 0, 131, 43);
+    if (NewGWorld(&gw, (**(**gd).gdPMap).pixelSize, &gr, NULL, NULL, 0) != noErr || gw == NULL) { Say("GWorld copy: no GWorld"); return; }
+    GetGWorld(&savePort, &saveDev);
+    LockPixels(GetGWorldPixMap(gw));
+    SetGWorld(gw, NULL);
+    FillRect(&gr, &cross);
+    SetRect(&k, 9, 5, 40, 23); PaintRect(&k);
+    SetRect(&k, 70, 20, 131, 43); FillRect(&k, &qd.gray);
+    SetGWorld(savePort, saveDev);
+    c0 = CTX_L(RCCOPIES);
+    for (dy = 0; dy <= 2 && ok; dy++)
+        for (dx = 0; dx <= 4 && ok; dx++) {
+            SetRect(&s, dx, dy, 131 - dx, 43 - dy);
+            SetRect(&d, 160 + dx * 3, 120 + dy, 160 + dx * 3 + (s.right - s.left), 120 + dy + (s.bottom - s.top));
+            for (pass = 0; pass < 2; pass++) {
+                st->enabled = 0;
+                FillRect(&d, &qd.ltGray);
+                st->enabled = pass;
+                CopyBits((BitMap *)*GetGWorldPixMap(gw), &win->portBits, &s, &d, srcCopy, NULL);
+                if (pass == 0) Keep(&d);
+            }
+            ok = Same(&d, msg); n++;
+        }
+    q = Cat(line, "GWorld copy: ");
+    if (ok) { q = CatN(q, n); q = Cat(q, " copies ok, "); q = CatN(q, (long)(CTX_L(RCCOPIES) - c0)); q = Cat(q, " on the blitter"); }
+    else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
+    Say(line);
+    DisposeGWorld(gw);
+}
+
 /* version 4: an old-style GrafPort on the screen. PaintRect in each of the eight classic
    colours (ForeColor), EraseRect in each (BackColor), three CopyBits (apart, overlapping down
    and right, overlapping up and left); the lines say how many of them the blitter did */
@@ -353,6 +397,7 @@ int main(void)
         RunOld();
         ClosePort(&oldPort);
         RunRop();
+        RunGWorld();
         st->enabled = 1;
         ShowCursor();
     }

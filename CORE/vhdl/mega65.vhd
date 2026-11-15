@@ -417,6 +417,9 @@ signal ide_dm_wdata           : std_logic_vector(31 downto 0);
 signal ide_dm_ack             : std_logic;
 -- M5 (2026-10-28): the SONIC's DMA (the dm port, which the IDE board never used) and the PHY side
 signal sn_dm_req, sn_dm_we, sn_dm_ack : std_logic;
+signal sn_dm_line             : std_logic;               -- (ram-copy)
+signal rl_data                : std_logic_vector(127 downto 0);
+signal rl_req, rl_ack         : std_logic;
 signal sn_dm_addr             : std_logic_vector(25 downto 2);
 signal sn_dm_be               : std_logic_vector(3 downto 0);
 signal sn_dm_wdata            : std_logic_vector(31 downto 0);
@@ -816,6 +819,10 @@ begin
          dm_data_o            => sn_dm_wdata,
          dm_rdata_i           => main_fp_rdata,
          dm_ack_i             => sn_dm_ack,
+         dm_line_o            => sn_dm_line,           -- (ram-copy) the reader's line reads
+         rl_data_o            => rl_data,
+         rl_req_o             => rl_req,
+         rl_ack_i             => rl_ack,
          eth_clk50_i          => eth_clk50,
          eth_rst50_i          => eth_rst50,
          eth_rx_start_i       => eth_rx_start,
@@ -1219,7 +1226,7 @@ begin
          fp_ack_o       => main_fp_ack,
          dm_req_i       => sn_dm_req,                  -- M5: the SONIC's DMA (the IDE board's engine never used the port)
          dm_we_i        => sn_dm_we,
-         dm_line_i      => '0',
+         dm_line_i      => sn_dm_line,                 -- (ram-copy) '1' for the RAM reader's lines
          dm_addr_i      => sn_dm_addr,
          dm_be_i        => sn_dm_be,
          dm_data_i      => sn_dm_wdata,
@@ -1535,6 +1542,9 @@ begin
          m_data_o              => main_blt_dout,
          m_busy_o              => main_blt_busy,
          m_hold_i              => main_blt_hold,
+         rl_data_i             => rl_data,             -- (ram-copy) the source lines from main.vhd's reader
+         rl_req_i              => rl_req,
+         rl_ack_o              => rl_ack,
          h_clk_i               => hr_clk_i,
          h_rst_i               => hr_rst_i,
          h_quiet_i             => hr_vram_quiet,

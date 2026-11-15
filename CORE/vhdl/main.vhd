@@ -68,6 +68,12 @@ entity main is
       dm_data_o               : out std_logic_vector(31 downto 0);
       dm_rdata_i              : in  std_logic_vector(127 downto 0) := (others => '0');
       dm_ack_i                : in  std_logic := '0';
+      dm_line_o               : out std_logic;                     -- (ram-copy) a 16-byte line read
+      -- (ram-copy, 2026-11-16) the blitter's copy from RAM: mac_ramblit.vhd hands the source
+      -- lines to rtg_blitter.vhd in the parent (toggle handshake, the engine's clock there)
+      rl_data_o               : out std_logic_vector(127 downto 0);
+      rl_req_o                : out std_logic;
+      rl_ack_i                : in  std_logic := '0';
       eth_clk50_i             : in  std_logic := '0';
       eth_rst50_i             : in  std_logic := '1';
       eth_rx_start_i          : in  std_logic := '0';
@@ -338,6 +344,20 @@ architecture synthesis of main is
    signal sn_snoop_stb     : std_logic;
    signal sn_snoop_addr    : std_logic_vector(31 downto 0);
    signal sn_dc_req, sn_dc_we, sn_dc_ack : std_logic;        -- sonic-coh
+   -- (ram-copy) the SONIC's and the RAM reader's requests to the SDRAM's DMA port and the
+   -- island's coherency handshake, one at a time each (the arbiters below)
+   signal sn_dm_req, sn_dm_we, sn_dm_ack : std_logic := '0';
+   signal sn_dm_addr       : std_logic_vector(25 downto 2);
+   signal sn_dm_be         : std_logic_vector(3 downto 0);
+   signal sn_dm_data       : std_logic_vector(31 downto 0);
+   signal rb_dm_req, rb_dm_ack : std_logic := '0';
+   signal rb_dm_addr       : std_logic_vector(25 downto 2);
+   signal rb_dc_req, rb_dc_ack : std_logic := '0';
+   signal rb_dc_addr       : std_logic_vector(31 downto 0);
+   signal dm_req, dm_busy, dm_owner : std_logic := '0';
+   signal dc_req, dc_we, dc_ack, dc_busy, dc_owner : std_logic := '0';
+   signal dc_addr          : std_logic_vector(31 downto 0) := (others => '0');
+   signal rb_rst           : std_logic;
    -- (blit-sweep) the VRAM sweep: request toggle, its pending flag, a second command's end
    -- seen meanwhile, the island's answer toggle, the blitter's busy a clock ago
    signal vs_req, vs_pend, vs_again, vs_ack, blt_busy_d : std_logic := '0';
@@ -420,10 +440,10 @@ begin
          fpv_wfull    => fpv_wfull_i,
          snoop_stb    => sn_snoop_stb,
          snoop_addr   => sn_snoop_addr,
-         dc_req       => sn_dc_req,
-         dc_we        => sn_dc_we,
-         dc_addr      => sn_dc_addr,
-         dc_ack       => sn_dc_ack,
+         dc_req       => dc_req,                            -- (ram-copy) the arbiter's
+         dc_we        => dc_we,
+         dc_addr      => dc_addr,
+         dc_ack       => dc_ack,
          vinv_req     => vs_req,
          vinv_ack     => vs_ack,
          rtg_aen      => rtg_aen,
@@ -491,13 +511,13 @@ begin
          irq_o          => sonic_irq,
          mac_i          => eth_mac_i,
          djmemc_bases_i => djmemc_bases,
-         dm_req_o       => dm_req_o,
-         dm_we_o        => dm_we_o,
-         dm_addr_o      => dm_addr_o,
-         dm_be_o        => dm_be_o,
-         dm_data_o      => dm_data_o,
+         dm_req_o       => sn_dm_req,                       -- (ram-copy) through the arbiter
+         dm_we_o        => sn_dm_we,
+         dm_addr_o      => sn_dm_addr,
+         dm_be_o        => sn_dm_be,
+         dm_data_o      => sn_dm_data,
          dm_rdata_i     => dm_rdata_i,
-         dm_ack_i       => dm_ack_i,
+         dm_ack_i       => sn_dm_ack,
          snoop_stb_o    => sn_snoop_stb,
          snoop_addr_o   => sn_snoop_addr,
          dc_req_o       => sn_dc_req,
@@ -518,6 +538,106 @@ begin
          tx_busy_i      => eth_tx_busy_i,
          dbg_o          => eth_dbg_o
       ); -- i_sonic
+
+   -- (ram-copy, 2026-11-16) the RAM side of the blitter's copy from RAM
+   i_ramblit : entity work.mac_ramblit
+      port map (
+         clk_i          => clk_main_i,
+         rst_i          => rb_rst,
+         blt_sel_i      => blt_sel,
+         blt_wr_i       => rtg_wr,
+         blt_rs_i       => rtg_rs(7 downto 1),
+         blt_din_i      => rtg_din,
+         djmemc_bases_i => djmemc_bases,
+         dm_req_o       => rb_dm_req,
+         dm_addr_o      => rb_dm_addr,
+         dm_rdata_i     => dm_rdata_i,
+         dm_ack_i       => rb_dm_ack,
+         dc_req_o       => rb_dc_req,
+         dc_addr_o      => rb_dc_addr,
+         dc_ack_i       => rb_dc_ack,
+         rl_data_o      => rl_data_o,
+         rl_req_o       => rl_req_o,
+         rl_ack_i       => rl_ack_i,
+         busy_o         => open
+      ); -- i_ramblit
+
+   -- the SDRAM's DMA port and the island's coherency handshake, each one client at a time: the
+   -- SONIC first when both ask in the same clock (its frames must not wait behind a frame copy's
+   -- thousands of lines... they wait a line at most: the ports alternate between pending clients)
+   dm_req_o <= dm_req;
+   rb_rst   <= not cpu_reset_n;
+   p_dm_arb : process (clk_main_i)
+   begin
+      if rising_edge(clk_main_i) then
+         if dm_busy = '0' then
+            if sn_dm_req /= sn_dm_ack and (dm_owner = '1' or rb_dm_req = rb_dm_ack) then
+               dm_busy   <= '1';
+               dm_owner  <= '0';
+               dm_req    <= not dm_req;
+               dm_we_o   <= sn_dm_we;
+               dm_line_o <= '0';
+               dm_addr_o <= sn_dm_addr;
+               dm_be_o   <= sn_dm_be;
+               dm_data_o <= sn_dm_data;
+            elsif rb_dm_req /= rb_dm_ack then
+               dm_busy   <= '1';
+               dm_owner  <= '1';
+               dm_req    <= not dm_req;
+               dm_we_o   <= '0';
+               dm_line_o <= '1';
+               dm_addr_o <= rb_dm_addr;
+               dm_be_o   <= (others => '0');
+               dm_data_o <= (others => '0');
+            end if;
+         elsif dm_ack_i = dm_req then
+            dm_busy <= '0';
+            if dm_owner = '0' then
+               sn_dm_ack <= not sn_dm_ack;
+            else
+               rb_dm_ack <= not rb_dm_ack;
+            end if;
+         end if;
+         if cpu_reset_n = '0' then
+            dm_busy   <= '0';
+            sn_dm_ack <= sn_dm_req;
+            rb_dm_ack <= rb_dm_req;
+         end if;
+      end if;
+   end process p_dm_arb;
+
+   p_dc_arb : process (clk_main_i)
+   begin
+      if rising_edge(clk_main_i) then
+         if dc_busy = '0' then
+            if sn_dc_req /= sn_dc_ack and (dc_owner = '1' or rb_dc_req = rb_dc_ack) then
+               dc_busy  <= '1';
+               dc_owner <= '0';
+               dc_req   <= not dc_req;
+               dc_we    <= sn_dc_we;
+               dc_addr  <= sn_dc_addr;
+            elsif rb_dc_req /= rb_dc_ack then
+               dc_busy  <= '1';
+               dc_owner <= '1';
+               dc_req   <= not dc_req;
+               dc_we    <= '0';
+               dc_addr  <= rb_dc_addr;
+            end if;
+         elsif dc_ack = dc_req then
+            dc_busy <= '0';
+            if dc_owner = '0' then
+               sn_dc_ack <= not sn_dc_ack;
+            else
+               rb_dc_ack <= not rb_dc_ack;
+            end if;
+         end if;
+         if cpu_reset_n = '0' then
+            dc_busy   <= '0';
+            sn_dc_ack <= sn_dc_req;
+            rb_dc_ack <= rb_dc_req;
+         end if;
+      end if;
+   end process p_dc_arb;
 
    i_mac_io : entity work.mac_io
       port map (

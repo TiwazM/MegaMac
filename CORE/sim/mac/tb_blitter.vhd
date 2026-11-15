@@ -42,6 +42,39 @@ architecture sim of tb_blitter is
    signal errors       : natural := 0;
    signal done         : boolean := false;
 
+   -- (ram-copy, 2026-11-16) the Macintosh RAM: 4096 lines of 16 bytes (64 KB) at address 0, a
+   -- second pseudo-random image; the SDRAM DMA port and the island's coherency handshake modelled
+   -- with waits that come and go; mac_ramblit between the register bus and the blitter
+   constant C_LINES : natural := 4096;
+   type t_ram is array (0 to C_LINES - 1) of std_logic_vector(127 downto 0);
+   function lcg_ram return t_ram is
+      variable m    : t_ram;
+      variable seed : unsigned(31 downto 0) := x"BEEF1234";
+   begin
+      for i in 0 to C_LINES - 1 loop
+         for k in 0 to 3 loop
+            seed := resize(seed * 1103515245 + 12345, 32);
+            m(i)(127 - 32 * k downto 96 - 32 * k) := std_logic_vector(seed);
+         end loop;
+      end loop;
+      return m;
+   end function;
+   constant ram : t_ram := lcg_ram;
+   function ramb(a : natural) return std_logic_vector is     -- byte a of the RAM
+      variable o : natural;
+   begin
+      o := a mod 16;
+      return ram(a / 16)(127 - 8 * o downto 120 - 8 * o);
+   end function;
+   signal rb_dm_req, rb_dm_ack, rb_dc_req, rb_dc_ack : std_logic := '0';
+   signal rb_dm_addr   : std_logic_vector(25 downto 2);
+   signal rb_dc_addr   : std_logic_vector(31 downto 0);
+   signal rb_rdata     : std_logic_vector(127 downto 0) := (others => '0');
+   signal rl_data      : std_logic_vector(127 downto 0);
+   signal rl_req, rl_ack : std_logic;
+   signal m_rst        : std_logic := '1';
+   signal dc_count     : natural := 0;                      -- handshakes seen (every line once)
+
    -- byte access to a memory image: byte A = word A/2, even byte in bits 7:0
    function getb(m : t_mem; a : natural) return std_logic_vector is
    begin
@@ -85,10 +118,56 @@ begin
       port map (
          m_clk_i => m_clk, m_sel_i => m_sel, m_wr_i => m_wr, m_rs_i => m_rs, m_data_i => m_din,
          m_data_o => m_dout, m_busy_o => m_busy, m_hold_i => m_hold,
+         rl_data_i => rl_data, rl_req_i => rl_req, rl_ack_o => rl_ack,
          h_clk_i => h_clk, h_rst_i => h_rst, h_quiet_i => h_quiet, h_flush_o => open, h_busy_o => open,
          avm_write_o => avm_write, avm_read_o => avm_read, avm_address_o => avm_addr,
          avm_writedata_o => avm_wdata, avm_byteenable_o => avm_be, avm_burstcount_o => avm_burst,
          avm_readdata_i => avm_rdata, avm_readdatavalid_i => avm_rdv, avm_waitrequest_i => avm_wait);
+
+   m_rst <= '0' after 200 ns;
+   i_ramblit : entity work.mac_ramblit
+      port map (
+         clk_i => m_clk, rst_i => m_rst, blt_sel_i => m_sel, blt_wr_i => m_wr, blt_rs_i => m_rs, blt_din_i => m_din,
+         djmemc_bases_i => (others => '0'),                 -- a 32 MB bank at address 0, SDRAM unit 0
+         dm_req_o => rb_dm_req, dm_addr_o => rb_dm_addr, dm_rdata_i => rb_rdata, dm_ack_i => rb_dm_ack,
+         dc_req_o => rb_dc_req, dc_addr_o => rb_dc_addr, dc_ack_i => rb_dc_ack,
+         rl_data_o => rl_data, rl_req_o => rl_req, rl_ack_i => rl_ack, busy_o => open);
+
+   -- the SDRAM's DMA port: a line after 2..9 clocks (the SONIC's address arithmetic: unit 0 at
+   -- longword 16#040000#); the island: the answer after 1..5 clocks, every line counted
+   p_ram : process (m_clk)
+      variable lat, dlat, cnt : natural := 0;
+      variable a : natural;
+   begin
+      if rising_edge(m_clk) then
+         cnt := cnt + 1;
+         if rb_dm_req /= rb_dm_ack then
+            if lat = 0 then
+               lat := 2 + (cnt mod 8);
+            elsif lat = 1 then
+               a := (to_integer(unsigned(rb_dm_addr)) - 16#040000#) * 4;   -- the byte address
+               assert a mod 16 = 0 report "a line read not line-aligned" severity error;
+               rb_rdata  <= ram(a / 16);
+               rb_dm_ack <= rb_dm_req;
+               lat := 0;
+            else
+               lat := lat - 1;
+            end if;
+         end if;
+         if rb_dc_req /= rb_dc_ack then
+            if dlat = 0 then
+               dlat := 1 + (cnt mod 5);
+            elsif dlat = 1 then
+               assert to_integer(unsigned(rb_dc_addr)) mod 16 = 0 report "a coherency request not line-aligned" severity error;
+               dc_count  <= dc_count + 1;
+               rb_dc_ack <= rb_dc_req;
+               dlat := 0;
+            else
+               dlat := dlat - 1;
+            end if;
+         end if;
+      end if;
+   end process p_ram;
 
    -- the Avalon slave: bursts of words, a read answered one word a clock after a few clocks
    p_slave : process (h_clk)
@@ -288,6 +367,38 @@ begin
          waitdone;
          compare(what);
       end procedure;
+      -- (ram-copy) w bytes of h lines from the RAM at rsrc (sstr apart) to the board memory at dst
+      procedure ramcopy(rsrc : natural; sstr : integer; dst : natural; dstr : integer; w, h : natural;
+                        rop : natural; what : string) is
+         variable sa, da : integer;
+         variable lines0 : natural;
+      begin
+         for y in 0 to h - 1 loop
+            sa := rsrc + y * sstr; da := dst + y * dstr;
+            for k in 0 to w - 1 loop
+               model_put(ref, da + k, ramb(sa + k), rop, x"FF");
+            end loop;
+         end loop;
+         lines0 := dc_count;
+         reg(20, rsrc / 65536); reg(21, rsrc mod 65536);
+         reg(2, dst / 65536); reg(3, dst mod 65536);
+         reg(4, std_logic_vector(to_signed(sstr, 16)));
+         reg(5, std_logic_vector(to_signed(dstr, 16)));
+         reg(6, w); reg(7, h);
+         reg(10, 1); reg(18, x"00FF"); reg(19, rop);
+         reg(11, 4);
+         waitdone;
+         compare(what);
+         -- every line of every row got its handshake: sum over the rows of the lines spanned
+         sa := 0;
+         for y in 0 to h - 1 loop
+            sa := sa + ((rsrc + y * sstr + w - 1) / 16 - (rsrc + y * sstr) / 16 + 1);
+         end loop;
+         if dc_count - lines0 /= sa then
+            report "FAIL: " & what & ": " & integer'image(dc_count - lines0) & " coherency handshakes, " & integer'image(sa) & " lines" severity error;
+            errors <= errors + 1;
+         end if;
+      end procedure;
       variable v : std_logic_vector(15 downto 0);
    begin
       ref := lcg_mem;
@@ -322,6 +433,21 @@ begin
       ntemplate(9000, 8, 8, 0, 10400, 1, 64, 1, 2, x"C0000000", x"30000000", false, 0, "nibble template JAM1: one odd pixel");
       ntemplate(9000, 8, 8, 2, 10500, 1, 64, 30, 3, x"C0000000", x"30000000", true, 0, "nibble template JAM2: odd start, odd end");
       ntemplate(9000, 8, 8, 0, 10600, 0, 64, 32, 2, x"F0000000", x"00000000", false, 2, "nibble template JAM1 with XOR");
+
+      -- (ram-copy) the copy from RAM: RSRC's high word reads back; aligned and unaligned starts,
+      -- rows inside one line, across lines, odd widths, a negative stride, a raster operation
+      reg(20, 16#1234#); rd(20, v);
+      if v /= x"1234" then report "FAIL: RSRC does not read back" severity error; errors <= errors + 1; else report "ok: RSRC reads back"; end if;
+      ramcopy(16#1000#, 64, 12000, 64, 48, 3, 0, "copy from RAM, aligned, 3 lines a row");
+      ramcopy(16#1005#, 64, 12100, 64, 7, 2, 0, "copy from RAM, odd source, even destination, inside one line");
+      ramcopy(16#100A#, 64, 12201, 64, 37, 4, 0, "copy from RAM, even source, odd destination, across lines");
+      ramcopy(16#200F#, 100, 12301, 100, 1, 3, 0, "copy from RAM, one byte at a line's end");
+      ramcopy(16#2010#, 100, 12400, 100, 16, 2, 0, "copy from RAM, exactly one line a row");
+      ramcopy(16#3003#, 640, 13000, 640, 123, 5, 0, "copy from RAM, a 640-byte stride, odd width");
+      ramcopy(16#4100#, -64, 14000, 64, 40, 3, 0, "copy from RAM, the source bottom-up");
+      ramcopy(16#5001#, 64, 15001, 64, 45, 3, 2, "copy from RAM with XOR, odd both");
+      ramcopy(16#6000#, 32, 16000, 32, 0, 3, 0, "copy from RAM, width 0 (nothing)");
+      ramcopy(16#6000#, 32, 16000, 32, 10, 0, 0, "copy from RAM, height 0 (nothing)");
 
       -- the hold: with m_hold_i set CMD reads busy although the engine is idle
       m_hold <= '1';

@@ -31,6 +31,8 @@
 #define BLT_BG_LO    0x22
 #define BLT_MASK     0x24
 #define BLT_ROP      0x26        /* 2026-11-14: 0 copy, 1 OR, 2 XOR, 3 old AND NOT new; reads back (an older core reads 0) */
+#define BLT_RSRC_HI  0x28        /* 2026-11-16 (ram-copy): the Macintosh source address of CMD 4; the high word reads back */
+#define BLT_RSRC_LO  0x2A
 
 #define BLT_ROP_COPY 0
 #define BLT_ROP_OR   1
@@ -40,6 +42,7 @@
 #define BLT_CMD_FILL 1
 #define BLT_CMD_COPY 2
 #define BLT_CMD_TEMPLATE 3
+#define BLT_CMD_RAMCOPY  4       /* ram-copy: the source is the Macintosh RAM (RSRC), SSTRIDE apart */
 
 static inline int BltPresent(void) { return BLT_REG(BLT_IDREG) == BLT_ID; }
 /* a core with the raster operations also drops the CPU's cached VRAM lines itself when a
@@ -67,6 +70,32 @@ static inline int BltHasNibTpl(void)
     return r;
 }
 static inline void BltWait(void)   { while (BltBusy()) ; }
+/* ram-copy: a core with the copy from RAM reads RSRC's high word back; an older core reads 0 */
+static inline int BltHasRamCopy(void)
+{
+    int r;
+    BLT_REG(BLT_RSRC_HI) = 0x1234;
+    r = BLT_REG(BLT_RSRC_HI) == 0x1234;
+    BLT_REG(BLT_RSRC_HI) = 0;
+    return r;
+}
+/* width x height bytes from the Macintosh RAM at src (sstride a line) to the board memory at dst */
+static inline void BltRamCopy(unsigned long src, short sstride, unsigned long dst, short dstride,
+                              unsigned short width, unsigned short height, unsigned short rop)
+{
+    BltWait();
+    BLT_REG(BLT_ROP)     = rop;
+    BLT_REG(BLT_RSRC_HI) = (unsigned short)(src >> 16);
+    BLT_REG(BLT_RSRC_LO) = (unsigned short)src;
+    BLT_REG(BLT_DST_HI)  = (unsigned short)(dst >> 16);
+    BLT_REG(BLT_DST_LO)  = (unsigned short)dst;
+    BLT_REG(BLT_SSTRIDE) = (unsigned short)sstride;
+    BLT_REG(BLT_DSTRIDE) = (unsigned short)dstride;
+    BLT_REG(BLT_WIDTH)   = width;
+    BLT_REG(BLT_HEIGHT)  = height;
+    BLT_REG(BLT_MASK)    = 0xFF;
+    BLT_REG(BLT_CMD)     = BLT_CMD_RAMCOPY;
+}
 
 /* the 68040's data cache holds VRAM lines (write-through): what the blitter wrote behind a
    cached line is stale until the cache is flushed. _HWPriv: selector 2 = FlushDataCache

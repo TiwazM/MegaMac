@@ -116,10 +116,10 @@ static void DrawWindow(void)
             }
             if (ctx->version >= 7) {                     /* on the same line: 4-bit fills / copies / copies of odd parity (the ROM's) */
                 DrawString("\p   4 bit "); NumToString((long)ctx->nibFill, s); DrawString(s);
-                if (ctx->version >= 8) DrawString(!ctx->hwNib ? "\p (no nibble template: text to the ROM)" :
-                                                  ctx->nibText ? "\p (text on the nibble template, n: off)" : "\p (text to the ROM, n: nibble template)");
                 DrawString("\p/"); NumToString((long)ctx->nibCopy, s); DrawString(s);
                 DrawString("\p/"); NumToString((long)ctx->nibOdd, s); DrawString(s);
+                if (ctx->version >= 8) DrawString(!ctx->hwNib ? "\p (no nibble template: text to the ROM)" :
+                                                  ctx->nibText ? "\p (text on the nibble template, n: off)" : "\p (text to the ROM, n: nibble template)");
             }
         }
         if (ctx->version >= 4) {                 /* old-style ports on the screen, the _BitBlt hook's pattern gate */
@@ -129,6 +129,13 @@ static void DrawWindow(void)
             DrawString("\p   copies "); NumToString((long)ctx->opCalls[1], s); DrawString(s); DrawString("\p / ");
             NumToString((long)ctx->opDone[1], s); DrawString(s); DrawString("\p / "); NumToString((long)ctx->opOff[1], s); DrawString(s);
             DrawString("\p   colours refused "); NumToString((long)ctx->opColor, s); DrawString(s);
+            if (ctx->version >= 9) {                 /* the copy from RAM (M6-ramcopy) */
+                MoveTo(16, 400); DrawString(ctx->hwRam ? "\pcopies from RAM on the blitter: " : "\pno copy from RAM (core, 24-bit mode or virtual memory): ");
+                NumToString((long)ctx->rcCopies, s); DrawString(s);
+                DrawString("\p   refused ");
+                for (i = 0; i < 4; i++) { NumToString((long)ctx->rcWhy[i], s); DrawString(s); DrawString("\p "); }
+                DrawString("\p(not RAM, depth, colour table, 4 bit)");
+            }
             MoveTo(16, 388); DrawString("\ppattern gate: RAM up to $"); HexStr(ctx->ramTop, s); DrawString(s);
             DrawString("\p   refused ");
             for (i = 0; i < 4; i++) { NumToString((long)ctx->bbGate[i], s); DrawString(s); DrawString("\p "); }

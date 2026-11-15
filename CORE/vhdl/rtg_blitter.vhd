@@ -37,6 +37,17 @@
 -- bit offset in TCTRL is that of the first pixel INSIDE the span. TCTRL reads back on a core
 -- with this mode (bits 6:0; an older core reads 0). The ROP and the plane mask apply as usual.
 --
+-- Copy from RAM (MegaMac 2026-11-16, ram-copy): CMD 4 copies from the Macintosh RAM into the board
+-- memory - a game's frame copy (CopyBits from an offscreen buffer), the one copy the blitter could
+-- not take. The source is the 32-bit Macintosh byte address RSRC ($28/$2A), SSTRIDE apart a line,
+-- WIDTH bytes, HEIGHT lines; the destination, the ROP and the plane mask as in a copy. The source
+-- lines come from mac_ramblit.vhd on the bus clock, which reads the SDRAM one 16-byte line at a
+-- time behind the island's coherency handshake and hands each line over (rl_data_i held, rl_req_i
+-- toggled, rl_ack_o toggled back): the engine takes from the first line of a row the words from
+-- the one holding RSRC's byte on, and from the row's lines as many words as the copy needs. Both
+-- sides derive the lines of a row from the same arithmetic. RSRC's high word reads back (a core
+-- without the command reads 0).
+--
 -- The driver sets the parameters, then CMD, and waits for busy = 0 before it touches any of them
 -- again and before the CPU accesses the board memory (Picasso96 calls WaitBlitter for that).
 -- A CPU reset does not stop a command: it runs to its end (busy then clears by itself).
@@ -91,6 +102,11 @@ entity rtg_blitter is
       m_busy_o              : out std_logic;     -- a command is pending or running (core clock)
       m_hold_i              : in  std_logic := '0';   -- CMD reads busy while set too (MegaMac)
 
+      -- the RAM source's lines (mac_ramblit.vhd, bus clock; a toggle handshake)
+      rl_data_i             : in  std_logic_vector(127 downto 0) := (others => '0');
+      rl_req_i              : in  std_logic := '0';
+      rl_ack_o              : out std_logic;
+
       -- engine (HyperRAM clock)
       h_clk_i               : in  std_logic;
       h_rst_i               : in  std_logic;
@@ -122,7 +138,8 @@ architecture synthesis of rtg_blitter is
    signal m_par_height : std_logic_vector(15 downto 0) := (others => '0');
    signal m_par_pat    : std_logic_vector(31 downto 0) := (others => '0');
    signal m_par_bpp    : std_logic_vector( 2 downto 0) := "001";
-   signal m_par_cmd    : std_logic_vector( 1 downto 0) := "01";
+   signal m_par_cmd    : std_logic_vector( 2 downto 0) := "001";
+   signal m_par_rsrc   : std_logic_vector(31 downto 0) := (others => '0');   -- ram-copy: the Macintosh source address
    signal m_par_tbytes : std_logic_vector(12 downto 0) := (others => '0');
    signal m_par_tctrl  : std_logic_vector( 6 downto 0) := (others => '0');
    signal m_par_bgpat  : std_logic_vector(31 downto 0) := (others => '0');
@@ -137,7 +154,7 @@ architecture synthesis of rtg_blitter is
    attribute ASYNC_REG of m_ack_meta, m_ack : signal is "TRUE";
 
    -- engine (HyperRAM clock)
-   type t_state is (E_IDLE, E_QUIET, E_LINE, E_RD_REQ, E_RD_DATA, E_TPRE, E_WR_CHUNK, E_DRD_REQ,
+   type t_state is (E_IDLE, E_QUIET, E_LINE, E_RD_REQ, E_RD_DATA, E_RL_WAIT, E_RL_TAKE, E_TPRE, E_WR_CHUNK, E_DRD_REQ,
                     E_DRD_DATA, E_STAGE, E_WR_BURST, E_NEXT, E_DONE);
    signal state        : t_state := E_IDLE;
    signal h_req_meta   : std_logic := '0';
@@ -149,6 +166,17 @@ architecture synthesis of rtg_blitter is
    -- latched parameters
    signal copy         : std_logic := '0';
    signal expd         : std_logic := '0';                          -- template
+   signal ramsrc       : std_logic := '0';                          -- ram-copy: the source is the Macintosh RAM
+   signal rline        : unsigned(31 downto 0) := (others => '0');  -- ram-copy: the source line's byte address
+   signal rl_req_meta  : std_logic := '0';
+   signal rl_req_s     : std_logic := '0';
+   signal rl_ack       : std_logic := '0';
+   signal rl_lines     : unsigned(12 downto 0) := (others => '0');  -- ram-copy: lines of the row still to take
+   signal rl_skip      : unsigned(2 downto 0) := (others => '0');   -- ram-copy: words of the first line before the source
+   signal rl_first     : std_logic := '0';
+   signal rl_j         : unsigned(2 downto 0) := (others => '0');   -- ram-copy: the word of the line being taken
+   signal rl_take      : std_logic := '0';                          -- ram-copy: this clock's word goes into the buffer
+   attribute ASYNC_REG of rl_req_meta, rl_req_s : signal is "TRUE";
    signal sline        : unsigned(21 downto 0) := (others => '0');  -- byte address of this line
    signal dline        : unsigned(21 downto 0) := (others => '0');
    signal sstr         : signed(15 downto 0) := (others => '0');
@@ -239,6 +267,13 @@ architecture synthesis of rtg_blitter is
       return w((j / 8) * 8 + 7 - (j mod 8));
    end function;
 
+   -- ram-copy: word j of a 16-byte SDRAM line (byte b at bits 127 - 8b downto 120 - 8b, as the
+   -- island's fill channel takes it) in the board memory's order: the even byte in bits 7:0
+   function lword(l : std_logic_vector(127 downto 0); j : natural) return std_logic_vector is
+   begin
+      return l(127 - 8 * (2 * j + 1) downto 120 - 8 * (2 * j + 1)) & l(127 - 16 * j downto 120 - 16 * j);
+   end function;
+
    function pnext(i : unsigned(1 downto 0); n : natural; b : unsigned(2 downto 0)) return unsigned is
       variable r : unsigned(1 downto 0);
    begin
@@ -279,8 +314,8 @@ begin
                when 9  => m_par_pat(15 downto 0)   <= m_data_i;
                when 10 => m_par_bpp                <= m_data_i(2 downto 0);
                when 11 =>
-                  if m_req = m_ack and m_data_i(1 downto 0) /= "00" then
-                     m_par_cmd <= m_data_i(1 downto 0);
+                  if m_req = m_ack and m_data_i(2 downto 0) /= "000" then   -- (ram-copy: CMD 4 too)
+                     m_par_cmd <= m_data_i(2 downto 0);
                      m_req     <= not m_req;
                   end if;
                when 12 => m_par_tbytes             <= m_data_i(12 downto 0);
@@ -289,6 +324,8 @@ begin
                when 17 => m_par_bgpat(15 downto 0)  <= m_data_i;
                when 18 => m_par_mask               <= m_data_i(7 downto 0);
                when 19 => m_par_rop                <= m_data_i(2 downto 0);
+               when 20 => m_par_rsrc(31 downto 16) <= m_data_i;                -- ram-copy
+               when 21 => m_par_rsrc(15 downto 0)  <= m_data_i;
                when others => null;
             end case;
          end if;
@@ -299,6 +336,7 @@ begin
             when 15     => m_dout    <= x"B11B";
             when 13     => m_dout(6 downto 0) <= m_par_tctrl;     -- nibble template: reads back
             when 19     => m_dout(2 downto 0) <= m_par_rop;
+            when 20     => m_dout             <= m_par_rsrc(31 downto 16);    -- ram-copy: reads back
             when others => null;
          end case;
       end if;
@@ -321,12 +359,19 @@ begin
    avm_writedata_o  <= st_d(to_integer(fidx));
    avm_byteenable_o <= st_be(to_integer(fidx));
 
+   -- ram-copy: the word of the line being taken goes into the buffer unless it lies before the
+   -- source's first byte (the first line of a row) or the row's words are all in
+   rl_take  <= '1' when state = E_RL_TAKE and not (rl_first = '1' and rl_j < rl_skip) and rd_left /= 0 else '0';
+   rl_ack_o <= rl_ack;
+
    -- line buffer: write from the read bursts, synchronous read for the staging
    p_buf : process (h_clk_i)
    begin
       if rising_edge(h_clk_i) then
          if state = E_RD_DATA and avm_readdatavalid_i = '1' then
             linebuf(to_integer(buf_widx)) <= avm_readdata_i;
+         elsif rl_take = '1' then                             -- ram-copy: word rl_j of the line held by the reader
+            linebuf(to_integer(buf_widx)) <= lword(rl_data_i, to_integer(rl_j));
          end if;
          buf_rdata <= linebuf(to_integer(buf_raddr));
       end if;
@@ -334,6 +379,7 @@ begin
 
    p_engine : process (h_clk_i)
       variable v_send  : unsigned(21 downto 0);
+      variable v_rend  : unsigned(31 downto 0);                 -- ram-copy
       variable v_n     : unsigned(4 downto 0);
       variable v_left  : unsigned(21 downto 0);
       variable v_i     : natural range 0 to 15;
@@ -354,6 +400,8 @@ begin
       variable v_b1    : std_logic;
    begin
       if rising_edge(h_clk_i) then
+         rl_req_meta <= rl_req_i;
+         rl_req_s    <= rl_req_meta;
          h_req_meta <= m_req;
          h_req      <= h_req_meta;
 
@@ -368,15 +416,17 @@ begin
                if h_quiet_i = '0' then
                   quiet_cnt <= 0;
                elsif quiet_cnt = C_QUIET then
-                  copy  <= m_par_cmd(1) and not m_par_cmd(0);
-                  expd  <= m_par_cmd(1) and m_par_cmd(0);
+                  copy  <= (m_par_cmd(1) and not m_par_cmd(0)) or m_par_cmd(2);
+                  expd  <= m_par_cmd(1) and m_par_cmd(0) and not m_par_cmd(2);
+                  ramsrc <= m_par_cmd(2);
+                  rline <= unsigned(m_par_rsrc);
                   tbytes <= unsigned(m_par_tbytes);
                   xoff  <= unsigned(m_par_tctrl(2 downto 0));
                   jam2  <= m_par_tctrl(3);
                   inv   <= m_par_tctrl(4);
                   odds  <= m_par_tctrl(5);
                   odde  <= m_par_tctrl(6);
-                  nib   <= m_par_cmd(1) and m_par_cmd(0) and not (m_par_bpp(2) or m_par_bpp(1) or m_par_bpp(0));
+                  nib   <= m_par_cmd(1) and m_par_cmd(0) and not m_par_cmd(2) and not (m_par_bpp(2) or m_par_bpp(1) or m_par_bpp(0));
                   bgpat <= m_par_bgpat;
                   mask  <= m_par_mask;
                   rop   <= m_par_rop;
@@ -386,7 +436,7 @@ begin
                      masked <= '1';
                   end if;
                   if m_par_mask = x"FF" and m_par_rop = "000" and
-                     not (m_par_cmd = "11" and m_par_bpp = "000") then       -- the nibble template always reads the old block
+                     not (m_par_cmd = "011" and m_par_bpp = "000") then      -- the nibble template always reads the old block
                      rmw <= '0';
                   else
                      rmw <= '1';
@@ -414,8 +464,13 @@ begin
                   wr_last     <= v_send(21 downto 1);
                   first_lane0 <= not dline(0);
                   last_lane1  <= v_send(0);
-                  misal       <= sline(0) xor dline(0);
-                  d1          <= sline(0) and not dline(0);
+                  if ramsrc = '1' then
+                     misal    <= rline(0) xor dline(0);
+                     d1       <= rline(0) and not dline(0);
+                  else
+                     misal    <= sline(0) xor dline(0);
+                     d1       <= sline(0) and not dline(0);
+                  end if;
                   -- pattern byte of lane 0 of the first word: 0, or the last one (D odd)
                   if dline(0) = '0' or bpp = "001" then
                      pidx <= "00";
@@ -432,7 +487,14 @@ begin
                   rd_word     <= sline(21 downto 1);
                   rd_left     <= resize(v_send(21 downto 1) - sline(21 downto 1) + 1, 13);
                   buf_widx    <= (others => '0');
-                  if copy = '1' or expd = '1' then
+                  if ramsrc = '1' then                   -- ram-copy: the row's lines from mac_ramblit
+                     v_rend   := rline + resize(width, 32) - 1;
+                     rd_left  <= resize(v_rend(31 downto 1) - rline(31 downto 1) + 1, 13);
+                     rl_lines <= resize(v_rend(31 downto 4) - rline(31 downto 4) + 1, 13);
+                     rl_skip  <= rline(3 downto 1);
+                     rl_first <= '1';
+                     state    <= E_RL_WAIT;
+                  elsif copy = '1' or expd = '1' then
                      state <= E_RD_REQ;
                      v_left := resize(v_send(21 downto 1) - sline(21 downto 1) + 1, 22);
                      v_n    := to_unsigned(16 - to_integer(sline(4 downto 1)), 5);
@@ -476,6 +538,30 @@ begin
                         rd_n  <= v_n;
                         state <= E_RD_REQ;
                      end if;
+                  end if;
+               end if;
+
+            when E_RL_WAIT =>                            -- ram-copy: a line of the row has arrived
+               if rl_req_s /= rl_ack then
+                  rl_j  <= (others => '0');
+                  state <= E_RL_TAKE;
+               end if;
+
+            when E_RL_TAKE =>                            -- one word of the line a clock: into the buffer when it is
+               if rl_take = '1' then                     -- the source's (rl_take is combinational, p_buf writes)
+                  buf_widx <= buf_widx + 1;
+                  rd_left  <= rd_left - 1;
+               end if;
+               rl_j <= rl_j + 1;
+               if rl_j = 7 then                          -- the line is taken: back to the reader, the next or the row's end
+                  rl_ack   <= not rl_ack;
+                  rl_first <= '0';
+                  if rl_lines = 1 then
+                     st_t  <= (others => '0');
+                     state <= E_WR_CHUNK;
+                  else
+                     rl_lines <= rl_lines - 1;
+                     state    <= E_RL_WAIT;
                   end if;
                end if;
 
@@ -684,6 +770,7 @@ begin
 
             when E_NEXT =>
                sline <= unsigned(signed(sline) + resize(sstr, 22));
+               rline <= unsigned(signed(rline) + resize(sstr, 32));
                dline <= unsigned(signed(dline) + resize(dstr, 22));
                lines <= lines - 1;
                state <= E_LINE;

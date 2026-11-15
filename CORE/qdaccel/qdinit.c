@@ -48,7 +48,7 @@ CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 
 CTX_AT(bbPatFill, 836); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
-CTX_AT(txBlits, 2428);
+CTX_AT(txBlits, 2428); CTX_AT(rcCopies, 2464);     /* PatCheck reads rcCopies by offset */
 
 /* boot diagnostics (2026-11-01): three 16-bit writes into blitter registers no blit is using
    (SRC hi/lo, BG hi) - the trace ring's filter on the blitter window records them with the PC */
@@ -64,7 +64,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 8, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 9, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -1012,7 +1012,7 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
     Scr ds, ss;
     Rect mr;
     short mode, dshift, w, h, st, sl;
-    int i, n = 0, why = -1, prow = 0, solid = 1, pwhy = 0, g, rop, inv;
+    int i, n = 0, why = -1, prow = 0, solid = 1, pwhy = 0, g, rop, inv, ramsrc = 0;
     unsigned long pix = 0, pat = 0, dst, src;
     const unsigned char *xp = NULL;
 
@@ -1066,7 +1066,23 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         }
     }
     if (why < 0 && !(mode & 8)) {                        /* a copy: screen to screen, same depth */
-        if (!PixScreen(sp, &ss)) why = B_SRC;
+        if (!PixScreen(sp, &ss)) {
+            /* ram-copy (version 9): a source in the RAM - an offscreen buffer, a game's frame - of the
+               destination's depth and colour table goes through the blitter's copy from RAM */
+            if (!acc.hwRam) why = B_SRC;
+            else if (sp == NULL || (sp->rowBytes & 0x8000) == 0 || (unsigned long)sp->baseAddr < 0x1000UL ||
+                     (unsigned long)sp->baseAddr + (unsigned long)(sp->rowBytes & 0x3FFF) * (unsigned long)(sp->bounds.bottom - sp->bounds.top) > acc.ramTop)
+                { why = B_SRC; acc.rcWhy[0]++; }
+            else if (sp->pixelSize != dp->pixelSize || FR_W(fp, FR_SRCSHIFT) != dshift) { why = B_DEPTH; acc.rcWhy[1]++; }
+            else if (ds.nib) { why = B_DEPTH; acc.rcWhy[3]++; }
+            else if (dp->pixelSize <= 8 && (sp->pmTable == NULL || dp->pmTable == NULL || (**sp->pmTable).ctSeed != (**dp->pmTable).ctSeed))
+                { why = B_SRC; acc.rcWhy[2]++; }
+            else {
+                ramsrc = 1;
+                ss.off = (unsigned long)sp->baseAddr; ss.rowBytes = sp->rowBytes & 0x3FFF; ss.bpp = ds.bpp; ss.nib = 0;
+                ss.bounds = sp->bounds; ss.pitch = 0;
+            }
+        }
         else if (FR_W(fp, FR_SRCSHIFT) != dshift || ss.bpp != ds.bpp || ss.nib != ds.nib) why = B_DEPTH;
         else if (ds.nib && ((srcR->left ^ dstR->left) & 1)) { why = B_DEPTH; acc.nibOdd++; }   /* a nibble shift */
     }
@@ -1107,8 +1123,11 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
             acc.bbWhy[B_SRC]++; return acc.oldBitBlt;
         }
         src = ss.off + (unsigned long)(st - ss.bounds.top) * ss.rowBytes + (unsigned long)(sl - ss.bounds.left) * ss.bpp;
-        LOGOP(4, dst, w, h, src);
-        if (ds.nib)
+        LOGOP(ramsrc ? 8 : 4, dst, w, h, src);
+        if (ramsrc) {                                    /* ram-copy: the RAM address is the source, top-down (no overlap) */
+            BltRamCopy(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop);
+            acc.rcCopies++;
+        } else if (ds.nib)
             NibCopy(&ss, sl, st, &ds, mr.left, mr.top, (short)(mr.right - mr.left), h, (unsigned short)rop);
         else if (dst > src)
             BltCopyR(src + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
@@ -1441,6 +1460,9 @@ void _start(void)
        flush at all (flushSel 0 = FlushBy(-1)); an older core gets the flush trap as before */
     acc.hwRop = BltHasRop();
     acc.hwNib = BltHasNibTpl();                              /* the nibble template: text at 4 bit (M6-nibtpl) */
+    acc.hwRam = BltHasRamCopy();                             /* the copy from RAM (M6-ramcopy): only with logical = physical */
+    if (*(unsigned char *)0xCB2 == 0) acc.hwRam = 0;         /* MMU32Bit: 24-bit addressing */
+    if (Gestalt(0x766D2020L /* 'vm  ' */, &resp) == noErr && (resp & 1)) acc.hwRam = 0;   /* virtual memory: logical != physical */
     acc.nibText = 0;                                         /* off: two commands a glyph lose to the ROM from 10 characters on */
     if (acc.hwRop) {
         unsigned long ramProbe[8];

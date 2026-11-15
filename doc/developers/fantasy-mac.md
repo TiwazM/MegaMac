@@ -4352,3 +4352,13 @@ start and the Mac still booted at 800x600 (gdRect) - those two bytes changed wit
 during the experiments (the depth, probably). The record $47..$4E reads 3B 83 E5 E5 08 1E 00 00;
 $4B = $08 and $4C = $1E appeared with the first 800x600 choice and never changed since. Next: a
 clean dump before and after the Options dialog without a restart (Steve's two steps).
+
+**Hang at the logo (patched M6-mon800-R6, 17:30).** The patched firmware carried the new
+PREP_START, whose "did the framework auto-load the ROM" test read the loader's CSR STATUS -
+but `CRTROM_AUTOLOAD` streams the file and never writes that STATUS (only a manual
+`LOAD_IMAGE` does), so the test said "no ROM" and the Mac stayed held. The 800x600 gdRect I
+read after that load was the previous boot's RAM, so the "$49/$81 are not the timing"
+conclusion above is void: with both at $E5 the Mac never booted at all. Fixed: PREP_START
+opens `/megamac/quadra800.rom` on the home card instead (present = loaded, as the framework
+goes fatal otherwise) and releases the Mac unconditionally as before; the name goes to the
+ROM: line when the file is there. Patched into M6-lines-R6's firmware.

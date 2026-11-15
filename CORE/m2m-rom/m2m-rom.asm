@@ -848,10 +848,10 @@ ROM_AUTO_NAME   .ASCII_W "/megamac/quadra800.rom" ; = globals.vhd MAC_ROM_NAME (
 ; was loaded gets its %s replaced by the item buffer's content, which held the rendered
 ; default (" ROM:<Load>") and gave " ROM: ROM:<Load>" (seen 2026-11-15; since 2026-10-25,
 ; when MAC_RELEASE started leaving the ROM loader's STATUS at OK). So PREP_START names the
-; line after the auto-loaded ROM (the flag set with the name, as DISK_AUTO_NAME does) and
-; leaves the Macintosh held when no ROM was loaded (STATUS stays "loading" = not loaded;
-; the ROM: line's manual load writes OK and starts it). The three disk lines share the
-; IDE board: it keeps the STATUS per line (ide_board.vhd q_lst) and DISK_AUTO writes OK.
+; line after the auto-loaded ROM (the flag set with the name, as DISK_AUTO_NAME does;
+; without a ROM file the line flips to "loaded" with an empty name - the Mac is released
+; as before either way). The three disk lines share the IDE board: it keeps the STATUS
+; per line (ide_board.vhd q_lst) and DISK_AUTO writes OK.
 ; MAC_HOLD / MAC_RELEASE: the Macintosh held in reset / released, through the ROM
 ; loader's request register (the Mac is held while it says "loading": mega65.vhd
 ; main_rom_hold). PREP_START holds it across the start-up mounts, whose resets are
@@ -946,15 +946,16 @@ PREP_AUTOLOAD   RSUB    SPLASH_LOAD, 1
 ; mounted (DISK_PREP), so that a card with them boots without the menu; the
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
 PREP_START      INCRB
-                MOVE    M2M$RAMROM_DEV, R0      ; did the framework auto-load the ROM?
-                MOVE    MAC_DEV_ROM, @R0        ; (CRTROM_AUTOLOAD left the loader's CSR
-                MOVE    M2M$RAMROM_4KWIN, R0    ; STATUS at OK; MAC_HOLD overwrites it)
-                MOVE    CRTROM_CSR_4KWIN, @R0
-                MOVE    CRTROM_CSR_STATUS, R0
-                MOVE    @R0, R0
-                MOVE    ROM_LOADED, R1
-                MOVE    0, @R1
-                CMP     CRTROM_CSR_ST_OK, R0
+                MOVE    ROM_LOADED, R1          ; did the framework auto-load the ROM? It
+                MOVE    0, @R1                  ; did when the file is on the home card
+                RSUB    SDC$HOMEDEV, 1          ; (CRTROM_AUTOLOAD loads it or goes fatal;
+                CMP     0, R9                   ; it never writes the loader's CSR STATUS,
+                RBRA    _PS_HOLD, !Z            ; which the first version of this read and
+                MOVE    PRAM_FDH, R9            ; held the Mac for ever, 2026-11-15 evening)
+                MOVE    ROM_AUTO_NAME, R10
+                XOR     R11, R11
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10
                 RBRA    _PS_HOLD, !Z
                 MOVE    1, @R1
 _PS_HOLD        RSUB    MAC_HOLD, 1             ; the Mac waits for the mounts: one start
@@ -977,15 +978,12 @@ _PS_HOLD        RSUB    MAC_HOLD, 1             ; the Mac waits for the mounts: 
                 RSUB    DISK_AUTO, 1
                 MOVE    ROM_LOADED, R0
                 CMP     1, @R0
-                RBRA    _PS_NOROM, !Z
+                RBRA    _PS_REL, !Z
                 MOVE    ROM_AUTO_NAME, R8       ; the ROM: line shows the auto-loaded ROM
                 XOR     R9, R9                  ; (manual load 0), as the Disk:/CD: lines
                 RSUB    DISK_AUTO_NAME, 1       ; show theirs (2026-11-15, see MAC_RELEASE)
-                RSUB    MAC_RELEASE, 1          ; and now the Macintosh starts
-                RBRA    _PS_REL, 1
-_PS_NOROM       MOVE    MAC_HELD, R0            ; no ROM: the Macintosh stays held (its
-                MOVE    0, @R0                  ; STATUS "loading"; the ROM: line's load
-_PS_REL         MOVE    SHR_INSW, R0            ; M5: the shared folder mounts from
+_PS_REL         RSUB    MAC_RELEASE, 1          ; and now the Macintosh starts
+                MOVE    SHR_INSW, R0            ; M5: the shared folder mounts from
                 MOVE    0, @R0                  ; now on (SHARE_STEP, ~1 s)
                 XOR     R8, R8
                 XOR     R9, R9

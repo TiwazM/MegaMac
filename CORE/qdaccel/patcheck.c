@@ -251,6 +251,27 @@ static void RunRop(void)
         }
 }
 
+/* the frame of the last pattern fill the extension did (psm[1]: the ROM's locals -152..-117 as
+   9 longs, then the expansion's first bytes), after the first failing pattern: PATROW (-142, the
+   low word of long 2), PATVMASK (-138, the low word of long 3), 16 bytes of the expansion */
+static void SayFrame(void)
+{
+    static int said = 0;
+    static const char hx[] = "0123456789ABCDEF";
+    char line[120], *q;
+    unsigned long *f = (unsigned long *)((char *)st + 1388 + 100);
+    const unsigned char *x = (const unsigned char *)(f + 9);
+    int i;
+    if (said || st->version < 2) return;
+    said = 1;
+    q = Cat(line, "  its frame: PATROW "); q = CatN(q, (long)(f[2] & 0xFFFF));
+    q = Cat(q, ", PATVMASK "); q = CatN(q, (long)(f[3] & 0xFFFF));
+    q = Cat(q, ", expansion $");
+    for (i = 0; i < 16; i++) { *q++ = hx[x[i] >> 4]; *q++ = hx[x[i] & 15]; if ((i & 3) == 3) *q++ = ' '; }
+    *q = 0;
+    Say(line);
+}
+
 static void RunPattern(const char *name, const Pattern *pat, PixPatHandle pp)
 {
     Rect r;
@@ -272,6 +293,7 @@ static void RunPattern(const char *name, const Pattern *pat, PixPatHandle pp)
                 BlockMoveData(" ROM", q, 4); q += 4; *q = 0; }
       else { BlockMoveData("FAIL", q, 4); q += 4; s = msg; while (*s) *q++ = *s++; *q = 0; } }
     Say(line);
+    if (!ok) SayFrame();
 }
 
 static void DrawReport(void)

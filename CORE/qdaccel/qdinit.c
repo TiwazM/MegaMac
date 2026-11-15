@@ -1028,7 +1028,10 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         xp = (const unsigned char *)FR_L(fp, FR_EXPAT);
         prow = FR_W(fp, FR_PATROW);
         n = FR_W(fp, FR_PATVMASK) + 1;
-        if (prow == 0) { prow = 4; if (n < 4) n = 4; }   /* PATROW 0 = "one longword per row": the rows repeat within 4 bytes (gray, ltGray, dkGray at 8 bit); PatCheck confirmed it 2026-11-07 */
+        if (prow == 0) { prow = 4; n = 64; }             /* PATROW 0 = "one longword per row", and the ROM's BitBlt (Quadra 800 ROM $2A89E)
+                                                            then IGNORES PATVMASK: the line y takes longword EXPAT[y & 15], so the expansion
+                                                            is always 16 longwords. PATVMASK is 63 at 8 bit (PatCheck 2026-11-07) but 0 at
+                                                            4 bit, where "PATVMASK + 1" gave one row for every line (PatCheck 2026-11-15) */
         /* the expansion must be readable RAM. The bound was MemTop ($108) from the review of
            2026-11-07 until 2026-11-09: on a running System 7.5 that is $37E7C0, far below the
            application heaps ($038Fxxxx here), so every application's dither went back to the

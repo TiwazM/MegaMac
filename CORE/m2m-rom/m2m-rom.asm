@@ -618,12 +618,12 @@ _FRW_RET        MOVE    R0, R9
 
 FLP_E_NODISK    .EQU    0x0E04
 FLP_E_CARD      .EQU    0x0E05
-FLP_ERR_NODISK  .ASCII_W "Mount the Disk: image first: the floppy sits behind it.\n"
-FLP_ERR_CARD    .ASCII_W "The floppy image must be on the card of the Disk: image.\n"
+FLP_ERR_NODISK  .ASCII_W "Mount the Disk: image first: the\nfloppy sits behind it.\n"
+FLP_ERR_CARD    .ASCII_W "The floppy image must be on the\ncard of the Disk: image.\n"
 FLP_E_DC42      .EQU    0x0E08
 FLP_E_NDIF      .EQU    0x0E09
-FLP_ERR_DC42    .ASCII_W "A Disk Copy 4.2 image: its 84-byte header is in the way\n(the firmware will strip it; until then dd bs=84 skip=1).\n"
-FLP_ERR_NDIF    .ASCII_W "Not a raw floppy image (a Disk Copy 6 image?): mount it\nin Disk Copy. This line takes raw and Disk Copy 4.2 files.\n"
+FLP_ERR_DC42    .ASCII_W "A Disk Copy 4.2 image: its 84-byte\nheader is in the way (the firmware\nwill strip it; until then\ndd bs=84 skip=1).\n"
+FLP_ERR_NDIF    .ASCII_W "Not a raw floppy image (a Disk Copy\n6 image?): mount it in Disk Copy.\nThis line takes raw and Disk Copy\n4.2 files.\n"
 
 ; ----------------------------------------------------------------------------
 ; M4 bench: a minimal ATA server for the IDE board, so that a unit announced by
@@ -917,10 +917,11 @@ SCSI_FL_WPROT   .EQU    4
 DISK_E_SIZE     .EQU    0x0E01
 DISK_E_FRAG     .EQU    0x0E02
 DISK_E_LOCK     .EQU    0x0E03                  ; M5: the Mac holds the CD (PREVENT MEDIUM REMOVAL)
-DISK_ERR_SIZE   .ASCII_W "The image is not a whole number of 512-byte sectors.\n"
-DISK_ERR_FRAG   .ASCII_W "The image is too fragmented (more than 511 extents):\ncopy it to a freshly formatted card.\n"
-DISK_ERR_LOCK   .ASCII_W "The Macintosh holds the CD that is in the drive:\neject it in the Finder first (drag it to the Trash).\n"
-DISK_ERR_FAT    .ASCII_W "Reading the image's cluster chain failed.\n"
+; the error screen is 38 columns wide inside at 640x480 (2026-11-15: the CD line wrapped mid-word at 800x600): every line under 37
+DISK_ERR_SIZE   .ASCII_W "The image is not a whole number of\n512-byte sectors.\n"
+DISK_ERR_FRAG   .ASCII_W "The image is too fragmented (more\nthan 511 extents): copy it to a\nfreshly formatted card.\n"
+DISK_ERR_LOCK   .ASCII_W "The Macintosh holds the CD that is\nin the drive: eject it in the Finder\nfirst (drag it to the Trash).\n"
+DISK_ERR_FAT    .ASCII_W "Reading the image's cluster chain\nfailed.\n"
 
 ; BROWSE_EXTRA (M2M-UPSTREAM cfg-strings): entries of the browser that are no
 ; files. None here. Input: R8 index, R9 context, R10 group, R11 slot;

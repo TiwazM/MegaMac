@@ -4473,4 +4473,25 @@ not. srcCopy and srcOr hid it (the cross repeats every four bytes, OR is idempot
 runs the three commands right to left when the destination's bytes start behind the source's, so no
 command reads a byte an earlier one wrote (the other direction was safe already; a vertical move,
 same column, touches different bytes). Second run: all lines ok, srcXor/srcBic 16 on the blitter
-(8bcd814). Next: QDBench at 16 colours and Speedometer's 4-bit row.
+(8bcd814).
+
+**QDBench and Speedometer at 16 colours (2026-11-15, 21:00, version 7).** QDBench, microseconds a
+call, ROM -> blitter: EraseRect/PaintRect 400x300 24390 -> 3676 (6.6x), EraseRect 60x16 576 -> 253,
+ScrollRect 400x300 by 1 / by 16 29048 -> 8130 / 30303 -> 8000 (3.5x), CopyBits 300x200 14493 -> 3257
+(4.4x), old-style port EraseRect 400x300 24206 -> 3663 and CopyBits 14706 -> 3289, InvertRect
+400x300 27778 -> 6250 (4.4x), 60x16 599 -> 224, CopyBits srcOr 16667 -> 4672 (3.5x). As designed at
+4 bit: FillRect gray/dkGray 24390 both (the ROM's), PaintRect patXor gray 27778 both, lines 192 both.
+DrawText 0.9x at every length (1 char 343 -> 381, 43 chars 1689 -> 1739, Geneva 9 1261 -> 1317): the
+refusal costs ~40-55 us a call, more than PatchText's three checks or the `_BitBlt` hook's refusal
+of the 1-bit source explain; unmeasured (the monitor's `t` turns text off - QDBench's blitter column
+then shows whether the cost sits in PatchText or in the hook). Speedometer 4.02's 4-bit row:
+0.44 -> 0.717 of a Quadra 605 (12.1 s).
+
+What the 4-bit numbers say about the ROM: its dithers at 4 bit take 24 ms for 400x300 where the 8-bit
+ROM takes 6.9 ms, so the dithered fills (every Finder window background, the desktop) are the
+largest remaining 4-bit cost and the next step: `PatFill` for `nib` screens. The packed screen is
+the easy half - a pattern row of 8 pixels is exactly 4 bytes at 4 bit, so every row is the strided
+fill with BPP told as 4, with the half bytes at odd edges through the mask (the pattern rotated to
+the edge byte's phase); the shadow needs the rows laid out behind the screen as at 8 bit (period-8
+rows are 8 bytes there), the nibbles expanded to bytes once per pattern. Text at 4 bit needs a
+nibble template mode in the blitter (a set bit = one nibble, not one byte): a core change, later.

@@ -268,7 +268,7 @@ verbatim so upstream merges stay easy:
   STATUS (the auto-load never writes it - that held the Mac at the logo once). Board-confirmed on
   M6-lines2-R6 (+0.231, the auto-names firmware patched in) = the REF. History: fantasy-mac.md
   "2026-11-15 (night)".
-- **4-bit screens (extension version 7, 2026-11-15 night; PatCheck all ok at 16 colours on the board):** solid fills,
+- **4-bit screens (extension version 7, 2026-11-15 night; board-confirmed at 16 colours: PatCheck all ok, QDBench EraseRect 400x300 24390 -> 3676 us, CopyBits 4.4x, InvertRect 4.4x, Speedometer's 4-bit row 0.44 -> 0.72; text 0.9x there, ~40 us a refusal, unexplained):** solid fills,
   inverts and same-parity copies at 16 colours on the blitter - every operation twice, the packed
   screen (half bytes at odd edges through the plane mask, `BltFillM`/`BltCopyM`) and the expander's
   8-bit shadow at VRAM + $200000 (the scaler shows the shadow, which the expander fills from CPU
@@ -277,7 +277,9 @@ verbatim so upstream merges stay easy:
   version. A packed copy is THREE commands a row set (left half byte, whole bytes, right half byte):
   the blitter's line buffer covers an in-row overlap only inside ONE command, so `NibCopy` runs them
   right to left when the destination's bytes start behind the source's (PatCheck's wide srcXor/srcBic
-  copies failed at the first byte, first board run). History: "2026-11-15 (night)".
+  copies failed at the first byte, first board run). Next at 4 bit: the dithers (the ROM's take 24 ms
+  for 400x300, 3.5x its 8-bit time): `PatFill` on the packed screen = BPP-4 strided fills with masked
+  edges, the shadow from scratch rows. History: "2026-11-15 (night)".
 - **Glyph cache (extension version 6, 2026-11-14/15):** text through a cache of glyph bitmaps in the
   VRAM (`GlyphRender`/`StrikeFor`/`PatchText` in `qdinit.c`): each glyph of a strike rendered once
   by the ROM, a string = one shield + one template blit per glyph; `textMin` 1; counters

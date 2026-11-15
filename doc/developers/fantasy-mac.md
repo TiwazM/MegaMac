@@ -4398,3 +4398,26 @@ core has. Pixel-exact on that panel needs a 1280x1024 output: z486 has one (M2M-
 make VESA's 108 MHz and the HDMI domain could not take it; plus a 1280x960 @ 60 variant on the
 same lines) - a candidate port: the Mac's 1024x768 centred 1:1 (fb-1to1), 640x480 doubled into
 1280x960, and the menu at 100 %.
+
+### 2026-11-15 (late): the glyph cache wins - text on by default; a blit's fixed costs measured
+
+**QDBench on the board (M6-lines2-R6, extension version 6, 8 bit), ROM -> blitter in us:**
+EraseRect/PaintRect 400x300 5952 -> 2570 (2.3x), FillRect gray/dkGray 7042 -> 3154, EraseRect
+60x16 454 -> 183 (2.4x), ScrollRect 400x300 by 1/16 16667 -> 6060 / 16949 -> 5988, CopyBits
+300x200 10309 -> 2159 (4.7x), **DrawText Chicago 12: 1 char 317 -> 164 (1.9x), 5 chars 471 -> 213
+(2.2x), 10 chars 664 -> 284 (2.3x), 43 chars 1980 -> 749 (2.6x); Geneva 9 43 chars 1510 -> 742
+(2.0x)**, MoveTo/LineTo 158 = 158, old-style port EraseRect 400x300 5917 -> 2451, 60x16 433 -> 160,
+CopyBits 10416 -> 2188, InvertRect 400x300 16949 -> 3937 (4.3x), 60x16 513 -> 142 (3.6x), patXor
+gray 16949 -> 4464, CopyBits srcOr 17857 -> 3134 (5.6x). Version 5 lost text below 43 characters
+(a ROM render per call); the glyph cache wins from the first character, so `acc.textOn` is 1 at
+install now (when the template self-test passed; the monitor's `t` still switches it), the ReadMe
+says so.
+
+**BlitTest's fixed-cost rows (us, the clock's resolution ~16):** ShieldCursor + ShowCursor 8,
+the fill registers written 0, a busy read 0, fill 64x1 + wait 0, fill 60x16 + wait 16, the old
+`_HWPriv 2` flush alone 0 (it was dear only with a dirty cache - the ~265 us of 2026-11-14 was
+the push of every dirty RAM line). All checks OK, fill 256 KB 4.16 ms with or without flush, copy
+8.33 (the CPU 5.83 / 34.16). So of a small EraseRect's 183 us on the blitter about 150 are spent
+before the blitter is touched: QuickDraw's entry (trap dispatch, the port, the clip) and the
+extension's own checks in PatchRect/BitBltC - the next thing to measure, with `_Microseconds`
+inside the extension (a per-stage profile in the state block), before any further blitter work.

@@ -66,7 +66,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
 Ctx acc = { QD_MAGIC, 6, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
-                   NULL, 0, 1 };      /* oldText, textOn (off; the monitor's switch), textMin */
+                   NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
 enum { W_NOTCOLOR, W_NOTSCREEN, W_DEPTH, W_VERB, W_MODE, W_PATTERN, W_REGION, W_RECORD, W_EMPTY, W_MASK, W_SRC, W_SIZE, W_BIG, W_OFF };
 
@@ -1250,7 +1250,9 @@ void _start(void)
        monitor's `t`, TextCheck and QDBench switch it on (tplTest == 1 allows it). */
     acc.tplTest = TemplateCheck(acc.flushSel - 1, TX_STAGE, TX_TEST);
     if (acc.tplTest == 1 && !TextPort()) acc.tplTest = -100000;
-    acc.textOn = 0;
+    acc.textOn = (acc.tplTest == 1);                     /* on from the start since the glyph cache wins at
+                                                            every length (QDBench 2026-11-15: 1 char 317 -> 164 us,
+                                                            43 chars 1980 -> 749); the monitor's t switches it */
     MARK(0x000E, acc.tplTest);
     acc.oldText = (StdTextProc)GetToolTrap(_StdText);
     SetToolTrap(_StdText, (void *)TextEntry);

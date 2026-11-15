@@ -25,15 +25,16 @@ hfsutils and mount it on the core's CD: line like a CD (read-only):
   hcopy -t notes.txt :       (a text file)
   humount
 
-QuickDraw on the blitter (M6, 2026-11-01 .. 11-09; sources in CORE/qdaccel):
+QuickDraw on the blitter (M6, 2026-11-01 .. 11-15; sources in CORE/qdaccel):
 - QDAccel INIT: the accelerator, an extension - drag it into the System
   Folder (it goes to Extensions) and restart. Fills, pattern fills and
   screen copies go to the MEGA65's blitter, from old-style (black and white)
   ports too; on a core of 2026-11-14 or later also the inverts (selections,
   the caret) and the Or/Xor/Bic modes, and no cache flush after a blit (the
-  core does it). Text stays with the ROM after a start: on the blitter it is
-  correct but slower (QDBench shows by how much). The mouse button held
-  during the start skips the extension.
+  core does it). Text too, since 2026-11-15: each glyph is rendered once by
+  the ROM into a cache in the video memory, then every string is a few small
+  blits (QDBench: 2 to 2.6 times the ROM's speed at every length). The mouse
+  button held during the start skips the extension.
 - QDAccel: its monitor - the calls it took over and why the others went to
   the ROM. Click: everything on/off. t: text on the blitter on/off. + and -:
   the shortest string the blitter takes (8). q: quit.

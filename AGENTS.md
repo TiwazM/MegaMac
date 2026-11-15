@@ -274,7 +274,11 @@ verbatim so upstream merges stay easy:
   `txBlits/txMiss/txReset`. Two ROM quirks matter: a glyph's ink beyond its own bitmap is cut when
   it ENDS a string (so a glyph is rendered alone AND followed by spaces, `wend` for the last glyph)
   and the underline runs under the spaces (the underline rows come from the alone render).
-  TextCheck: 17/17 on the board (89072c2). History: fantasy-mac.md "2026-11-15".
+  TextCheck: 17/17 on the board (89072c2). **QDBench 2026-11-15: text wins at every length** (1 char
+  317 -> 164 us, 43 chars 1980 -> 749), so text is ON by default since then (`acc.textOn` at install).
+  BlitTest's fixed-cost rows: shield 8 us, registers/busy/64x1 ~0, 60x16 16, the old flush 0 - ~150
+  of a small blit's 183 us are QuickDraw's entry + the extension's checks (next: a `_Microseconds`
+  profile inside PatchRect). History: fantasy-mac.md "2026-11-15" and "(late)".
 - **sonic-cdc (2026-11-07, board-confirmed):** EtherTalk failed to start on ~2 of 5 boots ("the
   built-in LocalTalk port will be used instead", the network extension with an X): the Sonic driver's
   open runs a LOOPBACK SELF-TEST (RCR LB bits 0x200/0x400/0x600, a 0x53-byte frame to itself, 50 ms,

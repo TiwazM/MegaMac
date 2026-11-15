@@ -62,11 +62,11 @@ Display
 
 The core's `Monitor:` submenu chooses the display the ROM senses at the
 Macintosh's next restart, one resolution each as on a real Quadra: 640x480
-VGA, 800x600, 832x624, 1024x768, 1152x870, 512x384 and 640x480 at 66 Hz
-(800x600 is the VGA monitor's second timing; the core sets the ROM driver's
-choice in PRAM, so the entry alone does it). The depth (Black & White to
-Millions) is set in the Mac's own Monitors control panel.
-HDMI follows the picture: 640x480, 800x600, 1024x768 and 512x384 are
+VGA, 832x624, 1024x768, 1152x870, 512x384 and 640x480 at 66 Hz. The depth
+(Black & White to Millions) is set in the Mac's own Monitors control panel;
+800x600 is the VGA monitor's second timing and sits under its **Options**
+button (choose it there, restart; the Mac remembers it in PRAM, which the
+core keeps on the SD card). HDMI follows the picture: 640x480, 800x600, 1024x768 and 512x384 are
 shown 1:1, 832x624 pixel for pixel inside a 1024x768 frame, 1152x870 inside
 1080p at 30 Hz (a monitor that cannot take 1080p: turn `Native resolution`
 off and pick 1024x768 in the HDMI menu). Millions is for 640x480 only; above

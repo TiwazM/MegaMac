@@ -4362,3 +4362,16 @@ conclusion above is void: with both at $E5 the Mac never booted at all. Fixed: P
 opens `/megamac/quadra800.rom` on the home card instead (present = loaded, as the framework
 goes fatal otherwise) and releases the Mac unconditionally as before; the name goes to the
 ROM: line when the file is there. Patched into M6-lines-R6's firmware.
+
+**The entry taken out again (2026-11-15, 18:00).** With the DAFB fix the Mac's own dialog does the
+job: Steve picked 800x600 there while the core menu said 640x480 VGA, restarted, got 800x600, and
+"I still don't see the point to have both". Right: the ROM keeps the choice in PRAM (which the core
+keeps on the card), as a real Quadra does, and a second switch in the core menu that fights the
+ROM for the same byte (the serial log of this boot: the firmware wrote $49/$81 = $E5 at start, the
+Mac booted 800x600 and both read $E9 afterwards - whichever way round the encoding is, the ROM
+writes them back from elsewhere) is confusion, not convenience. config.vhd line 21 is the hint
+text again ("800x600: Mac Options"; the menu signature changes once more), `C_MENU_MON_800`,
+`MON_PRAM`/`MON_PRAM_MENU` and the `OSM_SEL_POST` branch are gone (the PRAM facts stay in a
+comment at the old place), README and help page say "Options button, restart". `pramdump.py`
+stays. Build M6-lines2-R6 (incremental from M6-lines-R6) = M6-lines-R6 minus the entry: the
+DAFB fix, the per-line load status, the ROM: line named after the auto-loaded ROM.

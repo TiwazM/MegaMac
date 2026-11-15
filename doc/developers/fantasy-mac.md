@@ -4508,3 +4508,21 @@ behind the screen (packed rows at `scr`, expanded at `scr + rows * wb`; the patt
 a fill when both halves are fills, `bbPatCopy` otherwise, so PatCheck's gray lines should read
 "82 fills", diagonal/cross/RGB dither "82 copies", all ok, and QDBench's FillRect gray at 4 bit
 should come down from 24.4 ms towards the solid fill's 3.7.
+
+**First board run (21:15): every dither FAILed at the rect's second line** ("at +0,1 got $F0 ROM $0F"
+for gray, ltGray's second line all white in the ROM and row 0's $F0 in mine): each line got pattern
+row 0. PatCheck got a line that prints the fill's frame under the first failure: "PATROW 0, PATVMASK
+0, expansion $F0F0F0F0 ..." - one longword and NO row mask, yet the ROM draws the alternating rows.
+The ROM says how (`rom.bin` in the scratchpad with capstone; the writers of the frame locals found
+by their a6 offsets, `move.w dN,-138(a6)` = 3D4x FF76): the callers clear PATVMASK and set PATROW 1
+before the pattern expansion vector ([$1A54]); BitBlt itself at ROM $2A87A: `move.w PATROW,d1; beq`
+-> with PATROW 0 it does `moveq #15,d7; and.w y,d7; move.l ([EXPAT],d7*4),d6` - the line's pattern
+is longword y & 15 of a SIXTEEN-longword expansion, PATVMASK never read (with PATROW /= 0 the row
+offset is ((PATVMASK + 1) / PATROW - 1 & y) * PATROW, as the hook had it). The hook had taken
+"PATVMASK + 1" as the expansion's byte count since 2026-11-07: 64 at 8 bit, where PatExpand leaves
+63 there, 1 at 4 bit, where it leaves 0 (the psm sample's 16 bytes showed only the first longword
+fresh, the rest stale). Now `n = 64` whenever PATROW is 0 (c73a049). **Second run: all lines ok** -
+gray, ltGray, dkGray, gray red and RGB dither "82 fills" (the shadow's row repeats within four bytes
+too), diagonal, cross and cross red "82 copies" (their shadow rows from the scratch), 0 ROM; the
+PaintRect patOr/patXor/patBic lines (the cross pattern with a raster operation) on the blitter and
+matching as well, all 16; the solid fills, inverts and copies unchanged.

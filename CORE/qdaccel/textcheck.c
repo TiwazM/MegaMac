@@ -47,7 +47,7 @@ static Ctx *ctx;
 static WindowPtr win;
 static GDHandle gd;
 static unsigned char *base;
-static short rb, bpp;
+static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15): the compares take the packed bytes */
 static Rect bounds, area;             /* the screen; the test strip in the window */
 static unsigned char *saved;
 #define SAVED_MAX (160L * 1024)
@@ -63,7 +63,16 @@ static unsigned char *ScreenAt(short lx, short ly)
 {
     Point g; g.h = lx; g.v = ly;
     LocalToGlobal(&g);
+    if (nib) return base + (long)(g.v - bounds.top) * rb + ((g.h - bounds.left) >> 1);
     return base + (long)(g.v - bounds.top) * rb + (long)(g.h - bounds.left) * bpp;
+}
+/* the bytes of the strip's rows (4 bit: from the byte of the first pixel to the byte of the last) */
+static short StripBytes(void)
+{
+    Point g; g.h = area.left; g.v = area.top;
+    if (!nib) return (short)((area.right - area.left) * bpp);
+    LocalToGlobal(&g);
+    return (short)((((g.h - bounds.left) + (area.right - area.left) - 1) >> 1) - ((g.h - bounds.left) >> 1) + 1);
 }
 
 /* the strip in the case's background, the port's colours and clip as the case wants them */
@@ -83,7 +92,7 @@ static void Prep(const TCase *c)
 /* draw the case at (dx, dy) with the ROM, then with the blitter; compare the strip and the pen */
 static int CheckOne(const TCase *c, short dx, short dy, char *msg)
 {
-    short w = (area.right - area.left) * bpp, h = area.bottom - area.top, y, x, len = 0;
+    short w = StripBytes(), h = area.bottom - area.top, y, x, len = 0;
     Point pr, pb;
     unsigned char *p;
     char *q;
@@ -105,7 +114,7 @@ static int CheckOne(const TCase *c, short dx, short dy, char *msg)
         for (x = 0; x < w; x++)
             if (p[x] != saved[(long)y * w + x]) {
                 q = Put(msg, " dx "); q = PutNum(q, dx); q = Put(q, " dy "); q = PutNum(q, dy);
-                q = Put(q, ": pixel "); q = PutNum(q, x / bpp - 16 - dx); q = Put(q, ","); q = PutNum(q, y - 40 - dy);
+                q = Put(q, ": pixel "); q = PutNum(q, (nib ? x * 2 : x / bpp) - 16 - dx); q = Put(q, ","); q = PutNum(q, y - 40 - dy);
                 q = Put(q, " from the pen is $"); q = PutHex2(q, p[x]);
                 q = Put(q, ", the ROM's $"); q = PutHex2(q, saved[(long)y * w + x]);
                 return 0;
@@ -167,6 +176,7 @@ int main(void)
     base = (unsigned char *)(**(**gd).gdPMap).baseAddr;
     rb = (**(**gd).gdPMap).rowBytes & 0x3FFF;
     bpp = (**(**gd).gdPMap).pixelSize / 8;
+    nib = ((**(**gd).gdPMap).pixelSize == 4);
     bounds = (**(**gd).gdPMap).bounds;
     SetRect(&r, 20, 40, 20 + 600, 40 + 380);
     win = NewCWindow(NULL, &r, "\pTextCheck", true, documentProc, (WindowPtr)-1L, true, 0);
@@ -177,14 +187,15 @@ int main(void)
     if (ctx == NULL) Say("no QDAccel extension");
     else if (ctx->version < 3) Say("the QDAccel extension is an older one without text: put the new one into the Extensions folder and restart");
     else if (saved == NULL) Say("no memory");
-    else if (bpp == 0 || (long)(area.right - area.left) * bpp * (area.bottom - area.top) > SAVED_MAX) Say("the screen is not 8 or 16 bit");
+    else if ((bpp == 0 && !nib) || (long)(area.right - area.left) * (nib ? 1 : bpp) * (area.bottom - area.top) > SAVED_MAX) Say("the screen is not 4, 8 or 16 bit");
+    else if (nib && (ctx->version < 8 || !ctx->hwNib)) Say("4 bit: this core or extension has no nibble template - text stays with the ROM, nothing to compare");
     else if (ctx->tplTest != 1) {
         q = Put(line, "the extension's template self-test failed at its start (result "); q = PutNum(q, ctx->tplTest);
         q = Put(q, "): text stays with the ROM, nothing to compare");
         Say(line);
     } else {
         long wasOn = ctx->enabled, wasText = ctx->textOn, wasMin = ctx->textMin;
-        q = Put(line, "depth "); q = PutNum(q, bpp * 8); q = Put(q, ", template self-test passed, extension version "); q = PutNum(q, ctx->version);
+        q = Put(line, "depth "); q = PutNum(q, nib ? 4 : bpp * 8); q = Put(q, ", template self-test passed, extension version "); q = PutNum(q, ctx->version);
         Say(line);
         HideCursor();
         ctx->enabled = 1; ctx->textMin = 1;

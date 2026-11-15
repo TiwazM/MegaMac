@@ -64,7 +64,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 7, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 8, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -709,7 +709,7 @@ pascal void PatchText(short count, Ptr textAddr, Point numer, Point denom)
     port = (CGrafPtr)gp;
     if (txs.busy) why = T_BUSY;
     else if (!PortColor(gp)) why = T_NOTCOLOR;
-    else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &scr) || scr.nib ||
+    else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &scr) || (scr.nib && !acc.hwNib) ||
              scr.off + (unsigned long)scr.rowBytes * (unsigned long)(scr.bounds.bottom - scr.bounds.top) > 0x1F0000UL) why = T_NOTSCREEN;
     else if (port->picSave != NULL || port->rgnSave != NULL || port->polySave != NULL || port->pnVis < 0) why = T_RECORD;
     else if (port->txMode != 1 && port->txMode != 3) why = T_MODE;                 /* srcOr, srcBic */
@@ -754,7 +754,7 @@ again:
     if (any && SectRect(&ink, &(**port->clipRgn).rgnBBox, &d) && SectRect(&d, &(**port->visRgn).rgnBBox, &d) &&
         SectRect(&d, &scr.bounds, &d)) {
         pix = (unsigned long)((port->txMode == 3) ? port->bkColor : port->fgColor);
-        pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
+        pat = scr.nib ? ((((pix & 15) << 4) | (pix & 15)) << 24) : (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
         ShieldRect(&d, &scr);
         x = p0.h;
         for (i = 0; i < count; i++) {
@@ -767,9 +767,20 @@ again:
                 if (cl < cr && ct < cb) {
                     tb = (short)(g->tbit + (cl - gl));
                     src = g->vram + (unsigned long)(ct - gt) * g->tbytes + (unsigned long)(tb >> 3);
-                    dst = scr.off + (unsigned long)(ct - scr.bounds.top) * scr.rowBytes + (unsigned long)(cl - scr.bounds.left) * scr.bpp;
-                    BltTemplate(src, g->tbytes, (unsigned short)(((tb & 7) + (cr - cl) + 7) >> 3), (unsigned short)(tb & 7),
-                                dst, scr.rowBytes, (unsigned short)((cr - cl) * scr.bpp), (unsigned short)(cb - ct), pat, scr.bpp);
+                    if (scr.nib) {                       /* 4 bit (version 8): the nibble template on the packed screen, a byte
+                                                            template on the shadow - the core's blitter has both since M6-nibtpl */
+                        short px0 = (short)(cl - scr.bounds.left), px1 = (short)(cr - scr.bounds.left);
+                        dst = scr.off + (unsigned long)(ct - scr.bounds.top) * scr.rowBytes + (unsigned long)(px0 >> 1);
+                        BltTemplateX(src, g->tbytes, (unsigned short)(((tb & 7) + (cr - cl) + 7) >> 3),
+                                     (unsigned short)((tb & 7) | ((px0 & 1) ? BLT_TCTRL_ODDS : 0) | ((px1 & 1) ? BLT_TCTRL_ODDE : 0)),
+                                     dst, scr.rowBytes, (unsigned short)(((px1 - 1) >> 1) - (px0 >> 1) + 1), (unsigned short)(cb - ct), pat, 0);
+                        BltTemplate(src, g->tbytes, (unsigned short)(((tb & 7) + (cr - cl) + 7) >> 3), (unsigned short)(tb & 7),
+                                    Shadow(&scr, cl, ct), scr.pitch, (unsigned short)(cr - cl), (unsigned short)(cb - ct), (pix & 15) << 24, 1);
+                    } else {
+                        dst = scr.off + (unsigned long)(ct - scr.bounds.top) * scr.rowBytes + (unsigned long)(cl - scr.bounds.left) * scr.bpp;
+                        BltTemplate(src, g->tbytes, (unsigned short)(((tb & 7) + (cr - cl) + 7) >> 3), (unsigned short)(tb & 7),
+                                    dst, scr.rowBytes, (unsigned short)((cr - cl) * scr.bpp), (unsigned short)(cb - ct), pat, scr.bpp);
+                    }
                     nb++;
                 }
             }
@@ -1429,6 +1440,7 @@ void _start(void)
        command ends - checked the same way (fresh after busy alone, nothing flushed), then no
        flush at all (flushSel 0 = FlushBy(-1)); an older core gets the flush trap as before */
     acc.hwRop = BltHasRop();
+    acc.hwNib = BltHasNibTpl();                              /* the nibble template: text at 4 bit (M6-nibtpl) */
     if (acc.hwRop) {
         unsigned long ramProbe[8];
         if (FlushCheck(-1, 0x1F0000UL, ramProbe) == 1) acc.flushSel = 0;

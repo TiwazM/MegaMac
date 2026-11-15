@@ -53,6 +53,19 @@ static inline int BltHasRop(void)
     return r;
 }
 static inline int BltBusy(void)    { return BLT_REG(BLT_CMD) & 1; }
+/* 2026-11-15: the nibble template (a template with BPP 0 paints a nibble a bit, for 16-colour
+   text): a core with it reads TCTRL back, bits 6:0; an older core reads 0 */
+#define BLT_TCTRL_JAM2  0x08
+#define BLT_TCTRL_ODDS  0x20     /* the first byte's high nibble is outside the span */
+#define BLT_TCTRL_ODDE  0x40     /* the last byte's low nibble is outside */
+static inline int BltHasNibTpl(void)
+{
+    int r;
+    BLT_REG(BLT_TCTRL) = BLT_TCTRL_ODDS | BLT_TCTRL_ODDE;
+    r = (BLT_REG(BLT_TCTRL) & 0x60) == 0x60;
+    BLT_REG(BLT_TCTRL) = 0;
+    return r;
+}
 static inline void BltWait(void)   { while (BltBusy()) ; }
 
 /* the 68040's data cache holds VRAM lines (write-through): what the blitter wrote behind a
@@ -179,6 +192,30 @@ static inline void BltTemplate(unsigned long src, short sstride, unsigned short 
     BLT_REG(BLT_BPP)     = bpp;
     BLT_REG(BLT_TBYTES)  = tbytes;
     BLT_REG(BLT_TCTRL)   = (unsigned short)(tbit & 7);
+    BLT_REG(BLT_MASK)    = 0xFF;
+    BLT_REG(BLT_CMD)     = BLT_CMD_TEMPLATE;
+}
+/* the template with the whole TCTRL word: the bit offset plus JAM2 / ODDS / ODDE; bpp 0 = the
+   nibble template (width = destination BYTES, two pixels each) */
+static inline void BltTemplateX(unsigned long src, short sstride, unsigned short tbytes, unsigned short tctrl,
+                                unsigned long dst, short dstride, unsigned short width, unsigned short height,
+                                unsigned long pat, unsigned short bpp)
+{
+    BltWait();
+    BLT_REG(BLT_ROP)     = BLT_ROP_COPY;
+    BLT_REG(BLT_SRC_HI)  = (unsigned short)(src >> 16);
+    BLT_REG(BLT_SRC_LO)  = (unsigned short)src;
+    BLT_REG(BLT_DST_HI)  = (unsigned short)(dst >> 16);
+    BLT_REG(BLT_DST_LO)  = (unsigned short)dst;
+    BLT_REG(BLT_SSTRIDE) = (unsigned short)sstride;
+    BLT_REG(BLT_DSTRIDE) = (unsigned short)dstride;
+    BLT_REG(BLT_WIDTH)   = width;
+    BLT_REG(BLT_HEIGHT)  = height;
+    BLT_REG(BLT_PAT_HI)  = (unsigned short)(pat >> 16);
+    BLT_REG(BLT_PAT_LO)  = (unsigned short)pat;
+    BLT_REG(BLT_BPP)     = bpp;
+    BLT_REG(BLT_TBYTES)  = tbytes;
+    BLT_REG(BLT_TCTRL)   = tctrl;
     BLT_REG(BLT_MASK)    = 0xFF;
     BLT_REG(BLT_CMD)     = BLT_CMD_TEMPLATE;
 }

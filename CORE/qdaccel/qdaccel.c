@@ -116,6 +116,7 @@ static void DrawWindow(void)
             }
             if (ctx->version >= 7) {                     /* on the same line: 4-bit fills / copies / copies of odd parity (the ROM's) */
                 DrawString("\p   4 bit "); NumToString((long)ctx->nibFill, s); DrawString(s);
+                if (ctx->version >= 8) DrawString(ctx->hwNib ? "\p (text: nibble template)" : "\p (no nibble template: text to the ROM)");
                 DrawString("\p/"); NumToString((long)ctx->nibCopy, s); DrawString(s);
                 DrawString("\p/"); NumToString((long)ctx->nibOdd, s); DrawString(s);
             }

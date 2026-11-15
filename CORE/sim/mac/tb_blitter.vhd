@@ -247,6 +247,47 @@ begin
          waitdone;
          compare(what);
       end procedure;
+      -- MegaMac 2026-11-15: the nibble template (BPP 0): pixels x0 .. x0 + npix - 1 of each line,
+      -- two a byte, the template bit xoff + k for pixel k; JAM1: a set bit paints PAT's high
+      -- nibble, JAM2: a clear one BGPAT's; the nibbles outside the span are untouched
+      procedure ntemplate(src : natural; sstr : integer; tbytes, xoff : natural; dline : natural; x0 : natural; dstr : integer;
+                          npix, h : natural; pat, bg : std_logic_vector(31 downto 0); jam2 : boolean; rop : natural; what : string) is
+         variable sa, da, bi, x, b0, b1 : integer;
+         variable b : std_logic_vector(7 downto 0);
+         variable nm : std_logic_vector(7 downto 0);
+         variable tctrl : natural;
+      begin
+         b0 := x0 / 2; b1 := (x0 + npix - 1) / 2;
+         for y in 0 to h - 1 loop
+            sa := src + y * sstr; da := dline + y * dstr;
+            for k in 0 to npix - 1 loop
+               x  := x0 + k;
+               bi := xoff + k;
+               b  := getb(ref, sa + bi / 8);
+               if x mod 2 = 0 then nm := x"F0"; else nm := x"0F"; end if;
+               if b(7 - (bi mod 8)) = '1' then
+                  model_put(ref, da + x / 2, patb(pat, 0), rop, nm);
+               elsif jam2 then
+                  model_put(ref, da + x / 2, patb(bg, 0), rop, nm);
+               end if;
+            end loop;
+         end loop;
+         tctrl := xoff;
+         if jam2 then tctrl := tctrl + 8; end if;
+         if x0 mod 2 = 1 then tctrl := tctrl + 32; end if;
+         if (x0 + npix) mod 2 = 1 then tctrl := tctrl + 64; end if;
+         reg(0, src / 65536); reg(1, src mod 65536);
+         reg(2, (dline + b0) / 65536); reg(3, (dline + b0) mod 65536);
+         reg(4, std_logic_vector(to_signed(sstr, 16)));
+         reg(5, std_logic_vector(to_signed(dstr, 16)));
+         reg(6, b1 - b0 + 1); reg(7, h);
+         reg(8, pat(31 downto 16)); reg(9, pat(15 downto 0));
+         reg(16, bg(31 downto 16)); reg(17, bg(15 downto 0));
+         reg(10, 0); reg(12, tbytes); reg(13, tctrl); reg(18, x"00FF"); reg(19, rop);
+         reg(11, 3);
+         waitdone;
+         compare(what);
+      end procedure;
       variable v : std_logic_vector(15 downto 0);
    begin
       ref := lcg_mem;
@@ -271,6 +312,16 @@ begin
       copy(5000, 64, 7301, 64, 45, 3, 0, x"F0", "plain copy with a plane mask, as before");
       template(9000, 8, 8, 3, 9500, 64, 40, 2, x"FFFFFFFF", 2, "XOR template (JAM1): the set bits invert");
       template(9000, 8, 8, 0, 9600, 64, 40, 2, x"A5A5A5A5", 0, "plain template, as before");
+      reg(13, 16#60#); rd(13, v);
+      if v(6 downto 0) /= "1100000" then report "FAIL: TCTRL does not read back" severity error; errors <= errors + 1; else report "ok: TCTRL reads back"; end if;
+      ntemplate(9000, 8, 8, 0, 10000, 0, 64, 40, 3, x"C0000000", x"30000000", false, 0, "nibble template JAM1: even start, even end");
+      ntemplate(9000, 8, 8, 3, 10000, 1, 64, 37, 3, x"C0000000", x"30000000", false, 0, "nibble template JAM1: odd start, even end, bit 3");
+      ntemplate(9001, 8, 8, 5, 10100, 2, 64, 41, 3, x"C0000000", x"30000000", false, 0, "nibble template JAM1: odd source, even start, odd end, bit 5");
+      ntemplate(9000, 8, 8, 7, 10200, 3, 64, 33, 3, x"C0000000", x"30000000", false, 0, "nibble template JAM1: odd start, odd end, bit 7");
+      ntemplate(9000, 8, 8, 1, 10301, 5, 64, 23, 2, x"C0000000", x"30000000", false, 0, "nibble template JAM1: odd line byte, odd start, odd end");
+      ntemplate(9000, 8, 8, 0, 10400, 1, 64, 1, 2, x"C0000000", x"30000000", false, 0, "nibble template JAM1: one odd pixel");
+      ntemplate(9000, 8, 8, 2, 10500, 1, 64, 30, 3, x"C0000000", x"30000000", true, 0, "nibble template JAM2: odd start, odd end");
+      ntemplate(9000, 8, 8, 0, 10600, 0, 64, 32, 2, x"F0000000", x"00000000", false, 2, "nibble template JAM1 with XOR");
 
       -- the hold: with m_hold_i set CMD reads busy although the engine is idle
       m_hold <= '1';

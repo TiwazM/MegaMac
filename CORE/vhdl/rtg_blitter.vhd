@@ -27,6 +27,16 @@
 --                    replaces it, 1 = OR, 2 = XOR, 3 = old AND NOT new; every command, the
 --                    plane mask on top. Reads back (a core without it reads 0).
 --
+-- Nibble template (MegaMac 2026-11-15, 16-colour text): a template with BPP = 0 paints a NIBBLE
+-- per template bit - two pixels a destination byte, the first pixel in the high nibble - with the
+-- high nibble of PAT (BGPAT) as the pixel; every byte goes through the read-modify-write path and
+-- only the nibbles that are drawn change (JAM1: those whose bit is set; JAM2: every nibble inside
+-- the span). TCTRL bit 5 = the first byte's high nibble is OUTSIDE the span (the first pixel is
+-- odd), bit 6 = the last byte's low nibble is outside (the end pixel is odd); those nibbles are
+-- never written and consume no template bit. WIDTH counts the destination's bytes as always; the
+-- bit offset in TCTRL is that of the first pixel INSIDE the span. TCTRL reads back on a core
+-- with this mode (bits 6:0; an older core reads 0). The ROP and the plane mask apply as usual.
+--
 -- The driver sets the parameters, then CMD, and waits for busy = 0 before it touches any of them
 -- again and before the CPU accesses the board memory (Picasso96 calls WaitBlitter for that).
 -- A CPU reset does not stop a command: it runs to its end (busy then clears by itself).
@@ -114,7 +124,7 @@ architecture synthesis of rtg_blitter is
    signal m_par_bpp    : std_logic_vector( 2 downto 0) := "001";
    signal m_par_cmd    : std_logic_vector( 1 downto 0) := "01";
    signal m_par_tbytes : std_logic_vector(12 downto 0) := (others => '0');
-   signal m_par_tctrl  : std_logic_vector( 4 downto 0) := (others => '0');
+   signal m_par_tctrl  : std_logic_vector( 6 downto 0) := (others => '0');
    signal m_par_bgpat  : std_logic_vector(31 downto 0) := (others => '0');
    signal m_par_mask   : std_logic_vector( 7 downto 0) := (others => '1');
    signal m_par_rop    : std_logic_vector( 2 downto 0) := (others => '0');
@@ -151,6 +161,9 @@ architecture synthesis of rtg_blitter is
    signal xoff         : unsigned(2 downto 0) := (others => '0');
    signal jam2         : std_logic := '0';
    signal inv          : std_logic := '0';
+   signal nib          : std_logic := '0';                          -- nibble template (BPP 0)
+   signal odds         : std_logic := '0';                          -- the first byte's high nibble is outside
+   signal odde         : std_logic := '0';                          -- the last byte's low nibble is outside
    signal bgpat        : std_logic_vector(31 downto 0) := (others => '0');
    signal mask         : std_logic_vector(7 downto 0) := (others => '1');
    signal masked       : std_logic := '0';
@@ -162,7 +175,7 @@ architecture synthesis of rtg_blitter is
    -- the next staging word, counted from the first bit of tcur (-1: before it, masked)
    signal tcur         : std_logic_vector(15 downto 0) := (others => '0');
    signal tw           : unsigned(11 downto 0) := (others => '0');
-   signal tofs         : integer range -1 to 15 := 0;
+   signal tofs         : integer range -3 to 15 := 0;              -- nibble: down to -3 (two nibbles of a missing lane 0 and an odd start)
 
    -- per line
    signal rd_word      : unsigned(20 downto 0) := (others => '0');  -- next source word to read
@@ -271,7 +284,7 @@ begin
                      m_req     <= not m_req;
                   end if;
                when 12 => m_par_tbytes             <= m_data_i(12 downto 0);
-               when 13 => m_par_tctrl              <= m_data_i(4 downto 0);
+               when 13 => m_par_tctrl              <= m_data_i(6 downto 0);
                when 16 => m_par_bgpat(31 downto 16) <= m_data_i;
                when 17 => m_par_bgpat(15 downto 0)  <= m_data_i;
                when 18 => m_par_mask               <= m_data_i(7 downto 0);
@@ -284,6 +297,7 @@ begin
          case to_integer(unsigned(m_rs_i)) is
             when 11     => m_dout(0) <= (m_req xor m_ack) or m_hold_i;
             when 15     => m_dout    <= x"B11B";
+            when 13     => m_dout(6 downto 0) <= m_par_tctrl;     -- nibble template: reads back
             when 19     => m_dout(2 downto 0) <= m_par_rop;
             when others => null;
          end case;
@@ -328,7 +342,14 @@ begin
       variable v_wa    : unsigned(20 downto 0);
       variable v_p1    : unsigned(1 downto 0);
       variable v_p2    : unsigned(1 downto 0);
-      variable v_o     : integer range -1 to 17;
+      variable v_o     : integer range -3 to 19;
+      variable v_bh    : std_logic;
+      variable v_bl    : std_logic;
+      variable v_nm    : std_logic_vector(7 downto 0);          -- nibble mask of the lane
+      variable v_nw    : std_logic_vector(7 downto 0);          -- the lane's new byte
+      variable v_nmask : std_logic_vector(15 downto 0);         -- both lanes' nibble masks
+      variable v_first : std_logic;
+      variable v_last  : std_logic;
       variable v_b0    : std_logic;
       variable v_b1    : std_logic;
    begin
@@ -353,6 +374,9 @@ begin
                   xoff  <= unsigned(m_par_tctrl(2 downto 0));
                   jam2  <= m_par_tctrl(3);
                   inv   <= m_par_tctrl(4);
+                  odds  <= m_par_tctrl(5);
+                  odde  <= m_par_tctrl(6);
+                  nib   <= m_par_cmd(1) and m_par_cmd(0) and not (m_par_bpp(2) or m_par_bpp(1) or m_par_bpp(0));
                   bgpat <= m_par_bgpat;
                   mask  <= m_par_mask;
                   rop   <= m_par_rop;
@@ -361,7 +385,8 @@ begin
                   else
                      masked <= '1';
                   end if;
-                  if m_par_mask = x"FF" and m_par_rop = "000" then
+                  if m_par_mask = x"FF" and m_par_rop = "000" and
+                     not (m_par_cmd = "11" and m_par_bpp = "000") then       -- the nibble template always reads the old block
                      rmw <= '0';
                   else
                      rmw <= '1';
@@ -463,7 +488,13 @@ begin
                else                                      -- word 0 is in buf_rdata now
                   tcur  <= buf_rdata;
                   tw    <= (others => '0');
-                  tofs  <= to_integer(sline(0) & xoff) - to_integer(dline(0 downto 0));
+                  if nib = '1' and odds = '1' then      -- two bits a byte: a missing lane 0 is two, an odd start one more
+                     tofs  <= to_integer(sline(0) & xoff) - 2 * to_integer(dline(0 downto 0)) - 1;
+                  elsif nib = '1' then
+                     tofs  <= to_integer(sline(0) & xoff) - 2 * to_integer(dline(0 downto 0));
+                  else
+                     tofs  <= to_integer(sline(0) & xoff) - to_integer(dline(0 downto 0));
+                  end if;
                   state <= E_WR_CHUNK;
                end if;
 
@@ -527,6 +558,48 @@ begin
                      v_i := to_integer(st_t);
                      v_w := pbyte(pat, pnext(pidx, 1, bpp)) & pbyte(pat, pidx);
                      pidx <= pnext(pidx, 2, bpp);
+                  elsif nib = '1' then
+                     -- nibble template: two bits a lane, the first in the high nibble; a nibble
+                     -- outside the span (an odd start or end) or, JAM1, with its bit clear keeps
+                     -- the old value through the nibble mask
+                     v_i  := to_integer(st_t);
+                     v_o  := tofs;
+                     v_nmask := (others => '0');
+                     for lane in 0 to 1 loop
+                        v_wa := wr_word + v_i;
+                        v_first := '0';
+                        v_last  := '0';
+                        if lane = 0 then
+                           if v_wa = wr_first and first_lane0 = '1' then v_first := '1'; end if;
+                           if v_wa = wr_last and last_lane1 = '0' then v_last := '1'; end if;
+                        else
+                           if v_wa = wr_first and first_lane0 = '0' then v_first := '1'; end if;
+                           if v_wa = wr_last and last_lane1 = '1' then v_last := '1'; end if;
+                        end if;
+                        v_bh := tbit(tcur, buf_rdata, v_o) xor inv;
+                        v_bl := tbit(tcur, buf_rdata, v_o + 1) xor inv;
+                        v_o  := v_o + 2;
+                        if v_bh = '1' then v_nw(7 downto 4) := pat(31 downto 28); else v_nw(7 downto 4) := bgpat(31 downto 28); end if;
+                        if v_bl = '1' then v_nw(3 downto 0) := pat(27 downto 24); else v_nw(3 downto 0) := bgpat(27 downto 24); end if;
+                        v_nm := (others => '0');
+                        if (v_bh = '1' or jam2 = '1') and not (v_first = '1' and odds = '1') then v_nm(7 downto 4) := x"F"; end if;
+                        if (v_bl = '1' or jam2 = '1') and not (v_last = '1' and odde = '1') then v_nm(3 downto 0) := x"F"; end if;
+                        if lane = 0 then
+                           v_w(7 downto 0)       := v_nw;
+                           v_nmask(7 downto 0)   := v_nm;
+                        else
+                           v_w(15 downto 8)      := v_nw;
+                           v_nmask(15 downto 8)  := v_nm;
+                        end if;
+                     end loop;
+                     if v_o >= 16 then                   -- on to the next buffer word
+                        tcur      <= buf_rdata;
+                        tw        <= tw + 1;
+                        buf_raddr <= tw + 2;
+                        tofs      <= v_o - 16;
+                     else
+                        tofs      <= v_o;
+                     end if;
                   else
                      -- template: the bit of the pixel in each lane; lane 1 is the next pixel if
                      -- its byte starts one
@@ -570,7 +643,10 @@ begin
                   if v_wa = wr_last and last_lane1 = '0' then
                      v_be(1) := '0';
                   end if;
-                  if expd = '1' and jam2 = '0' then      -- JAM1: clear bits are not written
+                  if nib = '1' then                      -- nibble template: a byte with no nibble drawn is skipped
+                     if v_nmask(7 downto 0) = x"00" then v_be(0) := '0'; end if;
+                     if v_nmask(15 downto 8) = x"00" then v_be(1) := '0'; end if;
+                  elsif expd = '1' and jam2 = '0' then   -- JAM1: clear bits are not written
                      v_be := v_be and (v_b1 & v_b0);
                   end if;
                   case rop is                            -- raster operation with the old block
@@ -579,7 +655,10 @@ begin
                      when "011"  => v_w := st_dd(v_i) and not v_w;
                      when others => null;
                   end case;
-                  if masked = '1' then                   -- plane mask: keep the other bits
+                  if nib = '1' then                      -- nibble template: the nibble mask, the plane mask on top
+                     v_nmask := v_nmask and (mask & mask);
+                     v_w := (st_dd(v_i) and not v_nmask) or (v_w and v_nmask);
+                  elsif masked = '1' then                -- plane mask: keep the other bits
                      v_w := (st_dd(v_i) and not (mask & mask)) or (v_w and (mask & mask));
                   end if;
                   st_d(v_i)  <= v_w;

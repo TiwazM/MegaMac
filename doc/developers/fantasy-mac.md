@@ -4456,6 +4456,21 @@ same parity (a nibble shift is nothing the blitter has; `nibOdd` counts the refu
 "depth"), the hook's solid fills with their raster operation (a bitwise operation on a nibble
 equals the one on the shadow's byte). Dithers (`PatFill`) and text stay the ROM's at 4 bit for
 now. Counters `nibFill/nibCopy/nibOdd` at the end of the block (version 7; the monitor shows
-them behind the glyph cache); PatCheck compares the packed bytes at 4 bit (`RowBytesOf`). Built,
-on the ISO, not yet on the board: QDBench and PatCheck at 16 colours decide, then Speedometer's
-4-bit row.
+them behind the glyph cache); PatCheck compares the packed bytes at 4 bit (`RowBytesOf`).
+
+**On the board (2026-11-15, 20:30).** The first PatCheck photo was at 256 colours (every dither on
+the blitter: the giveaway; PatCheck now opens its report with "screen: N bit, extension version N").
+At 16 colours: every dither line "0 fills, 0 copies, 82 ROM", the old-port fills, both InvertRect
+lines and the srcCopy/srcOr copies on the blitter and matching, the parity gate at work (1 of the
+3 old-port copies). PaintRect patOr/patXor/patBic at 0 on the blitter is right too: that test paints
+the cross pattern, a dither. One failure, mine: `CopyBits srcXor` and `srcBic` "FAIL rect 161,121 at
++120,0 got $0F ROM $00". PatCheck's wide copy shifts a 257-pixel source by 120 pixels, so the source
+overlaps the destination inside each row (60 bytes). One blitter command reads its whole line into
+the buffer before writing, so that is harmless - but a packed copy is three commands a row set, and
+the whole-bytes command read source byte 60 of the row = the destination's first byte, which the
+left-edge command (mask $0F) had just rewritten; the high nibble matched, the masked low nibble did
+not. srcCopy and srcOr hid it (the cross repeats every four bytes, OR is idempotent). `NibCopy` now
+runs the three commands right to left when the destination's bytes start behind the source's, so no
+command reads a byte an earlier one wrote (the other direction was safe already; a vertical move,
+same column, touches different bytes). Second run: all lines ok, srcXor/srcBic 16 on the blitter
+(8bcd814). Next: QDBench at 16 colours and Speedometer's 4-bit row.

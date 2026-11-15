@@ -261,9 +261,12 @@ verbatim so upstream merges stay easy:
   and the vanishing disk names: `OPT_MENU_GETKEY` polls each manual CRT/ROM device's CSR STATUS and flips
   the line's loaded flag; the ROM loader's STATUS is OK after `MAC_RELEASE`, the three disk lines shared
   the IDE board's one STATUS. `ide_board.vhd` keeps it per line (`q_lst`, `qnice_line_i`), `DISK_AUTO`
-  writes OK, `PREP_START` names the ROM: line after the auto-loaded ROM (the file's presence, NOT the
-  loader's STATUS, which the auto-load never writes - that held the Mac at the logo once). History:
-  fantasy-mac.md "2026-11-15 (night)".
+  writes OK, and the names of the start-up mounts (ROM, Disk, CD, Floppy; `AUTO_NAMES`) go into the
+  lines through **M2M exception 28 `auto-names`**: `HELP_MENU` calls the core callback `OSM_HEAP_READY`
+  right after `OPTM_HEAP` exists (it is 0 until the first menu open, so a name written at start went
+  nowhere since 2026-10-29). The ROM is "loaded" when its file is on the card, NOT by the loader's
+  STATUS (the auto-load never writes it - that held the Mac at the logo once). History: fantasy-mac.md
+  "2026-11-15 (night)".
 - **Glyph cache (extension version 6, 2026-11-14/15):** text through a cache of glyph bitmaps in the
   VRAM (`GlyphRender`/`StrikeFor`/`PatchText` in `qdinit.c`): each glyph of a strike rendered once
   by the ROM, a string = one shield + one template blit per glyph; `textMin` 1; counters

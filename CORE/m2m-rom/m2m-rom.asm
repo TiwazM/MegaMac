@@ -946,6 +946,11 @@ PREP_AUTOLOAD   RSUB    SPLASH_LOAD, 1
 ; mounted (DISK_PREP), so that a card with them boots without the menu; the
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
 PREP_START      INCRB
+                MOVE    AUTO_NAMES, R0          ; no names for the lines yet
+                MOVE    0, @R0++
+                MOVE    0, @R0++
+                MOVE    0, @R0++
+                MOVE    0, @R0
                 MOVE    ROM_LOADED, R1          ; did the framework auto-load the ROM? It
                 MOVE    0, @R1                  ; did when the file is on the home card
                 RSUB    SDC$HOMEDEV, 1          ; (CRTROM_AUTOLOAD loads it or goes fatal;
@@ -978,9 +983,9 @@ _PS_HOLD        RSUB    MAC_HOLD, 1             ; the Mac waits for the mounts: 
                 MOVE    ROM_LOADED, R0
                 CMP     1, @R0
                 RBRA    _PS_REL, !Z
-                MOVE    ROM_AUTO_NAME, R8       ; the ROM: line shows the auto-loaded ROM
-                XOR     R9, R9                  ; (manual load 0), as the Disk:/CD: lines
-                RSUB    DISK_AUTO_NAME, 1       ; show theirs (2026-11-15, see MAC_RELEASE)
+                MOVE    AUTO_NAMES, R0          ; the ROM: line shows the auto-loaded ROM
+                MOVE    ROM_AUTO_NAME, @R0      ; (manual load 0) once the menu has its
+                                                ; buffers (OSM_HEAP_READY), as the disk lines
 _PS_REL         RSUB    MAC_RELEASE, 1          ; and now the Macintosh starts
                 MOVE    SHR_INSW, R0            ; M5: the shared folder mounts from
                 MOVE    0, @R0                  ; now on (SHARE_STEP, ~1 s)
@@ -1023,15 +1028,40 @@ _DA_NAME        MOVE    R1, R8                  ; mounted: the line's device get
                 MOVE    CRTROM_CSR_STATUS, R9   ; (the framework polls it while the menu is
                 MOVE    CRTROM_CSR_ST_OK, R10   ; open and would flip the line back to
                 RSUB    CRTROM_CSR_W, 1         ; "<Load>", 2026-11-15)
-                MOVE    R0, R8                  ; and the menu line shows the name
-                MOVE    R1, R9
-                ADD     1, R9                   ; manual load 1 = Disk, 2 = CD, 3 = Floppy
-                RSUB    DISK_AUTO_NAME, 1
+                MOVE    AUTO_NAMES, R8          ; and the menu line shows the name once the
+                ADD     R1, R8                  ; menu has its buffers (OSM_HEAP_READY):
+                ADD     1, R8                   ; manual load 1 = Disk, 2 = CD, 3 = Floppy
+                MOVE    R0, @R8
 _DA_RET         MOVE    R0, R8
                 MOVE    R1, R9
                 MOVE    R2, R10
                 MOVE    R3, R11
                 MOVE    R4, R12
+                DECRB
+                RET
+
+; OSM_HEAP_READY (M2M-UPSTREAM auto-names, from HELP_MENU right after OPTM_HEAP is set, at
+; every menu open): the names of the images mounted at the start into their lines, once
+; (AUTO_NAMES[id] = the path, 0 = none/done; filled by PREP_START and DISK_AUTO, which run
+; before the first menu open, when OPTM_HEAP is still 0 and DISK_AUTO_NAME would do nothing
+; - 2026-11-15: that is why the lines never showed their names, and why they read
+; " Disk: Disk:<Load>" once the load STATUS said "loaded"). Preserves all registers.
+OSM_HEAP_READY  INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                XOR     R2, R2                  ; R2: the id
+_OHR_LOOP       MOVE    AUTO_NAMES, R3
+                ADD     R2, R3
+                MOVE    @R3, R8                 ; the path
+                RBRA    _OHR_NEXT, Z
+                MOVE    0, @R3                  ; once
+                MOVE    R2, R9
+                RSUB    DISK_AUTO_NAME, 1
+_OHR_NEXT       ADD     1, R2
+                CMP     4, R2
+                RBRA    _OHR_LOOP, !Z
+                MOVE    R0, R8
+                MOVE    R1, R9
                 DECRB
                 RET
 
@@ -5857,6 +5887,7 @@ PRAM_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; /megamac/pram.bin
 PRAM_PB         .BLOCK FAT32$PB_SIZE            ; its creation
 MAC_HELD        .BLOCK 1                        ; the Mac is held by MAC_HOLD: MAC_RESET does nothing
 ROM_LOADED      .BLOCK 1                        ; PREP_START: the framework auto-loaded the ROM
+AUTO_NAMES      .BLOCK 4                        ; the start-up mounts' paths for the lines (OSM_HEAP_READY)
 PRAM_ARMED      .BLOCK 1                        ; a write happened: save after PRAM_QUIET
 PRAM_MARK       .BLOCK 1                        ; IO$CYC_MID at the last write
 PRAM_COPY       .BLOCK 256                      ; the bytes as last loaded/saved

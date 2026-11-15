@@ -204,6 +204,13 @@ _HLP_HEAP1_OK   MOVE    MENU_HEAP_SIZE, R8
                 MOVE    HEAP, @R8
                 ADD     R9, @R8
 
+                ; M2M-UPSTREAM auto-names (MegaMac 2026-11-15): OPTM_HEAP exists from here
+                ; on (it is 0 until the first HELP_MENU), so the core may now put the names
+                ; of the images it mounted at its start into the manual CRT/ROM lines'
+                ; buffers (CORE/m2m-rom/m2m-rom.asm OSM_HEAP_READY; preserves all registers;
+                ; a core without such mounts: a RET)
+                RSUB    OSM_HEAP_READY, 1
+
                 ; Check if the planned memory usage in OPTM_HEAP will not
                 ; overwrite FP_HEAP: We will use OPTM_HEAP to store the
                 ; strings that will be displayed instead of the "%s" strings

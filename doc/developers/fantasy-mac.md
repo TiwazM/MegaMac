@@ -4375,3 +4375,15 @@ text again ("800x600: Mac Options"; the menu signature changes once more), `C_ME
 comment at the old place), README and help page say "Options button, restart". `pramdump.py`
 stays. Build M6-lines2-R6 (incremental from M6-lines-R6) = M6-lines-R6 minus the entry: the
 DAFB fix, the per-line load status, the ROM: line named after the auto-loaded ROM.
+
+**Both lines doubled (patched M6-lines-R6 on the board, 17:40): " ROM: ROM:<Load>" and now
+" Disk: Disk:<Load>".** The names never reached the lines: `OPTM_HEAP` is 0 until the first
+`HELP_MENU` (the menu open computes it; `HELP_MENU_INIT` only zeroes it), so `DISK_AUTO_NAME`
+at `PREP_START` returned before writing anything (its "no menu yet" guard) - since 2026-10-29
+no auto-mounted image's name was ever shown, and now the per-line load STATUS made the poll
+flip both lines to "loaded" with the rendered default in their buffers. **M2M exception 28
+`auto-names`:** `HELP_MENU` calls the core callback `OSM_HEAP_READY` right after it sets
+`OPTM_HEAP`; MegaMac's keeps `AUTO_NAMES[4]` (the paths of the start-up mounts: `PREP_START`
+for the ROM, `DISK_AUTO` for Disk/CD/Floppy) and names each line once from there with
+`DISK_AUTO_NAME` (flag and name together, the poll then agrees). Firmware only: patched into
+M6-lines2-R6 when it is built.

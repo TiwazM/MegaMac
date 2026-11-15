@@ -24,14 +24,15 @@
 
 enum { B_ERASE, B_PAINT, B_FILLGRAY, B_FILLDKGRAY, B_SMALL, B_SCROLL1, B_SCROLL16, B_COPY,
        B_TEXT1, B_TEXT5, B_TEXT10, B_TEXT43, B_TEXTG9, B_LINES, B_OLDERASE, B_OLDSMALL, B_OLDCOPY,
-       B_INVERT, B_INVSMALL, B_XORPAT, B_ORCOPY, B_N };
+       B_INVERT, B_INVSMALL, B_XORPAT, B_ORCOPY, B_GWCOPY, B_N };
 static const void *names[B_N] = {
     "\pEraseRect 400x300", "\pPaintRect 400x300", "\pFillRect gray 400x300", "\pFillRect dkGray 400x300",
     "\pEraseRect 60x16", "\pScrollRect 400x300 by 1", "\pScrollRect 400x300 by 16", "\pCopyBits 300x200 in the window",
     "\pDrawText 1 char, Chicago 12", "\pDrawText 5 chars, Chicago 12", "\pDrawText 10 chars, Chicago 12",
     "\pDrawText 43 chars, Chicago 12", "\pDrawText 43 chars, Geneva 9", "\pMoveTo/LineTo 400 px",
     "\pEraseRect 400x300, old-style port", "\pEraseRect 60x16, old-style port", "\pCopyBits 300x200, old-style port",
-    "\pInvertRect 400x300", "\pInvertRect 60x16", "\pPaintRect patXor gray 400x300", "\pCopyBits srcOr 300x200" };
+    "\pInvertRect 400x300", "\pInvertRect 60x16", "\pPaintRect patXor gray 400x300", "\pCopyBits srcOr 300x200",
+    "\pCopyBits 400x300 from an offscreen GWorld" };   /* 2026-11-15: a game's frame copy (Marathon: 640x480 a frame = 2.56 of this) - RAM to the screen, the ROM's at every depth */
 static const char fox[] = "The quick brown fox jumps over the lazy dog";
 static unsigned long us[2][B_N];
 static int done = 0, npass = 1;
@@ -41,6 +42,7 @@ static Rect area;                        /* the drawing area in the window */
 static Rect garea;                       /* the same in global coordinates: the old-style port's */
 static GrafPort oldPort;                 /* an old-style GrafPort on the screen (OpenPort: portBits = screenBits) */
 static short depth;
+static GWorldPtr gw = NULL;             /* the offscreen source of B_GWCOPY, at the screen's depth */
 static Ctx *ctx;                         /* the QDAccel extension's state block, NULL = not installed */
 static long wasOn = 0, wasText = 0, wasMin = 0;
 
@@ -84,6 +86,12 @@ static void Body(int which)
             SetRect(&s, area.left, area.top, area.left + 300, area.top + 200);
             SetRect(&d, area.left + 50, area.top + 50, area.left + 350, area.top + 250);
             CopyBits(&win->portBits, &win->portBits, &s, &d, srcOr, NULL);
+            break;
+        case B_GWCOPY:
+            if (gw != NULL) {
+                SetRect(&s, 0, 0, 400, 300);
+                CopyBits((BitMap *)*GetGWorldPixMap(gw), &win->portBits, &s, &r, srcCopy, NULL);
+            }
             break;
     }
 }
@@ -145,7 +153,7 @@ static void DrawWindow(void)
         }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 334); DrawString(done < npass * B_N ? "\pRunning..." : "\pClick or press a key to quit.");
+    MoveTo(16, 341); DrawString(done < npass * B_N ? "\pRunning..." : "\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -169,6 +177,18 @@ int main(void)
     OpenPort(&oldPort);                          /* the whole screen, origin 0,0; never drawn outside the window's area */
     SetPort(win);
     SetRect(&area, 20, 348, 20 + 400, 348 + 300);
+    {   /* the offscreen source: 400x300 at the screen's depth, a gray dither in it */
+        CGrafPtr savePort; GDHandle saveDev; Rect gr;
+        SetRect(&gr, 0, 0, 400, 300);
+        if (NewGWorld(&gw, depth, &gr, NULL, NULL, 0) != noErr) gw = NULL;
+        if (gw != NULL) {
+            GetGWorld(&savePort, &saveDev);
+            LockPixels(GetGWorldPixMap(gw));
+            SetGWorld(gw, NULL);
+            FillRect(&gr, &qd.gray);
+            SetGWorld(savePort, saveDev);
+        }
+    }
     o.h = 0; o.v = 0; LocalToGlobal(&o);
     garea = area; OffsetRect(&garea, o.h, o.v);
     DrawWindow();

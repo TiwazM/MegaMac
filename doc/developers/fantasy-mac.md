@@ -4695,3 +4695,11 @@ on this core came out 1 char 184 us (1.7x), 43 chars 1345 (1.1x) against 249 / 2
 22:10 with no change in that path - the mouse pointer over the bench's text area in the earlier
 run (the ROM's cursor hiding and restoring at 4 bit) is the suspect; keep the pointer out of
 QDBench's window.
+
+Speedometer 4.02's colour run on M6-ramcopy-R6 with version 9 (00:40, every depth, no crash - the
+depth switches that broke fpu4 pass): 1 bit 0.566, 2 bit 0.515, 4 bit 0.732, **8 bit 1.199, 16 bit
+1.354** (1.197 on 2026-11-15: the only row the copy from RAM reaches - Speedometer blits prepared
+images from offscreen pixmaps, and 16-bit ones have no colour table to match), average 0.873. The
+8-bit row did not move: its images were probably refused on the ctSeed rule (the monitor's
+"colour table" counter after a run says); identical tables under different seeds would need a
+compare of the tables (or of their seeds' sources) to pass.

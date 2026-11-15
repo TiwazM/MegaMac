@@ -149,10 +149,18 @@ static void NibCopy(const Scr *ss, short sx, short sy, const Scr *ds, short dx, 
     }
     if ((dpx & 1) && w == 1)
         BltCopyM(so, sst, dof, dst, 1, (unsigned short)h, rop, 0x0F);
-    else {
+    else if ((dpx >> 1) <= (spx >> 1)) {                             /* the destination's bytes start at or before the source's:
+                                                                        left edge, whole bytes, right edge */
         if (dpx & 1) BltCopyM(so, sst, dof, dst, 1, (unsigned short)h, rop, 0x0F);
         if (be > bl) BltCopyR(so + bl, sst, dof + bl, dst, (unsigned short)(be - bl), (unsigned short)h, rop);
         if (px1 & 1) BltCopyM(so + be, sst, dof + be, dst, 1, (unsigned short)h, rop, 0xF0);
+    } else {                                                         /* to the right: the other way round, so that no blit reads a
+                                                                        byte an earlier one wrote (the blitter's line buffer covers
+                                                                        an overlap only inside ONE command; PatCheck's 257-pixel
+                                                                        srcXor/srcBic copy over a 120-pixel shift, 2026-11-15) */
+        if (px1 & 1) BltCopyM(so + be, sst, dof + be, dst, 1, (unsigned short)h, rop, 0xF0);
+        if (be > bl) BltCopyR(so + bl, sst, dof + bl, dst, (unsigned short)(be - bl), (unsigned short)h, rop);
+        if (dpx & 1) BltCopyM(so, sst, dof, dst, 1, (unsigned short)h, rop, 0x0F);
     }
     BltCopyR(sh, spt, dh, dpt, (unsigned short)w, (unsigned short)h, rop);
     acc.nibCopy++;

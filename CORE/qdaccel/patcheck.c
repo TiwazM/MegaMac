@@ -312,6 +312,7 @@ int main(void)
     else if (saved == NULL) Say("no memory");
     else if (bpp == 0 && !nib) Say("the screen is not 4, 8 or 16 bit");
     else {
+        { char line[80], *q; q = Cat(line, "screen: "); q = CatN(q, (**(**gd).gdPMap).pixelSize); q = Cat(q, " bit, extension version "); q = CatN(q, st->version); *q = 0; Say(line); }
         HideCursor();
         RunPattern("gray", &qd.gray, NULL);
         RunPattern("ltGray", &qd.ltGray, NULL);

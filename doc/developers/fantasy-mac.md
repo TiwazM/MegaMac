@@ -4589,3 +4589,18 @@ PAT = the index twice) and a byte template on the shadow (`Shadow()`, BPP 1, PAT
 `TextCheck` compares the packed bytes at 4 bit (`StripBytes`) and says when the core or the
 extension has no nibble template; the monitor's "4 bit" line names the mode. On the ISO. The core
 build M6-nibtpl-R6 from the M6-lines2-R6 reference (NO_REF_SYNTH) started 20:25; not on the board.
+
+**M6-nibtpl-R6 on the board (22:10): WNS +0.249 (the build), the firmware patched in (the error
+texts rewrapped under 37 columns: the CD-held message had wrapped mid-word at 800x600, the box is
+38 wide inside at 640x480). TextCheck at depth 4, version 8: ALL 17 CASES MATCH THE ROM, 10 of 10
+on the blitter each - Chicago, Geneva, Monaco, Times italic, Helvetica underline and bold italic,
+Courier condensed, Geneva extended, red, white on navy, srcBic, clipped, 3 chars, spaces.** PatCheck
+at 4 bit on the new core: every line ok as before (the old template and fill paths untouched, as the
+bench said). A first run of TextCheck and the monitor had been at thousands of colours with the
+version-7 INIT (depth 16 in TextCheck's header, the monitor's 4-bit counters at 0) - the flicker
+Steve saw there was at 16 bit on the old extension, not the nibble path; open. Also on the ISO:
+QDBench's new last row "CopyBits 400x300 from an offscreen GWorld", a game's frame copy (Marathon
+at 12 fps full screen / 21 in its default window on the board: at Quadra 800 level by Speedometer's
+integer score; the 640x480 frame copy through the ROM's CopyBits, which the extension cannot take -
+the blitter reads the VRAM only - is the part a RAM-to-VRAM copy engine could remove; the row
+measures it).

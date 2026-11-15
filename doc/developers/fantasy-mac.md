@@ -4247,3 +4247,4 @@ alike inside their clip band.
 **On the board (2026-11-15, 15:22):** the Mac desktop on the Dell P1917S over VGA, its menu says
 "VGA, 1024x768, 60 Hz" - the HDMI picture on the analog connector, as z486 has it. M6-vga-R6 is
 the reference build now.
+640x480 at 60 Hz over VGA as well (the Monitors control panel's switch, the Dell's menu says 640x480 60 Hz): the mode switch follows on the analog output like on HDMI.

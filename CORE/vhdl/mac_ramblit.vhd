@@ -8,7 +8,9 @@
 -- lie in, each behind the island's coherency handshake (dc_*: the CPU's data cache pushes the line
 -- if it holds it dirty, the store queue drains; the handshake of the NEXT line runs while this
 -- line's SDRAM read is pending), and hands each line to the engine: rl_data_o held, rl_req_o
--- toggled, rl_ack_i toggled back once the engine has taken it. The engine derives the number of
+-- toggled, rl_ack_i toggled back once the engine has taken it) through a four-line FIFO, so the
+-- SDRAM reads run back to back while a hand-over's two-way synchroniser is on its way (the first
+-- board run had them in sequence: 0.8 us a line, the read itself half of it). The engine derives the number of
 -- lines of a row from RSRC, SSTRIDE and WIDTH the same way (a row's base b: lines from b/16 to
 -- (b + width - 1)/16). A line outside the RAM (the bank map, mac_rammap.v as in mac_sonic.vhd)
 -- reads as zeros. The SDRAM and the island ports are shared with the SONIC's DMA (main.vhd's
@@ -85,8 +87,13 @@ architecture synthesis of mac_ramblit is
    signal r_height  : std_logic_vector(15 downto 0) := (others => '0');
    signal start     : std_logic := '0';
 
-   type t_state is (S_IDLE, S_ROW, S_COH0, S_RD, S_RDW, S_OFFER);
+   type t_state is (S_IDLE, S_ROW, S_COH0, S_RD, S_RDW);
    signal state     : t_state := S_IDLE;
+
+   -- the line FIFO between the fetch and the offer: four lines, 3-bit pointers
+   type t_fifo is array (0 to 3) of std_logic_vector(127 downto 0);
+   signal fifo      : t_fifo := (others => (others => '0'));
+   signal wp, rp    : unsigned(2 downto 0) := (others => '0');
 
    -- the copy
    signal width     : unsigned(12 downto 0) := (others => '0');
@@ -128,7 +135,7 @@ begin
    dc_addr_o <= dc_addr;
    rl_data_o <= rl_data;
    rl_req_o  <= rl_req;
-   busy_o    <= '0' when state = S_IDLE else '1';
+   busy_o    <= '0' when state = S_IDLE and wp = rp else '1';
 
    -- the registers: the same decode as rtg_blitter.vhd's (rs = offset / 2)
    p_regs : process (clk_i)
@@ -229,19 +236,14 @@ begin
                end if;
                state <= S_RDW;
 
-            when S_RDW =>                                -- this line's data and the next line's handshake
-               if (dm_wait = '0' or dm_zero = '1') and dc_wait = '0' then
-                  state <= S_OFFER;
-               end if;
-
-            when S_OFFER =>                              -- the line to the engine once it has taken the last one
-               if rl_req = rl_ack_s then
+            when S_RDW =>                                -- this line's data and the next line's handshake, then
+               if (dm_wait = '0' or dm_zero = '1') and dc_wait = '0' and (wp - rp) /= 4 then   -- into the FIFO when it has room
                   if dm_zero = '1' then
-                     rl_data <= (others => '0');
+                     fifo(to_integer(wp(1 downto 0))) <= (others => '0');
                   else
-                     rl_data <= data;
+                     fifo(to_integer(wp(1 downto 0))) <= data;
                   end if;
-                  rl_req <= not rl_req;
+                  wp <= wp + 1;
                   if n_any = '1' then
                      addr  <= n_addr;
                      base  <= n_base;
@@ -254,11 +256,20 @@ begin
                end if;
          end case;
 
+         -- the offer: the FIFO's oldest line to the engine once it has taken the last one
+         if wp /= rp and rl_req = rl_ack_s then
+            rl_data <= fifo(to_integer(rp(1 downto 0)));
+            rl_req  <= not rl_req;
+            rp      <= rp + 1;
+         end if;
+
          if rst_i = '1' then
             state   <= S_IDLE;
             dm_wait <= '0';
             dc_wait <= '0';
             n_any   <= '0';
+            wp      <= (others => '0');
+            rp      <= (others => '0');
          end if;
       end if;
    end process p_read;

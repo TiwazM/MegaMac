@@ -249,7 +249,7 @@ verbatim so upstream merges stay easy:
   the HDMI clock, `pblock_vga` in the four board XDCs on it); the analog pipeline's VGA outputs are
   open in `av_pipeline.vhd`. Before, the analog output carried only `mac_video_timing.vhd`'s
   placeholder raster (the Mac's picture exists only as ascal's framebuffer). 1080p30 is no VGA
-  timing; the 60 Hz modes are. Build M6-vga-R6 (+0.249, 93.8k LUTs), not yet on the board. History:
+  timing; the 60 Hz modes are. Build M6-vga-R6 (+0.249, 93.8k LUTs), board-confirmed (the Dell at 1024x768 60 Hz) = the REF. History:
   fantasy-mac.md "2026-11-15".
 - **Glyph cache (extension version 6, 2026-11-14/15):** text through a cache of glyph bitmaps in the
   VRAM (`GlyphRender`/`StrikeFor`/`PatchText` in `qdinit.c`): each glyph of a strike rendered once

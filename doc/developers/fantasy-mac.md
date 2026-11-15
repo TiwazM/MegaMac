@@ -4244,3 +4244,6 @@ goes blank or complains, the HDMI stays.
 **TextCheck, third run (89072c2): ALL CASES MATCH THE ROM** - 17 of 17 on the blitter. The
 strings Steve saw "cut in half" are the two clipped cases, drawn by the ROM and the blitter
 alike inside their clip band.
+**On the board (2026-11-15, 15:22):** the Mac desktop on the Dell P1917S over VGA, its menu says
+"VGA, 1024x768, 60 Hz" - the HDMI picture on the analog connector, as z486 has it. M6-vga-R6 is
+the reference build now.

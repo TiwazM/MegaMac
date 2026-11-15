@@ -338,7 +338,8 @@ constant C_MENU_HDMI_800_60   : natural := 11;
 constant C_MENU_HDMI_1024_60  : natural := 12;
 constant C_MENU_HDMI_DVI      : natural := 14;
 constant C_MENU_RTG_NATIVE    : natural := 15;
-constant C_MENU_MON_VGA       : natural := 20;   -- (21 is the "800x600: Mac Options" text line)
+constant C_MENU_MON_VGA       : natural := 20;
+constant C_MENU_MON_800       : natural := 21;   -- the VGA sense too; the firmware sets the timing in PRAM (MON_PRAM, 2026-11-15)
 constant C_MENU_MON_16IN      : natural := 22;
 constant C_MENU_MON_19IN      : natural := 23;
 constant C_MENU_MON_21IN      : natural := 24;
@@ -971,7 +972,9 @@ begin
       ); -- i_mac_trace
 
    -- M5: the monitor the Macintosh ROM senses on the DAFB (one resolution each; the ROM
-   -- looks at its start, so a change takes effect at the Macintosh's next restart)
+   -- looks at its start, so a change takes effect at the Macintosh's next restart).
+   -- 800x600 (C_MENU_MON_800) is the VGA sense ("000") with the ROM driver's second timing
+   -- chosen in PRAM by the firmware (m2m-rom.asm MON_PRAM, 2026-11-15).
    main_mon <= "001" when main_osm_control_i(C_MENU_MON_16IN)  = '1' else
                "010" when main_osm_control_i(C_MENU_MON_19IN)  = '1' else
                "011" when main_osm_control_i(C_MENU_MON_21IN)  = '1' else

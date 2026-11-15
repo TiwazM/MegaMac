@@ -128,6 +128,18 @@ begin
       wl(16#08#, x"00000120"); wl(16#220#, x"000000D8"); wait for 2*T;                -- 8 bit again
       check(unsigned(stride) = 1152, "1152x870 8 bit: the scaler at the packed stride");
       mon <= "000"; wait for 2*T;
+      -- the VGA monitor's second timing, 800x600 (2026-11-15): the ROM programs 832-byte rows
+      -- ($D0 longwords; $1A0 at 16 bit, $340 at 32 bit), 640x480 has $100/$200/$400
+      wl(16#08#, x"000000D0"); wl(16#220#, x"00000098"); wait for 2*T;
+      check(unsigned(hsize) = 800 and unsigned(vsize) = 600 and unsigned(stride) = 16#340#, "VGA 800x600 8 bit: told from the 832-byte rows");
+      wl(16#08#, x"000001A0"); wl(16#220#, x"0000009E"); wait for 2*T;
+      check(unsigned(hsize) = 800 and unsigned(vsize) = 600, "VGA 800x600 16 bit ($1A0)");
+      wl(16#08#, x"00000340"); wl(16#220#, x"0000009C"); wait for 2*T;
+      check(unsigned(hsize) = 800 and unsigned(vsize) = 600, "VGA 800x600 32 bit ($340)");
+      wl(16#08#, x"00000100"); wl(16#220#, x"00000098"); wait for 2*T;
+      check(unsigned(hsize) = 640 and unsigned(vsize) = 480, "VGA back to 640x480 ($100)");
+      wl(16#08#, x"00000200"); wl(16#220#, x"0000009E"); wait for 2*T;
+      check(unsigned(hsize) = 640 and unsigned(vsize) = 480, "VGA 640x480 16 bit ($200)");
       wl(16#08#, x"00000100"); wl(16#220#, x"00000098"); wl(16#00#, x"00000008"); wait for 2*T;
       -- the palette: entry 1 = 12 34 56 through $200 / $213
       acc(16#200#, false, x"0001", '0', '0', v);              -- the ROM: a word at $200

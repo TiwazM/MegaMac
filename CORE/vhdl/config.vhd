@@ -74,9 +74,9 @@ constant HELP_1 : string :=
    " disk and CD-ROM images on the SD card, sound,\n" &
    " PRAM and the clock. Built on Megamiga and M2M.\n\n" &
    " Monitor: the display the ROM senses at the next\n" &
-   " restart. The depth is set in the Mac's Monitors\n" &
-   " control panel; 800x600 is under its Options\n" &
-   " button (the VGA monitor's second timing).\n" &
+   " restart (800x600 = the VGA monitor's second\n" &
+   " timing, set for the ROM in PRAM). The depth is\n" &
+   " set in the Mac's Monitors control panel.\n" &
    " HDMI: 640x480, 800x600, 1024x768 and 512x384\n" &
    " are shown 1:1; 832x624 inside 1024x768 and\n" &
    " 1152x870 inside 1080p at 30 Hz, with a border.\n" &
@@ -217,7 +217,7 @@ constant OPTM_ITEMS        : string :=
    " Monitor: %s\n"         &  -- 18: Monitor submenu (M5: the monitor the ROM senses, one resolution each)
    " Monitor\n"             &  -- 19: Headline
    " 640x480 VGA\n"         &  -- 20: C_MENU_MON_VGA (default)
-   " 800x600: Mac Options\n" & -- 21: text: the VGA monitor's second timing is chosen in the Mac's Monitors > Options
+   " 800x600\n"             &  -- 21: C_MENU_MON_800 (the VGA monitor's second timing: the VGA sense + PRAM $49, 2026-11-15)
    " 832x624\n"             &  -- 22: C_MENU_MON_16IN (the 16-inch colour display)
    " 1024x768\n"            &  -- 23: C_MENU_MON_19IN (the 19-inch display)
    " 1152x870\n"            &  -- 24: C_MENU_MON_21IN (the 21-inch colour display)
@@ -327,7 +327,7 @@ constant OPTM_GROUPS       : OPTM_GTYPE := ( OPTM_G_TEXT + OPTM_G_HEADLINE,     
                                              OPTM_G_SUBMENU,                                       -- 18: Monitor: %s
                                              OPTM_G_TEXT + OPTM_G_HEADLINE,                        -- 19: Headline "Monitor"
                                              OPTM_G_MON + OPTM_G_STDSEL,                           -- 20: 640x480 VGA
-                                             OPTM_G_TEXT,                                          -- 21: "800x600: Mac Options" (not selectable)
+                                             OPTM_G_MON,                                           -- 21: 800x600 (the firmware sets the ROM driver's PRAM choice)
                                              OPTM_G_MON,                                           -- 22: 832x624
                                              OPTM_G_MON,                                           -- 23: 1024x768
                                              OPTM_G_MON,                                           -- 24: 1152x870

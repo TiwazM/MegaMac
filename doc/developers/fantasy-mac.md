@@ -4248,3 +4248,55 @@ alike inside their clip band.
 "VGA, 1024x768, 60 Hz" - the HDMI picture on the analog connector, as z486 has it. M6-vga-R6 is
 the reference build now.
 640x480 at 60 Hz over VGA as well (the Monitors control panel's switch, the Dell's menu says 640x480 60 Hz): the mode switch follows on the analog output like on HDMI.
+
+### 2026-11-15 (evening): "Monitor: 800x600" as a menu entry - the ROM driver's timing choice in PRAM
+
+Steve: 800x600 "always trips me with the settings; I forget every time how to make it work",
+and this time the documented way (Monitor: VGA in the core menu, Monitors > Options > 800x600,
+restart) did not take either. The ROM knows no 800x600 monitor type; it is the VGA type's
+SECOND timing, offered by the ROM's video driver in the Monitors control panel's Options
+dialog ("VGA Display: 640 x 480, 60Hz / 800 x 600, 56Hz") and remembered in PRAM. The dialog
+belongs to the monitor type the ROM sensed AT BOOT, so the real sequence was four steps:
+Monitor: VGA, restart, Options > 800x600, restart - which nobody remembers.
+
+**Where the choice lives.** The firmware has had a PRAM dump command since M4 (`M`, 16 lines of
+16 bytes); `CORE/tools/pramdump.py` (new) reads it, saves it as 256 bytes and diffs two dumps.
+The firmware's save log ("aa:vv PRAM: saved", the changed bytes) from Steve's attempts showed
+the driver writing $49..$4C and $81 - the built-in video's slot PRAM record is at $47..$4E
+(3B 83 E9 E5 08 1E ...) - and $49 toggling $E5 <-> $E9 with the Options choice: bits 3..2 =
+the timing's number, 1 = the first (640x480), 2 = the second (800x600). The Mac then booted at
+800x600 (the main GDevice's gdRect read through `ramdump.py`: MainDevice $8A4 -> the GDevice
+-> gdRect 0,0,600,800) with $49 = $E9 in the dump, and no byte differed between the dumps
+before and after the restart.
+
+**The entry.** config.vhd line 21, the text line "800x600: Mac Options", becomes the radio
+entry " 800x600" (OPTM_G_MON; OPTM_SIZE unchanged, the group word changes, so the menu
+signature changes and the settings file is reset once at the first start - the core says so).
+mega65.vhd `C_MENU_MON_800` = 21: the VGA sense ("000") like the VGA entry. The firmware
+(`MON_PRAM`, m2m-rom.asm): bits 3..2 of PRAM $49 set to 2 for the entry and to 1 for every
+other Monitor entry (a stale 2 under another sense is not wanted), written when the radio
+changes (`OSM_SEL_POST`, group `MAC_OPTM_G_MON`: the Mac restarts anyway) and at every start
+after `PRAM_LOAD` (`MON_PRAM_MENU` reads the entry's control bit back from `M2M$CFM_DATA`,
+bank item/16, bit item mod 16), so the menu wins over the Mac's dialog at the next core
+start; the PRAM copy the save compares with is updated and the log says "PRAM: $49 (the VGA
+timing) = xx". HDMI follows the 800x600 framebuffer as before (`C_RTGV_800` ->
+`C_VIDEO_SVGA_800_60` with Native resolution on). The help page and the README say the entry
+alone does it now.
+
+**And the core never showed 800x600 anyway.** With the choice in PRAM the Mac booted at 800x600
+(gdRect 800x600) but the Dell said 640x480: `mac_dafb.vhd` took the width and height from the
+sensed monitor type alone since the M4-video commit of 2026-10-25 (3d81de9, "the monitor from
+the menu, generic DAFB mode decode"), whose ROM analysis "one resolution per monitor type, only
+the depth changes at run time" holds for every type but VGA, the one with two timings - the
+per-mode CTRL table (QEMU's VGA table) it replaced had known 800x600, and the "works" of that
+day was on the build before it. So since then the core presented the top-left 640x480 of an
+800x600 desktop (the row stride was right, the size not), which is what "it still doesn't work"
+looked like every time. Fixed: under the VGA sense the size follows CTRL1's row stride in
+longwords - 800x600 rows are 832 bytes ($0D0 at 1..8 bit, $1A0 at 16, $340 at 32), 640x480's
+are $100/$200/$400 (and 832x624 at 8 bit uses $D0 too, under its own sense). `tb_dafb` has the
+five cases. Steve: "why did we remove that?" - an oversight of the generic decode, not a decision.
+**Build M6-mon800-R6** (incremental from M6-vga-R6; the first run, without the DAFB fix, was
+stopped): WNS +0.249 / WHS +0.008 (the placement kept), 93,916 LUTs. Not yet on the board. To
+see: the settings-file reset notice at the first start, then Monitor: 800x600, restart - the
+Mac at 800x600 on HDMI and VGA both, and the firmware's "PRAM: $49 (the VGA timing) = E9" line
+on the serial port; then Monitor: 640x480 VGA, restart - 640x480 and $E5.

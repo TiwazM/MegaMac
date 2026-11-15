@@ -241,6 +241,7 @@ begin
       variable v_val   : std_logic_vector(31 downto 0);
       variable v_word  : std_logic_vector(15 downto 0);
       variable v_byte  : std_logic_vector(7 downto 0);
+      variable v_c1    : std_logic_vector(11 downto 0);     -- CTRL1's row stride in longwords
       variable v_next  : natural range 0 to 768;
    begin
       if rising_edge(clk_i) then
@@ -318,12 +319,25 @@ begin
                   -- the picture may come
                   if (v_reg = C_R_CTRL1 or v_reg = C_R_CTRL2) and v_val /= x"00000000" then
                      m_ena <= '1';
+                     if v_reg = C_R_CTRL1 then v_c1 := v_val(11 downto 0); else v_c1 := regs(C_R_CTRL1)(11 downto 0); end if;
                      case mon_i is
                         when "001"  => m_w <= to_unsigned(832, 12);  m_h <= to_unsigned(624, 12);
                         when "010"  => m_w <= to_unsigned(1024, 12); m_h <= to_unsigned(768, 12);
                         when "011"  => m_w <= to_unsigned(1152, 12); m_h <= to_unsigned(870, 12);
                         when "100"  => m_w <= to_unsigned(512, 12);  m_h <= to_unsigned(384, 12);
-                        when others => m_w <= to_unsigned(640, 12);  m_h <= to_unsigned(480, 12);
+                        when others =>
+                           -- the VGA monitor is the one type with TWO timings (the ROM driver's
+                           -- Monitors > Options: 640x480 or 800x600, the choice in PRAM $49),
+                           -- told apart by the row stride: 640x480 rows are $100/$200/$400
+                           -- longwords (8/16/32 bit; 1..4 bit packed at 1024 bytes too), 800x600
+                           -- rows 832 bytes = $0D0, $1A0, $340 (QEMU's VGA table, the lookup
+                           -- M4-video's generic decode lost on 2026-10-25: since then the core
+                           -- showed the top-left 640x480 of an 800x600 desktop; back 2026-11-15)
+                           if v_c1 = x"0D0" or v_c1 = x"1A0" or v_c1 = x"340" then
+                              m_w <= to_unsigned(800, 12);  m_h <= to_unsigned(600, 12);
+                           else
+                              m_w <= to_unsigned(640, 12);  m_h <= to_unsigned(480, 12);
+                           end if;
                      end case;
                   end if;
                end if;

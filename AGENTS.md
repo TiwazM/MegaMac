@@ -251,6 +251,16 @@ verbatim so upstream merges stay easy:
   placeholder raster (the Mac's picture exists only as ascal's framebuffer). 1080p30 is no VGA
   timing; the 60 Hz modes are. Build M6-vga-R6 (+0.249, 93.8k LUTs), board-confirmed (the Dell at 1024x768 60 Hz) = the REF. History:
   fantasy-mac.md "2026-11-15".
+- **Monitor: 800x600 as a menu entry (2026-11-15 evening):** config.vhd line 21 (was the
+  "800x600: Mac Options" text line) is a Monitor radio entry, `C_MENU_MON_800` 21 = the VGA sense;
+  the firmware's `MON_PRAM` writes the ROM driver's timing choice into PRAM $49 bits 3..2 (2 = the
+  VGA type's second timing, 1 = the first; found with `CORE/tools/pramdump.py`, the firmware's `M`
+  command) when the radio changes and at every start (`MON_PRAM_MENU` reads `M2M$CFM_DATA`). The
+  menu signature changed (settings file reset once). AND the core had not shown 800x600 since M4-video
+  (2026-10-25): `mac_dafb.vhd` took the size from the sensed type alone; under the VGA sense it now
+  follows CTRL1's row stride (832-byte rows = 800x600: $0D0/$1A0/$340; 640x480 = $100/$200/$400),
+  `tb_dafb` has the cases. Build M6-mon800-R6 (+0.249), not yet on the board. History: fantasy-mac.md
+  "2026-11-15 (evening)".
 - **Glyph cache (extension version 6, 2026-11-14/15):** text through a cache of glyph bitmaps in the
   VRAM (`GlyphRender`/`StrikeFor`/`PatchText` in `qdinit.c`): each glyph of a strike rendered once
   by the ROM, a string = one shield + one template blit per glyph; `textMin` 1; counters

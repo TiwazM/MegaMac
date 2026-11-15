@@ -942,6 +942,7 @@ PREP_START      INCRB
                 MOVE    R0, @R8                 ; restart (mac_scsi.vhd, 2026-10-25)
                 RSUB    CFG_SIGWARN, 1          ; a settings file was reset
                 RSUB    PRAM_LOAD, 1            ; the PRAM from the card, the clock
+                RSUB    MON_PRAM_MENU, 1        ; the Monitor menu's 800x600 into the PRAM
                 MOVE    DISK_AUTO_DISK, R8
                 XOR     R9, R9
                 RSUB    DISK_AUTO, 1
@@ -1355,10 +1356,80 @@ PRAM_STR_SAVED  .ASCII_W "PRAM: saved\n"
 PRAM_STR_ERR    .ASCII_W "PRAM: save failed "
 PRAM_STR_CLOCK  .ASCII_W "PRAM: clock valid "
 
+; MON_PRAM (2026-11-15): the Monitor menu's 800x600 entry. The ROM's video driver
+; keeps the VGA monitor's timing choice (the Mac's Monitors > Options dialog:
+; 640x480 or 800x600) in bits 3..2 of PRAM byte $49, the built-in video's slot
+; record ($47..$4E): 1 = the first timing, 2 = the second (CORE/tools/pramdump.py
+; against the Options dialog, 2026-11-15; the dialog toggled $E5 <-> $E9). The
+; 800x600 entry sets 2, every other Monitor entry sets 1, so the menu alone chooses
+; 800x600 - before, the Options dialog had to be used on a Mac booted under VGA,
+; then a restart, and nobody remembered the order. Written when the radio changes
+; (OSM_SEL_POST) and at every start after PRAM_LOAD (MON_PRAM_MENU, which reads the
+; menu's control bit back from M2M$CFM_DATA), so the menu wins over the dialog at
+; the next core start. R8 = 1: 800x600, 0: the first timing. Registers preserved.
+MON_PRAM        INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    0x0049, R8
+                RSUB    PRAM_OP, 1              ; (PRAM_OP_RD) R8: byte $49
+                MOVE    R8, R9
+                AND     0x00F3, R9              ; bits 3..2 cleared
+                OR      0x0004, R9              ; 1: the first timing
+                CMP     0, R0
+                RBRA    _MONP_WR, Z
+                XOR     0x000C, R9              ; 2: the second
+_MONP_WR        CMP     R8, R9
+                RBRA    _MONP_RET, Z            ; unchanged: no write
+                MOVE    0x0049, R8
+                OR      PRAM_OP_WR, R8
+                RSUB    PRAM_OP, 1              ; (R9 = the byte)
+                MOVE    PRAM_COPY, R8           ; the save compares with the copy
+                ADD     0x0049, R8
+                MOVE    R9, @R8
+                MOVE    PRAM_STR_MON, R8
+                SYSCALL(puts, 1)
+                MOVE    R9, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+_MONP_RET       MOVE    R0, R8
+                MOVE    R1, R9
+                DECRB
+                RET
+
+; MON_PRAM_MENU: MON_PRAM from the menu's state (M2M$CFM_DATA bank item/16, bit
+; item mod 16 - the control bits the settings file loaded). Registers preserved.
+MON_PRAM_MENU   INCRB
+                MOVE    R8, R0
+                MOVE    M2M$CFM_ADDR, R1
+                MOVE    MAC_OSM_MON_800, R2
+                SHR     4, R2
+                MOVE    R2, @R1
+                MOVE    M2M$CFM_DATA, R1
+                MOVE    @R1, R1
+                MOVE    MAC_OSM_MON_800, R2
+                AND     0x000F, R2
+                SHR     R2, R1
+                AND     1, R1
+                MOVE    R1, R8
+                RSUB    MON_PRAM, 1
+                MOVE    R0, R8
+                DECRB
+                RET
+
+PRAM_STR_MON    .ASCII_W "PRAM: $49 (the VGA timing) = "
+
 ; OSM_SEL_POST: a menu selection (R8 = group, R9 = item); the "Debug: CPU trace"
 ; line opens the trace page. R8 = R9 = 0: OK
 OSM_SEL_POST    INCRB
-                CMP     MAC_OPTM_G_TRACE, R8
+                CMP     MAC_OPTM_G_MON, R8      ; the Monitor radio: the 800x600 choice into
+                RBRA    _OSP_NOMON, !Z          ; the PRAM at once (the Mac restarts anyway)
+                XOR     R8, R8
+                CMP     MAC_OSM_MON_800, R9
+                RBRA    _OSP_MON, !Z
+                MOVE    1, R8
+_OSP_MON        RSUB    MON_PRAM, 1
+                RBRA    _OSP_RET, 1
+_OSP_NOMON      CMP     MAC_OPTM_G_TRACE, R8
                 RBRA    _OSP_RET, !Z
                 RSUB    TRACE_PAGE, 1
 _OSP_RET        XOR     R8, R8

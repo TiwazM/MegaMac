@@ -289,8 +289,9 @@ verbatim so upstream merges stay easy:
   board-confirmed: TextCheck at depth 4 all 17 cases match, PatCheck all ok; but SLOW - 47 us a glyph
   against the ROM's 31 with two commands a glyph, so 4-bit text is OFF by default, `acc.nibText`,
   the monitor's `n`; the fix = the blitter writing the shadow in the same command, DST2):**
-  (continued below) **Copy from RAM (2026-11-16, ram-copy, build M6-ramcopy-R6, NOT yet on the
-  board):** `rtg_blitter.vhd` CMD 4 copies from the Macintosh RAM (RSRC $28/$2A, a 32-bit address,
+  (continued below) **Copy from RAM (2026-11-16, ram-copy, build M6-ramcopy-R6 at +0.095 = the REF;
+  board-confirmed: PatCheck "GWorld copy" 15/15, QDBench's GWorld row 10638 -> 6250 us, 1.7x - the
+  reader serialises the hand-over and the next read, a two-line buffer is the next step):** `rtg_blitter.vhd` CMD 4 copies from the Macintosh RAM (RSRC $28/$2A, a 32-bit address,
   reads back) - a game's frame (CopyBits from an offscreen buffer; Marathon's 640x480 a frame ~40 of
   its 85 ms, the ROM's at 12 fps full screen). The lines come from `mac_ramblit.vhd` (bus clock:
   the SDRAM DMA port's 16-byte line reads behind the island's coherency handshake, the next line's

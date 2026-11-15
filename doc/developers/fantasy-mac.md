@@ -4676,3 +4676,22 @@ from an offscreen buffer (the 280 "source not the screen" refusals of a Speedome
   the monitor's line, PatCheck's "GWorld copy" (fifteen alignments of a cross/black/gray GWorld
   against the ROM, the blitter's count), QDBench's GWorld row then shows the gain. Committed
   94a2552 (+ the dmRD fix); the elaboration check and the build M6-ramcopy-R6 follow.
+
+**The build (2026-11-16, 00:00):** the first M6-ramcopy build FAILED timing, WNS -5.5 - the line
+handshake's crossing (rl_data/rl_req main_clk -> hr_clk, rl_ack back) was unconstrained and got a
+0.044 ns requirement; CORE.xdc gives it the blitter's datapath-only bounds (20 ns the data, 10 ns
+the toggles). Also -1.07 ns on the line buffer's write path from the HyperRAM's data once its
+input had become a mux: the BRAM's write port now sits behind a register stage (`bw_*`), the word
+lands a clock later (the staging reads two clocks later at the earliest). Second build +0.095,
+the firmware patched in, loaded 00:10. **On the board at 256 colours: PatCheck "GWorld copy: 15
+copies ok, 15 on the blitter"** (at 16 colours 0 on the blitter, as designed: the shadow); every
+other line ok. **QDBench "CopyBits 400x300 from a GWorld": 10638 -> 6250 us (1.7x)** = 19 MB/s,
+~0.8 us a 16-byte line, of which the SDRAM read is about half: the reader issues the next line's
+read only after the current line's hand-over (S_RDW -> S_OFFER -> S_RD), so the SDRAM idles
+during the offer's two-way synchroniser. Next: a two-line buffer in the reader so the reads run
+back to back (the fetch and the offer as two machines). QDBench at 8 bit otherwise as before
+(EraseRect 2.5x, CopyBits 4.5x, text 1.8-2.2x, srcOr 5.4x). Side note: QDBench's 4-bit text rows
+on this core came out 1 char 184 us (1.7x), 43 chars 1345 (1.1x) against 249 / 2227 on 2026-11-15
+22:10 with no change in that path - the mouse pointer over the bench's text area in the earlier
+run (the ROM's cursor hiding and restoring at 4 bit) is the suspect; keep the pointer out of
+QDBench's window.

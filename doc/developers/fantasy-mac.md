@@ -4309,3 +4309,46 @@ setup. To check some day: Monitor: 640x480 VGA in the menu, restart - 640x480 ex
 Mac stays at 800x600, `MON_PRAM` must set bits 3..2 of $81 as well (the driver wrote $81 = $E9
 with the choice, $4A = $E5 once). `pramdump.py` no longer flushes the port: the firmware's
 "PRAM: $49 (the VGA timing) = xx" log line comes out ahead of the dump. M6-mon800-R6 = the REF.
+
+### 2026-11-15 (night): "ROM: ROM:<Load>" - the framework's load-status poll against the menu lines
+
+Steve's photo of the menu at 800x600 read " ROM: ROM:<Load>" (and he minded the shrunken 63 %
+text more; the doubled word he "had not noticed"). The line's %s had been replaced by the item
+buffer's own content: M2M renders a manual CRT/ROM line once into its buffer in OPTM_HEAP and
+keeps the whole line there with a "replaced" flag; when the line's "loaded" flag
+(`CRTROM_MAN_LDF`) turns 1 while the buffer holds the rendered default (flag 0), the next draw
+nests the stored line into the template (`_OPTM_CBS_3`). Who turns it: `OPT_MENU_GETKEY` polls
+every manual CRT/ROM device's CSR STATUS while the menu is open (`CRTROM_MLST_GET`) and flips the
+line's flag to whatever the status says - and MegaMac's `MAC_RELEASE` (2026-10-25) leaves the ROM
+loader's STATUS at OK, so at the first menu open after a boot the ROM: line (flag 0, the auto
+ROM is no manual load) flips to "loaded" with no name in its buffer. The same poll explains why
+the Disk:/CD: lines showed "<Load>" despite `DISK_AUTO_NAME` (2026-10-29): the three disk lines
+share the IDE board and its ONE `qnice_csr`, so they read each other's STATUS, and the auto
+mounts never wrote OK - the poll flipped the names away at the first menu open.
+
+**Fix (build M6-lines-R6):** (1) `ide_board.vhd` keeps the CSR STATUS per line (`q_lst`, indexed by
+the new `qnice_line_i` that mega65.vhd derives from the device id: 0 Disk:, 1 CD:, 2 Floppy:); a
+STATUS read answers the line's own, the shared qnice_csr still carries the manual load's
+request/response. (2) `DISK_AUTO` writes OK to the mounted line's device (`DISK_DEV`,
+`CRTROM_CSR_W`; `make_rom.sh` exports `MAC_DEV_IDE2` now). (3) `PREP_START` reads the ROM loader's
+STATUS before `MAC_HOLD` (OK = the framework auto-loaded `/megamac/quadra800.rom`), names the
+ROM: line after it with `DISK_AUTO_NAME` (manual load 0: flag and name together, as the disk
+lines) before `MAC_RELEASE`; with no ROM loaded the Macintosh now stays held (STATUS "loading",
+the poll agrees with "<Load>", the ROM: line's manual load writes OK and starts it; `MAC_HELD` is
+cleared so later mounts reset as before). Expected on the board: " ROM:quadra800.rom",
+" Disk:disk.img", " CD:..." in the menu, no doubled word, before and after a menu close/open.
+Benches: tb_scsi, run_frag.sh (ide_board's new port defaulted). Firmware 32,362 words.
+
+**The second copy (2026-11-15, 17:00).** Steve, with the menu at 640x480 VGA: "booting like this
+still gives 800x600 as System 7 is set to 800x600". The serial log (pramdump.py keeps it now):
+"PRAM: $49 (the VGA timing) = 00E5" at the firmware's start, then "0049:00E9 PRAM: saved" as
+the Mac booted - the ROM's driver wrote $49 back from its second copy at $81 (still $E9). So
+the choice is read from $81; `MON_PRAM` now sets bits 3..2 of both $49 and $81 (the log line
+"PRAM: the VGA timing, $aa=vv" per byte written). Firmware only: patched into M6-mon800-R6
+(`fw/patched.bit`) for the test, and in M6-lines-R6's own firmware.
+**Build M6-lines-R6** (incremental from M6-mon800-R6): WNS +0.249 / WHS +0.008, saved. Not yet on
+the board. **And $49/$81 are NOT the timing:** with the patched firmware both read $E5 after the
+start and the Mac still booted at 800x600 (gdRect) - those two bytes changed with something else
+during the experiments (the depth, probably). The record $47..$4E reads 3B 83 E5 E5 08 1E 00 00;
+$4B = $08 and $4C = $1E appeared with the first 800x600 choice and never changed since. Next: a
+clean dump before and after the Options dialog without a restart (Steve's two steps).

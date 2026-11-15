@@ -231,6 +231,9 @@ entity ide_board is
       qnice_we_i             : in  std_logic;
       qnice_data_o           : out std_logic_vector(15 downto 0);
       qnice_wait_o           : out std_logic;
+      -- which of the board's QNICE device ids is addressing (0 the Disk: line's, 1 the CD:
+      -- line's, 2 the Floppy: line's): the CSR's load STATUS is kept per line (2026-11-15)
+      qnice_line_i           : in  std_logic_vector(1 downto 0) := "00";
 
       -- QNICE clock domain: the engine port of the SD host controller (sdhost.vhd)
       sd_slot_o              : out std_logic;     -- the controller: 0 = bottom tray, 1 = back
@@ -353,6 +356,14 @@ architecture synthesis of ide_board is
    signal q_win0, q_reg_ce, q_csr, q_csr_wait : std_logic;
    signal q_csr_data, q_rd : std_logic_vector(15 downto 0);
    signal q_req_status, q_resp_status : std_logic_vector(3 downto 0);
+   -- the load STATUS the Shell wrote, per menu line (the three lines share this board and
+   -- its one qnice_csr; the framework polls each line's STATUS while the menu is open and
+   -- flips the line's "loaded" flag when it differs - with one register the three lines
+   -- read each other's, 2026-11-15)
+   type t_lst is array (0 to 3) of std_logic_vector(3 downto 0);
+   signal q_lst    : t_lst := (others => (others => '0'));
+   signal q_csr_st : std_logic;
+   constant C_LST_STATUS : unsigned(11 downto 0) := x"000";   -- qnice_csr.vhd's C_CSR_STATUS (CRTROM_CSR_STATUS = window + 0)
 
    signal q_events  : std_logic_vector(3 downto 0);
    signal q_tf      : std_logic_vector(55 downto 0);
@@ -1532,8 +1543,19 @@ begin
 
    q_resp_status <= C_CSR_RESP_READY when q_req_status = C_CSR_REQ_OK else C_CSR_RESP_IDLE;
 
-   qnice_data_o <= q_csr_data when q_csr = '1' else q_rd;
+   q_csr_st     <= '1' when q_csr = '1' and unsigned(qnice_addr_i(11 downto 0)) = C_LST_STATUS else '0';
+   qnice_data_o <= x"000" & q_lst(to_integer(unsigned(qnice_line_i))) when q_csr_st = '1' else
+                   q_csr_data when q_csr = '1' else q_rd;
    qnice_wait_o <= q_csr_wait when q_csr = '1' else '0';
+
+   p_lst : process (qnice_clk_i)
+   begin
+      if falling_edge(qnice_clk_i) then
+         if qnice_ce_i = '1' and qnice_we_i = '1' and q_csr_st = '1' then
+            q_lst(to_integer(unsigned(qnice_line_i))) <= qnice_data_i(3 downto 0);
+         end if;
+      end if;
+   end process p_lst;
 
    qnice_write_proc : process (qnice_clk_i)
    begin

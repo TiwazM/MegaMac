@@ -840,6 +840,18 @@ _SU_0           MOVE    SCSI_U0, R8
                 DECRB
                 RET
 
+ROM_AUTO_NAME   .ASCII_W "/megamac/quadra800.rom" ; = globals.vhd MAC_ROM_NAME (C_CRTROMS_AUTO_NAMES)
+
+; The "ROM:" line and the framework's status poll (2026-11-15): while the menu is open,
+; OPT_MENU_GETKEY polls every manual CRT/ROM device's CSR STATUS (CRTROM_MLST_GET) and
+; flips the line's "loaded" flag (CRTROM_MAN_LDF) when it differs - a line it thinks
+; was loaded gets its %s replaced by the item buffer's content, which held the rendered
+; default (" ROM:<Load>") and gave " ROM: ROM:<Load>" (seen 2026-11-15; since 2026-10-25,
+; when MAC_RELEASE started leaving the ROM loader's STATUS at OK). So PREP_START names the
+; line after the auto-loaded ROM (the flag set with the name, as DISK_AUTO_NAME does) and
+; leaves the Macintosh held when no ROM was loaded (STATUS stays "loading" = not loaded;
+; the ROM: line's manual load writes OK and starts it). The three disk lines share the
+; IDE board: it keeps the STATUS per line (ide_board.vhd q_lst) and DISK_AUTO writes OK.
 ; MAC_HOLD / MAC_RELEASE: the Macintosh held in reset / released, through the ROM
 ; loader's request register (the Mac is held while it says "loading": mega65.vhd
 ; main_rom_hold). PREP_START holds it across the start-up mounts, whose resets are
@@ -934,7 +946,18 @@ PREP_AUTOLOAD   RSUB    SPLASH_LOAD, 1
 ; mounted (DISK_PREP), so that a card with them boots without the menu; the
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
 PREP_START      INCRB
-                RSUB    MAC_HOLD, 1             ; the Mac waits for the mounts: one start
+                MOVE    M2M$RAMROM_DEV, R0      ; did the framework auto-load the ROM?
+                MOVE    MAC_DEV_ROM, @R0        ; (CRTROM_AUTOLOAD left the loader's CSR
+                MOVE    M2M$RAMROM_4KWIN, R0    ; STATUS at OK; MAC_HOLD overwrites it)
+                MOVE    CRTROM_CSR_4KWIN, @R0
+                MOVE    CRTROM_CSR_STATUS, R0
+                MOVE    @R0, R0
+                MOVE    ROM_LOADED, R1
+                MOVE    0, @R1
+                CMP     CRTROM_CSR_ST_OK, R0
+                RBRA    _PS_HOLD, !Z
+                MOVE    1, @R1
+_PS_HOLD        RSUB    MAC_HOLD, 1             ; the Mac waits for the mounts: one start
                 MOVE    1, R8                   ; M5: the CD drive is always there, with or
                 RSUB    SCSI_UNIT, 1            ; without a disc (sectors 0 = no medium), so
                 MOVE    SCSI_FL_PRESENT, R0     ; that the Mac loads its CD-ROM driver at boot
@@ -952,8 +975,17 @@ PREP_START      INCRB
                 MOVE    DISK_AUTO_FLP, R8       ; the floppy image (2026-11-07)
                 MOVE    2, R9
                 RSUB    DISK_AUTO, 1
+                MOVE    ROM_LOADED, R0
+                CMP     1, @R0
+                RBRA    _PS_NOROM, !Z
+                MOVE    ROM_AUTO_NAME, R8       ; the ROM: line shows the auto-loaded ROM
+                XOR     R9, R9                  ; (manual load 0), as the Disk:/CD: lines
+                RSUB    DISK_AUTO_NAME, 1       ; show theirs (2026-11-15, see MAC_RELEASE)
                 RSUB    MAC_RELEASE, 1          ; and now the Macintosh starts
-                MOVE    SHR_INSW, R0            ; M5: the shared folder mounts from
+                RBRA    _PS_REL, 1
+_PS_NOROM       MOVE    MAC_HELD, R0            ; no ROM: the Macintosh stays held (its
+                MOVE    0, @R0                  ; STATUS "loading"; the ROM: line's load
+_PS_REL         MOVE    SHR_INSW, R0            ; M5: the shared folder mounts from
                 MOVE    0, @R0                  ; now on (SHARE_STEP, ~1 s)
                 XOR     R8, R8
                 XOR     R9, R9
@@ -989,7 +1021,12 @@ _DA_DONE        CMP     0, R8
                 MOVE    R9, R8                  ; the error on the serial log
                 SYSCALL(puts, 1)
                 RBRA    _DA_RET, 1
-_DA_NAME        MOVE    R0, R8                  ; mounted: the menu line shows the name
+_DA_NAME        MOVE    R1, R8                  ; mounted: the line's device gets the load
+                RSUB    DISK_DEV, 1             ; STATUS "OK", as a manual load leaves it
+                MOVE    CRTROM_CSR_STATUS, R9   ; (the framework polls it while the menu is
+                MOVE    CRTROM_CSR_ST_OK, R10   ; open and would flip the line back to
+                RSUB    CRTROM_CSR_W, 1         ; "<Load>", 2026-11-15)
+                MOVE    R0, R8                  ; and the menu line shows the name
                 MOVE    R1, R9
                 ADD     1, R9                   ; manual load 1 = Disk, 2 = CD, 3 = Floppy
                 RSUB    DISK_AUTO_NAME, 1
@@ -999,6 +1036,18 @@ _DA_RET         MOVE    R0, R8
                 MOVE    R3, R11
                 MOVE    R4, R12
                 DECRB
+                RET
+
+; DISK_DEV: R8 = the unit (0 Disk, 1 CD, 2 Floppy) -> R8 = its menu line's QNICE device
+DISK_DEV        CMP     1, R8
+                RBRA    _DD_CD, Z
+                CMP     2, R8
+                RBRA    _DD_FLP, Z
+                MOVE    MAC_DEV_IDE, R8
+                RET
+_DD_CD          MOVE    MAC_DEV_IDE1, R8
+                RET
+_DD_FLP         MOVE    MAC_DEV_IDE2, R8
                 RET
 
 ; DISK_AUTO_NAME: the "Disk:"/"CD:" line shows an auto-mounted image like a manual
@@ -1367,11 +1416,15 @@ PRAM_STR_CLOCK  .ASCII_W "PRAM: clock valid "
 ; (OSM_SEL_POST) and at every start after PRAM_LOAD (MON_PRAM_MENU, which reads the
 ; menu's control bit back from M2M$CFM_DATA), so the menu wins over the dialog at
 ; the next core start. R8 = 1: 800x600, 0: the first timing. Registers preserved.
+; The byte lives TWICE: $49 and $81 (the driver wrote both with the choice, and when
+; only $49 was set at the start it wrote $49 back from $81 as the Mac booted - 2026-11-15
+; evening, the serial log "PRAM: $49 = 00E5" then "0049:00E9 PRAM: saved"), so both are set.
 MON_PRAM        INCRB
                 MOVE    R8, R0
                 MOVE    R9, R1
-                MOVE    0x0049, R8
-                RSUB    PRAM_OP, 1              ; (PRAM_OP_RD) R8: byte $49
+                MOVE    0x0049, R2              ; R2: the address, $49 then $81
+_MONP_NEXT      MOVE    R2, R8
+                RSUB    PRAM_OP, 1              ; (PRAM_OP_RD) R8: the byte
                 MOVE    R8, R9
                 AND     0x00F3, R9              ; bits 3..2 cleared
                 OR      0x0004, R9              ; 1: the first timing
@@ -1379,18 +1432,26 @@ MON_PRAM        INCRB
                 RBRA    _MONP_WR, Z
                 XOR     0x000C, R9              ; 2: the second
 _MONP_WR        CMP     R8, R9
-                RBRA    _MONP_RET, Z            ; unchanged: no write
-                MOVE    0x0049, R8
+                RBRA    _MONP_SAME, Z           ; unchanged: no write
+                MOVE    R2, R8
                 OR      PRAM_OP_WR, R8
                 RSUB    PRAM_OP, 1              ; (R9 = the byte)
                 MOVE    PRAM_COPY, R8           ; the save compares with the copy
-                ADD     0x0049, R8
+                ADD     R2, R8
                 MOVE    R9, @R8
                 MOVE    PRAM_STR_MON, R8
                 SYSCALL(puts, 1)
+                MOVE    R2, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x003D, R8              ; '='
+                SYSCALL(putc, 1)
                 MOVE    R9, R8
                 SYSCALL(puthex, 1)
                 SYSCALL(crlf, 1)
+_MONP_SAME      CMP     0x0081, R2
+                RBRA    _MONP_RET, Z
+                MOVE    0x0081, R2
+                RBRA    _MONP_NEXT, 1
 _MONP_RET       MOVE    R0, R8
                 MOVE    R1, R9
                 DECRB
@@ -1416,7 +1477,7 @@ MON_PRAM_MENU   INCRB
                 DECRB
                 RET
 
-PRAM_STR_MON    .ASCII_W "PRAM: $49 (the VGA timing) = "
+PRAM_STR_MON    .ASCII_W "PRAM: the VGA timing, $"
 
 ; OSM_SEL_POST: a menu selection (R8 = group, R9 = item); the "Debug: CPU trace"
 ; line opens the trace page. R8 = R9 = 0: OK
@@ -5872,6 +5933,7 @@ ATA_UNIT        .BLOCK 1                        ; the ATA server's command: unit
 PRAM_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; /megamac/pram.bin
 PRAM_PB         .BLOCK FAT32$PB_SIZE            ; its creation
 MAC_HELD        .BLOCK 1                        ; the Mac is held by MAC_HOLD: MAC_RESET does nothing
+ROM_LOADED      .BLOCK 1                        ; PREP_START: the framework auto-loaded the ROM
 PRAM_ARMED      .BLOCK 1                        ; a write happened: save after PRAM_QUIET
 PRAM_MARK       .BLOCK 1                        ; IO$CYC_MID at the last write
 PRAM_COPY       .BLOCK 256                      ; the bytes as last loaded/saved

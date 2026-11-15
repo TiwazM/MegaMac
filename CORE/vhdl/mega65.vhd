@@ -592,6 +592,7 @@ signal qnice_rom_ldng         : std_logic;
 
 -- IDE board firmware interface and its SD engine port
 signal qnice_ide_ce           : std_logic;
+signal qnice_ide_line         : std_logic_vector(1 downto 0);   -- 0 Disk:, 1 CD:, 2 Floppy: (the CSR STATUS per line)
 signal qnice_ide_data         : std_logic_vector(15 downto 0);
 signal qnice_ide_wait         : std_logic;
 signal qnice_ide_c2q          : t_sd_c2q;
@@ -1313,6 +1314,7 @@ begin
          qnice_we_i              => qnice_dev_we_i,
          qnice_data_o            => qnice_ide_data,
          qnice_wait_o            => qnice_ide_wait,
+         qnice_line_i            => qnice_ide_line,
          sd_slot_o               => qnice_ide_c2q(C2Q_SLOT),
          sd_ready_i              => qnice_ide_q2c(Q2C_READY),
          sd_gnt_i                => '1',
@@ -1334,6 +1336,10 @@ begin
          sd_wr_idx_i             => qnice_ide_q2c(Q2C_WRIDX),
          sd_wr_data_o            => qnice_ide_c2q(C2Q_WRDATA)
       ); -- i_ide_board
+
+   qnice_ide_line <= "01" when qnice_dev_id_i = C_DEV_MAC_IDE1 else
+                     "10" when qnice_dev_id_i = C_DEV_MAC_IDE2 else
+                     "00";
 
    sd_eng_o      <= qnice_ide_c2q;
    qnice_ide_q2c <= sd_eng_i;
@@ -1756,7 +1762,8 @@ begin
                qnice_dev_wait_o <= qnice_rom_wait;
             end if;
 
-         -- (C_DEV_MAC_IDE1 / IDE2 are the same board: the "CD:" and "Floppy:" lines' devices)
+         -- (C_DEV_MAC_IDE1 / IDE2 are the same board: the "CD:" and "Floppy:" lines' devices;
+         -- the board keeps the CSR load STATUS per line, qnice_ide_line below)
          when C_DEV_MAC_IDE | C_DEV_MAC_IDE1 | C_DEV_MAC_IDE2 =>
             qnice_ide_ce     <= qnice_dev_ce_i;
             qnice_dev_data_o <= qnice_ide_data;

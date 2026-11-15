@@ -285,7 +285,12 @@ verbatim so upstream merges stay easy:
   is TEXT - 25060 StdText calls, 24978 refused at 4 bit, against 7054 BitBlts - so text at 4 bit is
   the next 4-bit gain, and it needs a NIBBLE TEMPLATE MODE in `rtg_blitter.vhd` (a set bit = one
   nibble through the RMW path, mask from the bit pair), a core build; the glyph cache itself is
-  depth-independent). The ROM's BitBlt
+  depth-independent). **Nibble template (2026-11-15 late night, build M6-nibtpl-R6, NOT yet on the
+  board):** `rtg_blitter.vhd` template with BPP 0 = a nibble a bit (two bits a lane, PAT's high
+  nibble, every byte RMW with a per-byte nibble mask, JAM1/JAM2), TCTRL bit 5 ODDS / bit 6 ODDE for
+  an odd first/end pixel (never written, no template bit), TCTRL reads back (`BltHasNibTpl`);
+  `tb_blitter` has eight nibble cases. Extension version 8: `hwNib`, PatchText at 4 bit = nibble
+  template on the packed screen + byte template on the shadow per glyph; TextCheck at 4 bit. The ROM's BitBlt
   (ROM $2A87A) IGNORES PATVMASK when PATROW is 0: the expansion is 16 longwords, line y takes
   EXPAT[y & 15]; the hook takes n = 64 there (PATVMASK + 1 was 64 at 8 bit, 1 at 4 bit). The ROM
   is readable with capstone from `~/Desktop/megamac/quadra800.rom`: the writers/readers of a BitBlt

@@ -4559,3 +4559,33 @@ clear is skipped) - and the extension's glyph cache is depth-independent (1-bit 
 the VRAM), so PatchText at 4 bit = the same shield + template blit per glyph, twice (packed with
 the nibble mode, the shadow as an 8-bit template). A core build (~1 h) plus the bench
 `tb_blitter.vhd` case. The offscreen-source copies (280) stay the ROM's.
+
+### 2026-11-15 (late night): the nibble template - text at 16 colours (M6-nibtpl-R6)
+
+Steve: "yes, build it". `rtg_blitter.vhd`: a template command with BPP = 0 is the NIBBLE template -
+each staging lane (a destination byte) takes TWO template bits, the first for the high nibble, and
+paints PAT's high nibble (a clear bit, JAM2: BGPAT's) into it; every byte goes through the
+read-modify-write path (`rmw` is forced for the mode) and a per-byte nibble mask - $F0/$0F/$FF for
+the nibbles drawn (JAM1: those with the bit set; JAM2: every nibble inside the span) - keeps the
+other nibble, with the plane mask on top and the ROP before it as for every command. The span's
+ends: TCTRL bit 5 (ODDS) says the first byte's high nibble is outside (the first pixel is odd), bit
+6 (ODDE) the last byte's low nibble is outside (the end pixel is odd): those nibbles are never
+written and consume no template bit, so the driver's bit offset is that of the first pixel INSIDE
+the span. The window offset `tofs` starts two bits lower for a missing lane 0 (an odd line byte)
+and one lower for ODDS, so it reaches -3 (the negative bits read as clear). The first/last byte of
+a line is known from `wr_first`/`wr_last` and the lane flags. TCTRL reads back (bits 6:0) - the
+extension's `BltHasNibTpl` writes $60 and reads it - and the mode costs nothing elsewhere: a BPP of
+0 was never used (a fill with it cycled four bytes). Bench: `tb_blitter.vhd` `ntemplate` builds the
+byte model from pixels (nibble masks through `model_put`), eight cases - even/odd starts and ends,
+bit offsets 0/3/5/7, an odd source byte, an odd line byte, a single odd pixel, JAM2, XOR - all pass
+on the first run, the old cases unchanged. Elaboration clean.
+
+Extension version 8 (`hwNib` at the end of the block, from the read-back at install): `PatchText`
+no longer refuses a 4-bit screen when the core has the mode; the glyph cache is depth-independent
+(1-bit glyph bitmaps in the VRAM, rendered by the ROM), so a glyph at 4 bit is the shield plus TWO
+template commands: the nibble template on the packed screen (destination = the byte of the first
+pixel, width = the bytes from that byte to the last pixel's, TCTRL = the bit offset | ODDS | ODDE,
+PAT = the index twice) and a byte template on the shadow (`Shadow()`, BPP 1, PAT = the index).
+`TextCheck` compares the packed bytes at 4 bit (`StripBytes`) and says when the core or the
+extension has no nibble template; the monitor's "4 bit" line names the mode. On the ISO. The core
+build M6-nibtpl-R6 from the M6-lines2-R6 reference (NO_REF_SYNTH) started 20:25; not on the board.

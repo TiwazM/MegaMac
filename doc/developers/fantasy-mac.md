@@ -4495,3 +4495,16 @@ fill with BPP told as 4, with the half bytes at odd edges through the mask (the 
 the edge byte's phase); the shadow needs the rows laid out behind the screen as at 8 bit (period-8
 rows are 8 bytes there), the nibbles expanded to bytes once per pattern. Text at 4 bit needs a
 nibble template mode in the blitter (a set bit = one nibble, not one byte): a core change, later.
+
+**4-bit dithers built (2026-11-15, 20:45; on the ISO, not yet on the board).** `PatFillNib` in
+`qdinit.c`: the packed screen's rows through `PatRun` - a BPP-4 strided fill with the row's byte at
+the device byte's phase (`dbx & (prow - 1)`; the ROM aligns its expansion to the PixMap's origin,
+assumed by device byte at 4 bit - PatCheck at every alignment decides), the half bytes at odd edges
+as width-1 runs with the mask ($0F left, $F0 right), the whole bytes between; the shadow's row =
+the nibbles as bytes (`NibExpand`, the inversion applied there since the shadow must hold 0..15),
+a fill when it repeats within four bytes (gray and the other period-2 rows), else from scratch rows
+behind the screen (packed rows at `scr`, expanded at `scr + rows * wb`; the pattern cache's
+`pcRow` carries bit 15 for a 4-bit entry so an 8-bit entry never matches it). `bbPatFill` counts
+a fill when both halves are fills, `bbPatCopy` otherwise, so PatCheck's gray lines should read
+"82 fills", diagonal/cross/RGB dither "82 copies", all ok, and QDBench's FillRect gray at 4 bit
+should come down from 24.4 ms towards the solid fill's 3.7.

@@ -829,13 +829,118 @@ enum { P_SHAPE, P_STRIDE, P_ROOM, P_WIDTH };   /* bbWhy2: why a pattern fill wen
      screen (the cache `pc*`: the same expansion and width skip the writes), and each pattern
      row is a copy from there with a source stride of 0.
    The destination stride rows*rowBytes must fit the blitter's signed 16-bit stride. */
+/* one pattern row's run: the `cnt` lines from byte `dst`, `stride` apart, `w` bytes wide, the row
+   `row` (`plen` bytes, its byte `ph` at the first destination byte): a BPP-4 fill when the row
+   repeats within four bytes, else a copy from the scratch row at `src` (stride 0); `mask` keeps
+   the other bits of every destination byte ($FF = none) */
+static void PatRun(unsigned long dst, short stride, unsigned short w, unsigned short cnt, const unsigned char *row,
+                   int plen, int ph, int fits, unsigned long src, int inv, int rop, unsigned short mask)
+{
+    if (fits) {
+        unsigned long pat = (((unsigned long)row[ph & (plen - 1)] << 24) | ((unsigned long)row[(ph + 1) & (plen - 1)] << 16) |
+                             ((unsigned long)row[(ph + 2) & (plen - 1)] << 8) | row[(ph + 3) & (plen - 1)]) ^ (inv ? 0xFFFFFFFFUL : 0);
+        BltFillM(dst, stride, w, cnt, pat, 4, (unsigned short)rop, mask);
+    } else
+        BltCopyM(src + (unsigned long)(ph & (plen - 1)), 0, dst, stride, w, cnt, (unsigned short)rop, mask);
+}
+
+/* a packed pattern row's pixels as bytes (the shadow's row), the inversion applied */
+static void NibExpand(const unsigned char *row, int prow, int inv, unsigned char *er)
+{
+    int k;
+    for (k = 0; k < prow; k++) {
+        er[2 * k]     = (unsigned char)((row[k] >> 4) ^ (inv ? 15 : 0));
+        er[2 * k + 1] = (unsigned char)((row[k] & 15) ^ (inv ? 15 : 0));
+    }
+}
+
+/* 4 bit (version 7, 2026-11-15): a pattern row of 8 pixels is prow = 4 packed bytes, so on the
+   packed screen every row is the BPP-4 strided fill (the ROM's expansion is aligned to the
+   PixMap's origin by device BYTE: byte b of a line holds pattern pixels 2b, 2b+1), with the half
+   bytes at odd edges through the mask; the shadow's row is the nibbles as bytes (2 * prow), a
+   fill when it repeats within four bytes (gray, the period-2 rows), else - and for every row
+   with a longer period - the scratch rows behind the screen, the packed rows first, then the
+   expanded ones (the expander does not mirror writes beyond the screen's size). The ROM's own
+   4-bit dither takes 3.5x its 8-bit time (QDBench 24.4 ms for 400x300 against 6.9), the
+   largest cost of a 16-colour desktop. */
+static int PatFillNib(const Scr *ds, const Rect *mr, const unsigned char *xp, int n, int prow, int *why, int rop, int inv)
+{
+    int rows, i, j, k, y, cnt, top, bot, px0, px1, dbx, bl, be, elen, fitsP = 1, fitsS = 1;
+    unsigned long sP, sS, wb = 0, need, scr = 0, end, dst, sh;
+    unsigned char xr = inv ? 0xFF : 0, er[16];
+
+    if (prow < 4 || prow > 8 || (prow & (prow - 1)) != 0 || n < prow || (n & (prow - 1)) != 0) { *why = P_SHAPE; return 0; }
+    rows = n / prow;
+    if ((rows & (rows - 1)) != 0 || rows > 64) { *why = P_SHAPE; return 0; }
+    sP = (unsigned long)rows * ds->rowBytes;
+    sS = (unsigned long)rows * ds->pitch;
+    if (sP > 32767 || sS > 32767) { *why = P_STRIDE; return 0; }
+    elen = 2 * prow;
+    px0 = mr->left - ds->bounds.left; px1 = mr->right - ds->bounds.left;
+    dbx = px0 >> 1; bl = px0 & 1; be = (px1 >> 1) - dbx;
+    top = mr->top - ds->bounds.top;
+    bot = mr->bottom - ds->bounds.top;
+
+    for (i = 0; i < rows; i++) {
+        for (j = 4; j < prow; j++) if (xp[i * prow + j] != xp[i * prow + (j & 3)]) { fitsP = 0; break; }
+        NibExpand(xp + i * prow, prow, inv, er);
+        for (j = 4; j < elen; j++) if (er[j] != er[j & 3]) { fitsS = 0; break; }
+    }
+
+    if (!fitsP || !fitsS) {                         /* the scratch rows: packed at scr, expanded at scr + rows * wb */
+        wb = ((unsigned long)(px1 - px0) + elen + 15) & ~15UL;   /* a packed row needs (be + 1) + prow, fewer */
+        end = ds->off + (unsigned long)ds->rowBytes * (ds->bounds.bottom - ds->bounds.top);
+        if (acc.pcN == (unsigned long)n && acc.pcRow == ((unsigned long)prow | 0x8000UL) && acc.pcWb >= wb && acc.pcScr >= end) {
+            for (k = 0; k < n; k++) if (acc.pc[k] != (unsigned char)(xp[k] ^ xr)) break;
+            if (k == n) { wb = acc.pcWb; scr = acc.pcScr; goto cached; }
+        }
+        need = 2UL * rows * wb;
+        if (px1 - px0 > 8000) { *why = P_WIDTH; return 0; }
+        if (need > 0x1F0000UL || 0x1F0000UL - need < end) { *why = P_ROOM; return 0; }
+        scr = (0x1F0000UL - need) & ~15UL;
+        for (i = 0; i < rows; i++) {
+            volatile unsigned long *vp = (volatile unsigned long *)(VRAM_BASE + scr + (unsigned long)i * wb);
+            volatile unsigned long *vs = (volatile unsigned long *)(VRAM_BASE + scr + (unsigned long)(rows + i) * wb);
+            const unsigned char *row = xp + i * prow;
+            NibExpand(row, prow, inv, er);
+            for (j = 0; j < (int)wb; j += 4) {
+                *vp++ = (((unsigned long)row[j & (prow - 1)] << 24) | ((unsigned long)row[(j + 1) & (prow - 1)] << 16) |
+                        ((unsigned long)row[(j + 2) & (prow - 1)] << 8) | row[(j + 3) & (prow - 1)]) ^ (inv ? 0xFFFFFFFFUL : 0);
+                *vs++ = ((unsigned long)er[j & (elen - 1)] << 24) | ((unsigned long)er[(j + 1) & (elen - 1)] << 16) |
+                        ((unsigned long)er[(j + 2) & (elen - 1)] << 8) | er[(j + 3) & (elen - 1)];
+            }
+        }
+        for (k = 0; k < n; k++) acc.pc[k] = (unsigned char)(xp[k] ^ xr);
+        acc.pcN = (unsigned long)n; acc.pcRow = (unsigned long)prow | 0x8000UL; acc.pcWb = wb; acc.pcScr = scr;
+    cached: ;
+    }
+
+    for (i = 0; i < rows; i++) {
+        const unsigned char *row = xp + i * prow;
+        unsigned long srcP = scr + (unsigned long)i * wb, srcS = scr + (unsigned long)(rows + i) * wb;
+        y = top + ((i - top) & (rows - 1));
+        if (y >= bot) continue;
+        cnt = (bot - y + rows - 1) / rows;
+        dst = ds->off + (unsigned long)y * ds->rowBytes + (unsigned long)dbx;
+        if (bl) PatRun(dst, (short)sP, 1, (unsigned short)cnt, row, prow, dbx, fitsP, srcP, inv, rop, 0x0F);
+        if (be > bl) PatRun(dst + bl, (short)sP, (unsigned short)(be - bl), (unsigned short)cnt, row, prow, dbx + bl, fitsP, srcP, inv, rop, 0xFF);
+        if (px1 & 1) PatRun(dst + be, (short)sP, 1, (unsigned short)cnt, row, prow, dbx + be, fitsP, srcP, inv, rop, 0xF0);
+        NibExpand(row, prow, inv, er);
+        sh = SHADOW_OFF + (unsigned long)y * ds->pitch + (unsigned long)px0;
+        PatRun(sh, (short)sS, (unsigned short)(px1 - px0), (unsigned short)cnt, er, elen, px0, fitsS, srcS, 0, rop, 0xFF);
+    }
+    LOGOP((fitsP && fitsS) ? 5 : 6, ds->off + (unsigned long)top * ds->rowBytes + dbx, px1 - px0, bot - top, ((unsigned long)rows << 16) | prow);
+    if (fitsP && fitsS) acc.bbPatFill++; else acc.bbPatCopy++;
+    return 1;
+}
+
 static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n, int prow, int *why, int rop, int inv)
 {
     int rows, i, j, k, w, dbx, top, bot, y, cnt, fits = 1;
     unsigned long dst, stride, pat, wb, need, scr, end;
     unsigned char xr = inv ? 0xFF : 0;              /* 2026-11-14: a notPat* mode inverts the pattern first */
 
-    if (ds->nib) { *why = P_SHAPE; return 0; }           /* 4 bit: the dithers stay the ROM's for now */
+    if (ds->nib) return PatFillNib(ds, mr, xp, n, prow, why, rop, inv);
     if (prow < 4 || (prow & (prow - 1)) != 0 || n < prow || (n & (prow - 1)) != 0) { *why = P_SHAPE; return 0; }
     rows = n / prow;
     if ((rows & (rows - 1)) != 0 || rows > 64) { *why = P_SHAPE; return 0; }

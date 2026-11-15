@@ -277,9 +277,10 @@ verbatim so upstream merges stay easy:
   version. A packed copy is THREE commands a row set (left half byte, whole bytes, right half byte):
   the blitter's line buffer covers an in-row overlap only inside ONE command, so `NibCopy` runs them
   right to left when the destination's bytes start behind the source's (PatCheck's wide srcXor/srcBic
-  copies failed at the first byte, first board run). Next at 4 bit: the dithers (the ROM's take 24 ms
-  for 400x300, 3.5x its 8-bit time): `PatFill` on the packed screen = BPP-4 strided fills with masked
-  edges, the shadow from scratch rows. History: "2026-11-15 (night)".
+  copies failed at the first byte, first board run). The dithers at 4 bit (the ROM's take 24 ms for
+  400x300, 3.5x its 8-bit time): `PatFillNib` = BPP-4 strided fills with masked edges on the packed
+  screen, the shadow's rows from the expanded nibbles (a fill or scratch rows); built 2026-11-15
+  20:45, NOT yet on the board. History: "2026-11-15 (night)".
 - **Glyph cache (extension version 6, 2026-11-14/15):** text through a cache of glyph bitmaps in the
   VRAM (`GlyphRender`/`StrikeFor`/`PatchText` in `qdinit.c`): each glyph of a strike rendered once
   by the ROM, a string = one shield + one template blit per glyph; `textMin` 1; counters

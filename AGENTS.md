@@ -288,7 +288,19 @@ verbatim so upstream merges stay easy:
   depth-independent). **Nibble template (2026-11-15 late night, build M6-nibtpl-R6 at +0.249 = the REF;
   board-confirmed: TextCheck at depth 4 all 17 cases match, PatCheck all ok; but SLOW - 47 us a glyph
   against the ROM's 31 with two commands a glyph, so 4-bit text is OFF by default, `acc.nibText`,
-  the monitor's `n`; the fix = the blitter writing the shadow in the same command, DST2):** `rtg_blitter.vhd` template with BPP 0 = a nibble a bit (two bits a lane, PAT's high
+  the monitor's `n`; the fix = the blitter writing the shadow in the same command, DST2):**
+  (continued below) **Copy from RAM (2026-11-16, ram-copy, build M6-ramcopy-R6, NOT yet on the
+  board):** `rtg_blitter.vhd` CMD 4 copies from the Macintosh RAM (RSRC $28/$2A, a 32-bit address,
+  reads back) - a game's frame (CopyBits from an offscreen buffer; Marathon's 640x480 a frame ~40 of
+  its 85 ms, the ROM's at 12 fps full screen). The lines come from `mac_ramblit.vhd` (bus clock:
+  the SDRAM DMA port's 16-byte line reads behind the island's coherency handshake, the next line's
+  handshake overlapped, the SONIC's bank map) over a toggle handshake; main.vhd shares the DMA
+  port and the handshake between the SONIC and the reader (arbiters); `sdram_ctrl.v dmRD` = the DMA
+  port's own line copy (fpRD is the 68040 port's and gets overwritten). Bench: tb_blitter's ten
+  `ramcopy` cases with the handshake count. Extension version 9: `hwRam` (read-back, 32-bit mode,
+  no VM), the hook takes RAM-source CopyBits of the screen's depth and ctSeed at 8/16 bit
+  (`rcCopies/rcWhy`), PatCheck "GWorld copy", the monitor's line, QDBench's GWorld row measures it.
+  Run `tb_blitter` (run.sh) after any change to the blitter or the reader.** `rtg_blitter.vhd` template with BPP 0 = a nibble a bit (two bits a lane, PAT's high
   nibble, every byte RMW with a per-byte nibble mask, JAM1/JAM2), TCTRL bit 5 ODDS / bit 6 ODDE for
   an odd first/end pixel (never written, no template bit), TCTRL reads back (`BltHasNibTpl`);
   `tb_blitter` has eight nibble cases. Extension version 8: `hwNib`, PatchText at 4 bit = nibble

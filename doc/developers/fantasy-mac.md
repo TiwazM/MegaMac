@@ -4421,3 +4421,8 @@ the push of every dirty RAM line). All checks OK, fill 256 KB 4.16 ms with or wi
 before the blitter is touched: QuickDraw's entry (trap dispatch, the port, the clip) and the
 extension's own checks in PatchRect/BitBltC - the next thing to measure, with `_Microseconds`
 inside the extension (a per-stage profile in the state block), before any further blitter work.
+**Speedometer 4.02 Color Benchmarks (Quadra 605 = 1.0), version 6 with text on:** mono 0.559, 2 bit
+0.511, 4 bit 0.433, **8 bit 1.198, 16 bit 1.197**, average 0.780 - against 0.873 / 0.824 (0.644)
+without the extension and 0.929 / 0.884 (0.665) with the copies alone on 2026-11-04. The 8- and
+16-bit rows are above a Quadra 605 now; the 1/2/4-bit rows are untouched (sub-byte pixels: the
+extension refuses them, the ROM draws into the packed screen).

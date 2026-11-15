@@ -4387,3 +4387,4 @@ flip both lines to "loaded" with the rendered default in their buffers. **M2M ex
 for the ROM, `DISK_AUTO` for Disk/CD/Floppy) and names each line once from there with
 `DISK_AUTO_NAME` (flag and name together, the poll then agrees). Firmware only: patched into
 M6-lines2-R6 when it is built.
+**Build M6-lines2-R6** (incremental from M6-lines-R6, the entry taken out): WNS +0.231 / WHS +0.008, saved; the auto-names firmware patched in (`fw/patched.bit`). The patched M6-lines-R6 with that firmware booted at 18:05 (CPU running); the menu names await Steve's eyes.

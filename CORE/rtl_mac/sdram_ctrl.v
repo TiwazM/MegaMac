@@ -126,12 +126,18 @@ module sdram_ctrl
 	input      [25:2] dmAddr,       // Megamiga 0.7: bit 25 = column bit 9, like cpuAddr
 	input       [3:0] dmBE,
 	input      [31:0] dmWR,
-	output reg        dmAck
+	output reg        dmAck,
+	// MegaMac 2026-11-16 (ram-copy): the DMA port's own copy of the line, taken as dmAck toggles -
+	// fpRD is overwritten by the 68040 port's next read slot, which can come within a few bus
+	// clocks of the ack while a frame copy's reader is still sampling (the SONIC had the same
+	// exposure, a longword at a time)
+	output reg [127:0] dmRD
 );
 
 initial flpAck = 1'b0;   // Megamiga: no initialiser on an output port in SystemVerilog mode
 initial fpAck  = 1'b0;
 initial dmAck  = 1'b0;
+initial dmRD   = 128'd0;
 
 // Megamiga 0.7: the fp_* / dm* front end. p_sel picks the client whose request p_req and
 // the p_* data hold one clock later (p_selq says whose they are). The acknowledge is used
@@ -603,6 +609,7 @@ always @ (posedge sysclk) begin
 					if(fp_fin) begin
 						fp_done0 <= 0;
 						if(p_selq) dmAck <= ~dmAck; else fpAck <= ~fpAck;   // Megamiga 0.7: the slot's client
+						if(p_selq) dmRD <= fp_blk ? {fpRD[127:64], fp_sh} : {fp_sh, fpRD[63:0]};   // MegaMac (ram-copy)
 						p_last <= p_selq;
 					end
 				end

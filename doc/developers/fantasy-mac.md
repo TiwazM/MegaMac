@@ -4628,3 +4628,51 @@ not explain; unmeasured). At 2.56 of that, Marathon's 640x480 frame copy is ~40 
 frame at full screen: a RAM-to-VRAM copy engine (a DMA through mac_sdram's second port with the
 SONIC's coherency handshake, the extension's hook feeding it the RAM-source CopyBits) would
 roughly double the full-screen frame rate. Decision pending.
+
+### 2026-11-16: the copy from RAM (ram-copy, M6-ramcopy-R6)
+
+Steve: "RAM-to-VRAM copy". The one copy the blitter could not take is a game's frame - CopyBits
+from an offscreen buffer (the 280 "source not the screen" refusals of a Speedometer run, Marathon's
+640x480 a frame, QDBench's GWorld row ~16-20 ms for 400x300). The design reuses what exists:
+
+- **`rtg_blitter.vhd` CMD 4 "copy from RAM"**: the source is `RSRC` ($28/$2A, a 32-bit Macintosh
+  byte address; the high word reads back = the capability), `SSTRIDE` apart a line, WIDTH bytes,
+  HEIGHT lines, the destination, the ROP and the plane mask as in a copy. The engine's source
+  read states are replaced for the command by `E_RL_WAIT`/`E_RL_TAKE`: the row's lines arrive one
+  16-byte line at a time over a toggle handshake (`rl_data_i` held, `rl_req_i`, `rl_ack_o`), a
+  word a clock into the line buffer (`lword`: byte b of the SDRAM line at bits 127 - 8b, the board
+  memory's word order with the even byte in bits 7:0), the words before RSRC's byte skipped in a
+  row's first line, as many words as the row needs taken; then the line buffer, the parity
+  (`misal`/`d1` from RSRC's bit 0), the staging, the ROP, the mask and the write bursts as in a
+  copy. `rline` (32 bits) steps by SSTRIDE per row. The CMD write took only values with a set low
+  bit pair - CMD 4 fell through that until the bench said so.
+- **`mac_ramblit.vhd`** (new, bus clock): watches the blitter's register writes (the same decode),
+  starts with CMD 4, and for every row reads the SDRAM lines the row's bytes lie in - the bank
+  map `f_map` as the SONIC's (`djmemc_bases`), the SDRAM's DMA port with `dm_line` = a 16-byte
+  line - each behind the island's coherency handshake (`dc_*`: the data cache pushes the line if
+  dirty, the store queue drains); the NEXT line's handshake runs while this line's SDRAM read is
+  pending, and a line is offered to the engine while the following one is read. A line outside
+  the RAM reads as zeros. Both sides compute a row's lines from RSRC + y * SSTRIDE and WIDTH.
+- **`main.vhd`**: the reader, and the SONIC's two ports shared through arbiters - the SDRAM DMA
+  port (`dm_line_o` new, '1' for the reader) and the island's coherency handshake - one client at
+  a time, alternating when both ask. **`sdram_ctrl.v` `dmRD`**: the DMA port's own copy of the
+  line, taken as `dmAck` toggles - `fpRD` is shared with the 68040 port and its next read slot
+  (a VBL handler's fetches during a 10 ms frame copy) can overwrite it within a few bus clocks of
+  the ack, while the reader (and, a longword at a time, the SONIC) is still sampling;
+  `mac_sdram.vhd dm_data_o` -> `mega65.vhd main_dm_rdata` -> main's `dm_rdata_i`.
+- **Bench** `tb_blitter.vhd`: the reader next to the blitter, a 64 KB RAM image, the DMA port
+  (a line after 2..9 clocks) and the island (1..5 clocks) modelled, `ramcopy` builds the byte
+  model from the RAM and checks that every line of every row got exactly one handshake: ten
+  cases (aligned, odd/even starts, inside one line, across lines, one byte at a line's end,
+  exactly one line a row, a 640-byte stride with an odd width, the source bottom-up, XOR with odd
+  both, width 0, height 0) pass. Throughput in the bench ~0.5 us a line with its random waits.
+- **Extension version 9**: `hwRam` = the read-back AND 32-bit addressing (MMU32Bit $CB2) AND no
+  virtual memory (Gestalt 'vm  '), since the engine takes the logical address as physical. The
+  `_BitBlt` hook takes a copy whose source is not the screen when it is a PixMap in the RAM
+  (baseAddr .. baseAddr + rows * rowBytes below `ramTop`) of the destination's depth (pixelSize
+  and the source shift) and, at 8 bit and below, of the destination's colour table (`ctSeed` -
+  the ROM maps colours otherwise), not at 4 bit (the shadow): `BltRamCopy` top-down (RAM and
+  VRAM never overlap), with the ROP; `rcCopies`, `rcWhy` (not RAM, depth, colour table, 4 bit),
+  the monitor's line, PatCheck's "GWorld copy" (fifteen alignments of a cross/black/gray GWorld
+  against the ROM, the blitter's count), QDBench's GWorld row then shows the gain. Committed
+  94a2552 (+ the dmRD fix); the elaboration check and the build M6-ramcopy-R6 follow.

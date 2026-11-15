@@ -61,6 +61,7 @@ entity mac_sdram is
       dm_be_i        : in    std_logic_vector(3 downto 0) := (others => '0');
       dm_data_i      : in    std_logic_vector(31 downto 0) := (others => '0');
       dm_ack_o       : out   std_logic;
+      dm_data_o      : out   std_logic_vector(127 downto 0);   -- (ram-copy) the DMA port's own copy of the line read
 
       -- ROM loader: QNICE device (QNICE clock)
       qnice_clk_i    : in    std_logic;
@@ -151,7 +152,8 @@ architecture synthesis of mac_sdram is
          dmAddr         : in    std_logic_vector(25 downto 2);
          dmBE           : in    std_logic_vector(3 downto 0);
          dmWR           : in    std_logic_vector(31 downto 0);
-         dmAck          : out   std_logic
+         dmAck          : out   std_logic;
+         dmRD           : out   std_logic_vector(127 downto 0)
       );
    end component sdram_ctrl;
 
@@ -436,7 +438,8 @@ begin
          dmAddr         => dm_addr_i,
          dmBE           => dm_be_i,
          dmWR           => dm_data_i,
-         dmAck          => dm_ack_o
+         dmAck          => dm_ack_o,
+         dmRD           => dm_data_o
       ); -- i_sdram_ctrl
 
 end architecture synthesis;

@@ -418,6 +418,7 @@ signal ide_dm_ack             : std_logic;
 -- M5 (2026-10-28): the SONIC's DMA (the dm port, which the IDE board never used) and the PHY side
 signal sn_dm_req, sn_dm_we, sn_dm_ack : std_logic;
 signal sn_dm_line             : std_logic;               -- (ram-copy)
+signal main_dm_rdata          : std_logic_vector(127 downto 0);
 signal rl_data                : std_logic_vector(127 downto 0);
 signal rl_req, rl_ack         : std_logic;
 signal sn_dm_addr             : std_logic_vector(25 downto 2);
@@ -817,7 +818,7 @@ begin
          dm_addr_o            => sn_dm_addr,
          dm_be_o              => sn_dm_be,
          dm_data_o            => sn_dm_wdata,
-         dm_rdata_i           => main_fp_rdata,
+         dm_rdata_i           => main_dm_rdata,          -- (ram-copy) the DMA port's own line copy
          dm_ack_i             => sn_dm_ack,
          dm_line_o            => sn_dm_line,           -- (ram-copy) the reader's line reads
          rl_data_o            => rl_data,
@@ -1231,6 +1232,7 @@ begin
          dm_be_i        => sn_dm_be,
          dm_data_i      => sn_dm_wdata,
          dm_ack_o       => sn_dm_ack,
+         dm_data_o      => main_dm_rdata,
          qnice_clk_i    => qnice_clk_i,
          qnice_rst_i    => qnice_rst_i,
          qnice_addr_i   => qnice_dev_addr_i,

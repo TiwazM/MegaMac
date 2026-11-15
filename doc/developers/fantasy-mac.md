@@ -4388,3 +4388,13 @@ for the ROM, `DISK_AUTO` for Disk/CD/Floppy) and names each line once from there
 `DISK_AUTO_NAME` (flag and name together, the poll then agrees). Firmware only: patched into
 M6-lines2-R6 when it is built.
 **Build M6-lines2-R6** (incremental from M6-lines-R6, the entry taken out): WNS +0.231 / WHS +0.008, saved; the auto-names firmware patched in (`fw/patched.bit`). The patched M6-lines-R6 with that firmware booted at 18:05 (CPU running); the menu names await Steve's eyes.
+**On the board (patched M6-lines2-R6, 18:30):** " ROM:quadra800.rom", " Disk:disk.img", " CD:<Load>",
+" Floppy:<Load>", nothing doubled, the settings reset once, Monitor back at VGA with the hint
+line. M6-lines2-R6 (+ the auto-names firmware) = the REF. Steve: "text quality is still quite
+bad" - the menu at 720p on the Dell P1917S, a 1280x1024 panel that stretches 720 (or 768, or
+480) lines to 1024, so every font row gets an uneven thickness; the same for every mode the
+core has. Pixel-exact on that panel needs a 1280x1024 output: z486 has one (M2M-UPSTREAM
+`sxga-mode`, 2026-10-31/11-15: 1280x1024 @ 59.79 Hz reduced blanking at 90 MHz, the MMCM cannot
+make VESA's 108 MHz and the HDMI domain could not take it; plus a 1280x960 @ 60 variant on the
+same lines) - a candidate port: the Mac's 1024x768 centred 1:1 (fb-1to1), 640x480 doubled into
+1280x960, and the menu at 100 %.

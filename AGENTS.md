@@ -265,7 +265,8 @@ verbatim so upstream merges stay easy:
   lines through **M2M exception 28 `auto-names`**: `HELP_MENU` calls the core callback `OSM_HEAP_READY`
   right after `OPTM_HEAP` exists (it is 0 until the first menu open, so a name written at start went
   nowhere since 2026-10-29). The ROM is "loaded" when its file is on the card, NOT by the loader's
-  STATUS (the auto-load never writes it - that held the Mac at the logo once). History: fantasy-mac.md
+  STATUS (the auto-load never writes it - that held the Mac at the logo once). Board-confirmed on
+  M6-lines2-R6 (+0.231, the auto-names firmware patched in) = the REF. History: fantasy-mac.md
   "2026-11-15 (night)".
 - **Glyph cache (extension version 6, 2026-11-14/15):** text through a cache of glyph bitmaps in the
   VRAM (`GlyphRender`/`StrikeFor`/`PatchText` in `qdinit.c`): each glyph of a strike rendered once

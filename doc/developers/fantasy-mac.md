@@ -4703,3 +4703,14 @@ images from offscreen pixmaps, and 16-bit ones have no colour table to match), a
 8-bit row did not move: its images were probably refused on the ctSeed rule (the monitor's
 "colour table" counter after a run says); identical tables under different seeds would need a
 compare of the tables (or of their seeds' sources) to pass.
+
+**Marathon on M6-ramcopy-R6 (00:50): no gain** - 9.2 / 11.5 fps full screen (low resolution, every
+other line) against 11.8 before. The monitor after the session: "copies from RAM on the blitter:
+475, refused 0 0 2 211 (not RAM, depth, colour table, 4 bit)" - the 475 are PatCheck's, QDBench's and
+Speedometer's, the 211 the 4-bit runs; thousands of game frames left neither the copies nor the
+refusals moving. **Marathon does not call CopyBits for its frame: it writes the screen with its own
+copy loop** (Bungie's "Draw Every Other Line" is that loop's option; the greyed "Hardware
+Acceleration" is the Quadra 630 family's Valkyrie pixel doubling). No QuickDraw-level acceleration
+reaches it; its frame rate is its renderer's on a Quadra-800-class 68040, and the CPU's VRAM write
+path (a move.l loop, ~9 ms for 307 KB at 4-6 clocks a store) is a small part of its 85 ms. The copy
+from RAM pays where CopyBits is used (Speedometer 16 bit 1.197 -> 1.354).

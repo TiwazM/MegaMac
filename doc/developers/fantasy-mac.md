@@ -4426,3 +4426,14 @@ inside the extension (a per-stage profile in the state block), before any furthe
 without the extension and 0.929 / 0.884 (0.665) with the copies alone on 2026-11-04. The 8- and
 16-bit rows are above a Quadra 605 now; the 1/2/4-bit rows are untouched (sub-byte pixels: the
 extension refuses them, the ROM draws into the packed screen).
+**Speedometer 4.02 against its Quadra 800 record (2026-11-15 night, M6-lines2-R6, version 6, text
+on), this machine / Quadra 800:** CPU 1.57 / 1.31, Graf 0.53 / 1.22, Disk 4.45 / 1.90, Math 15.68 /
+19.78, PR 1.15 / 1.51; KWhet 4.34 / 6.74, Dhry 1.14 / 1.45, Towers 1.36 / 1.35, Quicksort 1.71 /
+1.32, Bubble Sort 1.71 / 1.33, Queens 1.22 / 1.31, Puzzle 1.51 / 1.35, Permute 1.02 / 1.28, Int.
+Matrix 2.28 / 1.34, Sieve 2.09 / 1.37, Bench. Ave. 1.84 / 1.88; FPU FFT 0.82 / 1.00, FPU KWhet 0.94
+/ 1.00, FPU Matrix 1.03 / 0.94, FPU Ave. 0.93 / 0.98; B&W 0.58 / 1.22, 2 Bit 0.52 / 1.22, 4 Bit 0.44 /
+1.23, 8 Bit 1.26 / 1.25, 16 Bit 1.26 / 1.29, Color Ave. 0.81 / 1.24. Reading: the integer average
+equals the Quadra 800's with an uneven profile (array and loop code well above: Int. Matrix,
+Sieve, the sorts; call- and branch-heavy code below: Dhry, Permute, KWhet, Queens - the
+pipeline's call/return and taken-branch costs, and the FPU's hand-over), the FPU within 5 %, the
+disk 2.3x, 8 and 16 bit on a par, 1/2/4 bit and the "Graf" test (1-bit QuickDraw) at half.

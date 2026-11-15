@@ -279,7 +279,9 @@ verbatim so upstream merges stay easy:
   BlitTest's fixed-cost rows: shield 8 us, registers/busy/64x1 ~0, 60x16 16, the old flush 0 - ~150
   of a small blit's 183 us are QuickDraw's entry + the extension's checks (next: a `_Microseconds`
   profile inside PatchRect). Speedometer colour: 8 bit 0.873 -> 1.198, 16 bit 0.824 -> 1.197 (Quadra 605
-  = 1.0; 1/2/4 bit untouched at ~0.5). History: fantasy-mac.md "2026-11-15" and "(late)".
+  = 1.0; 1/2/4 bit untouched at ~0.5). Against Speedometer's Quadra 800 record: integer average 1.84 vs
+  1.88 (array/loop code above, Dhry/Permute/KWhet below), FPU 0.93 vs 0.98, disk 4.45 vs 1.90, 8/16 bit
+  1.26 vs 1.25/1.29, 1/2/4 bit and Graf at half. History: fantasy-mac.md "2026-11-15" and "(late)".
 - **sonic-cdc (2026-11-07, board-confirmed):** EtherTalk failed to start on ~2 of 5 boots ("the
   built-in LocalTalk port will be used instead", the network extension with an X): the Sonic driver's
   open runs a LOOPBACK SELF-TEST (RCR LB bits 0x200/0x400/0x600, a 0x53-byte frame to itself, 50 ms,

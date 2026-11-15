@@ -25,9 +25,18 @@ def read_pram(port, timeout=5.0):
     attr[4] = termios.B115200; attr[5] = termios.B115200
     attr[6][termios.VMIN] = 0; attr[6][termios.VTIME] = 0
     termios.tcsetattr(fd, termios.TCSANOW, attr)
-    termios.tcflush(fd, termios.TCIOFLUSH)
+    buf = b''                                   # no flush: the firmware's log lines come first
+    time.sleep(0.3)
+    while True:
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if not r: break
+        try:
+            c = os.read(fd, 4096)
+        except BlockingIOError:
+            c = b''
+        if not c: break
+        buf += c
     os.write(fd, b'M')
-    buf = b''
     end = time.time() + timeout
     while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.2)

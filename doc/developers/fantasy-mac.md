@@ -4300,3 +4300,12 @@ stopped): WNS +0.249 / WHS +0.008 (the placement kept), 93,916 LUTs. Not yet on 
 see: the settings-file reset notice at the first start, then Monitor: 800x600, restart - the
 Mac at 800x600 on HDMI and VGA both, and the firmware's "PRAM: $49 (the VGA timing) = E9" line
 on the serial port; then Monitor: 640x480 VGA, restart - 640x480 and $E5.
+**On the board (M6-mon800-R6, 2026-11-15 evening):** the Mac at 800x600 on the screen again,
+"it works like it worked before we broke it" (Steve) - with the choice System 7's Monitors
+dialog had stored, the core menu still at its reset default 640x480 VGA. So the DAFB fix is
+board-confirmed; whether the menu entry overrides a stored choice (the firmware's $49 write at
+start, or the ROM reading its second copy at $81) is NOT verified: Steve kept the running
+setup. To check some day: Monitor: 640x480 VGA in the menu, restart - 640x480 expected; if the
+Mac stays at 800x600, `MON_PRAM` must set bits 3..2 of $81 as well (the driver wrote $81 = $E9
+with the choice, $4A = $E5 once). `pramdump.py` no longer flushes the port: the firmware's
+"PRAM: $49 (the VGA timing) = xx" log line comes out ahead of the dump. M6-mon800-R6 = the REF.

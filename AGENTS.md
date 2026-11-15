@@ -259,7 +259,9 @@ verbatim so upstream merges stay easy:
   menu signature changed (settings file reset once). AND the core had not shown 800x600 since M4-video
   (2026-10-25): `mac_dafb.vhd` took the size from the sensed type alone; under the VGA sense it now
   follows CTRL1's row stride (832-byte rows = 800x600: $0D0/$1A0/$340; 640x480 = $100/$200/$400),
-  `tb_dafb` has the cases. Build M6-mon800-R6 (+0.249), not yet on the board. History: fantasy-mac.md
+  `tb_dafb` has the cases. Build M6-mon800-R6 (+0.249) = the REF: 800x600 on the board again (the
+  DAFB fix confirmed); UNVERIFIED whether the menu entry overrides a choice stored by System 7 (if
+  not, `MON_PRAM` must write the driver's second copy at $81 too). History: fantasy-mac.md
   "2026-11-15 (evening)".
 - **Glyph cache (extension version 6, 2026-11-14/15):** text through a cache of glyph bitmaps in the
   VRAM (`GlyphRender`/`StrikeFor`/`PatchText` in `qdinit.c`): each glyph of a strike rendered once

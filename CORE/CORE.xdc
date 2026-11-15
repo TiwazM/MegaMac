@@ -175,6 +175,13 @@ set_multicycle_path -hold 1 -from [get_cells -hierarchical -filter {IS_PRIMITIVE
 set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_rtg_blitter/m_par_*}] -to [get_clocks hr_clk] 20.000
 set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_rtg_blitter/m_req_reg*}] -to [get_cells -hierarchical -filter {NAME =~ CORE/i_rtg_blitter/h_req_meta_reg*}] 10.000
 set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_rtg_blitter/h_ack_reg*}] -to [get_cells -hierarchical -filter {NAME =~ CORE/i_rtg_blitter/m_ack_meta_reg*}] 10.000
+## MegaMac 2026-11-16 (ram-copy): the RAM reader (main.vhd i_ramblit, main_clk) hands the blitter's
+## engine (hr_clk) one 16-byte line at a time: rl_data is held while rl_req (toggle) crosses through
+## rl_req_meta, rl_ack (hr_clk) toggles back through rl_ack_meta - the same datapath-only bounds as
+## the blitter's own handshake above
+set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_main/i_ramblit/rl_data_reg*}] -to [get_clocks hr_clk] 20.000
+set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_main/i_ramblit/rl_req_reg*}] -to [get_cells -hierarchical -filter {NAME =~ CORE/i_rtg_blitter/rl_req_meta_reg*}] 10.000
+set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_rtg_blitter/rl_ack_reg*}] -to [get_cells -hierarchical -filter {NAME =~ CORE/i_main/i_ramblit/rl_ack_meta_reg*}] 10.000
 
 ## Megamiga serial port on PMOD1 (mega65.vhd): pull-ups on the three input pins (CTS, RXD,
 ## MIDI IN), so a pin with nothing connected reads idle ('1') instead of floating. The inputs

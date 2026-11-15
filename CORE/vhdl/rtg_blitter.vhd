@@ -238,6 +238,9 @@ architecture synthesis of rtg_blitter is
    signal linebuf      : t_buf;
    signal buf_rdata    : std_logic_vector(15 downto 0) := (others => '0');
    signal buf_raddr    : unsigned(11 downto 0) := (others => '0');
+   signal bw_we        : std_logic := '0';                          -- the write stage (ram-copy)
+   signal bw_addr      : unsigned(11 downto 0) := (others => '0');
+   signal bw_data      : std_logic_vector(15 downto 0) := (others => '0');
 
    function pbyte(p : std_logic_vector(31 downto 0); i : unsigned(1 downto 0)) return std_logic_vector is
    begin
@@ -364,14 +367,26 @@ begin
    rl_take  <= '1' when state = E_RL_TAKE and not (rl_first = '1' and rl_j < rl_skip) and rd_left /= 0 else '0';
    rl_ack_o <= rl_ack;
 
-   -- line buffer: write from the read bursts, synchronous read for the staging
+   -- line buffer: write from the read bursts (or, ram-copy, the reader's line) through one
+   -- register stage - the BRAM's write port sees registers only, neither the HyperRAM's data nor
+   -- the engine's state (the M6-ramcopy build failed by 1 ns on that path once the data input had
+   -- become a mux); the word lands a clock later, which the staging's two-clock read latency and
+   -- the states in between cover. Synchronous read for the staging.
    p_buf : process (h_clk_i)
    begin
       if rising_edge(h_clk_i) then
+         bw_we <= '0';
          if state = E_RD_DATA and avm_readdatavalid_i = '1' then
-            linebuf(to_integer(buf_widx)) <= avm_readdata_i;
+            bw_we   <= '1';
+            bw_addr <= buf_widx;
+            bw_data <= avm_readdata_i;
          elsif rl_take = '1' then                             -- ram-copy: word rl_j of the line held by the reader
-            linebuf(to_integer(buf_widx)) <= lword(rl_data_i, to_integer(rl_j));
+            bw_we   <= '1';
+            bw_addr <= buf_widx;
+            bw_data <= lword(rl_data_i, to_integer(rl_j));
+         end if;
+         if bw_we = '1' then
+            linebuf(to_integer(bw_addr)) <= bw_data;
          end if;
          buf_rdata <= linebuf(to_integer(buf_raddr));
       end if;

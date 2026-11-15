@@ -428,7 +428,8 @@ struct TxState txs = { 0x4D4D7478L, 0 };   /* 'MMtx' */
    ends at the last advance plus the style's slack, and ink beyond that (an italic's slant, an f's
    hook) is cut there but kept when another glyph follows (TextCheck 2026-11-15) */
 struct Glyph  { unsigned long vram; unsigned char tbytes, tbit, rows, top; signed char left, adv; unsigned char width, wend; };
-struct Strike { short font, size, face, rows, base, m; unsigned long used, checked; long fontHandle; unsigned short idx[256]; };
+struct Strike { short font, size, face, rows, base, m, ul0, ul1; unsigned long used, checked; long fontHandle; unsigned short idx[256]; };
+#define UL_ROWS 4                  /* the underline rows kept from the alone render (ul0..ul1, at most these) */
 static struct Glyph  glyphs[GC_GLYPHS]   = { { 1 } };      /* [0] unused: idx 0 = not cached */
 static struct Strike strikes[GC_STRIKES] = { { -1 } };     /* size 0 = empty */
 static struct { long nglyph; unsigned long next, end; long arena; } gc = { 1, GC_A0_LO, GC_A0_HI, 0 };
@@ -460,6 +461,26 @@ static unsigned long GcAlloc(unsigned long bytes)          /* 0 = both arenas fu
     }
     gc.next += bytes;
     return gc.next - bytes;
+}
+
+/* the ink box of the offscreen bitmap's first `rows` lines (maxx -1 = no ink) */
+static void TxScan(short rows, short *minx, short *maxx, short *miny, short *maxy)
+{
+    short y, i, b, x;
+    *minx = 32767; *maxx = -1; *miny = 32767; *maxy = -1;
+    for (y = 0; y < rows; y++) {
+        const unsigned long *row = txs.buf + y * TB_LONGS;
+        for (i = 0; i < TB_LONGS; i++)
+            if (row[i] != 0) {
+                unsigned long w = row[i];
+                if (y < *miny) *miny = y;
+                *maxy = y;
+                for (b = 0; b < 32; b++) if (w & (0x80000000UL >> b)) break;
+                x = (short)(i * 32 + b); if (x < *minx) *minx = x;
+                for (b = 31; b >= 0; b--) if (w & (0x80000000UL >> b)) break;
+                x = (short)(i * 32 + b); if (x > *maxx) *maxx = x;
+            }
+    }
 }
 
 /* the strike record of the port's font, size and face: found, re-checked against the Font
@@ -501,6 +522,19 @@ static struct Strike *StrikeFor(CGrafPtr port, int *why)
         st->rows = fi.ascent + fi.descent + 2; st->base = fi.ascent + 1; st->m = m;
         st->fontHandle = (long)out->fontHandle; st->checked = now;
         for (i = 0; i < 256; i++) st->idx[i] = 0;
+        st->ul0 = st->ul1 = -1;
+        if (port->txFace & 4) {                              /* underline: the rows a lone space inks are its rows */
+            short x0, x1, y0, y1;
+            unsigned char sp = ' ';
+            (**tp->clipRgn).rgnBBox.bottom = st->rows;
+            SetPort(tp);
+            tp->pnLoc.h = m; tp->pnLoc.v = st->base;
+            acc.oldText(1, (Ptr)&sp, in.numer, in.denom);
+            SetPort((GrafPtr)port);
+            TxScan(st->rows, &x0, &x1, &y0, &y1);
+            TxClear(st->rows);
+            if (x1 >= 0) { st->ul0 = y0; st->ul1 = (y1 - y0 + 1 > UL_ROWS) ? y0 + UL_ROWS - 1 : y1; }
+        }
     }
     st->used = now;
     return st;
@@ -509,26 +543,6 @@ static struct Strike *StrikeFor(CGrafPtr port, int *why)
 /* one glyph through the ROM into the offscreen port, its ink box into the cache: the record's
    index, 0 when it does not fit a record (the string goes to the ROM), -1 when the cache was
    full and has been reset (the strike is gone too: the caller starts over) */
-/* the ink box of the offscreen bitmap's first `rows` lines (maxx -1 = no ink) */
-static void TxScan(short rows, short *minx, short *maxx, short *miny, short *maxy)
-{
-    short y, i, b, x;
-    *minx = 32767; *maxx = -1; *miny = 32767; *maxy = -1;
-    for (y = 0; y < rows; y++) {
-        const unsigned long *row = txs.buf + y * TB_LONGS;
-        for (i = 0; i < TB_LONGS; i++)
-            if (row[i] != 0) {
-                unsigned long w = row[i];
-                if (y < *miny) *miny = y;
-                *maxy = y;
-                for (b = 0; b < 32; b++) if (w & (0x80000000UL >> b)) break;
-                x = (short)(i * 32 + b); if (x < *minx) *minx = x;
-                for (b = 31; b >= 0; b--) if (w & (0x80000000UL >> b)) break;
-                x = (short)(i * 32 + b); if (x > *maxx) *maxx = x;
-            }
-    }
-}
-
 static int GlyphRender(struct Strike *st, CGrafPtr port, unsigned char c, Point numer, Point denom)
 {
     GrafPtr tp = &txs.port;
@@ -537,6 +551,7 @@ static int GlyphRender(struct Strike *st, CGrafPtr port, unsigned char c, Point 
     unsigned long vram;
     volatile unsigned char *vp;
     unsigned char seq[9];
+    unsigned long ul[UL_ROWS][TB_LONGS];
     if (gc.nglyph >= GC_GLYPHS) { GcReset(); return -1; }
     tp->device = port->device; tp->txFont = port->txFont; tp->txFace = port->txFace; tp->txSize = port->txSize;
     tp->txMode = 1; tp->spExtra = 0;
@@ -547,6 +562,8 @@ static int GlyphRender(struct Strike *st, CGrafPtr port, unsigned char c, Point 
                                                                 as the ROM draws it at the end of a string */
     adv = tp->pnLoc.h - st->m;
     TxScan(st->rows, &amin, &amax, &ay0, &ay1);
+    for (y = st->ul0; y >= 0 && y <= st->ul1; y++)           /* the underline ends at the advance here */
+        for (i = 0; i < TB_LONGS; i++) ul[y - st->ul0][i] = txs.buf[y * TB_LONGS + i];
     TxClear(st->rows);
     seq[0] = c;
     for (i = 1; i < 9; i++) seq[i] = ' ';                    /* followed by room (eight spaces have no ink):
@@ -554,6 +571,9 @@ static int GlyphRender(struct Strike *st, CGrafPtr port, unsigned char c, Point 
     tp->pnLoc.h = st->m; tp->pnLoc.v = st->base;
     acc.oldText(9, (Ptr)seq, numer, denom);
     SetPort((GrafPtr)port);
+    for (y = st->ul0; y >= 0 && y <= st->ul1; y++)           /* ... but runs on under the spaces: cut it there
+                                                                (the ROM breaks it around the next descender) */
+        for (i = 0; i < TB_LONGS; i++) txs.buf[y * TB_LONGS + i] &= ul[y - st->ul0][i];
     TxScan(st->rows, &minx, &maxx, &miny, &maxy);
     if (adv < 0 || adv > 127) { TxClear(st->rows); return 0; }
     g = &glyphs[gc.nglyph];

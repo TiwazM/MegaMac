@@ -46,7 +46,9 @@
 -- toggled, rl_ack_o toggled back): the engine takes from the first line of a row the words from
 -- the one holding RSRC's byte on, and from the row's lines as many words as the copy needs. Both
 -- sides derive the lines of a row from the same arithmetic. RSRC's high word reads back (a core
--- without the command reads 0).
+-- without the command reads 0). RCTRL ($2C) bit 0 = "pushed": the driver has pushed the CPU's
+-- data cache (cpusha dc) before the command, so the reader runs the island's coherency
+-- handshake for the first line only (the store queue drains) instead of one a line; reads back.
 --
 -- The driver sets the parameters, then CMD, and waits for busy = 0 before it touches any of them
 -- again and before the CPU accesses the board memory (Picasso96 calls WaitBlitter for that).
@@ -140,6 +142,7 @@ architecture synthesis of rtg_blitter is
    signal m_par_bpp    : std_logic_vector( 2 downto 0) := "001";
    signal m_par_cmd    : std_logic_vector( 2 downto 0) := "001";
    signal m_par_rsrc   : std_logic_vector(31 downto 0) := (others => '0');   -- ram-copy: the Macintosh source address
+   signal m_par_rctrl  : std_logic := '0';                                    -- ram-copy: bit 0 = the cache is pushed
    signal m_par_tbytes : std_logic_vector(12 downto 0) := (others => '0');
    signal m_par_tctrl  : std_logic_vector( 6 downto 0) := (others => '0');
    signal m_par_bgpat  : std_logic_vector(31 downto 0) := (others => '0');
@@ -329,6 +332,7 @@ begin
                when 19 => m_par_rop                <= m_data_i(2 downto 0);
                when 20 => m_par_rsrc(31 downto 16) <= m_data_i;                -- ram-copy
                when 21 => m_par_rsrc(15 downto 0)  <= m_data_i;
+               when 22 => m_par_rctrl              <= m_data_i(0);
                when others => null;
             end case;
          end if;
@@ -340,6 +344,7 @@ begin
             when 13     => m_dout(6 downto 0) <= m_par_tctrl;     -- nibble template: reads back
             when 19     => m_dout(2 downto 0) <= m_par_rop;
             when 20     => m_dout             <= m_par_rsrc(31 downto 16);    -- ram-copy: reads back
+            when 22     => m_dout(0)          <= m_par_rctrl;
             when others => null;
          end case;
       end if;

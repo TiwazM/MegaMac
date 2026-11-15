@@ -14,7 +14,9 @@
 -- lines of a row from RSRC, SSTRIDE and WIDTH the same way (a row's base b: lines from b/16 to
 -- (b + width - 1)/16). A line outside the RAM (the bank map, mac_rammap.v as in mac_sonic.vhd)
 -- reads as zeros. The SDRAM and the island ports are shared with the SONIC's DMA (main.vhd's
--- arbiters).
+-- arbiters). RCTRL bit 0 ("pushed"): the driver has pushed the CPU's data cache before the
+-- command, so only the first line gets the handshake (which also drains the island's store
+-- queue) and the rest stream.
 --
 -- Done in 2026 (MegaMac) and licensed under GPL v3.
 ---------------------------------------------------------------------------------------------------------
@@ -86,6 +88,8 @@ architecture synthesis of mac_ramblit is
    signal r_width   : std_logic_vector(12 downto 0) := (others => '0');
    signal r_height  : std_logic_vector(15 downto 0) := (others => '0');
    signal start     : std_logic := '0';
+   signal r_pushed  : std_logic := '0';
+   signal pushed    : std_logic := '0';
 
    type t_state is (S_IDLE, S_ROW, S_COH0, S_RD, S_RDW);
    signal state     : t_state := S_IDLE;
@@ -148,6 +152,7 @@ begin
                when 6  => r_width  <= blt_din_i(12 downto 0);
                when 7  => r_height <= blt_din_i;
                when 11 => if blt_din_i(2 downto 0) = "100" then start <= '1'; end if;
+               when 22 => r_pushed <= blt_din_i(0);
                when 20 => r_rsrc(31 downto 16) <= blt_din_i;
                when 21 => r_rsrc(15 downto 0)  <= blt_din_i;
                when others => null;
@@ -181,6 +186,7 @@ begin
                   sstr  <= signed(r_sstr);
                   rows  <= unsigned(r_height);
                   base  <= unsigned(r_rsrc);
+                  pushed <= r_pushed;
                   state <= S_ROW;
                end if;
 
@@ -218,9 +224,11 @@ begin
                   n_left  <= left - 1;
                   n_rows  <= rows;
                   n_any   <= '1';
-                  dc_req  <= not dc_req;
-                  dc_addr <= std_logic_vector(addr + 16);
-                  dc_wait <= '1';
+                  if pushed = '0' then
+                     dc_req  <= not dc_req;
+                     dc_addr <= std_logic_vector(addr + 16);
+                     dc_wait <= '1';
+                  end if;
                elsif rows /= 0 then                      -- the next row's first line
                   v_base  := unsigned(signed(base) + resize(sstr, 32));
                   n_addr  <= v_base(31 downto 4) & "0000";
@@ -228,9 +236,11 @@ begin
                   n_left  <= f_lines(v_base, width) - 1;
                   n_rows  <= rows - 1;
                   n_any   <= '1';
-                  dc_req  <= not dc_req;
-                  dc_addr <= std_logic_vector(v_base(31 downto 4) & "0000");
-                  dc_wait <= '1';
+                  if pushed = '0' then
+                     dc_req  <= not dc_req;
+                     dc_addr <= std_logic_vector(v_base(31 downto 4) & "0000");
+                     dc_wait <= '1';
+                  end if;
                else
                   n_any   <= '0';
                end if;

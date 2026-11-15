@@ -1125,7 +1125,7 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         src = ss.off + (unsigned long)(st - ss.bounds.top) * ss.rowBytes + (unsigned long)(sl - ss.bounds.left) * ss.bpp;
         LOGOP(ramsrc ? 8 : 4, dst, w, h, src);
         if (ramsrc) {                                    /* ram-copy: the RAM address is the source, top-down (no overlap) */
-            BltRamCopy(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop);
+            BltRamCopy(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop, (int)acc.hwRamPush);
             acc.rcCopies++;
         } else if (ds.nib)
             NibCopy(&ss, sl, st, &ds, mr.left, mr.top, (short)(mr.right - mr.left), h, (unsigned short)rop);
@@ -1463,6 +1463,7 @@ void _start(void)
     acc.hwRam = BltHasRamCopy();                             /* the copy from RAM (M6-ramcopy): only with logical = physical */
     if (*(unsigned char *)0xCB2 == 0) acc.hwRam = 0;         /* MMU32Bit: 24-bit addressing */
     if (Gestalt(0x766D2020L /* 'vm  ' */, &resp) == noErr && (resp & 1)) acc.hwRam = 0;   /* virtual memory: logical != physical */
+    acc.hwRamPush = acc.hwRam ? (unsigned long)BltHasRamPush() : 0;   /* one cache push a copy instead of a handshake a line */
     acc.nibText = 0;                                         /* off: two commands a glyph lose to the ROM from 10 characters on */
     if (acc.hwRop) {
         unsigned long ramProbe[8];

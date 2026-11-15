@@ -369,7 +369,7 @@ begin
       end procedure;
       -- (ram-copy) w bytes of h lines from the RAM at rsrc (sstr apart) to the board memory at dst
       procedure ramcopy(rsrc : natural; sstr : integer; dst : natural; dstr : integer; w, h : natural;
-                        rop : natural; what : string) is
+                        rop : natural; what : string; pushed : boolean := false) is
          variable sa, da : integer;
          variable lines0 : natural;
       begin
@@ -386,14 +386,17 @@ begin
          reg(5, std_logic_vector(to_signed(dstr, 16)));
          reg(6, w); reg(7, h);
          reg(10, 1); reg(18, x"00FF"); reg(19, rop);
+         if pushed then reg(22, 1); else reg(22, 0); end if;
          reg(11, 4);
          waitdone;
          compare(what);
          -- every line of every row got its handshake: sum over the rows of the lines spanned
+         -- (pushed: the first line only, when there is one)
          sa := 0;
          for y in 0 to h - 1 loop
             sa := sa + ((rsrc + y * sstr + w - 1) / 16 - (rsrc + y * sstr) / 16 + 1);
          end loop;
+         if pushed and sa > 0 then sa := 1; end if;
          if dc_count - lines0 /= sa then
             report "FAIL: " & what & ": " & integer'image(dc_count - lines0) & " coherency handshakes, " & integer'image(sa) & " lines" severity error;
             errors <= errors + 1;
@@ -448,6 +451,11 @@ begin
       ramcopy(16#5001#, 64, 15001, 64, 45, 3, 2, "copy from RAM with XOR, odd both");
       ramcopy(16#6000#, 32, 16000, 32, 0, 3, 0, "copy from RAM, width 0 (nothing)");
       ramcopy(16#6000#, 32, 16000, 32, 10, 0, 0, "copy from RAM, height 0 (nothing)");
+      reg(22, 1); rd(22, v);
+      if v(0) /= '1' then report "FAIL: RCTRL does not read back" severity error; errors <= errors + 1; else report "ok: RCTRL reads back"; end if;
+      ramcopy(16#3003#, 640, 17000, 640, 123, 5, 0, "copy from RAM, pushed: one handshake", true);
+      ramcopy(16#5001#, 64, 18001, 64, 45, 3, 2, "copy from RAM, pushed, XOR, odd both", true);
+      ramcopy(16#1000#, 64, 19000, 64, 48, 3, 0, "copy from RAM after a pushed one: handshakes again");
 
       -- the hold: with m_hold_i set CMD reads busy although the engine is idle
       m_hold <= '1';

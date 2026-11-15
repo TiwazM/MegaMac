@@ -135,6 +135,7 @@ static void DrawWindow(void)
                 DrawString("\p   refused ");
                 for (i = 0; i < 4; i++) { NumToString((long)ctx->rcWhy[i], s); DrawString(s); DrawString("\p "); }
                 DrawString("\p(not RAM, depth, colour table, 4 bit)");
+                if (ctx->hwRam) DrawString(ctx->hwRamPush ? "\p  one cache push a copy" : "\p  a handshake a line");
             }
             MoveTo(16, 388); DrawString("\ppattern gate: RAM up to $"); HexStr(ctx->ramTop, s); DrawString(s);
             DrawString("\p   refused ");

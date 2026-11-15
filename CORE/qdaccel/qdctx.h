@@ -112,6 +112,7 @@ typedef struct Ctx {
        on it; rcWhy = refused: 0 not in RAM (or a BitMap), 1 another depth, 2 another colour table
        (ctSeed), 3 a 4-bit screen */
     unsigned long hwRam, rcCopies, rcWhy[4];
+    unsigned long hwRamPush;       /* the core's reader takes the "pushed" bit (M6-ramcopy3): one handshake a copy */
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

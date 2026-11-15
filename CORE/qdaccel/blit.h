@@ -33,6 +33,7 @@
 #define BLT_ROP      0x26        /* 2026-11-14: 0 copy, 1 OR, 2 XOR, 3 old AND NOT new; reads back (an older core reads 0) */
 #define BLT_RSRC_HI  0x28        /* 2026-11-16 (ram-copy): the Macintosh source address of CMD 4; the high word reads back */
 #define BLT_RSRC_LO  0x2A
+#define BLT_RCTRL    0x2C        /* ram-copy: bit 0 = the data cache is pushed (one handshake a copy); reads back */
 
 #define BLT_ROP_COPY 0
 #define BLT_ROP_OR   1
@@ -79,11 +80,25 @@ static inline int BltHasRamCopy(void)
     BLT_REG(BLT_RSRC_HI) = 0;
     return r;
 }
-/* width x height bytes from the Macintosh RAM at src (sstride a line) to the board memory at dst */
+/* ram-copy: a core whose reader takes the "pushed" bit reads RCTRL back */
+static inline int BltHasRamPush(void)
+{
+    int r;
+    BLT_REG(BLT_RCTRL) = 1;
+    r = (BLT_REG(BLT_RCTRL) & 1) == 1;
+    BLT_REG(BLT_RCTRL) = 0;
+    return r;
+}
+/* width x height bytes from the Macintosh RAM at src (sstride a line) to the board memory at dst;
+   push: the data cache is pushed first (cpusha dc, every dirty line to the store queue, the L1
+   emptied) and the reader handshakes the first line only - the island's queue drain - instead
+   of every line (~0.5 us each through the arbiter and the clock crossings, 2026-11-16) */
 static inline void BltRamCopy(unsigned long src, short sstride, unsigned long dst, short dstride,
-                              unsigned short width, unsigned short height, unsigned short rop)
+                              unsigned short width, unsigned short height, unsigned short rop, int push)
 {
     BltWait();
+    if (push) __asm__ volatile(".word 0xF478" ::: "memory");     /* cpusha dc */
+    BLT_REG(BLT_RCTRL)   = (unsigned short)(push ? 1 : 0);
     BLT_REG(BLT_ROP)     = rop;
     BLT_REG(BLT_RSRC_HI) = (unsigned short)(src >> 16);
     BLT_REG(BLT_RSRC_LO) = (unsigned short)src;

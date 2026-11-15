@@ -103,8 +103,10 @@ typedef struct Ctx {
     unsigned long txBlits, txMiss, txReset;
     /* version 7 (2026-11-15): 4-bit screens - fills and copies done (packed + shadow), copies refused (odd parity) */
     unsigned long nibFill, nibCopy, nibOdd;
-    /* version 8 (2026-11-15): the core's blitter has the nibble template (text at 4 bit) */
-    unsigned long hwNib;
+    /* version 8 (2026-11-15): the core's blitter has the nibble template (text at 4 bit); nibText = 4-bit
+       text on it (0 = to the ROM: with two commands a glyph it loses from 10 characters on, QDBench
+       2026-11-15 - until the blitter writes the shadow in the same command; the monitor's `n`) */
+    unsigned long hwNib, nibText;
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

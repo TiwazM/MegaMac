@@ -709,7 +709,7 @@ pascal void PatchText(short count, Ptr textAddr, Point numer, Point denom)
     port = (CGrafPtr)gp;
     if (txs.busy) why = T_BUSY;
     else if (!PortColor(gp)) why = T_NOTCOLOR;
-    else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &scr) || (scr.nib && !acc.hwNib) ||
+    else if (port->portPixMap == NULL || !PixScreen(*port->portPixMap, &scr) || (scr.nib && !(acc.hwNib && acc.nibText)) ||
              scr.off + (unsigned long)scr.rowBytes * (unsigned long)(scr.bounds.bottom - scr.bounds.top) > 0x1F0000UL) why = T_NOTSCREEN;
     else if (port->picSave != NULL || port->rgnSave != NULL || port->polySave != NULL || port->pnVis < 0) why = T_RECORD;
     else if (port->txMode != 1 && port->txMode != 3) why = T_MODE;                 /* srcOr, srcBic */
@@ -1441,6 +1441,7 @@ void _start(void)
        flush at all (flushSel 0 = FlushBy(-1)); an older core gets the flush trap as before */
     acc.hwRop = BltHasRop();
     acc.hwNib = BltHasNibTpl();                              /* the nibble template: text at 4 bit (M6-nibtpl) */
+    acc.nibText = 0;                                         /* off: two commands a glyph lose to the ROM from 10 characters on */
     if (acc.hwRop) {
         unsigned long ramProbe[8];
         if (FlushCheck(-1, 0x1F0000UL, ramProbe) == 1) acc.flushSel = 0;

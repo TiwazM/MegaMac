@@ -32,7 +32,7 @@ static const void *names[B_N] = {
     "\pDrawText 43 chars, Chicago 12", "\pDrawText 43 chars, Geneva 9", "\pMoveTo/LineTo 400 px",
     "\pEraseRect 400x300, old-style port", "\pEraseRect 60x16, old-style port", "\pCopyBits 300x200, old-style port",
     "\pInvertRect 400x300", "\pInvertRect 60x16", "\pPaintRect patXor gray 400x300", "\pCopyBits srcOr 300x200",
-    "\pCopyBits 400x300 from an offscreen GWorld" };   /* 2026-11-15: a game's frame copy (Marathon: 640x480 a frame = 2.56 of this) - RAM to the screen, the ROM's at every depth */
+    "\pCopyBits 400x300 from a GWorld" };   /* 2026-11-15: a game's frame copy (Marathon: 640x480 a frame = 2.56 of this) - RAM to the screen, the ROM's at every depth */
 static const char fox[] = "The quick brown fox jumps over the lazy dog";
 static unsigned long us[2][B_N];
 static int done = 0, npass = 1;
@@ -44,7 +44,7 @@ static GrafPort oldPort;                 /* an old-style GrafPort on the screen 
 static short depth;
 static GWorldPtr gw = NULL;             /* the offscreen source of B_GWCOPY, at the screen's depth */
 static Ctx *ctx;                         /* the QDAccel extension's state block, NULL = not installed */
-static long wasOn = 0, wasText = 0, wasMin = 0;
+static long wasOn = 0, wasText = 0, wasMin = 0, wasNib = 0;
 
 static void Body(int which)
 {
@@ -171,6 +171,7 @@ int main(void)
         npass = 2;
         wasOn = ctx->enabled;
         if (ctx->version >= 3) { wasText = ctx->textOn; wasMin = ctx->textMin; }
+        if (ctx->version >= 8 && ctx->hwNib) { wasNib = ctx->nibText; ctx->nibText = 1; }   /* the blitter column measures 4-bit text on the nibble template */
     }
     SetRect(&r, 30, 40, 30 + 460, 40 + 660);
     win = NewCWindow(NULL, &r, "\pQDBench", true, documentProc, (WindowPtr)-1L, true, 0);
@@ -217,6 +218,7 @@ int main(void)
             }
         }
     }
+    if (ctx != NULL && ctx->version >= 8 && ctx->hwNib) ctx->nibText = wasNib;
     ClosePort(&oldPort);
     return 0;
 }

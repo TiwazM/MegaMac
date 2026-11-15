@@ -4604,3 +4604,27 @@ at 12 fps full screen / 21 in its default window on the board: at Quadra 800 lev
 integer score; the 640x480 frame copy through the ROM's CopyBits, which the extension cannot take -
 the blitter reads the VRAM only - is the part a RAM-to-VRAM copy engine could remove; the row
 measures it).
+
+**QDBench at 16 colours on M6-nibtpl-R6 (22:10, version 8; this run's ROM column is lower than the
+21:00 run's - EraseRect 400x300 17241 against 24206 - the mode or the window's place differ, the
+gains hold): text on the nibble template is CORRECT BUT SLOW** - DrawText 1 char 310 -> 249 us
+(1.2x), 5 chars 417 -> 416 (1.0x), 10 chars 550 -> 635 (0.8x), 43 chars 1605 -> 2227 (0.7x), Geneva 9
+43 chars 1216 -> 2127 (0.5x): about 47 us a glyph against the ROM's 31 and the 8-bit path's 14. A
+4-bit glyph is TWO commands (the nibble template on the packed screen, a byte template on the
+shadow) and each command carries the register writes, the quiet wait, the cache sweep's hold and,
+for the nibble one, the old block's read before every chunk. So 4-bit text is OFF by default
+(`acc.nibText` 0, the monitor's `n` switches it, QDBench and TextCheck switch it on for their runs)
+and the nibble template stays in the core for its second half: **the blitter writing the shadow in
+the same command** - a second destination (DST2/DSTRIDE2, the shadow line) to which every command
+in a 4-bit mode mirrors its staged bytes as nibble pairs with byte enables from the nibble masks
+(no read-modify-write there), split into aligned bursts. That makes every 4-bit operation one
+command set instead of two: text 2 -> 1 a glyph (then ~20 us, 1.5x the ROM), NibFill 4 -> 3,
+NibCopy 4 -> 3, PatFillNib 4 -> 3 a pattern row. Next core increment at 4 bit, if 4 bit stays
+worth it. The other rows: EraseRect 6.8x, FillRect gray 4.8x, CopyBits 4.4x, InvertRect 4.8x,
+patXor 3.8x. **"CopyBits 400x300 from a GWorld" (the ROM at every depth): ~16-20 ms** (the ROM
+column ran into the row's name, 17857 us with the extension enabled, 0.9x - 1.8 ms slower with
+the extension on, which the refusals (PatchBits' W_SRC and the hook's B_SRC, microseconds) do
+not explain; unmeasured). At 2.56 of that, Marathon's 640x480 frame copy is ~40 of its 85 ms per
+frame at full screen: a RAM-to-VRAM copy engine (a DMA through mac_sdram's second port with the
+SONIC's coherency handshake, the extension's hook feeding it the RAM-source CopyBits) would
+roughly double the full-screen frame rate. Decision pending.

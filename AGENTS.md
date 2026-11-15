@@ -286,7 +286,9 @@ verbatim so upstream merges stay easy:
   the next 4-bit gain, and it needs a NIBBLE TEMPLATE MODE in `rtg_blitter.vhd` (a set bit = one
   nibble through the RMW path, mask from the bit pair), a core build; the glyph cache itself is
   depth-independent). **Nibble template (2026-11-15 late night, build M6-nibtpl-R6 at +0.249 = the REF;
-  board-confirmed: TextCheck at depth 4 all 17 cases match, PatCheck all ok):** `rtg_blitter.vhd` template with BPP 0 = a nibble a bit (two bits a lane, PAT's high
+  board-confirmed: TextCheck at depth 4 all 17 cases match, PatCheck all ok; but SLOW - 47 us a glyph
+  against the ROM's 31 with two commands a glyph, so 4-bit text is OFF by default, `acc.nibText`,
+  the monitor's `n`; the fix = the blitter writing the shadow in the same command, DST2):** `rtg_blitter.vhd` template with BPP 0 = a nibble a bit (two bits a lane, PAT's high
   nibble, every byte RMW with a per-byte nibble mask, JAM1/JAM2), TCTRL bit 5 ODDS / bit 6 ODDE for
   an odd first/end pixel (never written, no template bit), TCTRL reads back (`BltHasNibTpl`);
   `tb_blitter` has eight nibble cases. Extension version 8: `hwNib`, PatchText at 4 bit = nibble

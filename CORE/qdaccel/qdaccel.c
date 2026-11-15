@@ -116,7 +116,8 @@ static void DrawWindow(void)
             }
             if (ctx->version >= 7) {                     /* on the same line: 4-bit fills / copies / copies of odd parity (the ROM's) */
                 DrawString("\p   4 bit "); NumToString((long)ctx->nibFill, s); DrawString(s);
-                if (ctx->version >= 8) DrawString(ctx->hwNib ? "\p (text: nibble template)" : "\p (no nibble template: text to the ROM)");
+                if (ctx->version >= 8) DrawString(!ctx->hwNib ? "\p (no nibble template: text to the ROM)" :
+                                                  ctx->nibText ? "\p (text on the nibble template, n: off)" : "\p (text to the ROM, n: nibble template)");
                 DrawString("\p/"); NumToString((long)ctx->nibCopy, s); DrawString(s);
                 DrawString("\p/"); NumToString((long)ctx->nibOdd, s); DrawString(s);
             }
@@ -163,6 +164,7 @@ int main(void)
                     char c = (char)(ev.message & charCodeMask);
                     if (c == 'q' || c == 'Q' || ctx == NULL || ctx->version < 3) quitting = true;
                     else if (c == 't' || c == 'T') { if (ctx->tplTest == 1) ctx->textOn = !ctx->textOn; }
+                    else if ((c == 'n' || c == 'N') && ctx->version >= 8 && ctx->hwNib) ctx->nibText = !ctx->nibText;
                     else if (c == '+' || c == '=') { if (ctx->textMin < 255) ctx->textMin++; }
                     else if (c == '-') { if (ctx->textMin > 1) ctx->textMin--; }
                     DrawWindow();

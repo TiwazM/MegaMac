@@ -194,13 +194,15 @@ int main(void)
         q = Put(q, "): text stays with the ROM, nothing to compare");
         Say(line);
     } else {
-        long wasOn = ctx->enabled, wasText = ctx->textOn, wasMin = ctx->textMin;
+        long wasOn = ctx->enabled, wasText = ctx->textOn, wasMin = ctx->textMin, wasNib = (ctx->version >= 8) ? ctx->nibText : 0;
         q = Put(line, "depth "); q = PutNum(q, nib ? 4 : bpp * 8); q = Put(q, ", template self-test passed, extension version "); q = PutNum(q, ctx->version);
         Say(line);
         HideCursor();
         ctx->enabled = 1; ctx->textMin = 1;
+        if (nib) ctx->nibText = 1;                               /* 4 bit: the nibble template, whatever the default */
         for (i = 0; i < NCASES; i++) RunCase(&cases[i]);
         ctx->enabled = wasOn; ctx->textOn = wasText; ctx->textMin = wasMin;
+        if (ctx->version >= 8) ctx->nibText = wasNib;
         r = win->portRect; ClipRect(&r);
         RGBForeColor(&blk); RGBBackColor(&wht);
         ShowCursor();

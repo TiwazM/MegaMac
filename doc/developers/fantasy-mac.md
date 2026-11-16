@@ -4811,3 +4811,16 @@ after TextCheck's fonts filled the cache: resets 4). So the run, not the pass, i
 now measures the question itself: at depth 4 on a core with the pass a THIRD column, the same
 rows with `acc.hwDst2` cleared (two commands a glyph), in the same run; and every case runs once
 untimed first (the cache's first render is not the call's cost). Tools ISO 23:21.
+
+**The pass measured (QDBench at depth 4 on M6-dst2-R6, the 23:21 ISO, 23:30): board-confirmed, the
+pass wins at every length.** ROM / one command (the pass) / two commands: 1 char Chicago 12 314 / 186
+/ 201 us, 5 chars 424 / 252 / 308, 10 chars 574 / 342 / 445, 43 chars 1592 / 970 / 1408, 43 chars
+Geneva 9 1201 / 951 / 1335: 1.6x the ROM (Geneva 9 1.2x; two commands were 1.1x / 0.9x). A glyph
+costs ~19 us on the blitter against ~29 with two commands and ~30 for the ROM - the halving
+predicted. 4-bit text stays ON by default on a core with the pass. The run itself was faster than
+the 23:20 one everywhere, the ROM rows included (1 char 561 -> 314): the untimed warm-up call and
+the run-to-run variance; the A/B inside one run is the proof. Fills 5.6x..7.7x, CopyBits 4.9x,
+InvertRect 5.0x at 16 colours. **M6-dst2-R6 (+0.060) = the REF** (thin; a re-roll on a later
+change is fine). The 4-bit work is complete: fills, copies, dithers, inverts, ROPs and text on the
+blitter at 16 colours; open at 4 bit only the copy from RAM (refused by design) and the GWorld
+copy with it.

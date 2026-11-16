@@ -287,8 +287,15 @@ verbatim so upstream merges stay easy:
   nibble through the RMW path, mask from the bit pair), a core build; the glyph cache itself is
   depth-independent). **Nibble template (2026-11-15 late night, build M6-nibtpl-R6 at +0.249 = the REF;
   board-confirmed: TextCheck at depth 4 all 17 cases match, PatCheck all ok; but SLOW - 47 us a glyph
-  against the ROM's 31 with two commands a glyph, so 4-bit text is OFF by default, `acc.nibText`,
-  the monitor's `n`; the fix = the blitter writing the shadow in the same command, DST2):**
+  against the ROM's 31 with two commands a glyph, so 4-bit text was OFF by default, `acc.nibText`,
+  the monitor's `n`. **dst2 (2026-11-16, M6-dst2-R6 at +0.060 = the REF, board-confirmed):** the
+  nibble template with TCTRL bit 7 writes the shadow in the same command (DST2 $2E/$30, DSTRIDE2
+  $32: a second pass per line from the line buffer, a byte a pixel; bit 7 reads back) - extension
+  version 10 `hwDst2`, one command a glyph, 4-bit text ON by default there: QDBench at depth 4
+  1 char 314 -> 186 us, 43 chars 1592 -> 970 (1.6x), Geneva 9 1.2x, ~19 us a glyph against the
+  ROM's ~30; QDBench's third column "2 cmds" measures the old way in the same run. Also in that
+  build: the help menu at 800x600 at 50 % (8-pixel cells) instead of the uneven 63 % - the reason
+  z486's menu looked cleaner; board-confirmed.):**
   (continued below) **Copy from RAM (2026-11-16, ram-copy, build M6-ramcopy-R6 at +0.095 = the REF;
   board-confirmed: PatCheck "GWorld copy" 15/15, QDBench's GWorld row 10638 -> 6250 us, 1.7x - the
   reader's four-line FIFO = M6-ramcopy2-R6 at +0.249, 5747 us, 1.8x; the one-time cache push = RCTRL

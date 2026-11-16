@@ -4773,7 +4773,7 @@ without the pass after one with it - all ok on the first run.
 core (the second command stays for M6-nibtpl); `acc.nibText` starts as `hwDst2` (4-bit text ON
 on a core with the pass, OFF with two commands a glyph). The monitor says "one command a glyph" /
 "two commands a glyph (no shadow pass)". Tools ISO 22:36. Build M6-dst2-R6 on the ramcopy3 REF
-started 22:37 (elab check first). To measure: TextCheck at 16 colours (17/17 again), QDBench's
+started 22:37 (elab check first), restarted 22:48 with the 800x600 menu: +0.060 ns at 23:11, 23 minutes, saved with the firmware patched in, not loaded. To measure: TextCheck at 16 colours (17/17 again), QDBench's
 text rows at depth 4 against the ROM (the two-command core: 0.7x..0.9x).
 
 **The menu at 800x600 (2026-11-16 evening):** Steve: z486's help menu scales so much cleaner. The

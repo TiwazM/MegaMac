@@ -1690,11 +1690,14 @@ begin
    qnice_audio_filter_o       <= '0';
    qnice_zoom_crop_o          <= qnice_rtg_native;
    -- the menu overlay's character size follows the HDMI mode (2026-10-25): the firmware
-   -- lays the menu out on 80 columns of characters, so a 640-pixel mode needs 8-pixel
-   -- characters (vga_osm.vhd's scale index 8 = 50%), 800 pixels 10 (index 6 = 63%), the
-   -- larger modes the full 16 (index 0); Megamiga has a menu option for this instead
-   qnice_osm_cfg_scaling_o    <= "100000000" when qnice_video_mode = C_VIDEO_HDMI_640_60 else
-                                 "001000000" when qnice_video_mode = C_VIDEO_SVGA_800_60 else
+   -- lays the menu out on 80 columns of characters, so the 640- and 800-pixel modes get
+   -- 8-pixel characters (vga_osm.vhd's scale index 8 = 50 %: the 8x8 font 1:1, crisp), the
+   -- larger modes the full 16 (index 0, the font doubled). 800x600 had 10-pixel cells
+   -- (index 6 = 63 %) until 2026-11-16: every fourth font row and column doubled, the
+   -- strokes uneven and soft next to z486's menu, which only knows 50 % and 100 %.
+   -- Megamiga has a menu option for this instead
+   qnice_osm_cfg_scaling_o    <= "100000000" when qnice_video_mode = C_VIDEO_HDMI_640_60 or
+                                                  qnice_video_mode = C_VIDEO_SVGA_800_60 else
                                  "000000001";
    qnice_ascal_mode_o         <= "00";
    qnice_ascal_polyphase_o    <= '0';

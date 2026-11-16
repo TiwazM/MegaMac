@@ -4775,3 +4775,11 @@ on a core with the pass, OFF with two commands a glyph). The monitor says "one c
 "two commands a glyph (no shadow pass)". Tools ISO 22:36. Build M6-dst2-R6 on the ramcopy3 REF
 started 22:37 (elab check first). To measure: TextCheck at 16 colours (17/17 again), QDBench's
 text rows at depth 4 against the ROM (the two-command core: 0.7x..0.9x).
+
+**The menu at 800x600 (2026-11-16 evening):** Steve: z486's help menu scales so much cleaner. The
+renderer (vga_osm.vhd) is the same in both cores; MegaMac asked it for 63 % at 800x600 (10-pixel
+cells for the 8x8 font: every fourth row and column doubled, the strokes uneven and soft), z486 only
+ever for 50 % (the font 1:1) or 100 % (doubled), after its 75 % had looked the same way. Now
+800x600 gets 50 % as 640x480 does (`mega65.vhd` `qnice_osm_cfg_scaling_o`); 1024x768 and 1080p
+keep the full size. In the M6-dst2-R6 build (restarted 22:48 with it; the elab check of dst2 was
+OK before).

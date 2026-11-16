@@ -4783,3 +4783,13 @@ ever for 50 % (the font 1:1) or 100 % (doubled), after its 75 % had looked the s
 800x600 gets 50 % as 640x480 does (`mega65.vhd` `qnice_osm_cfg_scaling_o`); 1024x768 and 1080p
 keep the full size. In the M6-dst2-R6 build (restarted 22:48 with it; the elab check of dst2 was
 OK before).
+
+**Speedometer's 8-bit images, closed (2026-11-16 evening):** the open question since ramcopy - why
+Speedometer's 8-bit row did not move with the copy from RAM (the 16-bit row did). The monitor
+after its colour test at 256 colours: StdText 16416 calls, 15370 refused as "screen" (a RAM port);
+StdBits 643, 433 "not the screen"; BitBlt 6117, 463 refused "dst". The test draws into an
+OFFSCREEN port and copies the result over; the drawing is the ROM's on the 68040 whatever the
+extension does (the blitter writes the VRAM only), and the copies to the screen already go through
+the engine (the copies-from-RAM count runs, one refusal for a colour table). Nothing left to take
+at 8 bit short of a RAM-destination engine, which would not beat the CPU at QuickDraw's own
+drawing. Not pursued.

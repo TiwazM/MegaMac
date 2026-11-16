@@ -4725,5 +4725,15 @@ the cache lookup and the queue drain: ~0.5 us). The way out of the second: the e
 data cache ONCE before the copy (`cpusha dc`, supervisor mode, pushes and invalidates the 4 KB L1;
 the L2 refills it) and sets a new register bit (RCTRL $2C bit 0, reading back = the capability), the
 reader then handshakes the first line only (the queue drain) and streams the rest: ~0.45 us a line,
-the row ~3.5 ms, ~3x the ROM. Not built; nothing but the benchmarks and Speedometer use the copy
-from RAM yet (Marathon copies by itself). M6-ramcopy2-R6 = the REF.
+the row ~3.5 ms, ~3x the ROM. Nothing but the benchmarks and Speedometer use the copy
+from RAM yet (Marathon copies by itself).
+
+**M6-ramcopy3-R6 (RCTRL, the one-time push; +0.249 on the ramcopy2 REF, loaded 01:40; the
+version-9 INIT of 00:58 sets the bit): PatCheck GWorld 15/15, QDBench's GWorld row 5747 -> 4405 us
+(2.4x the ROM; every other row unchanged).** 0.59 us a line against the 0.77 before: the per-line
+handshake was ~0.2 us of the pace, not the ~0.3 the 3x estimate assumed - what is left is the
+SDRAM's two slots a line plus the request's and the answer's trips (the dm port's read is the
+floor, ~0.45 us, and the reader's FIFO cannot hide the first line of a row). The next step
+beyond this is a wider read (two lines a request) or the controller's burst, a bigger change in
+`sdram_ctrl.v`; not planned while nothing but CopyBits-from-GWorld applications use it.
+M6-ramcopy3-R6 = the REF.

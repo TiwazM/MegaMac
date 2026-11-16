@@ -151,6 +151,7 @@ static void DrawContent(void)
     }
     TextFont(0); TextSize(12);
     MoveTo(16, 428); DrawString("\pClick: on/off.  t: text.  +/-: shortest string.  q: quit.");
+    if (back == NULL) DrawString("\p   (no back buffer)");
 }
 
 static void DrawWindow(void)
@@ -178,7 +179,7 @@ int main(void)
     SetRect(&r, 8, 42, 8 + 624, 42 + 436);          /* fits a 640x480 screen; Monaco 9 = 104 columns */
     win = NewCWindow(NULL, &r, "\pQDAccel", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
-    if (NewGWorld(&back, 0, &win->portRect, NULL, NULL, 0) != noErr) back = NULL;   /* the screen's depth; without it: direct */
+    if (NewGWorld(&back, 0, &win->portRect, NULL, NULL, useTempMem) != noErr) back = NULL;   /* the screen's depth, from temporary memory (272 KB at 8 bit - more than the application's heap); without it: direct */
     DrawWindow();
     while (!quitting) {
         if (WaitNextEvent(everyEvent, &ev, 60, NULL)) {

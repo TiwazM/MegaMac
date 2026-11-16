@@ -4744,4 +4744,4 @@ into the key prompt. Now it draws into an offscreen GWorld at the screen's depth
 in one CopyBits (the copy from RAM, on the blitter since M6-ramcopy; without a GWorld it draws
 directly), the window is 624 x 436 at (8, 42) (fits 640x480; Monaco 9 = 104 columns), the 4-bit
 counters have their own line, the old-port and copy-from-RAM lines are shorter and the prompt sits
-below everything. Tools ISO 22:24.
+below everything; the back buffer comes from temporary memory (the application heap is too small for 272 KB). Board-confirmed from the 22:29 ISO: no flicker, the monitor's own refreshes count as copies from RAM, "one cache push a copy" on the screen.

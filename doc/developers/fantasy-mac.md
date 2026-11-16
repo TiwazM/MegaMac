@@ -4793,3 +4793,10 @@ extension does (the blitter writes the VRAM only), and the copies to the screen 
 the engine (the copies-from-RAM count runs, one refusal for a colour table). Nothing left to take
 at 8 bit short of a RAM-destination engine, which would not beat the CPU at QuickDraw's own
 drawing. Not pursued.
+
+**Baseline for dst2 (QDBench at depth 4, extension version 10 on M6-ramcopy3-R6 = two commands a
+glyph, 2026-11-16 evening):** DrawText Chicago 12: 1 char 494 -> 204 us (2.4x), 5 chars 624 -> 317
+(1.9x), 10 chars 782 -> 643 (1.2x), 43 chars 1818 -> 1650 (1.1x); 43 chars Geneva 9 1414 -> 1579
+(0.8x). ~34 us a glyph on the blitter against the ROM's ~32 (the ROM's 4-bit text is slower than its
+8-bit: 494 vs 318 for one character). Fills 5.3x..7.1x, CopyBits 4.5x, InvertRect 4.8x, patXor 4.1x,
+the GWorld copy 1.0x (refused at 4 bit by design). The pass should halve the glyph cost.

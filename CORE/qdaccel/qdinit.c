@@ -64,7 +64,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 9, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 10, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -768,14 +768,18 @@ again:
                     tb = (short)(g->tbit + (cl - gl));
                     src = g->vram + (unsigned long)(ct - gt) * g->tbytes + (unsigned long)(tb >> 3);
                     if (scr.nib) {                       /* 4 bit (version 8): the nibble template on the packed screen, a byte
-                                                            template on the shadow - the core's blitter has both since M6-nibtpl */
+                                                            template on the shadow - the core's blitter has both since M6-nibtpl;
+                                                            version 10: one command with the shadow pass (dst2) on a core with it */
                         short px0 = (short)(cl - scr.bounds.left), px1 = (short)(cr - scr.bounds.left);
                         dst = scr.off + (unsigned long)(ct - scr.bounds.top) * scr.rowBytes + (unsigned long)(px0 >> 1);
                         BltTemplateX(src, g->tbytes, (unsigned short)(((tb & 7) + (cr - cl) + 7) >> 3),
-                                     (unsigned short)((tb & 7) | ((px0 & 1) ? BLT_TCTRL_ODDS : 0) | ((px1 & 1) ? BLT_TCTRL_ODDE : 0)),
-                                     dst, scr.rowBytes, (unsigned short)(((px1 - 1) >> 1) - (px0 >> 1) + 1), (unsigned short)(cb - ct), pat, 0);
-                        BltTemplate(src, g->tbytes, (unsigned short)(((tb & 7) + (cr - cl) + 7) >> 3), (unsigned short)(tb & 7),
-                                    Shadow(&scr, cl, ct), scr.pitch, (unsigned short)(cr - cl), (unsigned short)(cb - ct), (pix & 15) << 24, 1);
+                                     (unsigned short)((tb & 7) | ((px0 & 1) ? BLT_TCTRL_ODDS : 0) | ((px1 & 1) ? BLT_TCTRL_ODDE : 0) |
+                                                      (acc.hwDst2 ? BLT_TCTRL_DST2 : 0)),
+                                     dst, scr.rowBytes, (unsigned short)(((px1 - 1) >> 1) - (px0 >> 1) + 1), (unsigned short)(cb - ct), pat, 0,
+                                     Shadow(&scr, cl, ct), scr.pitch);
+                        if (!acc.hwDst2)
+                            BltTemplate(src, g->tbytes, (unsigned short)(((tb & 7) + (cr - cl) + 7) >> 3), (unsigned short)(tb & 7),
+                                        Shadow(&scr, cl, ct), scr.pitch, (unsigned short)(cr - cl), (unsigned short)(cb - ct), (pix & 15) << 24, 1);
                     } else {
                         dst = scr.off + (unsigned long)(ct - scr.bounds.top) * scr.rowBytes + (unsigned long)(cl - scr.bounds.left) * scr.bpp;
                         BltTemplate(src, g->tbytes, (unsigned short)(((tb & 7) + (cr - cl) + 7) >> 3), (unsigned short)(tb & 7),
@@ -1464,7 +1468,8 @@ void _start(void)
     if (*(unsigned char *)0xCB2 == 0) acc.hwRam = 0;         /* MMU32Bit: 24-bit addressing */
     if (Gestalt(0x766D2020L /* 'vm  ' */, &resp) == noErr && (resp & 1)) acc.hwRam = 0;   /* virtual memory: logical != physical */
     acc.hwRamPush = acc.hwRam ? (unsigned long)BltHasRamPush() : 0;   /* one cache push a copy instead of a handshake a line */
-    acc.nibText = 0;                                         /* off: two commands a glyph lose to the ROM from 10 characters on */
+    acc.hwDst2 = acc.hwNib ? (unsigned long)BltHasDst2() : 0;   /* the shadow pass (M6-dst2): one command a glyph at 4 bit */
+    acc.nibText = acc.hwDst2;                                /* with two commands a glyph (no pass) 4-bit text loses to the ROM: off */
     if (acc.hwRop) {
         unsigned long ramProbe[8];
         if (FlushCheck(-1, 0x1F0000UL, ramProbe) == 1) acc.flushSel = 0;

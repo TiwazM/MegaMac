@@ -329,8 +329,11 @@ begin
       -- MegaMac 2026-11-15: the nibble template (BPP 0): pixels x0 .. x0 + npix - 1 of each line,
       -- two a byte, the template bit xoff + k for pixel k; JAM1: a set bit paints PAT's high
       -- nibble, JAM2: a clear one BGPAT's; the nibbles outside the span are untouched
+      -- (dst2, 2026-11-16) dst2 >= 0: the shadow pass too - a byte a pixel (the nibble's value) at
+      -- dst2, dstr2 apart a line, TCTRL bit 7
       procedure ntemplate(src : natural; sstr : integer; tbytes, xoff : natural; dline : natural; x0 : natural; dstr : integer;
-                          npix, h : natural; pat, bg : std_logic_vector(31 downto 0); jam2 : boolean; rop : natural; what : string) is
+                          npix, h : natural; pat, bg : std_logic_vector(31 downto 0); jam2 : boolean; rop : natural; what : string;
+                          dst2 : integer := -1; dstr2 : integer := 0) is
          variable sa, da, bi, x, b0, b1 : integer;
          variable b : std_logic_vector(7 downto 0);
          variable nm : std_logic_vector(7 downto 0);
@@ -346,13 +349,20 @@ begin
                if x mod 2 = 0 then nm := x"F0"; else nm := x"0F"; end if;
                if b(7 - (bi mod 8)) = '1' then
                   model_put(ref, da + x / 2, patb(pat, 0), rop, nm);
+                  if dst2 >= 0 then model_put(ref, dst2 + y * dstr2 + k, "0000" & pat(31 downto 28), rop, x"FF"); end if;
                elsif jam2 then
                   model_put(ref, da + x / 2, patb(bg, 0), rop, nm);
+                  if dst2 >= 0 then model_put(ref, dst2 + y * dstr2 + k, "0000" & bg(31 downto 28), rop, x"FF"); end if;
                end if;
             end loop;
          end loop;
          tctrl := xoff;
          if jam2 then tctrl := tctrl + 8; end if;
+         if dst2 >= 0 then
+            tctrl := tctrl + 128;
+            reg(23, dst2 / 65536); reg(24, dst2 mod 65536);
+            reg(25, std_logic_vector(to_signed(dstr2, 16)));
+         end if;
          if x0 mod 2 = 1 then tctrl := tctrl + 32; end if;
          if (x0 + npix) mod 2 = 1 then tctrl := tctrl + 64; end if;
          reg(0, src / 65536); reg(1, src mod 65536);
@@ -436,6 +446,19 @@ begin
       ntemplate(9000, 8, 8, 0, 10400, 1, 64, 1, 2, x"C0000000", x"30000000", false, 0, "nibble template JAM1: one odd pixel");
       ntemplate(9000, 8, 8, 2, 10500, 1, 64, 30, 3, x"C0000000", x"30000000", true, 0, "nibble template JAM2: odd start, odd end");
       ntemplate(9000, 8, 8, 0, 10600, 0, 64, 32, 2, x"F0000000", x"00000000", false, 2, "nibble template JAM1 with XOR");
+      -- (dst2) the shadow pass: TCTRL bit 7 reads back; the packed line and the shadow's bytes
+      reg(13, 16#80#); rd(13, v);
+      if v(7) /= '1' then report "FAIL: TCTRL bit 7 (the shadow pass) does not read back" severity error; errors <= errors + 1; else report "ok: TCTRL bit 7 reads back"; end if;
+      ntemplate(9000, 8, 8, 0, 11000, 0, 64, 40, 3, x"C0000000", x"30000000", false, 0, "shadow pass JAM1: even start, even end", 20000, 128);
+      ntemplate(9000, 8, 8, 3, 11000, 1, 64, 37, 3, x"C0000000", x"30000000", false, 0, "shadow pass JAM1: odd start, even end, bit 3, odd shadow byte", 20401, 128);
+      ntemplate(9001, 8, 8, 5, 11100, 2, 64, 41, 3, x"C0000000", x"30000000", false, 0, "shadow pass JAM1: odd source, even start, odd end, bit 5", 20800, 128);
+      ntemplate(9000, 8, 8, 7, 11200, 3, 64, 33, 3, x"C0000000", x"30000000", false, 0, "shadow pass JAM1: odd start, odd end, bit 7", 21200, 128);
+      ntemplate(9000, 8, 8, 1, 11301, 5, 64, 23, 2, x"C0000000", x"30000000", false, 0, "shadow pass JAM1: odd line byte, odd start, odd end", 21601, 128);
+      ntemplate(9000, 8, 8, 0, 11400, 1, 64, 1, 2, x"C0000000", x"30000000", false, 0, "shadow pass JAM1: one odd pixel", 21900, 128);
+      ntemplate(9000, 8, 8, 2, 11500, 1, 64, 30, 3, x"C0000000", x"30000000", true, 0, "shadow pass JAM2: odd start, odd end", 22200, 128);
+      ntemplate(9000, 8, 8, 0, 11600, 0, 64, 32, 2, x"F0000000", x"00000000", false, 2, "shadow pass JAM1 with XOR", 22600, 128);
+      ntemplate(9000, 8, 8, 4, 11700, 0, 64, 20, 2, x"A0000000", x"50000000", true, 0, "shadow pass JAM2, a negative shadow stride", 23100, -128);
+      ntemplate(9000, 8, 8, 0, 11800, 0, 64, 40, 1, x"C0000000", x"30000000", false, 0, "nibble template without the pass after one with it");
 
       -- (ram-copy) the copy from RAM: RSRC's high word reads back; aligned and unaligned starts,
       -- rows inside one line, across lines, odd widths, a negative stride, a raster operation

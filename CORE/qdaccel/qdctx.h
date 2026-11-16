@@ -113,6 +113,9 @@ typedef struct Ctx {
        (ctSeed), 3 a 4-bit screen */
     unsigned long hwRam, rcCopies, rcWhy[4];
     unsigned long hwRamPush;       /* the core's reader takes the "pushed" bit (M6-ramcopy3): one handshake a copy */
+    /* version 10 (2026-11-16): the blitter's nibble template writes the expander's shadow in the same command
+       (dst2, M6-dst2): one command a glyph at 4 bit, so nibText starts ON on such a core */
+    unsigned long hwDst2;
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

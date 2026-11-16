@@ -34,6 +34,9 @@
 #define BLT_RSRC_HI  0x28        /* 2026-11-16 (ram-copy): the Macintosh source address of CMD 4; the high word reads back */
 #define BLT_RSRC_LO  0x2A
 #define BLT_RCTRL    0x2C        /* ram-copy: bit 0 = the data cache is pushed (one handshake a copy); reads back */
+#define BLT_DST2_HI  0x2E        /* dst2 (2026-11-16): the nibble template's shadow pass - a byte a pixel at DST2, */
+#define BLT_DST2_LO  0x30        /* DSTRIDE2 apart a line, with TCTRL bit 7; TCTRL bit 7 reads back on a core with it */
+#define BLT_DSTRIDE2 0x32
 
 #define BLT_ROP_COPY 0
 #define BLT_ROP_OR   1
@@ -67,6 +70,15 @@ static inline int BltHasNibTpl(void)
     int r;
     BLT_REG(BLT_TCTRL) = BLT_TCTRL_ODDS | BLT_TCTRL_ODDE;
     r = (BLT_REG(BLT_TCTRL) & 0x60) == 0x60;
+    BLT_REG(BLT_TCTRL) = 0;
+    return r;
+}
+#define BLT_TCTRL_DST2  0x80     /* the shadow pass (dst2) */
+static inline int BltHasDst2(void)
+{
+    int r;
+    BLT_REG(BLT_TCTRL) = BLT_TCTRL_DST2;
+    r = (BLT_REG(BLT_TCTRL) & 0x80) == 0x80;
     BLT_REG(BLT_TCTRL) = 0;
     return r;
 }
@@ -240,13 +252,17 @@ static inline void BltTemplate(unsigned long src, short sstride, unsigned short 
     BLT_REG(BLT_CMD)     = BLT_CMD_TEMPLATE;
 }
 /* the template with the whole TCTRL word: the bit offset plus JAM2 / ODDS / ODDE; bpp 0 = the
-   nibble template (width = destination BYTES, two pixels each) */
+   nibble template (width = destination BYTES, two pixels each); with BLT_TCTRL_DST2 in tctrl
+   the shadow pass too: a byte a pixel at dst2, dstride2 apart a line (a core with dst2) */
 static inline void BltTemplateX(unsigned long src, short sstride, unsigned short tbytes, unsigned short tctrl,
                                 unsigned long dst, short dstride, unsigned short width, unsigned short height,
-                                unsigned long pat, unsigned short bpp)
+                                unsigned long pat, unsigned short bpp, unsigned long dst2, short dstride2)
 {
     BltWait();
     BLT_REG(BLT_ROP)     = BLT_ROP_COPY;
+    BLT_REG(BLT_DST2_HI) = (unsigned short)(dst2 >> 16);
+    BLT_REG(BLT_DST2_LO) = (unsigned short)dst2;
+    BLT_REG(BLT_DSTRIDE2) = (unsigned short)dstride2;
     BLT_REG(BLT_SRC_HI)  = (unsigned short)(src >> 16);
     BLT_REG(BLT_SRC_LO)  = (unsigned short)src;
     BLT_REG(BLT_DST_HI)  = (unsigned short)(dst >> 16);

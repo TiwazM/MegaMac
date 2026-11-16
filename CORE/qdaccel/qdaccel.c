@@ -122,6 +122,7 @@ static void DrawContent(void)
                 DrawString("\p/"); NumToString((long)ctx->nibOdd, s); DrawString(s);
                 if (ctx->version >= 8) DrawString(!ctx->hwNib ? "\p (no nibble template: text to the ROM)" :
                                                   ctx->nibText ? "\p (text on the nibble template, n: off)" : "\p (text to the ROM, n: nibble template)");
+                if (ctx->version >= 10 && ctx->hwNib) DrawString(ctx->hwDst2 ? "\p, one command a glyph" : "\p, two commands a glyph (no shadow pass)");
             }
         }
         if (ctx->version >= 4) {                 /* old-style ports on the screen, the _BitBlt hook's pattern gate */

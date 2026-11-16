@@ -4745,3 +4745,33 @@ in one CopyBits (the copy from RAM, on the blitter since M6-ramcopy; without a G
 directly), the window is 624 x 436 at (8, 42) (fits 640x480; Monaco 9 = 104 columns), the 4-bit
 counters have their own line, the old-port and copy-from-RAM lines are shorter and the prompt sits
 below everything; the back buffer comes from temporary memory (the application heap is too small for 272 KB). Board-confirmed from the 22:29 ISO: no flicker, the monitor's own refreshes count as copies from RAM, "one cache push a copy" on the screen.
+
+### 2026-11-16 (evening): the shadow pass (dst2) - one command a glyph at 4 bit
+
+Steve: finish 8 and 4 bit before the network. The 4-bit text was correct on the nibble template
+(M6-nibtpl, TextCheck 17/17) but slower than the ROM - 47 us a glyph against its 31 - because each
+glyph took two commands: the nibble template on the packed screen and a byte template on the
+expander's 8-bit shadow (mac_vexp.vhd fills the shadow from the CPU's writes only, so a blitter
+write must fill it itself). The fix named that night: the blitter writes the shadow in the same
+command.
+
+**rtg_blitter.vhd, the shadow pass:** a nibble template with TCTRL bit 7 set does every line
+twice - first the packed nibbles as before, then, from the line buffer it already holds, a BYTE
+template to DST2 ($2E/$30; DSTRIDE2 $32 apart a line): a byte a pixel, the high nibble of PAT
+(BGPAT) as the value (= the palette index the expander would have written), the same template
+bits, JAM2, inversion, ROP and plane mask, as many bytes as the packed line has pixels (two a byte
+less ODDS/ODDE). Inside: `pass2` runs E_LINE a second time with `dline2`/`v_npix` and goes
+straight to E_TPRE (no source read), the staging's byte branch takes `spat`/`sbg` and pixel 0
+for both lanes, the old block is read for the pass only with a ROP or a plane mask (`rmw2`),
+E_NEXT clears the pass and steps `dline2`. TCTRL reads back 8 bits now (bit 7 = the capability;
+M6-nibtpl reads it as 0). tb_blitter: TCTRL bit 7, nine shadow-pass cases (every nibble case
+with a shadow, odd shadow bytes, JAM2, XOR, a negative shadow stride) and a nibble template
+without the pass after one with it - all ok on the first run.
+
+**Extension version 10:** `hwDst2` (`BltHasDst2`), `BltTemplateX` takes dst2/dstride2, PatchText's
+4-bit path sends ONE command with `BLT_TCTRL_DST2` and the shadow's address and pitch on such a
+core (the second command stays for M6-nibtpl); `acc.nibText` starts as `hwDst2` (4-bit text ON
+on a core with the pass, OFF with two commands a glyph). The monitor says "one command a glyph" /
+"two commands a glyph (no shadow pass)". Tools ISO 22:36. Build M6-dst2-R6 on the ramcopy3 REF
+started 22:37 (elab check first). To measure: TextCheck at 16 colours (17/17 again), QDBench's
+text rows at depth 4 against the ROM (the two-command core: 0.7x..0.9x).

@@ -37,6 +37,15 @@
 -- bit offset in TCTRL is that of the first pixel INSIDE the span. TCTRL reads back on a core
 -- with this mode (bits 6:0; an older core reads 0). The ROP and the plane mask apply as usual.
 --
+-- The shadow pass (MegaMac 2026-11-16, dst2): a nibble template with TCTRL bit 7 set writes
+-- each line a second time as a BYTE template - one byte a pixel, the high nibble of PAT (BGPAT)
+-- as the byte's value, the same template bits, JAM2, inversion, ROP and plane mask - to DST2
+-- ($2E/$30), DSTRIDE2 ($32) apart a line, as many bytes as the packed line has pixels (two a
+-- byte less the nibbles outside the span). That is the expander's 8-bit shadow of a 16-colour
+-- screen (mac_vexp.vhd, VRAM + $200000), which the CPU's writes fill and a blitter write must
+-- fill itself: one command a glyph instead of two. The source line is read once (the line
+-- buffer holds it for both passes). TCTRL bit 7 reads back on a core with the pass.
+--
 -- Copy from RAM (MegaMac 2026-11-16, ram-copy): CMD 4 copies from the Macintosh RAM into the board
 -- memory - a game's frame copy (CopyBits from an offscreen buffer), the one copy the blitter could
 -- not take. The source is the 32-bit Macintosh byte address RSRC ($28/$2A), SSTRIDE apart a line,
@@ -144,7 +153,9 @@ architecture synthesis of rtg_blitter is
    signal m_par_rsrc   : std_logic_vector(31 downto 0) := (others => '0');   -- ram-copy: the Macintosh source address
    signal m_par_rctrl  : std_logic := '0';                                    -- ram-copy: bit 0 = the cache is pushed
    signal m_par_tbytes : std_logic_vector(12 downto 0) := (others => '0');
-   signal m_par_tctrl  : std_logic_vector( 6 downto 0) := (others => '0');
+   signal m_par_tctrl  : std_logic_vector( 7 downto 0) := (others => '0');   -- bit 7 (dst2): the shadow pass
+   signal m_par_dst2   : std_logic_vector(21 downto 0) := (others => '0');   -- dst2: the shadow's address and stride
+   signal m_par_dstr2  : std_logic_vector(15 downto 0) := (others => '0');
    signal m_par_bgpat  : std_logic_vector(31 downto 0) := (others => '0');
    signal m_par_mask   : std_logic_vector( 7 downto 0) := (others => '1');
    signal m_par_rop    : std_logic_vector( 2 downto 0) := (others => '0');
@@ -195,6 +206,13 @@ architecture synthesis of rtg_blitter is
    signal nib          : std_logic := '0';                          -- nibble template (BPP 0)
    signal odds         : std_logic := '0';                          -- the first byte's high nibble is outside
    signal odde         : std_logic := '0';                          -- the last byte's low nibble is outside
+   signal dst2en       : std_logic := '0';                          -- dst2: the nibble template's shadow pass is on
+   signal pass2        : std_logic := '0';                          -- dst2: this line's shadow pass is running
+   signal dline2       : unsigned(21 downto 0) := (others => '0');  -- dst2: the shadow line's byte address
+   signal dstr2        : signed(15 downto 0) := (others => '0');
+   signal spat         : std_logic_vector(7 downto 0) := (others => '0');   -- dst2: the shadow's bytes (PAT's, BGPAT's nibble)
+   signal sbg          : std_logic_vector(7 downto 0) := (others => '0');
+   signal rmw2         : std_logic := '0';                          -- dst2: the shadow pass reads the old block (ROP, mask)
    signal bgpat        : std_logic_vector(31 downto 0) := (others => '0');
    signal mask         : std_logic_vector(7 downto 0) := (others => '1');
    signal masked       : std_logic := '0';
@@ -325,7 +343,10 @@ begin
                      m_req     <= not m_req;
                   end if;
                when 12 => m_par_tbytes             <= m_data_i(12 downto 0);
-               when 13 => m_par_tctrl              <= m_data_i(6 downto 0);
+               when 13 => m_par_tctrl              <= m_data_i(7 downto 0);
+               when 23 => m_par_dst2(21 downto 16) <= m_data_i(5 downto 0);     -- dst2
+               when 24 => m_par_dst2(15 downto 0)  <= m_data_i;
+               when 25 => m_par_dstr2              <= m_data_i;
                when 16 => m_par_bgpat(31 downto 16) <= m_data_i;
                when 17 => m_par_bgpat(15 downto 0)  <= m_data_i;
                when 18 => m_par_mask               <= m_data_i(7 downto 0);
@@ -341,7 +362,7 @@ begin
          case to_integer(unsigned(m_rs_i)) is
             when 11     => m_dout(0) <= (m_req xor m_ack) or m_hold_i;
             when 15     => m_dout    <= x"B11B";
-            when 13     => m_dout(6 downto 0) <= m_par_tctrl;     -- nibble template: reads back
+            when 13     => m_dout(7 downto 0) <= m_par_tctrl;     -- nibble template: reads back (bit 7: the shadow pass)
             when 19     => m_dout(2 downto 0) <= m_par_rop;
             when 20     => m_dout             <= m_par_rsrc(31 downto 16);    -- ram-copy: reads back
             when 22     => m_dout(0)          <= m_par_rctrl;
@@ -418,6 +439,7 @@ begin
       variable v_last  : std_logic;
       variable v_b0    : std_logic;
       variable v_b1    : std_logic;
+      variable v_npix  : unsigned(13 downto 0);                 -- dst2: the pixels of a packed line
    begin
       if rising_edge(h_clk_i) then
          rl_req_meta <= rl_req_i;
@@ -447,6 +469,17 @@ begin
                   odds  <= m_par_tctrl(5);
                   odde  <= m_par_tctrl(6);
                   nib   <= m_par_cmd(1) and m_par_cmd(0) and not m_par_cmd(2) and not (m_par_bpp(2) or m_par_bpp(1) or m_par_bpp(0));
+                  dst2en <= m_par_tctrl(7);
+                  pass2  <= '0';
+                  dline2 <= unsigned(m_par_dst2);
+                  dstr2  <= signed(m_par_dstr2);
+                  spat   <= "0000" & m_par_pat(31 downto 28);
+                  sbg    <= "0000" & m_par_bgpat(31 downto 28);
+                  if m_par_mask = x"FF" and m_par_rop = "000" then
+                     rmw2 <= '0';
+                  else
+                     rmw2 <= '1';
+                  end if;
                   bgpat <= m_par_bgpat;
                   mask  <= m_par_mask;
                   rop   <= m_par_rop;
@@ -477,6 +510,23 @@ begin
             when E_LINE =>                               -- set up one line
                if lines = 0 or width = 0 then
                   state <= E_DONE;
+               elsif pass2 = '1' then                    -- dst2: the shadow pass of this line - a byte template
+                  v_npix := shift_left(resize(width, 14), 1);   -- from the line buffer, as many bytes as pixels
+                  if odds = '1' then v_npix := v_npix - 1; end if;
+                  if odde = '1' then v_npix := v_npix - 1; end if;
+                  if v_npix = 0 then
+                     state <= E_NEXT;
+                  else
+                     v_send      := dline2 + resize(v_npix, 22) - 1;
+                     wr_first    <= dline2(21 downto 1);
+                     wr_word     <= dline2(21 downto 1);
+                     wr_last     <= v_send(21 downto 1);
+                     first_lane0 <= not dline2(0);
+                     last_lane1  <= v_send(0);
+                     pidx        <= "00";
+                     st_t        <= (others => '0');
+                     state       <= E_TPRE;
+                  end if;
                else
                   v_send      := dline + resize(width, 22) - 1;
                   wr_first    <= dline(21 downto 1);
@@ -594,7 +644,9 @@ begin
                else                                      -- word 0 is in buf_rdata now
                   tcur  <= buf_rdata;
                   tw    <= (others => '0');
-                  if nib = '1' and odds = '1' then      -- two bits a byte: a missing lane 0 is two, an odd start one more
+                  if pass2 = '1' then                   -- dst2: a byte a pixel on the shadow
+                     tofs  <= to_integer(sline(0) & xoff) - to_integer(dline2(0 downto 0));
+                  elsif nib = '1' and odds = '1' then   -- two bits a byte: a missing lane 0 is two, an odd start one more
                      tofs  <= to_integer(sline(0) & xoff) - 2 * to_integer(dline(0 downto 0)) - 1;
                   elsif nib = '1' then
                      tofs  <= to_integer(sline(0) & xoff) - 2 * to_integer(dline(0 downto 0));
@@ -617,7 +669,7 @@ begin
                   st_k      <= resize(wr_word - wr_first, 12) + ("00000000000" & d1) - 1;
                   buf_raddr <= resize(wr_word - wr_first, 12) + ("00000000000" & d1) - 1;
                end if;
-               if rmw = '1' then
+               if (rmw = '1' and pass2 = '0') or (rmw2 = '1' and pass2 = '1') then
                   state  <= E_DRD_REQ;                   -- first the old contents of the block
                else
                   state  <= E_STAGE;
@@ -664,7 +716,7 @@ begin
                      v_i := to_integer(st_t);
                      v_w := pbyte(pat, pnext(pidx, 1, bpp)) & pbyte(pat, pidx);
                      pidx <= pnext(pidx, 2, bpp);
-                  elsif nib = '1' then
+                  elsif nib = '1' and pass2 = '0' then
                      -- nibble template: two bits a lane, the first in the high nibble; a nibble
                      -- outside the span (an odd start or end) or, JAM1, with its bit clear keeps
                      -- the old value through the nibble mask
@@ -710,8 +762,13 @@ begin
                      -- template: the bit of the pixel in each lane; lane 1 is the next pixel if
                      -- its byte starts one
                      v_i  := to_integer(st_t);
-                     v_p1 := pnext(pidx, 1, bpp);
-                     v_p2 := pnext(pidx, 2, bpp);
+                     if pass2 = '1' then                 -- dst2: one byte a pixel
+                        v_p1 := "00";
+                        v_p2 := "00";
+                     else
+                        v_p1 := pnext(pidx, 1, bpp);
+                        v_p2 := pnext(pidx, 2, bpp);
+                     end if;
                      v_o  := tofs;
                      v_b0 := tbit(tcur, buf_rdata, v_o) xor inv;
                      if v_p1 = "00" then
@@ -721,15 +778,20 @@ begin
                      if v_p2 = "00" then
                         v_o := v_o + 1;
                      end if;
-                     if v_b0 = '1' then
-                        v_w(7 downto 0)  := pbyte(pat, pidx);
+                     if pass2 = '1' then
+                        if v_b0 = '1' then v_w(7 downto 0)  := spat; else v_w(7 downto 0)  := sbg; end if;
+                        if v_b1 = '1' then v_w(15 downto 8) := spat; else v_w(15 downto 8) := sbg; end if;
                      else
-                        v_w(7 downto 0)  := pbyte(bgpat, pidx);
-                     end if;
-                     if v_b1 = '1' then
-                        v_w(15 downto 8) := pbyte(pat, v_p1);
-                     else
-                        v_w(15 downto 8) := pbyte(bgpat, v_p1);
+                        if v_b0 = '1' then
+                           v_w(7 downto 0)  := pbyte(pat, pidx);
+                        else
+                           v_w(7 downto 0)  := pbyte(bgpat, pidx);
+                        end if;
+                        if v_b1 = '1' then
+                           v_w(15 downto 8) := pbyte(pat, v_p1);
+                        else
+                           v_w(15 downto 8) := pbyte(bgpat, v_p1);
+                        end if;
                      end if;
                      pidx <= v_p2;
                      if v_o >= 16 then                   -- on to the next buffer word
@@ -749,7 +811,7 @@ begin
                   if v_wa = wr_last and last_lane1 = '0' then
                      v_be(1) := '0';
                   end if;
-                  if nib = '1' then                      -- nibble template: a byte with no nibble drawn is skipped
+                  if nib = '1' and pass2 = '0' then      -- nibble template: a byte with no nibble drawn is skipped
                      if v_nmask(7 downto 0) = x"00" then v_be(0) := '0'; end if;
                      if v_nmask(15 downto 8) = x"00" then v_be(1) := '0'; end if;
                   elsif expd = '1' and jam2 = '0' then   -- JAM1: clear bits are not written
@@ -761,7 +823,7 @@ begin
                      when "011"  => v_w := st_dd(v_i) and not v_w;
                      when others => null;
                   end case;
-                  if nib = '1' then                      -- nibble template: the nibble mask, the plane mask on top
+                  if nib = '1' and pass2 = '0' then      -- nibble template: the nibble mask, the plane mask on top
                      v_nmask := v_nmask and (mask & mask);
                      v_w := (st_dd(v_i) and not v_nmask) or (v_w and v_nmask);
                   elsif masked = '1' then                -- plane mask: keep the other bits
@@ -781,7 +843,12 @@ begin
                   if fidx = st_n - 1 then
                      wr_word <= wr_word + st_n;
                      if resize(wr_word, 22) + st_n > resize(wr_last, 22) then
-                        state <= E_NEXT;
+                        if nib = '1' and dst2en = '1' and pass2 = '0' then   -- dst2: the line again, on the shadow
+                           pass2 <= '1';
+                           state <= E_LINE;
+                        else
+                           state <= E_NEXT;
+                        end if;
                      else
                         state <= E_WR_CHUNK;
                      end if;
@@ -789,6 +856,8 @@ begin
                end if;
 
             when E_NEXT =>
+               pass2  <= '0';
+               dline2 <= unsigned(signed(dline2) + resize(dstr2, 22));
                sline <= unsigned(signed(sline) + resize(sstr, 22));
                rline <= unsigned(signed(rline) + resize(sstr, 32));
                dline <= unsigned(signed(dline) + resize(dstr, 22));

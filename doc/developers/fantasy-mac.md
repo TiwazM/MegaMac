@@ -4782,7 +4782,7 @@ cells for the 8x8 font: every fourth row and column doubled, the strokes uneven 
 ever for 50 % (the font 1:1) or 100 % (doubled), after its 75 % had looked the same way. Now
 800x600 gets 50 % as 640x480 does (`mega65.vhd` `qnice_osm_cfg_scaling_o`); 1024x768 and 1080p
 keep the full size. In the M6-dst2-R6 build (restarted 22:48 with it; the elab check of dst2 was
-OK before).
+OK before). Board-confirmed 23:20 on M6-dst2-R6: Steve, "help text is way better".
 
 **Speedometer's 8-bit images, closed (2026-11-16 evening):** the open question since ramcopy - why
 Speedometer's 8-bit row did not move with the copy from RAM (the 16-bit row did). The monitor

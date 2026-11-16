@@ -34,7 +34,7 @@ static const void *names[B_N] = {
     "\pInvertRect 400x300", "\pInvertRect 60x16", "\pPaintRect patXor gray 400x300", "\pCopyBits srcOr 300x200",
     "\pCopyBits 400x300 from a GWorld" };   /* 2026-11-15: a game's frame copy (Marathon: 640x480 a frame = 2.56 of this) - RAM to the screen, the ROM's at every depth */
 static const char fox[] = "The quick brown fox jumps over the lazy dog";
-static unsigned long us[2][B_N];
+static unsigned long us[3][B_N];       /* ROM, the blitter, (depth 4 with the shadow pass) the blitter with two commands a glyph */
 static int done = 0, npass = 1;
 static WindowPtr win;
 static Boolean quitting = false;
@@ -44,7 +44,7 @@ static GrafPort oldPort;                 /* an old-style GrafPort on the screen 
 static short depth;
 static GWorldPtr gw = NULL;             /* the offscreen source of B_GWCOPY, at the screen's depth */
 static Ctx *ctx;                         /* the QDAccel extension's state block, NULL = not installed */
-static long wasOn = 0, wasText = 0, wasMin = 0, wasNib = 0;
+static long wasOn = 0, wasText = 0, wasMin = 0, wasNib = 0, wasDst2 = 0;
 
 static void Body(int which)
 {
@@ -101,6 +101,7 @@ static void RunOne(int pass, int which)
 {
     unsigned long t0, t1, guard = 0, n = 0;
     if (which == B_TEXTG9) { TextFont(4); TextSize(9); } else { TextFont(0); TextSize(12); }
+    Body(which);                                 /* once untimed: the glyph cache's first render of a string's glyphs is not the call's cost */
     t0 = TickCount();
     while (TickCount() == t0 && ++guard < 400000UL) ;
     t0 = TickCount();
@@ -128,6 +129,7 @@ static void DrawWindow(void)
         if (ctx->version >= 3) {
             if (ctx->tplTest != 1) { DrawString("\p; text with the ROM (self-test "); NumToString(ctx->tplTest, s); DrawString(s); DrawString("\p)"); }
             else DrawString(wasText ? "\p; text on the blitter" : "\p; text is switched off, ON here for the blitter column");
+            if (npass == 3) DrawString("\p; 3rd column: two commands a glyph");
         }
         if (ctx->version >= 5) {
             MoveTo(16, 48); DrawString(ctx->hwRop ? "\pcore with raster operations and the cache sweep (no flush after a blit)"
@@ -135,7 +137,8 @@ static void DrawWindow(void)
         }
         MoveTo(220, 60); DrawString("\pROM");
         MoveTo(290, 60); DrawString("\pblitter");
-        MoveTo(360, 60); DrawString("\pgain");
+        if (npass == 3) { MoveTo(360, 60); DrawString("\p2 cmds"); }
+        MoveTo(npass == 3 ? 430 : 360, 60); DrawString("\pgain");
     }
     for (i = 0; i < B_N; i++) {
         short y = 72 + 12 * i;
@@ -146,9 +149,9 @@ static void DrawWindow(void)
             if (k < done) { NumToString((long)us[p][i], s); DrawString(s); }
             else if (k == done) DrawString("\p...");
         }
-        if (npass == 2 && B_N + i < done && us[1][i] != 0) {       /* the gain, one decimal */
+        if (npass >= 2 && B_N + i < done && us[1][i] != 0) {       /* the gain, one decimal */
             unsigned long g = us[0][i] * 10 / us[1][i];
-            MoveTo(360, y); NumToString((long)(g / 10), s); DrawString(s); DrawString("\p.");
+            MoveTo(npass == 3 ? 430 : 360, y); NumToString((long)(g / 10), s); DrawString(s); DrawString("\p.");
             NumToString((long)(g % 10), s); DrawString(s); DrawString("\p x");
         }
     }
@@ -172,8 +175,9 @@ int main(void)
         wasOn = ctx->enabled;
         if (ctx->version >= 3) { wasText = ctx->textOn; wasMin = ctx->textMin; }
         if (ctx->version >= 8 && ctx->hwNib) { wasNib = ctx->nibText; ctx->nibText = 1; }   /* the blitter column measures 4-bit text on the nibble template */
+        if (ctx->version >= 10 && ctx->hwNib && ctx->hwDst2 && depth == 4) { npass = 3; wasDst2 = ctx->hwDst2; }   /* and a third pass with the pass off: two commands a glyph, same run */
     }
-    SetRect(&r, 30, 40, 30 + 460, 40 + 660);
+    SetRect(&r, 30, 40, 30 + (npass == 3 ? 520 : 460), 40 + 660);
     win = NewCWindow(NULL, &r, "\pQDBench", true, documentProc, (WindowPtr)-1L, true, 0);
     OpenPort(&oldPort);                          /* the whole screen, origin 0,0; never drawn outside the window's area */
     SetPort(win);
@@ -196,11 +200,13 @@ int main(void)
     while (done < npass * B_N) {
         int pass = done / B_N;
         if (ctx != NULL) {
-            ctx->enabled = pass;                 /* pass 0: everything with the ROM */
-            if (ctx->version >= 3 && pass == 1) { ctx->textOn = (ctx->tplTest == 1); ctx->textMin = 1; }
+            ctx->enabled = pass != 0;            /* pass 0: everything with the ROM */
+            if (ctx->version >= 3 && pass >= 1) { ctx->textOn = (ctx->tplTest == 1); ctx->textMin = 1; }
+            if (pass == 2) ctx->hwDst2 = 0;      /* the third column: the nibble template without the shadow pass */
         }
         RunOne(pass, done % B_N);
         if (ctx != NULL) {
+            if (npass == 3) ctx->hwDst2 = wasDst2;
             ctx->enabled = wasOn;
             if (ctx->version >= 3) { ctx->textOn = wasText; ctx->textMin = wasMin; }
         }

@@ -4800,3 +4800,14 @@ glyph, 2026-11-16 evening):** DrawText Chicago 12: 1 char 494 -> 204 us (2.4x), 
 (0.8x). ~34 us a glyph on the blitter against the ROM's ~32 (the ROM's 4-bit text is slower than its
 8-bit: 494 vs 318 for one character). Fills 5.3x..7.1x, CopyBits 4.5x, InvertRect 4.8x, patXor 4.1x,
 the GWorld copy 1.0x (refused at 4 bit by design). The pass should halve the glyph cost.
+
+**M6-dst2-R6 on the board (23:20):** TextCheck at depth 4: all 17 cases match the ROM with the pass
+(the monitor: "one command a glyph"). QDBench's text rows, though, came out SLOWER than the
+baseline an hour before: 1 char 204 -> 240 us, 5 chars 317 -> 648, 43 chars 1650 -> 2109, Geneva 9
+1579 -> 2074 - and so did the ROM column (494 -> 561, 1818 -> 1879: nothing of the ROM's changed)
+and every small blitter row (EraseRect 60x16 236 -> 279, InvertRect 60x16 202 -> 232, no change
+on those paths); the 5-char row is out of line with its neighbours (a glyph cache reset during it,
+after TextCheck's fonts filled the cache: resets 4). So the run, not the pass, is suspect. QDBench
+now measures the question itself: at depth 4 on a core with the pass a THIRD column, the same
+rows with `acc.hwDst2` cleared (two commands a glyph), in the same run; and every case runs once
+untimed first (the cache's first render is not the call's cost). Tools ISO 23:21.

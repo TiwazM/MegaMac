@@ -4729,7 +4729,7 @@ the row ~3.5 ms, ~3x the ROM. Nothing but the benchmarks and Speedometer use the
 from RAM yet (Marathon copies by itself).
 
 **M6-ramcopy3-R6 (RCTRL, the one-time push; +0.249 on the ramcopy2 REF, loaded 01:40; the
-version-9 INIT of 00:58 sets the bit): PatCheck GWorld 15/15, QDBench's GWorld row 5747 -> 4405 us
+version-9 INIT of 00:58 sets the bit; loaded 2026-11-16 ~22:10, the evening after the build): PatCheck GWorld 15/15, QDBench's GWorld row 5747 -> 4405 us
 (2.4x the ROM; every other row unchanged).** 0.59 us a line against the 0.77 before: the per-line
 handshake was ~0.2 us of the pace, not the ~0.3 the 3x estimate assumed - what is left is the
 SDRAM's two slots a line plus the request's and the answer's trips (the dm port's read is the
@@ -4737,3 +4737,11 @@ floor, ~0.45 us, and the reader's FIFO cannot hide the first line of a row). The
 beyond this is a wider read (two lines a request) or the controller's burst, a bigger change in
 `sdram_ctrl.v`; not planned while nothing but CopyBits-from-GWorld applications use it.
 M6-ramcopy3-R6 = the REF.
+
+**The monitor (QDAccel) redrawn (2026-11-16 evening):** it flickered - the whole window erased and
+redrawn once a second on the screen - and its longest lines ran off the right edge, the last one
+into the key prompt. Now it draws into an offscreen GWorld at the screen's depth and copies it over
+in one CopyBits (the copy from RAM, on the blitter since M6-ramcopy; without a GWorld it draws
+directly), the window is 624 x 436 at (8, 42) (fits 640x480; Monaco 9 = 104 columns), the 4-bit
+counters have their own line, the old-port and copy-from-RAM lines are shorter and the prompt sits
+below everything. Tools ISO 22:24.

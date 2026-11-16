@@ -39,13 +39,15 @@ static void ShowCount(short y, const void *label, unsigned long v)
     MoveTo(200, y); NumToString((long)v, s); DrawString(s);
 }
 
-static void DrawWindow(void)
+static GWorldPtr back = NULL;             /* the offscreen back buffer: the window is redrawn once a second, and an erase + redraw
+                                             on the screen flickered (2026-11-16); drawn there, copied over in one CopyBits */
+
+static void DrawContent(void)
 {
     static const void *whyNames[] = { "\pold port's colours", "\pnot the screen", "\pdepth", "\pverb", "\pmode/pen",
         "\ppattern not solid", "\pregion not a rect", "\precording", "\pempty", "\pmask", "\psource", "\psize", "\ptoo big", "\pswitched off" };
     Str255 s;
     int i;
-    SetPort(win);
     EraseRect(&win->portRect);
     TextFont(0); TextSize(12);
     MoveTo(16, 20); DrawString("\pMegaMac QDAccel - QuickDraw on the blitter");
@@ -114,8 +116,8 @@ static void DrawWindow(void)
                 DrawString("\p  rendered "); NumToString((long)ctx->txMiss, s); DrawString(s);
                 DrawString("\p  resets "); NumToString((long)ctx->txReset, s); DrawString(s);
             }
-            if (ctx->version >= 7) {                     /* on the same line: 4-bit fills / copies / copies of odd parity (the ROM's) */
-                DrawString("\p   4 bit "); NumToString((long)ctx->nibFill, s); DrawString(s);
+            if (ctx->version >= 7) {                     /* 4-bit fills / copies / copies of odd parity (the ROM's) */
+                MoveTo(16, 372); DrawString("\p4 bit: fills/copies/odd "); NumToString((long)ctx->nibFill, s); DrawString(s);
                 DrawString("\p/"); NumToString((long)ctx->nibCopy, s); DrawString(s);
                 DrawString("\p/"); NumToString((long)ctx->nibOdd, s); DrawString(s);
                 if (ctx->version >= 8) DrawString(!ctx->hwNib ? "\p (no nibble template: text to the ROM)" :
@@ -123,21 +125,21 @@ static void DrawWindow(void)
             }
         }
         if (ctx->version >= 4) {                 /* old-style ports on the screen, the _BitBlt hook's pattern gate */
-            MoveTo(16, 376); DrawString("\pold-style ports, calls / on the blitter / not the screen:  rects ");
+            MoveTo(16, 384); DrawString("\pold ports (calls/blitter/not the screen): rects ");
             NumToString((long)ctx->opCalls[0], s); DrawString(s); DrawString("\p / "); NumToString((long)ctx->opDone[0], s); DrawString(s);
             DrawString("\p / "); NumToString((long)ctx->opOff[0], s); DrawString(s);
-            DrawString("\p   copies "); NumToString((long)ctx->opCalls[1], s); DrawString(s); DrawString("\p / ");
+            DrawString("\p  copies "); NumToString((long)ctx->opCalls[1], s); DrawString(s); DrawString("\p / ");
             NumToString((long)ctx->opDone[1], s); DrawString(s); DrawString("\p / "); NumToString((long)ctx->opOff[1], s); DrawString(s);
-            DrawString("\p   colours refused "); NumToString((long)ctx->opColor, s); DrawString(s);
+            DrawString("\p  colours refused "); NumToString((long)ctx->opColor, s); DrawString(s);
             if (ctx->version >= 9) {                 /* the copy from RAM (M6-ramcopy) */
-                MoveTo(16, 400); DrawString(ctx->hwRam ? "\pcopies from RAM on the blitter: " : "\pno copy from RAM (core, 24-bit mode or virtual memory): ");
+                MoveTo(16, 408); DrawString(ctx->hwRam ? "\pcopies from RAM: " : "\pno copy from RAM (core, 24-bit mode or virtual memory): ");
                 NumToString((long)ctx->rcCopies, s); DrawString(s);
                 DrawString("\p   refused ");
                 for (i = 0; i < 4; i++) { NumToString((long)ctx->rcWhy[i], s); DrawString(s); DrawString("\p "); }
-                DrawString("\p(not RAM, depth, colour table, 4 bit)");
+                DrawString("\p(not RAM, depth, colours, 4 bit)");
                 if (ctx->hwRam) DrawString(ctx->hwRamPush ? "\p  one cache push a copy" : "\p  a handshake a line");
             }
-            MoveTo(16, 388); DrawString("\ppattern gate: RAM up to $"); HexStr(ctx->ramTop, s); DrawString(s);
+            MoveTo(16, 396); DrawString("\ppattern gate: RAM up to $"); HexStr(ctx->ramTop, s); DrawString(s);
             DrawString("\p   refused ");
             for (i = 0; i < 4; i++) { NumToString((long)ctx->bbGate[i], s); DrawString(s); DrawString("\p "); }
             DrawString("\p(null, above, short, long)");
@@ -148,7 +150,22 @@ static void DrawWindow(void)
         }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 412); DrawString("\pClick: on/off.  t: text.  +/-: shortest string.  q: quit.");
+    MoveTo(16, 428); DrawString("\pClick: on/off.  t: text.  +/-: shortest string.  q: quit.");
+}
+
+static void DrawWindow(void)
+{
+    CGrafPtr savePort;
+    GDHandle saveDev;
+    SetPort(win);
+    if (back == NULL) { DrawContent(); return; }
+    GetGWorld(&savePort, &saveDev);
+    LockPixels(GetGWorldPixMap(back));
+    SetGWorld(back, NULL);
+    DrawContent();
+    SetGWorld(savePort, saveDev);
+    CopyBits((BitMap *)*GetGWorldPixMap(back), &win->portBits, &win->portRect, &win->portRect, srcCopy, NULL);
+    UnlockPixels(GetGWorldPixMap(back));
 }
 
 int main(void)
@@ -158,9 +175,10 @@ int main(void)
     long resp;
     InitGraf(&qd.thePort); InitFonts(); InitWindows(); InitMenus(); TEInit(); InitDialogs(NULL); InitCursor();
     ctx = (Gestalt(QD_GESTALT, &resp) == noErr && resp != 0 && ((Ctx *)resp)->magic == QD_GESTALT) ? (Ctx *)resp : NULL;
-    SetRect(&r, 20, 44, 20 + 600, 44 + 424);
+    SetRect(&r, 8, 42, 8 + 624, 42 + 436);          /* fits a 640x480 screen; Monaco 9 = 104 columns */
     win = NewCWindow(NULL, &r, "\pQDAccel", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
+    if (NewGWorld(&back, 0, &win->portRect, NULL, NULL, 0) != noErr) back = NULL;   /* the screen's depth; without it: direct */
     DrawWindow();
     while (!quitting) {
         if (WaitNextEvent(everyEvent, &ev, 60, NULL)) {

@@ -346,7 +346,16 @@ verbatim so upstream merges stay easy:
   toggle). M5-sonic10-R6 (+0.360) = the REF. Tools for the next network question: the trace filter
   `f50F0A000FFFFE000` confines the ring to the SONIC's registers (whole boots fit); the driver's code is
   readable from RAM (its base from the ring's PCs) and disassembles with capstone; the trace records the
-  high half of the driver's longword register accesses (always 0). Open: Disk Copy 6.3.3 bombs (type 1)
+  high half of the driver's longword register accesses (always 0). **sonic-stale (2026-11-17):** the
+  second cause of the failed EtherTalk start - the model's MAC side kept every frame from the wire in
+  its 8-slot ring through a reset and a boot (the real chip receives nothing with the receiver off),
+  and at the driver's RXEN delivered the backlog first: the load-CAM waited behind one frame (139
+  unbounded polls in the ring of a captured failed boot) and the self-test's loopback copy found no
+  free slot, lost, no echo. Fixed: frames ending while RXEN is clear are dropped, CR RST empties the
+  ring; tb_sonic has the case. Also the trace's status words 32..36 (`dmn/dcx/dmx/lcd/lcc`, the serial
+  dump's third line) count the SONIC's DMA path since the reset. Capture method: the filter
+  `f50F0A000FFFFE000` + a reset loop reading `scr=` (RXEN = a good open) from the status words
+  (history "2026-11-16/17"). Open: Disk Copy 6.3.3 bombs (type 1)
   with the QDAccel INIT, -8819 without; "unreadable disk, 2,047.9 GB" at some boots (an imageless SCSI
   target at the ROM's scan) - always Eject.
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated

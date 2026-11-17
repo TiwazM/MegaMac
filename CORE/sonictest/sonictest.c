@@ -120,6 +120,16 @@ static unsigned long desc, bufX, bufY, bufZ, txFrame;
 static unsigned long rra0, rra1, rda0, rda1, tda, camd;
 static Run runs[2];
 static int runsDone;                        /* runs started so far (the current one is runs[runsDone - 1]) */
+/* sonic-rep (2026-11-17): the driver's self-test repeated - reset, registers, CAM, RRA, RXEN, a
+   loopback frame, the echo compared byte for byte - N times, the driver's 83-byte length and the
+   test's 120 alternating; the counts, the first failure's details */
+#define REP_N        50
+#define DRV_LEN      83
+static int repDone, repOk, repMismatch, repTimeout;
+static int repFirstRound = -1, repFirstKind, repFirstLen, repFirstAt, repFirstWrong;
+static unsigned char repFirstGot, repFirstWant;
+static unsigned short repFirstIsr, repFirstRdStat, repFirstRdCount, repFirstTdaStat;
+static unsigned long repMaxTicks;
 static const char *bufName[2][4] = { { "neither", "X", "Y", "Z" }, { "neither", "Y", "X", "Z" } };   /* [run][which] */
 
 /* ---------------------------------------------------------------- the chip */
@@ -355,6 +365,48 @@ static void StepEvaluate(Run *r)
     RegWr(R_CR, CR_RST);
 }
 
+/* one round of the driver's self-test; 0 ok, 1 mismatch, 2 timeout */
+static int RepRound(int round, int flen)
+{
+    unsigned long guard, ticks = 0;
+    int i, wrong = 0, first = -1;
+    Boolean got;
+    Fill(bufX, 0xAA);
+    SetField(rra0, 0, (unsigned short)bufX); SetField(rra0, 1, (unsigned short)(bufX >> 16));
+    SetField(rra0, 2, BUF_WORDS); SetField(rra0, 3, 0);
+    for (i = 0; i < 5; i++) { SetField(rda0, i, 0); SetField(rda1, i, 0); }
+    SetField(rda0, 5, (unsigned short)rda1); SetField(rda0, 6, 1);
+    SetField(rda1, 5, (unsigned short)rda0 | 1); SetField(rda1, 6, 1);
+    SetField(tda, 0, 0); SetField(tda, 1, 0); SetField(tda, 2, flen); SetField(tda, 3, 1);
+    SetField(tda, 4, (unsigned short)txFrame); SetField(tda, 5, (unsigned short)(txFrame >> 16));
+    SetField(tda, 6, flen); SetField(tda, 7, (unsigned short)tda | 1);
+    CPUSHA_DC();
+    StepRegisters(&runs[0]);
+    RegWr(R_CR, CR_LCAM);
+    if (!WaitIsr(ISR_LCD, &ticks)) return 2;
+    RegWr(R_ISR, 0xFFFF);
+    RegWr(R_CR, CR_RRRA);
+    for (guard = 0; guard < 200000UL && (RegRd(R_CR) & CR_RRRA); guard++) ;
+    if (RegRd(R_CR) & CR_RRRA) return 2;
+    RegWr(R_CR, CR_RXEN);
+    RegWr(R_CR, CR_TXP);
+    got = WaitIsr(ISR_TXDN | ISR_PKTRX, &ticks);
+    if (ticks > repMaxTicks) repMaxTicks = ticks;
+    repFirstIsr = RegRd(R_ISR);
+    CPUSHA_DC();
+    if (!got) { RegWr(R_CR, CR_RST); return 2; }
+    for (i = 0; i < flen; i++)
+        if (*(volatile unsigned char *)(bufX + i) != *(volatile unsigned char *)(txFrame + i)) {
+            if (first < 0) { first = i; repFirstGot = *(volatile unsigned char *)(bufX + i); repFirstWant = *(volatile unsigned char *)(txFrame + i); }
+            wrong++;
+        }
+    repFirstRdStat = GetField(rda0, 0); repFirstRdCount = GetField(rda0, 1); repFirstTdaStat = GetField(tda, 0);
+    RegWr(R_ISR, 0xFFFF);
+    RegWr(R_CR, CR_RST);
+    if (wrong) { repFirstAt = first; repFirstWrong = wrong; return 1; }
+    return 0;
+}
+
 static void RunStep(Run *r, int step)
 {
     switch (step) {
@@ -468,8 +520,20 @@ static void DrawWindow(void)
         P("  desc $"); PH(desc, 8); P("  frame $"); PH(txFrame, 8); P("  fields "); P(FIELD_LONG ? "32-bit" : "16-bit");
         for (i = 0; i < runsDone; i++) DrawRun(i, 94 + 140 * i);
     }
+    if (is32 && block != NULL) {
+        TextFont(4); TextSize(9);
+        MoveTo(16, 380); P("Self-test x"); PN(REP_N); P(" (83/120 bytes): done "); PN(repDone); P("  ok "); PN(repOk);
+        P("  mismatch "); PN(repMismatch); P("  timeout "); PN(repTimeout); P("  max "); PN((long)repMaxTicks); P(" ticks");
+        if (repFirstRound >= 0) {
+            MoveTo(16, 392); P("first failure: round "); PN(repFirstRound + 1); P(repFirstKind == 1 ? " mismatch" : " TIMEOUT");
+            P(", len "); PN(repFirstLen); P(", ISR $"); PH(repFirstIsr, 4);
+            if (repFirstKind == 1) { P(": byte "); PN(repFirstAt); P(" got $"); PH(repFirstGot, 2); P(" want $"); PH(repFirstWant, 2);
+                                     P(", "); PN(repFirstWrong); P(" wrong"); }
+            P("  RDA status $"); PH(repFirstRdStat, 4); P(" count "); PN(repFirstRdCount); P("  TDA status $"); PH(repFirstTdaStat, 4);
+        }
+    }
     TextFont(0); TextSize(12);
-    MoveTo(16, 386); P("Click or press a key to quit.");
+    MoveTo(16, 410); P("Click or press a key to quit.");
 }
 
 static void Layout(void)
@@ -510,7 +574,7 @@ int main(void)
             ReadCpu();
         }
     }
-    SetRect(&r, 30, 40, 30 + 620, 40 + 400);
+    SetRect(&r, 30, 40, 30 + 620, 40 + 424);
     win = NewWindow(NULL, &r, "\pSONIC Test", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();
@@ -528,6 +592,16 @@ int main(void)
                 run->step = step;
                 DrawWindow();
             }
+        }
+        RegWr(R_CR, CR_RST);
+        for (n = 0; n < REP_N; n++) {                        /* sonic-rep: the self-test, again and again */
+            int flen = (n & 1) ? FRAME_LEN : DRV_LEN, k;
+            Progress(0x80 + n);
+            k = RepRound(n, flen);
+            repDone++;
+            if (k == 0) repOk++; else if (k == 1) repMismatch++; else repTimeout++;
+            if (k != 0 && repFirstRound < 0) { repFirstRound = n; repFirstKind = k; repFirstLen = flen; }
+            if ((n & 7) == 7 || n == REP_N - 1) DrawWindow();
         }
         RegWr(R_CR, CR_RST);
         Progress(0xFF);

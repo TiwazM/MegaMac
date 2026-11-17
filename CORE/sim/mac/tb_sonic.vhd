@@ -12,6 +12,7 @@ end entity;
 architecture sim of tb_sonic is
    signal clk, clk50 : std_logic := '0';
    signal rst        : std_logic := '1';
+   signal rst50      : std_logic := '1';     -- the MAC side's reset: the Ethernet clock's, NOT the Macintosh's (sonic-stale2)
    signal reg_addr   : std_logic_vector(13 downto 1) := (others => '0');
    signal reg_wr     : std_logic := '0';
    signal reg_din, reg_dout : std_logic_vector(15 downto 0) := (others => '0');
@@ -66,7 +67,7 @@ begin
          dm_req_o => dm_req, dm_we_o => dm_we, dm_addr_o => dm_addr, dm_be_o => dm_be, dm_data_o => dm_data,
          dm_rdata_i => dm_rdata, dm_ack_i => dm_ack, snoop_stb_o => snoop_stb, snoop_addr_o => snoop_addr,
          dc_req_o => dc_req, dc_we_o => dc_we, dc_addr_o => dc_addr, dc_ack_i => dc_ack,
-         clk50_i => clk50, rst50_i => rst,
+         clk50_i => clk50, rst50_i => rst50,
          rx_start_i => rx_start, rx_valid_i => rx_valid, rx_byte_i => rx_byte, rx_end_i => rx_end, rx_ok_i => rx_ok,
          tx_start_o => tx_start, tx_len_o => tx_len, tx_addr_i => tx_addr, tx_data_o => tx_data, tx_busy_i => tx_busy,
          dbg_o => dbg);
@@ -229,7 +230,7 @@ begin
          check(vv(bit) = val, msg, e);
       end procedure;
    begin
-      wait for 200 ns; rst <= '0'; wait for 100 ns;
+      wait for 200 ns; rst <= '0'; rst50 <= '0'; wait for 100 ns;
 
       -- the PROM: bit-reversed bytes and the checksum (QEMU's q800 layout)
       reg_addr <= (others => '0'); wait for 1 ns;
@@ -390,6 +391,37 @@ begin
       check(getf(16#2060#, 1) = x"004A", "descriptor 3: 70 + 4 bytes", errors);
       rdreg(3, v); check(v(7) = '1', "TCR.CRSL in loopback", errors);
       check(getb(16#40FC#) = x"08" and getb(16#40FC# + 6) = x"A6", "the looped bytes landed behind the third frame's ($40FC)", errors);
+      wr(2, x"2000"); wr(5, x"7FFF");
+
+      -- sonic-stale2 (2026-11-17): the board's sequence - a session that received frames, then
+      -- the Macintosh's reset (the MAC side keeps its clock and its ring pointer), then the
+      -- driver's open with the loopback self-test: the echo must be the ONE frame delivered,
+      -- nothing from before the reset, nothing twice
+      inject(C_MAC, 46); inject(C_MAC, 46);                   -- two more frames delivered before the reset
+      wait for 60 us;
+      wr(5, x"7FFF");
+      t := to_integer(unsigned(dbg(7 downto 0)));             -- frames received so far
+      rst <= '1'; wait for 200 ns; rst <= '0'; wait for 200 ns;
+      wr(0, x"0080");                                         -- the system resets the chip (RST)
+      wr(1, x"A032");                                         -- the driver's open, as the first one: DCR in reset,
+      wr(0, x"0000");                                         -- leaving reset, the descriptor areas (a fresh RDA list),
+      waitbit(0, 7, '0', "RST clear after the reset sequence", errors);
+      wr(16#0D#, x"0000"); wr(16#0E#, x"2080");
+      putf(16#2080#, 5, x"2081"); putf(16#2080#, 6, x"FFFF");
+      wr(16#14#, x"0000"); wr(16#15#, x"1000"); wr(16#16#, x"1040"); wr(16#17#, x"1000"); wr(16#18#, x"1040");
+      wr(16#07#, x"6000"); wr(16#06#, x"0000");
+      wr(16#26#, x"3000"); wr(16#27#, x"0001"); wr(16#04#, x"7FFF");
+      wr(0, x"0200"); waitbit(0, 9, '0', "LCAM after the reset", errors);   -- the CAM again (CE was cleared)
+      wr(0, x"0100"); waitbit(0, 8, '0', "RRRA after the reset", errors);
+      wr(0, x"0008");                                         -- RXEN (before the loopback, as the driver)
+      wr(2, x"2200");                                         -- BRD, LB0
+      putf(16#6000#, 0, x"0000"); wr(0, x"0002");             -- the loopback frame
+      waitbit(5, 10, '1', "ISR.PKTRX: the echo after the reset", errors);
+      wait for 60 us;
+      check(to_integer(unsigned(dbg(7 downto 0))) = t + 1, "exactly ONE frame delivered after the reset: the echo (" & integer'image(to_integer(unsigned(dbg(7 downto 0))) - t) & ")", errors);
+      check(getf(16#2080#, 0)(1) = '1' and getf(16#2080#, 0)(0) = '1', "the echo's descriptor: PRX and LBK", errors);
+      check(getf(16#2080#, 1) = x"004A", "the echo's byte count 74", errors);
+      rdreg(5, v); check(v(4) = '0', "no RBAE", errors);
       wr(2, x"2000"); wr(5, x"7FFF");
 
       -- the watchdog: 10 ticks of 200 ns

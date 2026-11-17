@@ -255,6 +255,7 @@ architecture synthesis of mac_sonic is
    signal w_addr    : unsigned(13 downto 0) := (others => '0');
    signal w_data    : std_logic_vector(7 downto 0) := (others => '0');
    signal rxen_m1, rxen_m : std_logic := '0';                   -- sonic-stale: RXEN on the MAC's clock
+   signal rst_m1, rst_m   : std_logic := '1';                   -- sonic-stale2: the Macintosh's reset on the MAC's clock
    signal w_head    : unsigned(2 downto 0) := (others => '0');   -- clk50: the slot being written
    signal w_head_g  : std_logic_vector(2 downto 0) := (others => '0');
    type t_ws is (W_IDLE, W_FRAME, W_LEN0, W_LEN1, W_COMMIT);
@@ -296,7 +297,7 @@ architecture synthesis of mac_sonic is
    signal t_raddr   : unsigned(10 downto 0);
 
    attribute ASYNC_REG : string;
-   attribute ASYNC_REG of w_tail1, w_tail2, r_head1, r_head2, t_ack1, t_ack2, e_req1, e_req2, e_len1, e_len, e_loop1, e_loop, rxen_m1, rxen_m : signal is "TRUE";
+   attribute ASYNC_REG of w_tail1, w_tail2, r_head1, r_head2, t_ack1, t_ack2, e_req1, e_req2, e_len1, e_len, e_loop1, e_loop, rxen_m1, rxen_m, rst_m1, rst_m : signal is "TRUE";
 
    function to_gray(b : unsigned(2 downto 0)) return std_logic_vector is
    begin
@@ -508,6 +509,8 @@ begin
          t_ack1  <= t_ack;    t_ack2  <= t_ack1;
          v_isr := r(R_ISR);
          v_cr  := r(R_CR);
+         if dl_lc /= x"FFFFF" then dl_lc <= dl_lc + 1; end if;   -- sonic-dmalat: free-running, saturating; a load's start
+                                                                  -- zeroes it below (the later assignment wins)
 
          -- the ring's read port (the engine presents r_addr; the byte comes a clock later)
          r_q <= ring(to_integer(r_addr));
@@ -935,7 +938,6 @@ begin
             txram(to_integer(t_addr)) <= t_data;
          end if;
 
-         if dl_lc /= x"FFFFF" then dl_lc <= dl_lc + 1; end if;   -- sonic-dmalat (free-running; zeroed at a load's start)
          if rst_i = '1' then
             dl_lcdur <= (others => '0'); dl_lccdc <= (others => '0');
             r <= C_INIT;
@@ -946,6 +948,7 @@ begin
             r_tail <= (others => '0');
             wt_acc <= (others => '0');
             lbk_pend <= '0';
+            t_req  <= '0';                                       -- sonic-stale2: with t_ack on the MAC's side
          end if;
       end if;
    end process p_main;
@@ -971,6 +974,7 @@ begin
       if rising_edge(clk50_i) then
          w_tail1 <= r_tail_g; w_tail2 <= w_tail1;
          rxen_m1 <= r(R_CR)(B_RXEN); rxen_m <= rxen_m1;
+         rst_m1  <= rst_i;           rst_m  <= rst_m1;
          e_req1  <= t_req;    e_req2  <= e_req1;    e_req3 <= e_req2;
          e_len1  <= t_len;    e_len   <= e_len1;
          e_loop1 <= t_loop;   e_loop  <= e_loop1;
@@ -1081,11 +1085,18 @@ begin
             ring(to_integer(w_addr)) <= w_data;
          end if;
 
-         if rst50_i = '1' then
+         -- sonic-stale2 (2026-11-17): the Macintosh's reset resets this side too (rst_m), not
+         -- only the Ethernet clock's. Before, the engine's side came back with t_req = 0 and
+         -- r_tail = 0 while t_ack and w_head kept the previous session's values: after a
+         -- session that had sent an odd number of frames the engine waited forever for "the
+         -- MAC is free" (t_req = t_ack2) at its first transmit - the self-test's frame never
+         -- went out, no echo, "LocalTalk will be used" on every other boot (tb_sonic's case)
+         if rst50_i = '1' or rst_m = '1' then
             ws     <= W_IDLE;
             ls     <= L_IDLE;
             w_head <= (others => '0');
             e_run  <= '0';
+            t_ack  <= '0';
          end if;
       end if;
    end process p_mac;

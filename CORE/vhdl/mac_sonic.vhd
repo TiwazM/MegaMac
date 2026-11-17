@@ -85,7 +85,11 @@ entity mac_sonic is
       tx_data_o      : out std_logic_vector(7 downto 0);
       tx_busy_i      : in  std_logic;
 
-      dbg_o          : out std_logic_vector(47 downto 0)  -- the trace's status words: CR, ISR, frames sent & received
+      dbg_o          : out std_logic_vector(47 downto 0); -- the trace's status words: CR, ISR, frames sent & received
+      -- sonic-dmalat (2026-11-17): the DMA path since the reset, for the trace's words 32..36:
+      -- accesses, the longest coherency wait and the longest SDRAM wait (clocks, saturating),
+      -- the last load-CAM's duration (clocks / 16) and its entry count (CDC)
+      dbg2_o         : out std_logic_vector(79 downto 0)
    );
 end entity mac_sonic;
 
@@ -193,6 +197,14 @@ architecture synthesis of mac_sonic is
    signal d_busy    : std_logic := '0';
    signal d_rdata   : std_logic_vector(31 downto 0) := (others => '0');
    signal dm_req    : std_logic := '0';
+   signal dl_cnt    : unsigned(15 downto 0) := (others => '0');   -- sonic-dmalat: the counters
+   signal dl_dc     : unsigned(15 downto 0) := (others => '0');
+   signal dl_dm     : unsigned(15 downto 0) := (others => '0');
+   signal dl_dcmax  : unsigned(15 downto 0) := (others => '0');
+   signal dl_dmmax  : unsigned(15 downto 0) := (others => '0');
+   signal dl_lc     : unsigned(19 downto 0) := (others => '0');
+   signal dl_lcdur  : unsigned(15 downto 0) := (others => '0');
+   signal dl_lccdc  : std_logic_vector(15 downto 0) := (others => '0');
    signal dm_we     : std_logic := '0';
    signal dm_addr   : std_logic_vector(25 downto 2) := (others => '0');
    signal dm_be     : std_logic_vector(3 downto 0) := (others => '0');
@@ -376,6 +388,7 @@ begin
    irq_o      <= irq;
    dw         <= r(R_DCR)(5);
    dbg_o      <= r(R_CR) & r(R_ISR) & std_logic_vector(n_tx) & std_logic_vector(n_rx);
+   dbg2_o     <= dl_lccdc & std_logic_vector(dl_lcdur) & std_logic_vector(dl_dmmax) & std_logic_vector(dl_dcmax) & std_logic_vector(dl_cnt);
 
    dm_req_o     <= dm_req;
    dm_we_o      <= dm_we;
@@ -399,12 +412,18 @@ begin
    begin
       if rising_edge(clk_i) then
          snoop_stb <= '0';
+         -- sonic-dmalat: the waits of the access in flight, their maxima since the reset
+         if d_busy = '1' and d_coh = '1' and dl_dc /= x"FFFF" then dl_dc <= dl_dc + 1; end if;
+         if d_busy = '1' and d_coh = '0' and dl_dm /= x"FFFF" then dl_dm <= dl_dm + 1; end if;
          if d_go = '1' and d_busy = '0' then
             v_map := f_map(d_addr(31 downto 22), djmemc_bases_i);
             if v_map(4) = '1' then
                d_busy  <= '1';
                d_coh   <= '1';                             -- sonic-coh: the island first
                dc_req  <= not dc_req;
+               dl_dc   <= (others => '0');
+               dl_dm   <= (others => '0');
+               if dl_cnt /= x"FFFF" then dl_cnt <= dl_cnt + 1; end if;
                dm_we   <= d_we;
                dm_addr <= std_logic_vector(unsigned(std_logic_vector'(v_map(3 downto 0) & d_addr(21 downto 2))) + to_unsigned(16#040000#, 24));
                dm_be   <= d_be;
@@ -416,15 +435,18 @@ begin
             if dc_ack_i = dc_req then                      -- the line is in memory (and dropped by the cache for a write)
                d_coh  <= '0';
                dm_req <= not dm_req;
+               if dl_dc > dl_dcmax then dl_dcmax <= dl_dc; end if;
             end if;
          elsif d_busy = '1' and dm_ack_i = dm_req then
             d_busy <= '0';
+            if dl_dm > dl_dmmax then dl_dmmax <= dl_dm; end if;
             v_k := to_integer(unsigned(d_addr(3 downto 2)));
             d_rdata <= dm_rdata_i(127 - 32 * v_k downto 96 - 32 * v_k);
          end if;
          if rst_i = '1' then
             d_busy <= '0';
             d_coh  <= '0';
+            dl_cnt <= (others => '0'); dl_dcmax <= (others => '0'); dl_dmmax <= (others => '0');
          end if;
       end if;
    end process p_dma;
@@ -565,6 +587,8 @@ begin
                elsif j_lcam = '1' then
                   f_base <= unsigned(std_logic_vector'(r(R_URRA) & r(R_CDP)));
                   n_cnt  <= unsigned(r(R_CDC)(4 downto 0));
+                  dl_lc  <= (others => '0');                   -- sonic-dmalat: the load's clock and its count
+                  dl_lccdc <= r(R_CDC);
                   es     <= ES_LC_F0;
                elsif j_rra = '1' then
                   f_base <= unsigned(std_logic_vector'(r(R_URRA) & r(R_RRP)));
@@ -608,6 +632,7 @@ begin
                v_cr(B_LCAM) := '0';
                v_isr(I_LCD) := '1';
                j_lcam <= '0';
+               dl_lcdur <= dl_lc(19 downto 4);                 -- sonic-dmalat: clocks / 16
                es <= ES_IDLE;
 
             -- read RRA: the next buffer's address and word count at RRP
@@ -908,7 +933,9 @@ begin
             txram(to_integer(t_addr)) <= t_data;
          end if;
 
+         if dl_lc /= x"FFFFF" then dl_lc <= dl_lc + 1; end if;   -- sonic-dmalat (free-running; zeroed at a load's start)
          if rst_i = '1' then
+            dl_lcdur <= (others => '0'); dl_lccdc <= (others => '0');
             r <= C_INIT;
             es <= ES_IDLE; es_ret <= ES_IDLE;
             j_tx <= '0'; j_rra <= '0'; j_lcam <= '0';

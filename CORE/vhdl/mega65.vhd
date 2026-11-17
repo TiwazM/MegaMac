@@ -433,6 +433,7 @@ signal eth_tx_data            : std_logic_vector(7 downto 0);
 signal eth_mac                : std_logic_vector(47 downto 0);
 signal eth_mdio_out, eth_mdio_oe, eth_phy_rst_n : std_logic;
 signal eth_dbg                : std_logic_vector(47 downto 0);
+signal eth_dbg2               : std_logic_vector(79 downto 0);   -- sonic-dmalat
 signal eth_link               : std_logic_vector(2 downto 0);
 
 -- IDE board on the Macintosh bus
@@ -838,6 +839,7 @@ begin
          eth_tx_busy_i        => eth_tx_busy,
          eth_mac_i            => eth_mac,
          eth_dbg_o            => eth_dbg,
+         eth_dbg2_o           => eth_dbg2,
          vram_fastwr_i        => vfp_wr,
          ide_sel_o            => main_ide_sel,
          ide_rw_o             => main_ide_rw,
@@ -961,6 +963,7 @@ begin
          vw_i           => vfp_acc_wr,
          vr_i           => vfp_acc_rd,
          eth_i          => "0000000000000" & eth_link & eth_dbg,
+         eth2_i         => eth_dbg2,
          fp_addr_i      => main_fp_addr,
          fp_we_i        => main_fp_we,
          fp_wdata_i     => main_fp_wdata,

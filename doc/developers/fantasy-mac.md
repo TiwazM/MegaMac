@@ -4824,3 +4824,38 @@ InvertRect 5.0x at 16 colours. **M6-dst2-R6 (+0.060) = the REF** (thin; a re-rol
 change is fine). The 4-bit work is complete: fills, copies, dithers, inverts, ROPs and text on the
 blitter at 16 colours; open at 4 bit only the copy from RAM (refused by design) and the GWorld
 copy with it.
+
+### 2026-11-16/17: the EtherTalk open fails again - a slow load-CAM (sonic-dmalat)
+
+Steve: the SONIC still "bugs out" on some boots (the LocalTalk alert); M5-sonic10's fix of the
+loopback self-test's clock crossing held for a dozen boots on 2026-11-07, so this is a second
+cause. **The capture** (23:30-23:40): the trace's include filter on the SONIC's register page
+(`f50F0A000FFFFE000`, survives a Mac reset), a loop script (`scratchpad/sonicloop.sh`: the
+firmware's `r` reset, 90 s, a `t` dump, the CR from the status words: `scr` with RXEN and
+without RST = a good open; `~/megamac-builds/sonicloop/`), stopped by hand when Steve saw the
+alert on boot 5 (boots 2..4 good): `isr=1080 scr=00A4` (LCD + TC pending, the chip reset with
+RXDIS), the whole open in the ring (the previous boot's tail before it; the reset does not clear
+the ring). The driver = the "Apple Built-In Ethernet" extension's resource `en51` ("Apple
+Macintosh Sonic 32 Ethernet Driver v1.2.3", pulled out of the disk image copy on the Desktop with
+hfsutils, split with a resource-map parser; loaded at ~$122A00 on that boot, the trace's PC a few
+instructions behind the access). The open in the ring: IMR, CR, DCR, DCR2, SR, RCR, CTDA, UTDA,
+URRA, RRP, RSA, REA, RWP, ISR, the watchdog, CR; a RRRA command waited out in THREE polls; CRDA,
+URDA, CR, the watchdog, ISR, CR, IMR, CE read twice, CDP, CDC, the LCAM command - and **139 polls
+of CR** before the driver's interrupt handler ran (the LCD interrupt: the load done at last);
+then RCR (the first loopback mode), ONE transmit, ~2 ticks, and the close (reset, IMR 0, CE 0) =
+the self-test's first frame got no echo in 50 ms. The driver's command wait (`$123EEE`: write the
+bit to CR, poll CR until it clears) is unbounded - no count, no timeout - so the 139 polls ARE the
+load's duration, ~100 us against the usual few, and the self-test's transmit and receive DMA
+were as slow. Refuted on the way: a stalled coherency handshake while the CPU polls an I/O
+register in a tight loop (`move16_asm/poll.s` under `tb_dmastress` with the DMA storm: the
+longest wait 38 bus clocks with interrupts, 16 without); the register write path (the model
+takes the low half of a longword write, address bit 1); the arbiters' reset (a handshake one
+transaction out of phase heals after one round). Two mechanisms left: every DMA access ~30x
+slow for that boot (the shared path: the arbiters, mac_sdram's DMA port, the SDRAM slots), or a
+CDC of 31 - the model would read 125 junk fields (the same ~100 us) and overwrite the station's
+CAM entry with junk (no echo). **sonic-dmalat:** five counters in the model, out through main
+and mega65 into the trace's status words 32..36 (`mac_trace.vhd`: 37 words, a 6-bit index),
+printed by the serial dump's new third line (`_TR_STATUS3`): `dmn=` DMA accesses since the
+reset, `dcx=`/`dmx=` the longest coherency / SDRAM wait in bus clocks, `lcd=` the last
+load-CAM's duration (clocks / 16), `lcc=` its CDC. A failed boot then says which. Build
+M6-dmalat-R6 on the dst2 REF.

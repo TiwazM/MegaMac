@@ -62,6 +62,7 @@ entity mac_trace is
       pc_i           : in  std_logic_vector(31 downto 0); -- clk_cpu domain
       halted_i       : in  std_logic;                     -- clk_cpu domain
       dbg_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- status word 11: the interrupt state
+      eth2_i         : in  std_logic_vector(79 downto 0) := (others => '0');  -- sonic-dmalat (2026-11-17): the SONIC's DMA counters, words 32..36
 
       qnice_clk_i    : in  std_logic;
       qnice_rst_i    : in  std_logic;
@@ -92,7 +93,7 @@ architecture synthesis of mac_trace is
    signal filt       : std_logic_vector(127 downto 0);
    signal inc_val, inc_mask, exc_val, exc_mask : std_logic_vector(31 downto 0);
    signal rec_ok     : std_logic;                                          -- the filters let this address through
-   signal status_q   : std_logic_vector(32 * 16 - 1 downto 0);
+   signal status_q   : std_logic_vector(37 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words)
    -- MegaMac 2026-10-26: the traffic by kind, snapshotted when the trace freezes (so the
    -- words cross stably): line fills, writes, table walks, other fast-port reads, 16-bit
    -- bus RAM reads (uncached, misaligned), L2 hits - status words 16..27; the VRAM fast-port
@@ -102,7 +103,7 @@ architecture synthesis of mac_trace is
    signal frozen_d   : std_logic := '0';
    signal s_pc       : std_logic_vector(31 downto 0) := (others => '0');   -- the PC at the freeze (MegaMac 2026-10-27: the profiler's sample; pc_last itself never settles for cdc_stable)
    signal dbg_q      : std_logic_vector(15 downto 0) := (others => '0');
-   signal status_c   : std_logic_vector(32 * 16 - 1 downto 0);
+   signal status_c   : std_logic_vector(37 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words)
    -- the PC fetch: core side
    signal req_t      : std_logic := '0';
    signal cap_busy   : std_logic := '0';
@@ -280,7 +281,8 @@ begin
       end if;
    end process p_trace;
 
-   status_c <= std_logic_vector(s_vr(31 downto 16)) & std_logic_vector(s_vr(15 downto 0)) &        -- 31, 30
+   status_c <= eth2_i &                                                                              -- 36..32: the SONIC's DMA counters (sonic-dmalat)
+               std_logic_vector(s_vr(31 downto 16)) & std_logic_vector(s_vr(15 downto 0)) &        -- 31, 30
                std_logic_vector(s_vw(31 downto 16)) & std_logic_vector(s_vw(15 downto 0)) &        -- 29, 28
                std_logic_vector(s_l2(31 downto 16)) & std_logic_vector(s_l2(15 downto 0)) &        -- 27, 26
                std_logic_vector(s_busrd(31 downto 16)) & std_logic_vector(s_busrd(15 downto 0)) &  -- 25, 24
@@ -300,7 +302,7 @@ begin
                "000000" & std_logic_vector(wp);
 
    i_cdc_status : entity work.cdc_stable
-      generic map (G_DATA_SIZE => 32 * 16, G_REGISTER_SRC => true)
+      generic map (G_DATA_SIZE => 37 * 16, G_REGISTER_SRC => true)
       port map (src_clk_i => clk_i, src_data_i => status_c, dst_clk_i => qnice_clk_i, dst_data_o => status_q);
 
    i_ring : entity work.dualport_2clk_ram
@@ -342,13 +344,13 @@ begin
    -- QNICE side: window 0 the ring, window 1 the status words (read), word 7 (write) freeze,
    -- window 2 the PC ring
    p_qnice : process (qnice_clk_i)
-      variable v_w : natural range 0 to 31;
+      variable v_w : natural range 0 to 63;
    begin
       if falling_edge(qnice_clk_i) then
-         v_w := to_integer(unsigned(qnice_addr_i(4 downto 0)));
+         v_w := to_integer(unsigned(qnice_addr_i(5 downto 0)));
          if qnice_addr_i(27 downto 12) = x"0001" then
             dbg_q <= dbg_i;                                   -- (a snapshot, not synchronised)
-            if v_w <= 10 or v_w >= 12 then                   -- (12..15: the SONIC's words since 2026-10-28)
+            if v_w <= 10 or (v_w >= 12 and v_w <= 36) then   -- (12..15: the SONIC's words since 2026-10-28; 32..36 its DMA counters)
                q_win <= status_q(v_w * 16 + 15 downto v_w * 16);
             elsif v_w = 11 then
                q_win <= dbg_q;

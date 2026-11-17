@@ -2579,6 +2579,10 @@ TRACE_DUMP      SYSCALL(enter, 1)
                 MOVE    TRACE_LINE, R8
                 SYSCALL(puts, 1)
                 SYSCALL(crlf, 1)
+                RSUB    _TR_STATUS3, 1          ; the SONIC's DMA counters (sonic-dmalat, 2026-11-17)
+                MOVE    TRACE_LINE, R8
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
                 MOVE    R7, R4                  ; the oldest entry = wp
                 MOVE    1024, R2
 _TR_DROW        AND     0x03FF, R4
@@ -2717,6 +2721,28 @@ _TRS2_L2        MOVE    R5, R8
                 ADD     6, R5                   ; the labels: 6 words each (" xxx=" + 0)
                 SUB     1, R6
                 RBRA    _TRS2_L2, !Z
+                MOVE    0, @R9
+                RET
+
+; _TR_STATUS3 (sonic-dmalat, 2026-11-17): the SONIC's DMA path since the reset, status words
+; 32..36: " dmn=" accesses, " dcx=" the longest coherency wait and " dmx=" the longest SDRAM
+; wait (bus clocks, saturating), " lcd=" the last load-CAM's duration (clocks / 16), " lcc="
+; its CDC (the entry count in bits 4..0)
+_TR_STATUS3     MOVE    MAC_DEV_TRACE, @R0
+                MOVE    1, @R1
+                MOVE    TRACE_LINE, R9
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     32, R2
+                MOVE    5, R6
+                MOVE    TRACE_C3, R5
+_TRS3_L         MOVE    R5, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    @R2, R8
+                RSUB    _TR_HEX4, 1
+                ADD     1, R2
+                ADD     6, R5                   ; the labels: 6 words each (" xxx=" + 0)
+                SUB     1, R6
+                RBRA    _TRS3_L, !Z
                 MOVE    0, @R9
                 RET
 
@@ -2922,6 +2948,11 @@ TRACE_C2        .ASCII_W " eth="                ; the SONIC (2026-10-28): frames
                 .ASCII_W " isr="
                 .ASCII_W " scr="
                 .ASCII_W " lnk="
+TRACE_C3        .ASCII_W " dmn="                ; the SONIC's DMA path (sonic-dmalat, 2026-11-17): accesses, the longest
+                .ASCII_W " dcx="                ; coherency and SDRAM waits, the last load-CAM's duration and CDC
+                .ASCII_W " dmx="
+                .ASCII_W " lcd="
+                .ASCII_W " lcc="
 TRACE_UHDR      .ASCII_W "TRACE"
 SCREEN_H1       .ASCII_W "SCREEN1 640 480"
 SCREEN_H8       .ASCII_W "SCREEN8 640 480"

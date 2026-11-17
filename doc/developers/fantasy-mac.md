@@ -4859,3 +4859,22 @@ printed by the serial dump's new third line (`_TR_STATUS3`): `dmn=` DMA accesses
 reset, `dcx=`/`dmx=` the longest coherency / SDRAM wait in bus clocks, `lcd=` the last
 load-CAM's duration (clocks / 16), `lcc=` its CDC. A failed boot then says which. Build
 M6-dmalat-R6 on the dst2 REF.
+
+**The cause (2026-11-17 morning, sonic-stale):** found while the instrumentation built. Two
+more facts from the ring: the driver's CR write just before the CAM setup is the receiver enable
+(the helper at `$123E9E` waits for RXDIS to clear), and the model's engine takes a load-CAM only
+from ES_IDLE, behind a receive in progress. And the model's MAC side commits EVERY frame from the
+wire into its ring (8 slots of 2 KB) whatever the receiver's state - RXDIS, RST - dropping only
+when the ring is full, while the real chip receives nothing with the receiver disabled. So a boot
+(the chip reset for a minute, the LAN's broadcasts at a few a second) begins with the ring full
+of stale frames; at the driver's RXEN the engine starts delivering them: the load-CAM waits
+behind the first one (the 139 polls - the polls and the DMA accesses interleave one to one, the
+island holds the CPU's bus access while a coherency request is open, so RRRA's 4 accesses were 3
+polls and the ~140 accesses of a frame's delivery 139), and the self-test's loopback copy needs a
+free slot of the same ring, which it does not get while the backlog drains and new broadcasts
+arrive: the test frame is lost, no echo, "LocalTalk will be used". The odds follow the LAN's
+traffic and the boot's length (Special > Restart is short; a cold boot long), which is why
+November 7's dozen warm restarts passed. Fix: the MAC side drops a frame that ends while RXEN is
+clear (`rxen_m`, RXEN synchronised into the MAC's clock), and a chip reset (CR RST) empties the
+ring from the engine's side (`r_tail <= r_head`). tb_sonic: a frame injected before RXEN leaves
+no trace after it, the live frame is the first delivered.

@@ -254,6 +254,7 @@ architecture synthesis of mac_sonic is
    signal w_we      : std_logic := '0';
    signal w_addr    : unsigned(13 downto 0) := (others => '0');
    signal w_data    : std_logic_vector(7 downto 0) := (others => '0');
+   signal rxen_m1, rxen_m : std_logic := '0';                   -- sonic-stale: RXEN on the MAC's clock
    signal w_head    : unsigned(2 downto 0) := (others => '0');   -- clk50: the slot being written
    signal w_head_g  : std_logic_vector(2 downto 0) := (others => '0');
    type t_ws is (W_IDLE, W_FRAME, W_LEN0, W_LEN1, W_COMMIT);
@@ -295,7 +296,7 @@ architecture synthesis of mac_sonic is
    signal t_raddr   : unsigned(10 downto 0);
 
    attribute ASYNC_REG : string;
-   attribute ASYNC_REG of w_tail1, w_tail2, r_head1, r_head2, t_ack1, t_ack2, e_req1, e_req2, e_len1, e_len, e_loop1, e_loop : signal is "TRUE";
+   attribute ASYNC_REG of w_tail1, w_tail2, r_head1, r_head2, t_ack1, t_ack2, e_req1, e_req2, e_len1, e_len, e_loop1, e_loop, rxen_m1, rxen_m : signal is "TRUE";
 
    function to_gray(b : unsigned(2 downto 0)) return std_logic_vector is
    begin
@@ -559,6 +560,7 @@ begin
                         v_cr := v_cr and not x"0303";                     -- LCAM, RRRA, TXP, HTX
                         v_cr(B_RST) := '1'; v_cr(B_RXDIS) := '1';
                         j_tx <= '0'; j_rra <= '0'; j_lcam <= '0';
+                        r_tail <= from_gray(r_head2);                     -- sonic-stale: the ring is emptied (the real chip holds no frame across a reset)
                      end if;
                      if reg_data_i(B_RRRA)  = '1' then j_rra <= '1'; end if;
                      if reg_data_i(B_LCAM)  = '1' then j_lcam <= '1'; end if;
@@ -968,6 +970,7 @@ begin
    begin
       if rising_edge(clk50_i) then
          w_tail1 <= r_tail_g; w_tail2 <= w_tail1;
+         rxen_m1 <= r(R_CR)(B_RXEN); rxen_m <= rxen_m1;
          e_req1  <= t_req;    e_req2  <= e_req1;    e_req3 <= e_req2;
          e_len1  <= t_len;    e_len   <= e_len1;
          e_loop1 <= t_loop;   e_loop  <= e_loop1;
@@ -1046,8 +1049,15 @@ begin
                   end if;
                end if;
                if rx_end_i = '1' then
-                  if rx_ok_i = '0' or w_long = '1' or w_n < 64 or w_head + 1 = v_tail then
-                     ws <= W_IDLE;                                   -- bad FCS, runt, giant, or no room
+                  -- sonic-stale (2026-11-17): a frame that ends while the receiver is disabled is
+                  -- dropped, as the real chip receives nothing then. Before, the ring kept every
+                  -- frame from the wire through a reset and a boot (a minute of the LAN's
+                  -- broadcasts, up to 7), and at the driver's RXEN the engine delivered them
+                  -- first: the load-CAM waited behind one (139 polls on the trace of a failed
+                  -- EtherTalk start, 2026-11-16) and the self-test's loopback copy found no free
+                  -- slot while the backlog drained - lost, no echo, "LocalTalk will be used"
+                  if rx_ok_i = '0' or w_long = '1' or w_n < 64 or w_head + 1 = v_tail or rxen_m = '0' then
+                     ws <= W_IDLE;                                   -- bad FCS, runt, giant, no room, or the receiver off
                   else
                      ws <= W_LEN0;
                   end if;

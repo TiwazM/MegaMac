@@ -278,8 +278,16 @@ begin
       rdreg(16#17#, v); check(v = x"1010", "RRP advanced one entry", errors);
       rdreg(5, v); check(v(5) = '0', "no RBE yet", errors);
 
+      -- sonic-stale (2026-11-17): a frame that arrives while the receiver is still disabled
+      -- is not kept for later (the real chip receives nothing then; the model's ring used
+      -- to hold it and deliver it at RXEN, ahead of everything)
+      inject(C_MAC, 80);                                      -- 98 bytes, not 64: its length would show
+      wait for 20 us;
       -- RXEN, a frame for us
       wr(0, x"0008");
+      wait for 20 us;
+      rdreg(5, v); check(v(10) = '0', "a frame from before RXEN is not delivered at RXEN", errors);
+      rdreg(16#0E#, v); check(v = x"2000", "... CRDA still on descriptor 0", errors);
       inject(C_MAC, 46);                                      -- 14 + 46 + 4 = 64 bytes
       waitbit(5, 10, '1', "ISR.PKTRX after a frame for our address", errors);
       check(getf(16#2000#, 0)(0) = '1', "descriptor 0: status PRX", errors);

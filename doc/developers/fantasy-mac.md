@@ -4913,3 +4913,6 @@ then. **Fix (`sonic-lbwire`):** wire frames are dropped at the MAC side while RC
 (`lb_m`, synchronised). tb_sonic: a wire broadcast injected in loopback mode raises nothing, the
 echo is the only frame counted. Build M6-lbwire-R6 on the stale REF (the fixes stale, stale2 and
 lbwire, the counters).
+**M6-lbwire-R6** (stale + stale2 + lbwire + the counters, incremental on the stale REF): +0.151 ns at
+23:30, saved with the firmware patched in, not loaded. The proof: 20 reset rounds without the alert
+(tonight's rate on M6-stale-R6 was about one in two), AppleTalk on Ethernet first.

@@ -4878,3 +4878,7 @@ November 7's dozen warm restarts passed. Fix: the MAC side drops a frame that en
 clear (`rxen_m`, RXEN synchronised into the MAC's clock), and a chip reset (CR RST) empties the
 ring from the engine's side (`r_tail <= r_head`). tb_sonic: a frame injected before RXEN leaves
 no trace after it, the live frame is the first delivered.
+**M6-stale-R6** (the fix + the counters, incremental on the dst2 REF, next to two other Vivado runs
+on the Mac): +0.005 ns at 09:23 (met, the thinnest yet; a re-roll on the next change), saved with
+the firmware patched in, not loaded. The proof: 20 reset rounds of the loop without the alert
+(the old rate one in five), the counters' line (`lcd=` short, `dmn=` small after a boot).

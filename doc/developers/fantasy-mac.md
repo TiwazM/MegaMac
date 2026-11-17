@@ -4882,3 +4882,34 @@ no trace after it, the live frame is the first delivered.
 on the Mac): +0.005 ns at 09:23 (met, the thinnest yet; a re-roll on the next change), saved with
 the firmware patched in, not loaded. The proof: 20 reset rounds of the loop without the alert
 (the old rate one in five), the counters' line (`lcd=` short, `dmn=` small after a boot).
+
+### 2026-11-17 (evening): the November 7 mode found - wire frames in loopback (sonic-lbwire)
+
+M6-stale-R6 on the board: boot 0 (a fresh FPGA, the ring empty) and boot 2 of the loop FAILED
+in the OTHER mode: the counters say a fast open (74 DMA accesses, the load-CAM in 80 clocks with
+one entry, waits of 60 and 18 clocks at most), one frame sent, the echo delivered, the driver
+closing within a dozen register accesses of the echo's interrupt - a rejected echo, not a
+timeout; and the received-frame counter up by 32 for that one echo while 74 DMA accesses carry no
+32 deliveries. (Boot 1 between them opened fine; a failed start switches Open Transport's
+AppleTalk to "Printer Port" persistently, so the next boot does not try - the loop reports an
+unopened chip apart from a failure, and EtherTalk must be re-selected by hand after each.) The
+RAM dump after the failure holds nothing of the driver (its block recycled; the version string
+absent from 1.19 MB). tb_sonic with the board's sequence - a session, the Macintosh's reset
+(the MAC side keeps its clock), the driver's open with the loopback test - passes once the case
+reopens as the driver does (DCR, the CAM again: the engine's reset had cleared CE, so the first
+version of the case filtered its own echo out); the model's MAC side now resets with the
+Macintosh's reset too (sonic-stale2, rst_m: t_ack with t_req, w_head with r_tail). **SONIC Test
+grew the driver's self-test repeated 50 times** (reset, registers, CAM, RRA, RXEN, a loopback
+frame of 83 or 120 bytes, the echo compared byte for byte): 50 of 50 ok, no timeout - the data
+path is sound. **The answer was in its Run 2: buffer X held a 558-byte LAN broadcast (from
+04:42:..), received while the chip was in MAC loopback, the loopback frame itself in Z.** A real
+DP83932 in a loopback mode hears only its own transmitter; the model kept receiving the wire.
+The ROM driver's self-test (three loopback frames to itself, 50 ms each, broadcasts accepted as
+AppleTalk needs) takes what arrives for its echo: on a LAN with a few broadcasts a second a stray
+frame lands in that window on every other boot - and a burst of 32 frames too big for the test's
+small buffer is boot 2's counter (each refused as RBAE, counted, no DMA; the echo then without a
+buffer). November 7's "the echo came back WRONG" was this, next to the clock-crossing race fixed
+then. **Fix (`sonic-lbwire`):** wire frames are dropped at the MAC side while RCR LB1/LB0 is set
+(`lb_m`, synchronised). tb_sonic: a wire broadcast injected in loopback mode raises nothing, the
+echo is the only frame counted. Build M6-lbwire-R6 on the stale REF (the fixes stale, stale2 and
+lbwire, the counters).

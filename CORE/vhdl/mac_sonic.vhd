@@ -256,6 +256,7 @@ architecture synthesis of mac_sonic is
    signal w_data    : std_logic_vector(7 downto 0) := (others => '0');
    signal rxen_m1, rxen_m : std_logic := '0';                   -- sonic-stale: RXEN on the MAC's clock
    signal rst_m1, rst_m   : std_logic := '1';                   -- sonic-stale2: the Macintosh's reset on the MAC's clock
+   signal lb_m1, lb_m     : std_logic := '0';                   -- sonic-lbwire: a loopback mode (RCR LB1/LB0) on the MAC's clock
    signal w_head    : unsigned(2 downto 0) := (others => '0');   -- clk50: the slot being written
    signal w_head_g  : std_logic_vector(2 downto 0) := (others => '0');
    type t_ws is (W_IDLE, W_FRAME, W_LEN0, W_LEN1, W_COMMIT);
@@ -297,7 +298,7 @@ architecture synthesis of mac_sonic is
    signal t_raddr   : unsigned(10 downto 0);
 
    attribute ASYNC_REG : string;
-   attribute ASYNC_REG of w_tail1, w_tail2, r_head1, r_head2, t_ack1, t_ack2, e_req1, e_req2, e_len1, e_len, e_loop1, e_loop, rxen_m1, rxen_m, rst_m1, rst_m : signal is "TRUE";
+   attribute ASYNC_REG of w_tail1, w_tail2, r_head1, r_head2, t_ack1, t_ack2, e_req1, e_req2, e_len1, e_len, e_loop1, e_loop, rxen_m1, rxen_m, rst_m1, rst_m, lb_m1, lb_m : signal is "TRUE";
 
    function to_gray(b : unsigned(2 downto 0)) return std_logic_vector is
    begin
@@ -975,6 +976,7 @@ begin
          w_tail1 <= r_tail_g; w_tail2 <= w_tail1;
          rxen_m1 <= r(R_CR)(B_RXEN); rxen_m <= rxen_m1;
          rst_m1  <= rst_i;           rst_m  <= rst_m1;
+         lb_m1   <= r(R_RCR)(10) or r(R_RCR)(9); lb_m <= lb_m1;
          e_req1  <= t_req;    e_req2  <= e_req1;    e_req3 <= e_req2;
          e_len1  <= t_len;    e_len   <= e_len1;
          e_loop1 <= t_loop;   e_loop  <= e_loop1;
@@ -1060,8 +1062,14 @@ begin
                   -- first: the load-CAM waited behind one (139 polls on the trace of a failed
                   -- EtherTalk start, 2026-11-16) and the self-test's loopback copy found no free
                   -- slot while the backlog drained - lost, no echo, "LocalTalk will be used"
-                  if rx_ok_i = '0' or w_long = '1' or w_n < 64 or w_head + 1 = v_tail or rxen_m = '0' then
-                     ws <= W_IDLE;                                   -- bad FCS, runt, giant, no room, or the receiver off
+                  -- sonic-lbwire (2026-11-17): in a loopback mode the real chip hears only its own
+                  -- transmitter; the model kept receiving the wire. The ROM driver's self-test at
+                  -- open (three loopback frames to itself, 50 ms each, broadcasts accepted) took a
+                  -- LAN broadcast for its echo - a 558-byte one on the test app's board run - and
+                  -- failed: "LocalTalk will be used" on every other boot of a busy LAN (the
+                  -- November 7 mode, back since). Wire frames are dropped while LB1/LB0 is set.
+                  if rx_ok_i = '0' or w_long = '1' or w_n < 64 or w_head + 1 = v_tail or rxen_m = '0' or lb_m = '1' then
+                     ws <= W_IDLE;                                   -- bad FCS, runt, giant, no room, the receiver off, or loopback
                   else
                      ws <= W_LEN0;
                   end if;

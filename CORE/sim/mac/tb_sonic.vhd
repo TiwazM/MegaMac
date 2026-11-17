@@ -383,6 +383,9 @@ begin
       putb(16#7000#, x"08"); putb(16#7001#, x"00"); putb(16#7002#, x"07");  -- the frame's destination = our address
       putb(16#7003#, x"4D"); putb(16#7004#, x"36"); putb(16#7005#, x"35");
       wr(2, x"2200");                                                        -- BRD, LB0
+      inject(x"FFFFFFFFFFFF", 100);                           -- sonic-lbwire: a wire broadcast in loopback mode is not heard
+      wait for 20 us;
+      rdreg(5, v); check(v(10) = '0', "a wire broadcast in loopback mode raises nothing", errors);
       wr(0, x"0002");
       waitbit(5, 9, '1', "ISR.TXDN in loopback", errors);
       waitbit(5, 10, '1', "ISR.PKTRX: the frame came back", errors);
@@ -390,6 +393,7 @@ begin
       check(getf(16#2060#, 0)(1) = '1' and getf(16#2060#, 0)(0) = '1', "descriptor 3: PRX and LBK", errors);
       check(getf(16#2060#, 1) = x"004A", "descriptor 3: 70 + 4 bytes", errors);
       rdreg(3, v); check(v(7) = '1', "TCR.CRSL in loopback", errors);
+      rdreg(16#2B#, v); check(v = x"0004", "RSC = 4: the echo, not the wire broadcast (" & to_hstring(v) & ")", errors);
       check(getb(16#40FC#) = x"08" and getb(16#40FC# + 6) = x"A6", "the looped bytes landed behind the third frame's ($40FC)", errors);
       wr(2, x"2000"); wr(5, x"7FFF");
 

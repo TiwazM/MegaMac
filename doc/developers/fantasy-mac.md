@@ -4976,3 +4976,38 @@ ERead never completed = ~66 ms. Elaboration OK; **build M6-trace-R6** on the lbw
 the filter, boots with Ethernet selected until a failure (one in two), the ring of that open.
 **M6-trace-R6** (trace-pair + trace-ms, incremental on the lbwire REF): +0.006 ns at 22:31 (met,
 thin), saved with the firmware patched in, not loaded. `CORE/tools/sonicring.py` decodes the new ring.
+
+### 2026-11-19 (night): the failed open with values and times - a rejected echo, and everything an app can do is clean
+
+M6-trace-R6 loaded; its boot 0 failed too (the third cold boot in a row), the filter armed after it
+(verified: the ring's write pointer stays put while the Finder idles). After Steve re-selected
+Ethernet the ring shows the driver's warm re-open: all three loopback modes passed and EtherTalk ran
+until the loop's reset - so a failed boot's torn-down driver does come back through the control
+panel, and the 50 `_Open` calls of SONIC Test had failed on the empty DCE, not on a bad call. **Round
+1 of the loop failed, and `sonicloop5/boot1-mid.txt` is the first ring of a failed open with values
+and the ms byte** (`sonicring.py`): the ROM's probe at reset, the driver's init (DCR $8023, RCR
+$E000, the descriptors, RRRA in 3 polls, the watchdog, CR $0028, IMR $66F1, CDP/CDC, the LCAM in 4
+polls), the SR read for the version string, RCR $0200 (the first mode), TXP; the dispatcher's first
+ISR read is $1600 (TXDN and PKTRX together), the RX handler (PKTRX cleared, URDA read, the watchdog
+re-armed, TC cleared), the TXDN handler, the dispatcher's last reads, the close (RXDIS, HTX, RST,
+IMR 0, CE 0) - **all between ms 39 and 3A: the self-test and its verdict inside one millisecond.**
+The ERead completed and the 83-byte compare failed; the 4-tick timeout never ran. (The loop's ram
+dump of a torn-down driver is pointless; killed.)
+
+So the chip's bytes are right (sonic-drv) and the driver rejects what it gets back. The software
+path between the two buffers it compares, each piece run on the board by SONIC Test, each clean:
+**sonic-copy** - the driver's own copy of the echo into the ERead buffer (`$12399C` the header as
+three move.l + a move.w, `$1239C6` the data: two byte moves align the SOURCE, then move.l runs, so
+with the frame at a6 = 0 mod 4 every store is a misaligned longword and every fourth crosses a line):
+50 rounds, 0 wrong at either alignment. **sonic-bm** - the driver fills its data by `_BlockMove`
+from the resource (`$124818`), which on a 68040 takes MOVE16 when source and destination agree mod
+16 (where the resource landed that boot, a per-boot dice): frames built by BlockMove and by
+BlockMoveData from a source 0..15 bytes off the 16-aligned data, and by raw MOVE16: every echo
+right. The dead frame itself was looked for in RAM hours later (`ramdump.py`, 64 KB below
+CurStackBase $039F6C70 and below BufPtr $03AC4790: neither holds the header or the driver's text) -
+overwritten. **sonic-dead**: SONIC Test's `_Open` phase now scans 32 KB below its own stack pointer
+after a failed open that really ran (> 300 us) for the driver's dead frame (the header at a6-$21C)
+and shows the read PB's ioResult and ioActCount, the write PB's ioResult, the sent data against the
+driver's text and the echo buffer (a6-$100) against the sent data byte by byte. It needs the driver
+alive but closed: a good boot, then AppleTalk inactive in the Chooser (if OT keeps .ENET open, a
+forced `_Close` is the next step). Everything committed, not pushed.

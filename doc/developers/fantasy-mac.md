@@ -4974,3 +4974,5 @@ is a free-running millisecond counter's (28375 core clocks). Firmware and `trace
 (the byte prints as before). A rejected echo = the close 0..1 ms after the echo's handling; the
 ERead never completed = ~66 ms. Elaboration OK; **build M6-trace-R6** on the lbwire REF. Then: load,
 the filter, boots with Ethernet selected until a failure (one in two), the ring of that open.
+**M6-trace-R6** (trace-pair + trace-ms, incremental on the lbwire REF): +0.006 ns at 22:31 (met,
+thin), saved with the firmware patched in, not loaded. `CORE/tools/sonicring.py` decodes the new ring.

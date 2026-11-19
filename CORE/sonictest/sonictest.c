@@ -175,6 +175,17 @@ static int openDone, openOk, openFail, openOkA[2], openFailA[2];
 static int openFirstRound = -1, openFirstShift;
 static short openFirstErr, openLastErr;
 static unsigned long openMinUs = 0xFFFFFFFFUL, openMaxUs, openFailMinUs = 0xFFFFFFFFUL, openFailMaxUs;
+/* sonic-dead (2026-11-20): after a failed _Open the driver's self-test frame (link a6,#-$2CC at $124752)
+   lies dead below our stack pointer, untouched: the WDS frame at a6-$21C (header + the 83 data bytes
+   from the resource), the ERead buffer at a6-$10E (header) / a6-$100 (data), the read PB at a6-$26A
+   (ioResult +$10, ioActCount +$24), the write PB at a6-$2B8. Found by its header: our address twice
+   and $809B. */
+static unsigned long deadA6;
+static int deadFound, deadDiff, deadFirst = -1, deadSentOk;
+static short deadRdResult, deadRdCount, deadWrResult;
+static unsigned char deadSent, deadGot;
+static unsigned char deadOffs[8];
+static const char drvText[] = "Apple Macintosh Sonic 32 Ethernet Driver v1.2.3  ; \xa9 Apple Computer, Inc. 1990-1995";
 static const char *bufName[2][4] = { { "neither", "X", "Y", "Z" }, { "neither", "Y", "X", "Z" } };   /* [run][which] */
 
 /* ---------------------------------------------------------------- the chip */
@@ -615,6 +626,35 @@ static short TrapClose(ParamBlockRec *pb)
     return d0;
 }
 
+static void ScanDeadFrame(unsigned long sp)
+{
+    unsigned long p, lo = sp - 32768UL;
+    int i, n;
+    for (p = sp - 2; p > lo; p -= 2) {
+        const unsigned char *h = (const unsigned char *)p;
+        for (i = 0; i < 6; i++) if (h[i] != mac[i] || h[6 + i] != mac[i]) break;
+        if (i < 6 || h[12] != 0x80 || h[13] != 0x9B) continue;
+        {
+            unsigned long a6 = p + 0x21C;
+            const unsigned char *sent = (const unsigned char *)(a6 - 0x20E);
+            const unsigned char *got  = (const unsigned char *)(a6 - 0x100);
+            deadFound = 1; deadA6 = a6; deadDiff = 0; deadFirst = -1; n = 0;
+            deadSentOk = 1;
+            for (i = 0; i < 83; i++) if (sent[i] != (unsigned char)drvText[i]) deadSentOk = 0;
+            for (i = 0; i < 83; i++)
+                if (got[i] != sent[i]) {
+                    if (deadFirst < 0) { deadFirst = i; deadSent = sent[i]; deadGot = got[i]; }
+                    if (n < 8) deadOffs[n++] = (unsigned char)i;
+                    deadDiff++;
+                }
+            deadRdResult = *(short *)(a6 - 0x26A + 0x10);
+            deadRdCount  = *(short *)(a6 - 0x26A + 0x24);
+            deadWrResult = *(short *)(a6 - 0x2B8 + 0x10);
+            return;
+        }
+    }
+}
+
 /* one open of the ROM driver: 0 ok (and closed again), 1 the open failed */
 static int OpenRound(int round)
 {
@@ -638,6 +678,7 @@ static int OpenRound(int round)
     }
     if (dt < openFailMinUs) openFailMinUs = dt;
     if (dt > openFailMaxUs) openFailMaxUs = dt;
+    if (!deadFound && dt > 300) ScanDeadFrame((unsigned long)&pb);   /* a real self-test ran (not the torn-down driver's instant -23) */
     openFailA[shift]++;
     if (openFirstRound < 0) { openFirstRound = round; openFirstErr = err; openFirstShift = shift; }
     return 1;
@@ -802,10 +843,18 @@ static void DrawWindow(void)
         if (openOk) { P("ok opens "); PN((long)(openMinUs / 1000)); P(".."); PN((long)(openMaxUs / 1000)); P(" ms"); }
         if (openFail) { P("  failed opens "); PN((long)(openFailMinUs / 1000)); P(".."); PN((long)(openFailMaxUs / 1000)); P(" ms, first: round ");
                         PN(openFirstRound + 1); P(" err "); PN(openFirstErr); P(" shift "); PN(openFirstShift * 2); P("  last err "); PN(openLastErr); }
-        if (!openOk && !openFail) P("(not run)");
+        if (!openOk && !openFail) P(crStart & CR_RST ? "(not run)" : "(.ENET is open: set AppleTalk inactive in the Chooser, then run again)");
+        MoveTo(16, 508);
+        if (deadFound) {
+            P("dead frame a6 $"); PH(deadA6, 8); P(": read ioResult "); PN(deadRdResult); P(" actCount "); PN(deadRdCount);
+            P("  write ioResult "); PN(deadWrResult); P("  sent = the driver's text: "); P(deadSentOk ? "yes" : "NO");
+            P("  echo vs sent: "); PN(deadDiff); P(" differ");
+            if (deadDiff) { int i; P(", first "); PN(deadFirst); P(" sent $"); PH(deadSent, 2); P(" got $"); PH(deadGot, 2); P(" at");
+                            for (i = 0; i < 8 && i < deadDiff; i++) { P(" "); PN(deadOffs[i]); } }
+        } else if (openFail) P("(no dead frame found below the stack)");
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 516); P("Click or press a key to quit.");
+    MoveTo(16, 528); P("Click or press a key to quit.");
 }
 
 static void Layout(void)
@@ -846,7 +895,7 @@ int main(void)
             ReadCpu();
         }
     }
-    SetRect(&r, 20, 40, 20 + 780, 40 + 530);
+    SetRect(&r, 20, 40, 20 + 780, 40 + 542);
     win = NewWindow(NULL, &r, "\pSONIC Test", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();

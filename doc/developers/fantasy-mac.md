@@ -4916,3 +4916,61 @@ lbwire, the counters).
 **M6-lbwire-R6** (stale + stale2 + lbwire + the counters, incremental on the stale REF): +0.151 ns at
 23:30, saved with the firmware patched in, not loaded. The proof: 20 reset rounds without the alert
 (tonight's rate on M6-stale-R6 was about one in two), AppleTalk on Ethernet first.
+
+### 2026-11-19: M6-lbwire-R6 on the board - the open still fails; the chip is cleared, the driver's own path is next
+
+M6-lbwire-R6 loaded (Steve: "Yes, load and loop"). **Boot 0, right after the JTAG load, failed the
+open** - the purest case so far: a fresh FPGA, the MAC side's ring empty, no wire frame possible in a
+loopback mode any more, `eth=0101` (one frame sent, one delivered), `dmn=004A` (the same 74 DMA
+accesses as the M6-stale-R6 failure: the LCAM, the RRA, the whole frame out and the whole echo in),
+`scr=00A4 isr=1080`, and the driver closed the chip. Boot 1 of the loop then found AppleTalk on the
+Printer Port (the loop stops there by design: a failed start switches Open Transport over). So the
+stale frames and the wire in loopback were real model errors, but not THE cause.
+
+**The driver's self-test, read from the code** (`en51` with capstone, linear sweep; on boot 2 of the
+previous run the resource sat 0x1D0 higher than on the first boot analysed, the trace's PC a few
+instructions behind the access): `$124752` builds an EAttachPH (csCode $F7) for type $809B with the
+DEFAULT handler, posts an async ERead ($FA) into a 270-byte buffer in its own stack frame
+(a6-$10E), writes ONE 97-byte frame to itself ($F9: a WDS with a single fragment at a6-$21C, the
+14-byte header and 83 data bytes copied from $122A27), then polls the read's ioResult (a6-$25A)
+until it leaves 1, with a 4-tick (66 ms) limit on Ticks; on completion EDetachPH ($F8) and the 83
+data bytes compared (`$12470E`); on the limit ERdCancel ($FB) + EDetachPH and fail. Three modes
+in turn ($200, $400, $600; `$122EF4`), the first failure ends the open. The IMR the open sets is
+$66F1 = exactly the bits its dispatcher (`$123EA0`) handles, so no enabled bit can stick (LCD is
+never cleared and never enabled); the chip's watchdog is a $02FAF080 periodic timer re-armed by
+the handler (`$12415E`), which is what the TC in the final ISR of a failed boot is - not the
+test's timeout. **The failure routine `$123A50` tears the driver down**: the Close (`$124502`:
+RXDIS, RST, IMR 0, CE 0), `_SIntRemove`, `_DisposPtr` of its own globals, dCtlStorage cleared.
+The ring of the failed open (boot 2, re-read with the code): the init, the LCAM waited out in 5
+CR polls, the SR read for the version string, RCR (the first mode), TXP, the dispatcher entered
+with PKTRX already set, the RX handler (the descriptor read, the URDA read, the upcall, the
+watchdog re-armed, TC cleared), the TXDN handler, the dispatcher's last ISR read, the close - and
+NOTHING distinguishes a rejected echo (compare failed at once) from a read that never completed
+(66 ms, then the cancel): neither touches a register, and the ring has no time.
+
+**SONIC Test, two new phases.** `sonic-drv`: 50 rounds with the driver's exact frame - 97 bytes as
+one fragment in a STACK buffer at 0 mod 4 (even rounds) and 2 mod 4 (odd), fresh data every round,
+no CPUSHA before the chip reads it nor before the CPU reads the echo (the driver flushes nothing;
+the old rounds flushed before every transmit and compare and so never tested the driver's data
+path); a mismatch is re-checked after a CPUSHA (a stale L1 line vs wrong memory). **On the board:
+50 ok, 0 wrong, 0 stale, 0 timeout.** The chip, its DMA and the island's coherency handle the
+driver's frame; the data path is cleared. `sonic-open`: 50 x `_Open`/`_Close` of .ENET itself, the
+stack shifted by 2 on odd rounds, each open timed with `_Microseconds` - all 50 failed with -23 in
+1..2 ms, both shifts: that is the torn-down driver after the failed boot (no self-test ran), not a
+reproduction. The phase is meaningful only after a GOOD boot with AppleTalk then switched off
+(Chooser) or to the Printer Port, so that .ENET is closed but alive; it runs only while the chip
+reads RST (the driver closed). The trace's filter had been lost by then (the dump held VIA1
+polls and low-memory writes): verify a filter with a dump before counting on it.
+
+**What the next failed open must show: the register VALUES and the TIME.** Two gaps in the trace:
+(1) the island splits a longword into two 16-bit cycles and the I/O slice answers the second within
+the 4 clocks the trace spends writing the first's entry, so every longword register access left
+ONE entry, the high half (the SONIC's reads 0 and ignores writes) - the ring never held the ISR
+the dispatcher read, the CR commands, the RCR modes; (2) the entry's low byte was the fp access
+counter's, random between entries microseconds apart. `trace-pair`: a cycle that completes while an
+entry is being written waits in a one-entry slot (the older one is written first; a third within
+those clocks would replace it - a 16-bit I/O cycle takes longer than that); `trace-ms`: the byte
+is a free-running millisecond counter's (28375 core clocks). Firmware and `tracedump.py` unchanged
+(the byte prints as before). A rejected echo = the close 0..1 ms after the echo's handling; the
+ERead never completed = ~66 ms. Elaboration OK; **build M6-trace-R6** on the lbwire REF. Then: load,
+the filter, boots with Ethernet selected until a failure (one in two), the ring of that open.

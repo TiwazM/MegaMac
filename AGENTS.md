@@ -355,7 +355,16 @@ verbatim so upstream merges stay easy:
   ring; tb_sonic has the case. Also the trace's status words 32..36 (`dmn/dcx/dmx/lcd/lcc`, the serial
   dump's third line) count the SONIC's DMA path since the reset. Capture method: the filter
   `f50F0A000FFFFE000` + a reset loop reading `scr=` (RXEN = a good open) from the status words
-  (history "2026-11-16/17"). Open: Disk Copy 6.3.3 bombs (type 1)
+  (history "2026-11-16/17"). **2026-11-19: M6-lbwire-R6 STILL fails the open** - the pure case (an
+  empty ring, no wire frame possible, one echo delivered, rejected); SONIC Test's `sonic-drv` rounds
+  (the driver's exact frame: a stack buffer at 0/2 mod 4, fresh data, no flush) 50/50 ok, so the chip,
+  the DMA and the coherency are cleared; the driver's self-test (en51 `$124752`) = EAttachPH $809B,
+  async ERead, EWrite of one 97-byte fragment, ioResult polled 4 ticks, 83 bytes compared, and its
+  failure routine `$123A50` tears the driver down (SIntRemove, DisposPtr), so `_Open` fails at once
+  after a failed boot (`sonic-open` x50: all -23 in 1..2 ms; valid only after a good boot with .ENET
+  closed). Next: `trace-pair`/`trace-ms` (mac_trace records both halves of a longword and a ms byte;
+  build M6-trace-R6) and the ring of a failed open: 0..1 ms echo-to-close = a rejected echo, ~66 =
+  the ERead never completed. History "2026-11-19". Open: Disk Copy 6.3.3 bombs (type 1)
   with the QDAccel INIT, -8819 without; "unreadable disk, 2,047.9 GB" at some boots (an imageless SCSI
   target at the ROM's scan) - always Eject.
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated

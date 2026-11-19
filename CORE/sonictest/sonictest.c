@@ -141,6 +141,16 @@ static int drvFirstRound = -1, drvFirstKind, drvFirstAt, drvFirstWrong, drvFirst
 static unsigned char drvFirstGot, drvFirstWant;
 static unsigned short drvFirstIsr, drvFirstRdStat, drvFirstRdCount;
 static unsigned long drvFirstFrame;
+/* sonic-copy (2026-11-19): the ROM driver's own copy of the echo into the ERead buffer (en51 $1239C6):
+   the header with three move.l and a move.w, the data after a two-byte preamble that aligns the
+   SOURCE (the RBA + 14) with move.l runs into a destination whose alignment follows the stack frame
+   (a6 - $100): with a6 at 0 mod 4 every store is a misaligned longword and every fourth one crosses
+   a cache line; at 2 mod 4 they are aligned. The failed opens close within 1 ms of the echo (the
+   trace's ms byte): the 83-byte compare fails, and the chip's bytes are right - this copy is next. */
+static int cpWrong[2], cpHdrWrong[2];
+static int cpFirstRound = -1, cpFirstAt, cpFirstShift, cpFirstN;
+static unsigned char cpFirstGot, cpFirstWant;
+static unsigned long cpFirstDst;
 /* sonic-open (2026-11-19): the ROM driver's Open itself, again and again - _Open on ".ENET" runs the
    "Apple Macintosh Sonic 32 Ethernet Driver" open (its self-test: EAttachPH $809B, an async ERead
    into a 270-byte stack buffer, EWrite of a 97-byte frame to itself, ioResult polled for 4 ticks,
@@ -428,6 +438,30 @@ static int RepRound(int round, int flen)
     return 0;
 }
 
+static void DrvCopyData(unsigned char *dst, const unsigned char *src)   /* 83 bytes as $1239C6 does them */
+{
+    register const unsigned char *s __asm__("a0") = src;
+    register unsigned char *d __asm__("a1") = dst;
+    __asm__ volatile(
+        "move.b (%0)+,(%1)+\n\tmove.b (%0)+,(%1)+\n\t"
+        "move.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\t"
+        "move.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\t"
+        "move.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\t"
+        "move.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\t"
+        "move.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\t"
+        "move.b (%0)+,(%1)+"
+        : "+a"(s), "+a"(d) : : "memory");
+}
+
+static void DrvCopyHdr(unsigned char *dst, const unsigned char *src)    /* 14 bytes as $12399C does them */
+{
+    register const unsigned char *s __asm__("a0") = src;
+    register unsigned char *d __asm__("a1") = dst;
+    __asm__ volatile(
+        "move.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.l (%0)+,(%1)+\n\tmove.w (%0)+,(%1)+"
+        : "+a"(s), "+a"(d) : : "memory");
+}
+
 /* one driver-like round: 0 ok, 1 mismatch (still wrong after a CPUSHA: the SDRAM or the L2 hold it),
    3 mismatch cured by a CPUSHA (a stale line in the L1), 2 timeout */
 static int DrvRound(int round)
@@ -472,6 +506,24 @@ static int DrvRound(int round)
             if (first < 0) { first = i; drvFirstGot = *(volatile unsigned char *)(bufX + i); drvFirstWant = *(volatile unsigned char *)(f + i); }
             wrong++;
         }
+    {   /* sonic-copy: the driver's copy of the echo into a stack buffer of the frame's alignment */
+        unsigned char rraw[DRV_LEN2 + 32];
+        unsigned long rb = (((unsigned long)rraw + 3) & ~3UL) + ((round & 1) ? 2 : 0) + 16;   /* the data part, = f mod 4 */
+        int shift = round & 1, w1 = 0, w2 = 0, f1 = -1;
+        for (i = 0; i < DRV_LEN2 + 16; i++) *(volatile unsigned char *)(rb - 16 + i) = 0xEE;
+        DrvCopyHdr((unsigned char *)(rb - 14), (const unsigned char *)bufX);
+        DrvCopyData((unsigned char *)rb, (const unsigned char *)(bufX + 14));
+        for (i = 0; i < 14; i++)
+            if (*(volatile unsigned char *)(rb - 14 + i) != *(volatile unsigned char *)(bufX + i)) w1++;
+        for (i = 0; i < DRV_LEN2 - 14; i++)
+            if (*(volatile unsigned char *)(rb + i) != *(volatile unsigned char *)(bufX + 14 + i)) {
+                if (f1 < 0) { f1 = i; if (cpFirstRound < 0) { cpFirstGot = *(volatile unsigned char *)(rb + i); cpFirstWant = *(volatile unsigned char *)(bufX + 14 + i); } }
+                w2++;
+            }
+        if (w1) cpHdrWrong[shift]++;
+        if (w2) cpWrong[shift]++;
+        if ((w1 || w2) && cpFirstRound < 0) { cpFirstRound = round; cpFirstAt = f1; cpFirstShift = shift; cpFirstN = w2; cpFirstDst = rb; }
+    }
     k = 0;
     if (wrong) {
         CPUSHA_DC();                                             /* the L1 pushed and invalidated: still wrong? */
@@ -686,17 +738,23 @@ static void DrawWindow(void)
     }
     if (is32 && block != NULL) {
         TextFont(4); TextSize(9);
-        MoveTo(16, 436); P("ROM driver _Open x"); PN(OPEN_N); P(" (.ENET's own self-test, the stack shifted by 2 on odd rounds): done "); PN(openDone);
+        MoveTo(16, 432); P("Driver's copy of the echo ($1239C6: move.l runs, the destination 0/2 mod 4): wrong data at 0: ");
+        PN(cpWrong[0]); P("  at 2: "); PN(cpWrong[1]); P("   wrong header at 0: "); PN(cpHdrWrong[0]); P("  at 2: "); PN(cpHdrWrong[1]);
+        if (cpFirstRound >= 0) {
+            MoveTo(16, 444); P("first: round "); PN(cpFirstRound + 1); P(" dst $"); PH(cpFirstDst, 8); P(" (mod 4 = "); PN(cpFirstShift * 2);
+            P("): byte "); PN(cpFirstAt); P(" got $"); PH(cpFirstGot, 2); P(" want $"); PH(cpFirstWant, 2); P(", "); PN(cpFirstN); P(" wrong of 83");
+        }
+        MoveTo(16, 460); P("ROM driver _Open x"); PN(OPEN_N); P(" (.ENET's own self-test, the stack shifted by 2 on odd rounds): done "); PN(openDone);
         P("  ok "); PN(openOk); P("  failed "); PN(openFail);
         P("  by shift 0: "); PN(openOkA[0]); P("/"); PN(openFailA[0]); P("  shift 2: "); PN(openOkA[1]); P("/"); PN(openFailA[1]);
-        MoveTo(16, 448);
+        MoveTo(16, 472);
         if (openOk) { P("ok opens "); PN((long)(openMinUs / 1000)); P(".."); PN((long)(openMaxUs / 1000)); P(" ms"); }
         if (openFail) { P("  failed opens "); PN((long)(openFailMinUs / 1000)); P(".."); PN((long)(openFailMaxUs / 1000)); P(" ms, first: round ");
                         PN(openFirstRound + 1); P(" err "); PN(openFirstErr); P(" shift "); PN(openFirstShift * 2); P("  last err "); PN(openLastErr); }
         if (!openOk && !openFail) P("(not run)");
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 468); P("Click or press a key to quit.");
+    MoveTo(16, 492); P("Click or press a key to quit.");
 }
 
 static void Layout(void)
@@ -737,7 +795,7 @@ int main(void)
             ReadCpu();
         }
     }
-    SetRect(&r, 20, 40, 20 + 780, 40 + 482);
+    SetRect(&r, 20, 40, 20 + 780, 40 + 506);
     win = NewWindow(NULL, &r, "\pSONIC Test", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();

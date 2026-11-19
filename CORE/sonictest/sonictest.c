@@ -147,6 +147,20 @@ static unsigned long drvFirstFrame;
    (a6 - $100): with a6 at 0 mod 4 every store is a misaligned longword and every fourth one crosses
    a cache line; at 2 mod 4 they are aligned. The failed opens close within 1 ms of the echo (the
    trace's ms byte): the 83-byte compare fails, and the chip's bytes are right - this copy is next. */
+/* sonic-bm (2026-11-19): the driver's copy into the ERead buffer is clean on the board (sonic-copy) -
+   what is left between the two buffers the driver compares is how it WRITES its frame: the 83 data
+   bytes come from the resource by _BlockMove ($124818), which on a 68040 uses MOVE16 when source and
+   destination share their alignment mod 16 (where the resource landed that boot: the per-boot dice).
+   The island's MOVE16 line store updates a resident line in place; if the SDRAM behind it is not
+   what the chip's DMA reads, the echo differs from the buffer the CPU compares against while every
+   CPU-side check passes. Rounds: BlockMove and BlockMoveData from a source k bytes off the
+   destination's alignment (k = 0..15), and raw MOVE16; the echo compared. */
+#define BM_N         34
+static unsigned char bmsrc[256];
+static unsigned short bmWrong, bmdWrong;                   /* bit k: the echo wrong with the source k off */
+static int m16Wrong, m16Done, bmDone, bmTimeout;
+static int bmFirstRound = -1, bmFirstAt, bmFirstHow, bmFirstK, bmFirstN;
+static unsigned char bmFirstGot, bmFirstWant;
 static int cpWrong[2], cpHdrWrong[2];
 static int cpFirstRound = -1, cpFirstAt, cpFirstShift, cpFirstN;
 static unsigned char cpFirstGot, cpFirstWant;
@@ -464,21 +478,45 @@ static void DrvCopyHdr(unsigned char *dst, const unsigned char *src)    /* 14 by
 
 /* one driver-like round: 0 ok, 1 mismatch (still wrong after a CPUSHA: the SDRAM or the L2 hold it),
    3 mismatch cured by a CPUSHA (a stale line in the L1), 2 timeout */
-static int DrvRound(int round)
+static void Move16x5(unsigned char *dst, const unsigned char *src)      /* 80 bytes, both 16-aligned */
 {
-    unsigned char raw[DRV_LEN2 + 8];
+    register const unsigned char *s __asm__("a0") = src;
+    register unsigned char *d __asm__("a1") = dst;
+    __asm__ volatile(
+        ".word 0xF620,0x9000\n\t.word 0xF620,0x9000\n\t.word 0xF620,0x9000\n\t.word 0xF620,0x9000\n\t.word 0xF620,0x9000"
+        : "+a"(s), "+a"(d) : : "memory");                        /* move16 (a0)+,(a1)+ */
+}
+
+/* how: 0 = byte stores at f (0/2 mod 4 by the round); 1 = _BlockMove, 2 = _BlockMoveData from bmsrc + k
+   into a 16-aligned data part; 3 = MOVE16 (k = 0) */
+static int DrvRound(int round, int how, int k)
+{
+    unsigned char raw[DRV_LEN2 + 40];
     unsigned long f = (((unsigned long)raw + 3) & ~3UL) + ((round & 1) ? 2 : 0);
     unsigned long guard, ticks = 0;
-    int i, wrong = 0, first = -1, k;
+    int i, wrong = 0, first = -1;
     unsigned short isr;
     Boolean got;
+    if (how) f = (((unsigned long)raw + 15) & ~15UL) + 2;         /* the data part f + 14 on a 16-byte boundary */
     for (i = 0; i < 6; i++) {
         *(volatile unsigned char *)(f + i) = mac[i];
         *(volatile unsigned char *)(f + 6 + i) = mac[i];
     }
     *(volatile unsigned char *)(f + 12) = 0x80;
     *(volatile unsigned char *)(f + 13) = 0x9B;
-    for (i = 14; i < DRV_LEN2; i++) *(volatile unsigned char *)(f + i) = (unsigned char)(i * 3 + round * 7);
+    if (how == 0) {
+        for (i = 14; i < DRV_LEN2; i++) *(volatile unsigned char *)(f + i) = (unsigned char)(i * 3 + round * 7);
+    } else {
+        unsigned long sb = (((unsigned long)bmsrc + 15) & ~15UL) + k;
+        for (i = 0; i < DRV_LEN2 - 14; i++) *(volatile unsigned char *)(sb + i) = (unsigned char)((i + 14) * 3 + round * 7);
+        for (i = 14; i < DRV_LEN2; i++) *(volatile unsigned char *)(f + i) = 0xEE;   /* the old contents */
+        if (how == 1) BlockMove((Ptr)sb, (Ptr)(f + 14), DRV_LEN2 - 14);
+        else if (how == 2) BlockMoveData((Ptr)sb, (Ptr)(f + 14), DRV_LEN2 - 14);
+        else {
+            Move16x5((unsigned char *)(f + 14), (const unsigned char *)sb);
+            for (i = 80; i < DRV_LEN2 - 14; i++) *(volatile unsigned char *)(f + 14 + i) = *(volatile unsigned char *)(sb + i);
+        }
+    }
     Fill(bufX, 0x55);
     SetField(rra0, 0, (unsigned short)bufX); SetField(rra0, 1, (unsigned short)(bufX >> 16));
     SetField(rra0, 2, BUF_WORDS); SetField(rra0, 3, 0);
@@ -506,7 +544,7 @@ static int DrvRound(int round)
             if (first < 0) { first = i; drvFirstGot = *(volatile unsigned char *)(bufX + i); drvFirstWant = *(volatile unsigned char *)(f + i); }
             wrong++;
         }
-    {   /* sonic-copy: the driver's copy of the echo into a stack buffer of the frame's alignment */
+    if (how == 0) {   /* sonic-copy: the driver's copy of the echo into a stack buffer of the frame's alignment */
         unsigned char rraw[DRV_LEN2 + 32];
         unsigned long rb = (((unsigned long)rraw + 3) & ~3UL) + ((round & 1) ? 2 : 0) + 16;   /* the data part, = f mod 4 */
         int shift = round & 1, w1 = 0, w2 = 0, f1 = -1;
@@ -524,21 +562,28 @@ static int DrvRound(int round)
         if (w2) cpWrong[shift]++;
         if ((w1 || w2) && cpFirstRound < 0) { cpFirstRound = round; cpFirstAt = f1; cpFirstShift = shift; cpFirstN = w2; cpFirstDst = rb; }
     }
-    k = 0;
-    if (wrong) {
-        CPUSHA_DC();                                             /* the L1 pushed and invalidated: still wrong? */
-        k = 1;
-        for (i = 0; i < DRV_LEN2; i++)
-            if (*(volatile unsigned char *)(bufX + i) != *(volatile unsigned char *)(f + i)) break;
-        if (i == DRV_LEN2) k = 3;
+    {
+        int kk = 0;
+        if (wrong) {
+            CPUSHA_DC();                                         /* the L1 pushed and invalidated: still wrong? */
+            kk = 1;
+            for (i = 0; i < DRV_LEN2; i++)
+                if (*(volatile unsigned char *)(bufX + i) != *(volatile unsigned char *)(f + i)) break;
+            if (i == DRV_LEN2) kk = 3;
+        }
+        RegWr(R_ISR, 0xFFFF);
+        RegWr(R_CR, CR_RST);
+        if (how == 0) {
+            if (kk && drvFirstRound < 0) {                       /* the first failure's details */
+                drvFirstAt = first; drvFirstWrong = wrong; drvFirstAlign = (int)(f & 3); drvFirstFrame = f;
+                drvFirstIsr = isr; drvFirstRdStat = GetField(rda0, 0); drvFirstRdCount = GetField(rda0, 1);
+            }
+        } else if (kk && bmFirstRound < 0) {
+            bmFirstRound = round; bmFirstAt = first; bmFirstHow = how; bmFirstK = k; bmFirstN = wrong;
+            bmFirstGot = *(volatile unsigned char *)(bufX + first); bmFirstWant = *(volatile unsigned char *)(f + first);
+        }
+        return kk;
     }
-    RegWr(R_ISR, 0xFFFF);
-    RegWr(R_CR, CR_RST);
-    if (k && drvFirstRound < 0) {                                /* the first failure's details */
-        drvFirstAt = first; drvFirstWrong = wrong; drvFirstAlign = (int)(f & 3); drvFirstFrame = f;
-        drvFirstIsr = isr; drvFirstRdStat = GetField(rda0, 0); drvFirstRdCount = GetField(rda0, 1);
-    }
-    return k;
 }
 
 static unsigned long Micros(void)
@@ -744,17 +789,23 @@ static void DrawWindow(void)
             MoveTo(16, 444); P("first: round "); PN(cpFirstRound + 1); P(" dst $"); PH(cpFirstDst, 8); P(" (mod 4 = "); PN(cpFirstShift * 2);
             P("): byte "); PN(cpFirstAt); P(" got $"); PH(cpFirstGot, 2); P(" want $"); PH(cpFirstWant, 2); P(", "); PN(cpFirstN); P(" wrong of 83");
         }
-        MoveTo(16, 460); P("ROM driver _Open x"); PN(OPEN_N); P(" (.ENET's own self-test, the stack shifted by 2 on odd rounds): done "); PN(openDone);
+        MoveTo(16, 456); P("Frame written by BlockMove (source k off the 16-aligned data, bit k = echo wrong): $"); PH(bmWrong, 4);
+        P("  BlockMoveData: $"); PH(bmdWrong, 4); P("  MOVE16: "); PN(m16Wrong); P("/"); PN(m16Done); P(" wrong  timeouts "); PN(bmTimeout); P("  done "); PN(bmDone);
+        if (bmFirstRound >= 0) {
+            MoveTo(16, 468); P("first: "); P(bmFirstHow == 1 ? "BlockMove" : bmFirstHow == 2 ? "BlockMoveData" : "MOVE16"); P(" k="); PN(bmFirstK);
+            P(": byte "); PN(bmFirstAt); P(" got $"); PH(bmFirstGot, 2); P(" want $"); PH(bmFirstWant, 2); P(", "); PN(bmFirstN); P(" wrong of 97");
+        }
+        MoveTo(16, 484); P("ROM driver _Open x"); PN(OPEN_N); P(" (.ENET's own self-test, the stack shifted by 2 on odd rounds): done "); PN(openDone);
         P("  ok "); PN(openOk); P("  failed "); PN(openFail);
         P("  by shift 0: "); PN(openOkA[0]); P("/"); PN(openFailA[0]); P("  shift 2: "); PN(openOkA[1]); P("/"); PN(openFailA[1]);
-        MoveTo(16, 472);
+        MoveTo(16, 496);
         if (openOk) { P("ok opens "); PN((long)(openMinUs / 1000)); P(".."); PN((long)(openMaxUs / 1000)); P(" ms"); }
         if (openFail) { P("  failed opens "); PN((long)(openFailMinUs / 1000)); P(".."); PN((long)(openFailMaxUs / 1000)); P(" ms, first: round ");
                         PN(openFirstRound + 1); P(" err "); PN(openFirstErr); P(" shift "); PN(openFirstShift * 2); P("  last err "); PN(openLastErr); }
         if (!openOk && !openFail) P("(not run)");
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 492); P("Click or press a key to quit.");
+    MoveTo(16, 516); P("Click or press a key to quit.");
 }
 
 static void Layout(void)
@@ -795,7 +846,7 @@ int main(void)
             ReadCpu();
         }
     }
-    SetRect(&r, 20, 40, 20 + 780, 40 + 506);
+    SetRect(&r, 20, 40, 20 + 780, 40 + 530);
     win = NewWindow(NULL, &r, "\pSONIC Test", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();
@@ -828,11 +879,23 @@ int main(void)
         for (n = 0; n < DRV_N; n++) {                        /* sonic-drv: the driver's own layout */
             int k;
             Progress(0xC0 + n);
-            k = DrvRound(n);
+            k = DrvRound(n, 0, 0);
             drvDone++;
             if (k == 0) drvOk++; else if (k == 1) drvMismatch++; else if (k == 3) drvStale++; else drvTimeout++;
             if (k != 0 && drvFirstRound < 0) { drvFirstRound = n; drvFirstKind = k; }
             if ((n & 7) == 7 || n == DRV_N - 1) DrawWindow();
+        }
+        RegWr(R_CR, CR_RST);
+        for (n = 0; n < BM_N; n++) {                             /* sonic-bm: the frame written by BlockMove / MOVE16 */
+            int how = n < 16 ? 1 : n < 32 ? 2 : 3, kk = n & 15, r;
+            if (how == 3) kk = 0;
+            Progress(0xA0 + n);
+            r = DrvRound(100 + n, how, kk);
+            bmDone++;
+            if (r == 2) bmTimeout++;
+            else if (r) { if (how == 1) bmWrong |= 1 << kk; else if (how == 2) bmdWrong |= 1 << kk; else m16Wrong++; }
+            if (how == 3) m16Done++;
+            if ((n & 7) == 7 || n == BM_N - 1) DrawWindow();
         }
         RegWr(R_CR, CR_RST);
         if (crStart & CR_RST) {                                  /* sonic-open: only with the driver closed */

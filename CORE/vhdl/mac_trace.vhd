@@ -8,7 +8,14 @@
 -- write: what it wrote), [3] flags: bit 15 read, 14 UDS, 13 LDS, bit 12 = an fp SAMPLE
 -- (every 65536th aligned RAM/ROM access of the island: [0..1] its SDRAM byte address,
 -- [2] the fp counter 31..16, so the sweep of a RAM test or the place of a loop shows),
--- 7..0 the low byte of the fp access counter at that moment. Window 1 = status, words:
+-- 7..0 the low byte of a MILLISECOND counter at that moment (trace-ms, 2026-11-19; before:
+-- the fp access counter's low byte, which jumps at random between entries microseconds
+-- apart - the EtherTalk open's two endings, a rejected echo and a 66 ms timeout, could not be
+-- told apart). trace-pair (2026-11-19): a 16-bit cycle that completes while the previous
+-- entry is still being written (4 clocks) waits in a one-entry slot instead of being lost -
+-- the island splits a longword into two 16-bit cycles and the I/O slice answers the second
+-- within those clocks, so the ring held only the first half of every longword register
+-- access (the SONIC's, always 0) and never the value. Window 1 = status, words:
 -- [0] write pointer (next entry), [1..2] fp counter lo/hi, [3..4] last fp address
 -- (SDRAM long address, lo/hi), [5] flags: bit 0 ROM overlay, bit 1 CPU RESET
 -- instruction active, bit 2 frozen, [6] bus timeouts, [7] write: bit 0 = freeze,
@@ -86,6 +93,12 @@ architecture synthesis of mac_trace is
    signal lm_data    : std_logic_vector(31 downto 0);
    signal berr_cnt   : unsigned(15 downto 0) := (others => '0');
    signal berr_d     : std_logic := '0';
+   signal ms_pre     : unsigned(14 downto 0) := (others => '0');  -- trace-ms: 28375 core clocks = 1 ms
+   signal ms_cnt     : unsigned(15 downto 0) := (others => '0');
+   signal p_valid    : std_logic := '0';                  -- trace-pair: the cycle that came while an entry was written
+   signal p_addr     : std_logic_vector(31 downto 0) := (others => '0');
+   signal p_data     : std_logic_vector(15 downto 0) := (others => '0');
+   signal p_flags    : std_logic_vector(15 downto 0) := (others => '0');
    signal frozen_q   : std_logic := '0';                  -- QNICE clock
    signal frozen     : std_logic;                         -- core clock
    -- the filters (QNICE clock -> core clock): include value/mask, exclude value/mask
@@ -204,6 +217,12 @@ begin
                lm_data <= fp_wdata_i;
             end if;
          end if;
+         if ms_pre = 28374 then                              -- trace-ms: a free-running millisecond count
+            ms_pre <= (others => '0');
+            ms_cnt <= ms_cnt + 1;
+         else
+            ms_pre <= ms_pre + 1;
+         end if;
          berr_d <= berr_i;
          if berr_i = '1' and berr_d = '0' then
             berr_cnt <= berr_cnt + 1;
@@ -228,18 +247,37 @@ begin
                wp     <= wp + 1;
             end if;
             w_idx <= w_idx + 1;
+            if stb_i = '1' and frozen = '0' and rec_ok = '1' then   -- trace-pair: the second half of a longword
+               p_valid <= '1';
+               p_addr  <= addr_i;
+               p_data  <= data_i;
+               p_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(ms_cnt(7 downto 0));
+            end if;
+         elsif p_valid = '1' then                            -- the waiting cycle first (it is the older one)
+            w_busy  <= '1';
+            w_idx   <= (others => '0');
+            w_addr  <= p_addr;
+            w_data  <= p_data;
+            w_flags <= p_flags;
+            if stb_i = '1' and frozen = '0' and rec_ok = '1' then
+               p_addr  <= addr_i;
+               p_data  <= data_i;
+               p_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(ms_cnt(7 downto 0));
+            else
+               p_valid <= '0';
+            end if;
          elsif stb_i = '1' and frozen = '0' and rec_ok = '1' then
             w_busy  <= '1';
             w_idx   <= (others => '0');
             w_addr  <= addr_i;
             w_data  <= data_i;
-            w_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(fp_cnt(7 downto 0));
+            w_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(ms_cnt(7 downto 0));
          elsif fp_sample = '1' and frozen = '0' and inc_mask = x"00000000" then
             w_busy  <= '1';
             w_idx   <= (others => '0');
             w_addr  <= "000000" & fp_last & "00";
             w_data  <= std_logic_vector(fp_cnt(31 downto 16));
-            w_flags <= "0001" & "0000" & std_logic_vector(fp_cnt(7 downto 0));
+            w_flags <= "0001" & "0000" & std_logic_vector(ms_cnt(7 downto 0));
          elsif lm_pend = '1' and frozen = '0' and inc_mask = x"00000000" then
             -- two entries: the high half (flag bit 11) and the low half (bits 11 and 10)
             w_busy  <= '1';
@@ -247,12 +285,12 @@ begin
             if lm_half = '0' then
                w_addr  <= "000000" & lm_addr & "00";
                w_data  <= lm_data(31 downto 16);
-               w_flags <= "00001" & "000" & std_logic_vector(fp_cnt(7 downto 0));
+               w_flags <= "00001" & "000" & std_logic_vector(ms_cnt(7 downto 0));
                lm_half <= '1';
             else
                w_addr  <= "000000" & lm_addr & "10";
                w_data  <= lm_data(15 downto 0);
-               w_flags <= "000011" & "00" & std_logic_vector(fp_cnt(7 downto 0));
+               w_flags <= "000011" & "00" & std_logic_vector(ms_cnt(7 downto 0));
                lm_pend <= '0';
             end if;
          end if;

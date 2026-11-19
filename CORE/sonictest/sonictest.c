@@ -130,6 +130,27 @@ static int repFirstRound = -1, repFirstKind, repFirstLen, repFirstAt, repFirstWr
 static unsigned char repFirstGot, repFirstWant;
 static unsigned short repFirstIsr, repFirstRdStat, repFirstRdCount, repFirstTdaStat;
 static unsigned long repMaxTicks;
+/* sonic-drv (2026-11-19): the ROM driver's self-test as it really is - the frame (14 + 83 bytes, ONE
+   fragment) in a STACK buffer at 0 or 2 mod 4 (the driver's sits at a6 - $21C: the alignment follows
+   the stack depth of that boot), fresh data every round, NO cache flush before the chip reads it and
+   none before the CPU reads the echo (the driver flushes nothing: the real Quadra snoops) */
+#define DRV_N        50
+#define DRV_LEN2     97
+static int drvDone, drvOk, drvMismatch, drvStale, drvTimeout;
+static int drvFirstRound = -1, drvFirstKind, drvFirstAt, drvFirstWrong, drvFirstAlign;
+static unsigned char drvFirstGot, drvFirstWant;
+static unsigned short drvFirstIsr, drvFirstRdStat, drvFirstRdCount;
+static unsigned long drvFirstFrame;
+/* sonic-open (2026-11-19): the ROM driver's Open itself, again and again - _Open on ".ENET" runs the
+   "Apple Macintosh Sonic 32 Ethernet Driver" open (its self-test: EAttachPH $809B, an async ERead
+   into a 270-byte stack buffer, EWrite of a 97-byte frame to itself, ioResult polled for 4 ticks,
+   the 83 data bytes compared), _Close shuts the chip again. The boot-time dice without a reboot;
+   odd rounds shift the stack by 2 (the driver's frame, a6 - $21C, then sits at the other mod 4). */
+#define OPEN_N       50
+static int openDone, openOk, openFail, openOkA[2], openFailA[2];
+static int openFirstRound = -1, openFirstShift;
+static short openFirstErr, openLastErr;
+static unsigned long openMinUs = 0xFFFFFFFFUL, openMaxUs, openFailMinUs = 0xFFFFFFFFUL, openFailMaxUs;
 static const char *bufName[2][4] = { { "neither", "X", "Y", "Z" }, { "neither", "Y", "X", "Z" } };   /* [run][which] */
 
 /* ---------------------------------------------------------------- the chip */
@@ -407,6 +428,124 @@ static int RepRound(int round, int flen)
     return 0;
 }
 
+/* one driver-like round: 0 ok, 1 mismatch (still wrong after a CPUSHA: the SDRAM or the L2 hold it),
+   3 mismatch cured by a CPUSHA (a stale line in the L1), 2 timeout */
+static int DrvRound(int round)
+{
+    unsigned char raw[DRV_LEN2 + 8];
+    unsigned long f = (((unsigned long)raw + 3) & ~3UL) + ((round & 1) ? 2 : 0);
+    unsigned long guard, ticks = 0;
+    int i, wrong = 0, first = -1, k;
+    unsigned short isr;
+    Boolean got;
+    for (i = 0; i < 6; i++) {
+        *(volatile unsigned char *)(f + i) = mac[i];
+        *(volatile unsigned char *)(f + 6 + i) = mac[i];
+    }
+    *(volatile unsigned char *)(f + 12) = 0x80;
+    *(volatile unsigned char *)(f + 13) = 0x9B;
+    for (i = 14; i < DRV_LEN2; i++) *(volatile unsigned char *)(f + i) = (unsigned char)(i * 3 + round * 7);
+    Fill(bufX, 0x55);
+    SetField(rra0, 0, (unsigned short)bufX); SetField(rra0, 1, (unsigned short)(bufX >> 16));
+    SetField(rra0, 2, BUF_WORDS); SetField(rra0, 3, 0);
+    for (i = 0; i < 5; i++) { SetField(rda0, i, 0); SetField(rda1, i, 0); }
+    SetField(rda0, 5, (unsigned short)rda1); SetField(rda0, 6, 1);
+    SetField(rda1, 5, (unsigned short)rda0 | 1); SetField(rda1, 6, 1);
+    SetField(tda, 0, 0); SetField(tda, 1, 0); SetField(tda, 2, DRV_LEN2); SetField(tda, 3, 1);
+    SetField(tda, 4, (unsigned short)f); SetField(tda, 5, (unsigned short)(f >> 16));
+    SetField(tda, 6, DRV_LEN2); SetField(tda, 7, (unsigned short)tda | 1);
+    /* no CPUSHA anywhere in this round */
+    StepRegisters(&runs[0]);
+    RegWr(R_CR, CR_LCAM);
+    if (!WaitIsr(ISR_LCD, &ticks)) return 2;
+    RegWr(R_ISR, 0xFFFF);
+    RegWr(R_CR, CR_RRRA);
+    for (guard = 0; guard < 200000UL && (RegRd(R_CR) & CR_RRRA); guard++) ;
+    if (RegRd(R_CR) & CR_RRRA) return 2;
+    RegWr(R_CR, CR_RXEN);
+    RegWr(R_CR, CR_TXP);
+    got = WaitIsr(ISR_TXDN | ISR_PKTRX, &ticks);
+    isr = RegRd(R_ISR);
+    if (!got) { RegWr(R_CR, CR_RST); if (drvFirstRound < 0) drvFirstIsr = isr; return 2; }
+    for (i = 0; i < DRV_LEN2; i++)
+        if (*(volatile unsigned char *)(bufX + i) != *(volatile unsigned char *)(f + i)) {
+            if (first < 0) { first = i; drvFirstGot = *(volatile unsigned char *)(bufX + i); drvFirstWant = *(volatile unsigned char *)(f + i); }
+            wrong++;
+        }
+    k = 0;
+    if (wrong) {
+        CPUSHA_DC();                                             /* the L1 pushed and invalidated: still wrong? */
+        k = 1;
+        for (i = 0; i < DRV_LEN2; i++)
+            if (*(volatile unsigned char *)(bufX + i) != *(volatile unsigned char *)(f + i)) break;
+        if (i == DRV_LEN2) k = 3;
+    }
+    RegWr(R_ISR, 0xFFFF);
+    RegWr(R_CR, CR_RST);
+    if (k && drvFirstRound < 0) {                                /* the first failure's details */
+        drvFirstAt = first; drvFirstWrong = wrong; drvFirstAlign = (int)(f & 3); drvFirstFrame = f;
+        drvFirstIsr = isr; drvFirstRdStat = GetField(rda0, 0); drvFirstRdCount = GetField(rda0, 1);
+    }
+    return k;
+}
+
+static unsigned long Micros(void)
+{
+    register unsigned long lo __asm__("d0");
+    register unsigned long hi __asm__("a0");
+    __asm__ volatile(".word 0xA193" : "=d"(lo), "=a"(hi) : : "d1", "d2", "a1", "memory", "cc");   /* _Microseconds */
+    (void)hi;
+    return lo;
+}
+
+/* _Open / _Close through the trap, the parameter block in a0; shift = 2 extra bytes on the stack */
+static short TrapOpen(ParamBlockRec *pb, int shift)
+{
+    register ParamBlockRec *a0 __asm__("a0") = pb;
+    register short d0 __asm__("d0");
+    if (shift)
+        __asm__ volatile("subq.l #2,%%sp\n\t.word 0xA000\n\taddq.l #2,%%sp" : "=d"(d0) : "a"(a0) : "d1", "d2", "a1", "memory", "cc");
+    else
+        __asm__ volatile(".word 0xA000" : "=d"(d0) : "a"(a0) : "d1", "d2", "a1", "memory", "cc");
+    return d0;
+}
+
+static short TrapClose(ParamBlockRec *pb)
+{
+    register ParamBlockRec *a0 __asm__("a0") = pb;
+    register short d0 __asm__("d0");
+    __asm__ volatile(".word 0xA001" : "=d"(d0) : "a"(a0) : "d1", "d2", "a1", "memory", "cc");
+    return d0;
+}
+
+/* one open of the ROM driver: 0 ok (and closed again), 1 the open failed */
+static int OpenRound(int round)
+{
+    ParamBlockRec pb;
+    unsigned long t0, dt;
+    short err;
+    int shift = round & 1;
+    memset(&pb, 0, sizeof pb);
+    pb.ioParam.ioNamePtr = (StringPtr)"\p.ENET";
+    pb.ioParam.ioPermssn = 0;
+    t0 = Micros();
+    err = TrapOpen(&pb, shift);
+    dt = Micros() - t0;
+    openLastErr = err;
+    if (err == 0) {
+        if (dt < openMinUs) openMinUs = dt;
+        if (dt > openMaxUs) openMaxUs = dt;
+        TrapClose(&pb);
+        openOkA[shift]++;
+        return 0;
+    }
+    if (dt < openFailMinUs) openFailMinUs = dt;
+    if (dt > openFailMaxUs) openFailMaxUs = dt;
+    openFailA[shift]++;
+    if (openFirstRound < 0) { openFirstRound = round; openFirstErr = err; openFirstShift = shift; }
+    return 1;
+}
+
 static void RunStep(Run *r, int step)
 {
     switch (step) {
@@ -532,8 +671,32 @@ static void DrawWindow(void)
             P("  RDA status $"); PH(repFirstRdStat, 4); P(" count "); PN(repFirstRdCount); P("  TDA status $"); PH(repFirstTdaStat, 4);
         }
     }
+    if (is32 && block != NULL) {
+        TextFont(4); TextSize(9);
+        MoveTo(16, 408); P("Driver-like x"); PN(DRV_N); P(" (97 bytes on the stack at 0/2 mod 4, fresh data, no flush): done "); PN(drvDone);
+        P("  ok "); PN(drvOk); P("  wrong "); PN(drvMismatch); P("  stale L1 "); PN(drvStale); P("  timeout "); PN(drvTimeout);
+        if (drvFirstRound >= 0) {
+            MoveTo(16, 420); P("first failure: round "); PN(drvFirstRound + 1);
+            P(drvFirstKind == 2 ? " TIMEOUT" : drvFirstKind == 3 ? " stale L1 (a CPUSHA cured it)" : " WRONG (still after a CPUSHA)");
+            P(", frame $"); PH(drvFirstFrame, 8); P(" (mod 4 = "); PN(drvFirstAlign); P("), ISR $"); PH(drvFirstIsr, 4);
+            if (drvFirstKind != 2) { P(": byte "); PN(drvFirstAt); P(" got $"); PH(drvFirstGot, 2); P(" want $"); PH(drvFirstWant, 2);
+                                     P(", "); PN(drvFirstWrong); P(" wrong"); }
+            P("  RDA status $"); PH(drvFirstRdStat, 4); P(" count "); PN(drvFirstRdCount);
+        }
+    }
+    if (is32 && block != NULL) {
+        TextFont(4); TextSize(9);
+        MoveTo(16, 436); P("ROM driver _Open x"); PN(OPEN_N); P(" (.ENET's own self-test, the stack shifted by 2 on odd rounds): done "); PN(openDone);
+        P("  ok "); PN(openOk); P("  failed "); PN(openFail);
+        P("  by shift 0: "); PN(openOkA[0]); P("/"); PN(openFailA[0]); P("  shift 2: "); PN(openOkA[1]); P("/"); PN(openFailA[1]);
+        MoveTo(16, 448);
+        if (openOk) { P("ok opens "); PN((long)(openMinUs / 1000)); P(".."); PN((long)(openMaxUs / 1000)); P(" ms"); }
+        if (openFail) { P("  failed opens "); PN((long)(openFailMinUs / 1000)); P(".."); PN((long)(openFailMaxUs / 1000)); P(" ms, first: round ");
+                        PN(openFirstRound + 1); P(" err "); PN(openFirstErr); P(" shift "); PN(openFirstShift * 2); P("  last err "); PN(openLastErr); }
+        if (!openOk && !openFail) P("(not run)");
+    }
     TextFont(0); TextSize(12);
-    MoveTo(16, 410); P("Click or press a key to quit.");
+    MoveTo(16, 468); P("Click or press a key to quit.");
 }
 
 static void Layout(void)
@@ -574,7 +737,7 @@ int main(void)
             ReadCpu();
         }
     }
-    SetRect(&r, 30, 40, 30 + 620, 40 + 424);
+    SetRect(&r, 20, 40, 20 + 780, 40 + 482);
     win = NewWindow(NULL, &r, "\pSONIC Test", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     DrawWindow();
@@ -604,6 +767,24 @@ int main(void)
             if ((n & 7) == 7 || n == REP_N - 1) DrawWindow();
         }
         RegWr(R_CR, CR_RST);
+        for (n = 0; n < DRV_N; n++) {                        /* sonic-drv: the driver's own layout */
+            int k;
+            Progress(0xC0 + n);
+            k = DrvRound(n);
+            drvDone++;
+            if (k == 0) drvOk++; else if (k == 1) drvMismatch++; else if (k == 3) drvStale++; else drvTimeout++;
+            if (k != 0 && drvFirstRound < 0) { drvFirstRound = n; drvFirstKind = k; }
+            if ((n & 7) == 7 || n == DRV_N - 1) DrawWindow();
+        }
+        RegWr(R_CR, CR_RST);
+        if (crStart & CR_RST) {                                  /* sonic-open: only with the driver closed */
+            for (n = 0; n < OPEN_N; n++) {
+                Progress(0xE0 + (n & 0x1F));
+                if (OpenRound(n) == 0) openOk++; else openFail++;
+                openDone++;
+                if ((n & 3) == 3 || n == OPEN_N - 1) DrawWindow();
+            }
+        }
         Progress(0xFF);
     }
 

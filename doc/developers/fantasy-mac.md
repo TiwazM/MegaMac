@@ -5011,3 +5011,25 @@ and shows the read PB's ioResult and ioActCount, the write PB's ioResult, the se
 driver's text and the echo buffer (a6-$100) against the sent data byte by byte. It needs the driver
 alive but closed: a good boot, then AppleTalk inactive in the Chooser (if OT keeps .ENET open, a
 forced `_Close` is the next step). Everything committed, not pushed.
+
+**2026-11-20, 00:30-01:50 (the hunt for the dead frame):** after Steve's Special > Restart boots (the
+open fails on EVERY one of them now - 7 of 7 on the lbwire/trace cores, against one in two before)
+the RAM holds nothing of the driver by the time the Finder is up: not the CAM descriptor (matched by
+its low words - the driver writes the fields with garbage high halves), not the frame's header, not
+the WDS (0061 + a pointer to itself + $A8) nor the read PB ($809B, $010E, a buffer pointer at PB +
+$15C) in the system heap $100000-$400000 or in the 850 KB between ApplLimit and BufPtr, and the
+driver's code resource is no longer at $122000 where it sat on the earlier boots: a failed self-test
+releases the driver, its block and its code before the Finder starts. The other half of the night:
+**the firmware's reset (and the FPGA load) and Special > Restart boot differently** - after the
+firmware's `r` the extension never touches the chip (the ROM's probe, 22 CR reads and the reset
+sequence, then nothing; dmn=0, scr=0094) even with Ethernet selected just before, after Special >
+Restart it always tries; the AppleTalk port lives in PRAM / a prefs file and the hard reset loses
+or reloads it - to be understood (pramdump.py). Tools left ready: `scratchpad/deadframe.py` (the
+block by its CAM descriptor), `bootstack2.py` (watch Ticks for the reset, dump 64 KB below the boot
+stack base every 6 s from 18 to 60 s and search), SONIC Test's `sonic-dead` phase (the frame below
+the app's own stack after a failed `_Open`; needs a good boot with AppleTalk inactive). Method
+rules: ONE serial reader at a time (the watcher's polls collided with a reset round's dump); a
+Finder bomb, error 10 (F-line), came after an idle hour with ~10 MB of `ramdump.py` reads on the
+running Mac - keep the reads small until that is understood; the bomb's Restart button does
+nothing on this core, and after the firmware's reset the Mac showed no disk (the blinking ?) -
+tomorrow starts with a JTAG load of M6-trace-R6.

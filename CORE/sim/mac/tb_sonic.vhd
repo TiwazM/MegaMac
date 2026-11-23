@@ -445,6 +445,24 @@ begin
       rdreg(5, v); check(v(4) = '0', "no RBAE", errors);
       wr(2, x"2000"); wr(5, x"7FFF");
 
+      -- sonic-txcfg (2026-11-24): the transmit's FIRST descriptor read (the config word, TCR bits
+      -- 15..12) went to the PREVIOUS descriptor base (f_base was assigned in the same clock as the
+      -- read): after an LCAM that is the CAM descriptor + 16, whose "field 1" is whatever follows it
+      -- in memory - in the ROM driver's block the RRA's first buffer pointer, and its bit 13 is
+      -- CRCI, so the echo lost its last 4 data bytes and the open's self-test failed on every boot
+      -- where that address had bit 13 set (the per-boot dice of 2026-11-07..23)
+      putf(16#3010#, 1, x"2000");                             -- behind the CAM descriptor: a word with bit 13 set
+      wr(0, x"0200"); waitbit(0, 9, '0', "LCAM right before the loopback frame", errors);
+      putf(16#20A0#, 5, x"20A1"); putf(16#20A0#, 6, x"FFFF"); -- one more RDA descriptor for this echo,
+      putf(16#2080#, 5, x"20A0");                              -- linked behind the last one (its EOL bit cleared, as the driver does)
+      wr(2, x"2200");                                         -- BRD, LB0
+      putf(16#6000#, 0, x"0000"); wr(0, x"0002");             -- the loopback frame (config word 0: no CRCI)
+      waitbit(5, 10, '1', "ISR.PKTRX: the echo after an LCAM", errors);
+      wait for 60 us;
+      check(getf(16#20A0#, 1) = x"004A", "the echo's byte count 74 after an LCAM (" & to_hstring(getf(16#20A0#, 1)) & ")", errors);
+      rdreg(3, v); check(v(13) = '0', "TCR.CRCI clear: the config word came from the transmit descriptor", errors);
+      wr(2, x"2000"); wr(5, x"7FFF");
+
       -- the watchdog: 10 ticks of 200 ns
       wr(16#29#, x"000A"); wr(16#2A#, x"0000");
       wr(0, x"0020");                                         -- ST

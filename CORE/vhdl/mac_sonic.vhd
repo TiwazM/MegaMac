@@ -227,7 +227,7 @@ architecture synthesis of mac_sonic is
    type t_es is (ES_IDLE, ES_DWAIT,
                  ES_LC_F0, ES_LC_F1, ES_LC_F2, ES_LC_F3, ES_LC_NEXT, ES_LC_CE, ES_LC_DONE,
                  ES_RR_F0, ES_RR_F1, ES_RR_F2, ES_RR_F3, ES_RR_DONE,
-                 ES_TX_START, ES_TX_F1, ES_TX_F2, ES_TX_F3, ES_TX_F4, ES_TX_F5, ES_TX_F6, ES_TX_FRAG, ES_TX_BYTE,
+                 ES_TX_START, ES_TX_F0, ES_TX_F1, ES_TX_F2, ES_TX_F3, ES_TX_F4, ES_TX_F5, ES_TX_F6, ES_TX_FRAG, ES_TX_BYTE,
                  ES_TX_NEXTF0, ES_TX_NEXTF1, ES_TX_NEXTF2, ES_TX_SEND, ES_TX_SEND2, ES_TX_SENT, ES_TX_STAT, ES_TX_LINK, ES_TX_LINKRD, ES_TX_DONE,
                  ES_RX_HDR, ES_RX_HDR2, ES_RX_FILTER, ES_RX_EOL, ES_RX_EOL2, ES_RX_INUSE0, ES_RX_COPY, ES_RX_COPY2, ES_RX_COPY3,
                  ES_RX_FLUSH, ES_RX_D0, ES_RX_D1, ES_RX_D2, ES_RX_D3, ES_RX_D4, ES_RX_LINK, ES_RX_LINK2,
@@ -681,8 +681,18 @@ begin
                f_base <= unsigned(std_logic_vector'(r(R_UTDA) & r(R_CTDA)));
                tx_cnt <= (others => '0');
                if t_req = t_ack2 then                          -- the MAC is free: the TX RAM may be filled
-                  field_rd(1, ES_TX_F1);
+                  es <= ES_TX_F0;
                end if;
+            when ES_TX_F0 =>
+               -- sonic-txcfg (2026-11-24): the config word's read a clock AFTER f_base is set. It
+               -- used to be issued in ES_TX_START itself and so took the PREVIOUS descriptor's base
+               -- (a signal assigned in the same clock): after the driver's LCAM that is the CAM
+               -- descriptor + 16, whose "field 1" is the next word in its block - the RRA's first
+               -- buffer pointer - and its bit 13 landed in TCR as CRCI: the loopback echo lost its
+               -- last 4 data bytes, the ROM driver's self-test at open compared 83 bytes and failed,
+               -- on every boot where that buffer's address had bit 13 set (sonicloop6/dma_fail1.txt:
+               -- the read at $197334 = $7424, the echo "1990-" then zeros).
+               field_rd(1, ES_TX_F1);
             when ES_TX_F1 =>
                r(R_TCR) <= (r(R_TCR) and x"0FFF") or (f_val and x"F000");
                v_isr(I_PINT) := f_val(T_PINT);

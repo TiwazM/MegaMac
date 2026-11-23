@@ -364,7 +364,13 @@ verbatim so upstream merges stay easy:
   after a failed boot (`sonic-open` x50: all -23 in 1..2 ms; valid only after a good boot with .ENET
   closed). Next: `trace-pair`/`trace-ms` (mac_trace records both halves of a longword and a ms byte;
   build M6-trace-R6) and the ring of a failed open: 0..1 ms echo-to-close = a rejected echo, ~66 =
-  the ERead never completed. History "2026-11-19". Open: Disk Copy 6.3.3 bombs (type 1)
+  the ERead never completed. History "2026-11-19". **FOUND 2026-11-24 (sonic-txcfg, be90a68):** the
+  transmit's config-word read used the PREVIOUS descriptor's base (f_base set in the same clock) - after
+  the LCAM that is the CAM descriptor + 16, its field 1 = the RRA's first buffer pointer, bit 13 = CRCI,
+  the echo 4 bytes short; seen with **sonic-dmatrace** (ee3f6ac: the SONIC's DMA accesses as ring
+  entries, firmware `e`/`E`, `sonicframe.py`). Rules: no RAM read before the Finder is up (a 64 KB
+  dump starves the disk service: "System file may be damaged"); arm the trace >= 60 s after a load.
+  History "2026-11-23/24". Open: Disk Copy 6.3.3 bombs (type 1)
   with the QDAccel INIT, -8819 without; "unreadable disk, 2,047.9 GB" at some boots (an imageless SCSI
   target at the ROM's scan) - always Eject.
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated

@@ -5033,3 +5033,46 @@ Finder bomb, error 10 (F-line), came after an idle hour with ~10 MB of `ramdump.
 running Mac - keep the reads small until that is understood; the bomb's Restart button does
 nothing on this core, and after the firmware's reset the Mac showed no disk (the blinking ?) -
 tomorrow starts with a JTAG load of M6-trace-R6.
+
+**2026-11-23/24: the failed EtherTalk open, found - sonic-txcfg.** The night began with the board
+back from the blinking disk: a JTAG load of M6-trace-R6, the parade watcher (`bootstack3.py`) started
+first - and it misfired on the FPGA reload itself (the first readings after the load are the fill
+pattern 6DB6DB6D, taken as "the reset"), while my two 64 KB `ramdump.py` reads during the boot
+starved the firmware's disk service and the Mac came up with "The System file on this startup disk
+may be damaged" (a dump holds the firmware's main loop, and with it the non-engine SCSI commands,
+for 16 s; the next boot, untouched, was fine). Rule since: no RAM read before the Finder is up, and
+the trace is armed no earlier than ~60 s after a load (an arming 12 s after it was lost: the firmware
+was not up). The trace cannot see the frame either (RAM goes through the SDRAM port and the caches,
+the ring holds I/O cycles), so **sonic-dmatrace** (ee3f6ac, 44c5072, build M6-dmatrace-R6 at +0.249
+from M6-trace-R6): `mac_sonic` exports every completed DMA access (`dma_o`: strobe, write, byte
+enables, the Macintosh address, the longword) through main/mega65 into `mac_trace`, which records it
+as two entries (flag bit 9, bit 8 = the low half, R/W and the half's byte enables as UDS/LDS) while
+status word 19 bit 0 is set - firmware `e`/`E`, kept in `TRC_DMA` and re-applied with the filters
+after a reset - regardless of the include filter; the dump prints DRH/DRl/DWH/DWl, `sonicring.py`
+pairs them, `sonicframe.py` groups them into runs of consecutive addresses and prints the frame the
+chip read and the echo it wrote as hex + ASCII, marking the driver's text and the first differing
+byte. tb_sonic checks one record per DMA access with its address, kind and data.
+
+The first armed Special > Restart (`~/megamac-builds/sonicloop6/dma_fail1.txt`, 148 DMA entries =
+the 74 accesses of dmn) told it in one dump: the chip read the self-test frame RIGHT (100 bytes at
+$194000: header + "Apple Macintosh Sonic 32 Ethernet Driver v1.2.3 ; (c) Apple Computer, Inc.
+1990-1995"), and the echo it wrote at $197424 ends "1990-" + four zeros, 97 bytes with the last 4
+data bytes replaced - and its receive descriptor says 97. So the loopback copy ran with length 93 =
+the frame minus 4, which the model does when TCR.CRCI is set ("the data carries its own FCS"). The
+driver never writes the TCR; its high nibble comes from the transmit descriptor's config word, and
+the ring shows THAT read going to $197334 instead of the descriptor's $196FEC: `ES_TX_START` set
+`f_base` and issued `field_rd(1, ...)` in the SAME clock, so the read used the previous descriptor's
+base - after the driver's LCAM the CAM descriptor + 16 = $197330, whose "field 1" is the next word of
+the driver's block, the RRA's first buffer pointer, $7424 - and bit 13 of that address is CRCI. The
+per-boot dice of 2026-11-07..23 was bit 13 of the driver's receive buffer address: one in two when
+the block landed at random, 7 of 7 once the lbwire/trace cores put it at $7424 every boot. The warm
+re-open through the control panel passed because its previous descriptor was a receive descriptor,
+whose field 1 (the byte count) has bit 13 clear. Every other `f_base` site either changes state
+before its first read or re-assigns the same value (the RX status write). The fix: `ES_TX_F0`, the
+config word's read one clock after the base (be90a68). tb_sonic got the case - an LCAM right before a
+loopback frame with a bit-13 word behind the CAM descriptor, the next RDA descriptor linked behind
+the last one as the driver does (a new CRDA while the chip sits in its end-of-list state is NOT the
+protocol: it re-reads the old last link): red on the old model (byte count 70 = 66 + 4, CRCI set),
+green with the fix. Also seen in the warm dump: EtherTalk up, the live LAN's broadcasts streaming
+through the ring (560-byte frames: a 554-byte UDP broadcast, padded). Build M6-txcfg-R6 from
+M6-dmatrace-R6.

@@ -35,6 +35,11 @@ architecture sim of tb_sonic is
    signal tx_addr    : unsigned(10 downto 0) := (others => '0');
    signal tx_data    : std_logic_vector(7 downto 0);
    signal dbg        : std_logic_vector(47 downto 0);
+   signal dma_rec    : std_logic_vector(69 downto 0);     -- sonic-dmatrace: the access record for the trace
+   signal exp_i      : natural := 0;                      -- the last acked access: longword index, write, data
+   signal exp_we     : std_logic := '0';
+   signal exp_data   : std_logic_vector(31 downto 0) := (others => '0');
+   signal ack_n, rec_n, rec_bad : natural := 0;
    constant C_MAC    : std_logic_vector(47 downto 0) := x"0800074D3635";
 
    type t_mem is array (0 to 16383) of std_logic_vector(31 downto 0);   -- 64 KB of Macintosh RAM from 0
@@ -66,6 +71,7 @@ begin
          mac_i => C_MAC, djmemc_bases_i => x"00000000",
          dm_req_o => dm_req, dm_we_o => dm_we, dm_addr_o => dm_addr, dm_be_o => dm_be, dm_data_o => dm_data,
          dm_rdata_i => dm_rdata, dm_ack_i => dm_ack, snoop_stb_o => snoop_stb, snoop_addr_o => snoop_addr,
+         dma_o => dma_rec,
          dc_req_o => dc_req, dc_we_o => dc_we, dc_addr_o => dc_addr, dc_ack_i => dc_ack,
          clk50_i => clk50, rst50_i => rst50,
          rx_start_i => rx_start, rx_valid_i => rx_valid, rx_byte_i => rx_byte, rx_end_i => rx_end, rx_ok_i => rx_ok,
@@ -98,6 +104,17 @@ begin
                   end loop;
                end if;
                dm_ack <= dm_req;
+               exp_i  <= v_i; exp_we <= dm_we; ack_n <= ack_n + 1;
+               if dm_we = '1' then exp_data <= dm_data; else exp_data <= mem(v_i); end if;
+            end if;
+         end if;
+         -- sonic-dmatrace: every acked access comes out on dma_o once, with its Macintosh
+         -- address (bits 21..2 = the longword index here: bank 0 at 0) and the data
+         if dma_rec(69) = '1' then
+            rec_n <= rec_n + 1;
+            if to_integer(unsigned(dma_rec(53 downto 34))) /= exp_i or dma_rec(68) /= exp_we or dma_rec(31 downto 0) /= exp_data then
+               rec_bad <= rec_bad + 1;
+               report "dma_o mismatch: addr " & integer'image(to_integer(unsigned(dma_rec(53 downto 34)))) & " exp " & integer'image(exp_i) severity warning;
             end if;
          end if;
          if snoop_stb = '1' then snoops <= snoops + 1; end if;
@@ -450,6 +467,9 @@ begin
 
       wr(5, x"7FFF");
 
+
+      check(rec_n = ack_n and ack_n > 50, "dma_o: one record per DMA access (" & integer'image(rec_n) & " of " & integer'image(ack_n) & ")", errors);
+      check(rec_bad = 0, "dma_o records carry the access's address, kind and data", errors);
 
       if errors = 0 then report "PASS: tb_sonic"; else report "FAILED: tb_sonic, " & integer'image(errors) & " errors"; end if;
       wait;

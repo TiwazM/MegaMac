@@ -1466,6 +1466,7 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   f VVVVVVVVMMMMMMMM  include filter: record only (address and mask) = (value and mask)
 ;   x VVVVVVVVMMMMMMMM  exclude filter: never record where it matches (mask 0 = off)
 ;   w AAAAAAAADDDD      freeze the trace when the newest 8 entries are address A with data D (a loop)
+;   e / E  the SONIC's DMA accesses into the ring on / off (sonic-dmatrace, 2026-11-23; re-applied after 'r')
 ;   D  announce a SCSI disk of 4096 sectors without an image (M4 bench)  d  print the SCSI words
 ;   s  dump the packed 1-bit screen (VRAM + $1000, 480 rows x 80 bytes, stride 1024) as hex
 ;   S  dump the expander's 8-bit shadow screen (VRAM + $200000, 480 rows x 640 bytes)
@@ -1498,6 +1499,10 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_WSPIN, Z
                 CMP     0x0074, R1              ; 't': the trace over the UART
                 RBRA    _HCIO_T, Z
+                CMP     0x0065, R1              ; 'e': the SONIC's DMA accesses into the ring (sonic-dmatrace)
+                RBRA    _HCIO_E1, Z
+                CMP     0x0045, R1              ; 'E': ... off
+                RBRA    _HCIO_E0, Z
                 CMP     0x0072, R1              ; 'r': reset the core
                 RBRA    _HCIO_R, Z
                 CMP     0x0061, R1              ; 'a': no filter
@@ -1903,6 +1908,22 @@ _HCIO_FILT      MOVE    TRF_BUF, R6             ; the letter filters: address bi
                 RSUB    TRF_WRITE, 1
                 RBRA    _HCIO_RET, 1
 
+_HCIO_E1        MOVE    1, R2                   ; 'e'/'E' (sonic-dmatrace, 2026-11-23): the trace's word 19
+                RBRA    _HCIO_EW, 1
+_HCIO_E0        MOVE    0, R2
+_HCIO_EW        MOVE    TRC_DMA, R0             ; kept, re-applied after a reset (TRF_RESTORE)
+                MOVE    R2, @R0
+                RSUB    TRC_DMA_WR, 1
+                MOVE    R8, @--SP
+                MOVE    0x0065, R8
+                SYSCALL(putc, 1)
+                MOVE    R2, R8
+                ADD     0x0030, R8
+                SYSCALL(putc, 1)
+                SYSCALL(crlf, 1)
+                MOVE    @SP++, R8
+                RBRA    _HCIO_RET, 1
+
                 ; 'f' / 'x': 16 hex digits follow (value 31..0, mask 31..0); the filter
                 ; is written when the 16th digit is in, dropped at a non-hex character
 _HCIO_F         MOVE    R1, @R0                 ; TRF_STATE: the kind
@@ -2172,7 +2193,26 @@ _TR_X           MOVE    FILT_EXC, R7
                 MOVE    @R7, @R6
                 MOVE    15, R1
                 RSUB    TRF_WRITE, 1
-_TR_RET         RET
+_TR_RET         RSUB    TRC_DMA_WR, 1           ; sonic-dmatrace: the DMA entries flag too
+                RET
+
+; TRC_DMA_WR: TRC_DMA (0/1) into the trace's status word 19 (the SONIC's DMA accesses
+; recorded as ring entries). Keeps the device registers; R0, R1, R3, R4 clobbered.
+TRC_DMA_WR      MOVE    M2M$RAMROM_DEV, R0
+                MOVE    @R0, R3
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    @R1, R4
+                MOVE    MAC_DEV_TRACE, @R0
+                MOVE    1, @R1
+                MOVE    M2M$RAMROM_DATA, R0
+                ADD     19, R0
+                MOVE    TRC_DMA, R1
+                MOVE    @R1, @R0
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    R3, @R0
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    R4, @R1
+                RET
 
 ; ----------------------------------------------------------------------------
 ; CFG_SIGCHECK / CFG_SIGSET / CFG_SIGWARN (M2M-UPSTREAM cfg-signature, taken
@@ -2847,6 +2887,23 @@ _TR_LH          MOVE    0x48, @R9++             ; 'H' high half
 _TR_LD          MOVE    0x2E, @R9++
                 RBRA    _TR_D, 1
 _TR_NOTL        MOVE    R11, R8
+                AND     0x0200, R8              ; a SONIC DMA access (sonic-dmatrace): "DRH" / "DWl"
+                RBRA    _TR_NOTD, Z
+                MOVE    0x44, @R9++             ; 'D'
+                MOVE    R11, R8
+                AND     0x8000, R8
+                RBRA    _TR_DW, Z
+                MOVE    0x52, @R9++             ; 'R'
+                RBRA    _TR_DH, 1
+_TR_DW          MOVE    0x57, @R9++             ; 'W'
+_TR_DH          MOVE    R11, R8
+                AND     0x0100, R8
+                RBRA    _TR_DHH, Z
+                MOVE    0x6C, @R9++             ; 'l' low half
+                RBRA    _TR_D, 1
+_TR_DHH         MOVE    0x48, @R9++             ; 'H' high half
+                RBRA    _TR_D, 1
+_TR_NOTD        MOVE    R11, R8
                 AND     0x8000, R8
                 RBRA    _TR_WR, Z
                 MOVE    0x52, @R9++             ; 'R'
@@ -5895,6 +5952,7 @@ WATCH_ON        .BLOCK 1                        ; 'w': the trace freezes at the 
 WATCH_WP        .BLOCK 1                        ; the write pointer at the last look
 WATCH_N         .BLOCK 1                        ; entries that must match (1 for 'W', 8 for 'w')
 WATCH_ANY       .BLOCK 1                        ; 'g': any of the newest 256 entries (single-shot)
+TRC_DMA         .BLOCK 1                        ; 'e'/'E': the SONIC's DMA accesses into the ring (sonic-dmatrace)
 
 ; M4: the mounted SCSI units (bit 0 the disk, bit 1 the CD-ROM)
 DISK_UNITS      .BLOCK 1

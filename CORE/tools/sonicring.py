@@ -3,7 +3,8 @@
 holds BOTH 16-bit halves of the driver's longword accesses and the entry byte is a millisecond
 count (trace-ms, 2026-11-19). Prints one line per register access in time order: the ms byte and
 its distance to the previous access, the register's name, R/W, the VALUE (the low half) and the
-PC, with the CR / ISR / RCR / IMR bits spelled out.
+PC, with the CR / ISR / RCR / IMR bits spelled out. Since sonic-dmatrace (2026-11-23) the ring may
+also hold the SONIC's DMA accesses (firmware 'e'): shown as "DMA read/WRITE <address> = <longword>".
 
     CORE/tools/sonicring.py boot3.txt [--base 0x122A00]   (--base: the en51 resource's address,
                                                             then the PC is also printed as its offset)
@@ -41,7 +42,20 @@ def main():
                          int(m.group(5), 16), int(m.group(6), 16)))
     prev_ms = None
     pend = None                                             # the high half waiting for its low half
+    dpend = None                                            # a DMA entry's high half (sonic-dmatrace)
     for idx, addr, kind, data, ms, pc in ents:
+        if kind[0] == 'D':                                  # a SONIC DMA access: "DRH"/"DRl" (read), "DWH"/"DWl" (write)
+            if kind[2] == 'H':
+                dpend = (idx, addr, kind, data, ms, pc)
+                continue
+            d = '' if prev_ms is None else ' (+%3d)' % ((ms - prev_ms) & 0xFF)
+            prev_ms = ms
+            if dpend is not None and dpend[1] == (addr & ~2) and dpend[2][1] == kind[1]:
+                print('%04X ms=%02X%s DMA %s %08X = %04X%04X' % (idx, ms, d, 'read ' if kind[1] == 'R' else 'WRITE', dpend[1], dpend[3], data))
+            else:
+                print('%04X ms=%02X%s DMA %s %08X = ....%04X (low half only)' % (idx, ms, d, 'read ' if kind[1] == 'R' else 'WRITE', addr & ~2, data))
+            dpend = None
+            continue
         if (addr & 0xFFFFE000) != 0x50F0A000:
             print('%04X %08X %s %04X ms=%02X pc=%08X' % (idx, addr, kind, data, ms, pc))
             continue

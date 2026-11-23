@@ -18,7 +18,7 @@
 -- access (the SONIC's, always 0) and never the value. Window 1 = status, words:
 -- [0] write pointer (next entry), [1..2] fp counter lo/hi, [3..4] last fp address
 -- (SDRAM long address, lo/hi), [5] flags: bit 0 ROM overlay, bit 1 CPU RESET
--- instruction active, bit 2 frozen, [6] bus timeouts, [7] write: bit 0 = freeze,
+-- instruction active, bit 2 frozen, bit 3 DMA entries on, [6] bus timeouts, [7] write: bit 0 = freeze,
 -- [8..9] the PC of the last retired instruction hi/lo, [10] bit 0 = the core is
 -- halted (double fault), [11] write: the address filter value (address bits 31..16),
 -- [12] write: its mask - a bus cycle is recorded only where (address and mask) = (value
@@ -29,6 +29,12 @@
 -- only then are the fp samples and the low-memory writes recorded too (they would flood
 -- a filtered ring: the VBL handler writes low memory six times a frame). Window 2 = the PC ring: entry n at word 2n: [0] PC 31..16,
 -- [1] PC 15..0 - the retired PC at (or just before) the moment the entry was written.
+-- [19] write (sonic-dmatrace, 2026-11-23): bit 0 = record the SONIC's DMA accesses too
+-- (dma_i from mac_sonic): two entries an access like the low-memory writes - the
+-- Macintosh address and the high half (flag bit 9), the address + 2 and the low half
+-- (bits 9 and 8); bit 15 = a read, bits 14/13 = the half's byte enables, as UDS/LDS.
+-- The include filter does not apply to them (they are what the chip read from RAM -
+-- the frame of a failed self-test - next to the register ring). Default off.
 --
 -- The PC comes from the island's debug view (the WB stage, clk_cpu domain, 2026-10-22):
 -- a toggle handshake fetches it over and over (hold in the CPU domain, taken in the
@@ -70,6 +76,8 @@ entity mac_trace is
       halted_i       : in  std_logic;                     -- clk_cpu domain
       dbg_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- status word 11: the interrupt state
       eth2_i         : in  std_logic_vector(79 downto 0) := (others => '0');  -- sonic-dmalat (2026-11-17): the SONIC's DMA counters, words 32..36
+      dma_i          : in  std_logic_vector(69 downto 0) := (others => '0');  -- sonic-dmatrace (2026-11-23): the SONIC's DMA accesses (mac_sonic
+                                                                             -- dma_o): two entries each while status word 19 bit 0 is set
 
       qnice_clk_i    : in  std_logic;
       qnice_rst_i    : in  std_logic;
@@ -99,6 +107,14 @@ architecture synthesis of mac_trace is
    signal p_addr     : std_logic_vector(31 downto 0) := (others => '0');
    signal p_data     : std_logic_vector(15 downto 0) := (others => '0');
    signal p_flags    : std_logic_vector(15 downto 0) := (others => '0');
+   signal dma_on_q   : std_logic := '0';                  -- sonic-dmatrace: record the SONIC's DMA (QNICE clock)
+   signal dma_on     : std_logic;                         -- core clock
+   signal dma_pend   : std_logic := '0';                  -- a DMA access to record (2 entries)
+   signal dma_half   : std_logic := '0';
+   signal dma_we     : std_logic := '0';
+   signal dma_be     : std_logic_vector(3 downto 0) := (others => '0');
+   signal dma_addr   : std_logic_vector(31 downto 0) := (others => '0');
+   signal dma_data   : std_logic_vector(31 downto 0) := (others => '0');
    signal frozen_q   : std_logic := '0';                  -- QNICE clock
    signal frozen     : std_logic;                         -- core clock
    -- the filters (QNICE clock -> core clock): include value/mask, exclude value/mask
@@ -151,6 +167,10 @@ begin
    i_cdc_freeze : entity work.cdc_stable
       generic map (G_DATA_SIZE => 1, G_REGISTER_SRC => true)
       port map (src_clk_i => qnice_clk_i, src_data_i(0) => frozen_q, dst_clk_i => clk_i, dst_data_o(0) => frozen);
+
+   i_cdc_dmaon : entity work.cdc_stable
+      generic map (G_DATA_SIZE => 1)
+      port map (src_clk_i => qnice_clk_i, src_data_i(0) => dma_on_q, dst_clk_i => clk_i, dst_data_o(0) => dma_on);
 
    i_cdc_filter : entity work.cdc_stable
       generic map (G_DATA_SIZE => 128, G_REGISTER_SRC => true)
@@ -217,6 +237,16 @@ begin
                lm_data <= fp_wdata_i;
             end if;
          end if;
+         -- sonic-dmatrace: a completed DMA access of the SONIC (the next one comes tens of
+         -- clocks later at the earliest: the coherency handshake and the SDRAM slot)
+         if dma_i(69) = '1' and dma_on = '1' and frozen = '0' then
+            dma_pend <= '1';
+            dma_half <= '0';
+            dma_we   <= dma_i(68);
+            dma_be   <= dma_i(67 downto 64);
+            dma_addr <= dma_i(63 downto 32);
+            dma_data <= dma_i(31 downto 0);
+         end if;
          if ms_pre = 28374 then                              -- trace-ms: a free-running millisecond count
             ms_pre <= (others => '0');
             ms_cnt <= ms_cnt + 1;
@@ -272,6 +302,22 @@ begin
             w_addr  <= addr_i;
             w_data  <= data_i;
             w_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(ms_cnt(7 downto 0));
+         elsif dma_pend = '1' and frozen = '0' then
+            -- sonic-dmatrace: two entries, flag bit 9 = a DMA access (bit 15 read, 14/13 the
+            -- half's byte enables as UDS/LDS), bit 8 = the low half; the include filter does not apply
+            w_busy  <= '1';
+            w_idx   <= (others => '0');
+            if dma_half = '0' then
+               w_addr  <= dma_addr(31 downto 2) & "00";
+               w_data  <= dma_data(31 downto 16);
+               w_flags <= (not dma_we) & (not dma_be(3)) & (not dma_be(2)) & "000" & "10" & std_logic_vector(ms_cnt(7 downto 0));
+               dma_half <= '1';
+            else
+               w_addr  <= dma_addr(31 downto 2) & "10";
+               w_data  <= dma_data(15 downto 0);
+               w_flags <= (not dma_we) & (not dma_be(1)) & (not dma_be(0)) & "000" & "11" & std_logic_vector(ms_cnt(7 downto 0));
+               dma_pend <= '0';
+            end if;
          elsif fp_sample = '1' and frozen = '0' and inc_mask = x"00000000" then
             w_busy  <= '1';
             w_idx   <= (others => '0');
@@ -334,7 +380,7 @@ begin
                s_pc(15 downto 0) & s_pc(31 downto 16) &                                              -- 9, 8: the PC at the freeze
                x"0000" &
                std_logic_vector(berr_cnt) &
-               "0000000000000" & frozen & (not resetout_n_i) & overlay_i &
+               "000000000000" & dma_on & frozen & (not resetout_n_i) & overlay_i &                           -- 5: flags (bit 3 = DMA entries on)
                "000000" & fp_last(25 downto 16) & fp_last(15 downto 2) & "00" &
                std_logic_vector(fp_cnt(31 downto 16)) & std_logic_vector(fp_cnt(15 downto 0)) &
                "000000" & std_logic_vector(wp);
@@ -406,6 +452,7 @@ begin
                   when 16     => filt_q(127 downto 112) <= qnice_data_i;   -- exclude: mask hi
                   when 17     => filt_q(79 downto 64)   <= qnice_data_i;   -- exclude: value lo
                   when 18     => filt_q(111 downto 96)  <= qnice_data_i;   -- exclude: mask lo
+                  when 19     => dma_on_q <= qnice_data_i(0);             -- sonic-dmatrace: the SONIC's DMA into the ring
                   when others => null;
                end case;
             end if;
@@ -413,6 +460,7 @@ begin
          if qnice_rst_i = '1' then
             frozen_q <= '0';
             filt_q   <= (others => '0');
+            dma_on_q <= '0';
          end if;
       end if;
    end process p_qnice;

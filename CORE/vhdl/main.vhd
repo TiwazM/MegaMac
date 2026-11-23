@@ -89,6 +89,7 @@ entity main is
       eth_mac_i               : in  std_logic_vector(47 downto 0) := x"0800074D3635";
       eth_dbg_o               : out std_logic_vector(47 downto 0);  -- CR, ISR, frames sent & received (the trace)
       eth_dbg2_o              : out std_logic_vector(79 downto 0);  -- sonic-dmalat: the DMA path's counters (the trace's words 32..36)
+      eth_dma_o               : out std_logic_vector(69 downto 0);  -- sonic-dmatrace: the SONIC's DMA accesses (the trace's DMA entries)
 
       -- IDE board (ide_board.vhd in the parent)
       ide_sel_o               : out std_logic;
@@ -538,7 +539,8 @@ begin
          tx_data_o      => eth_tx_data_o,
          tx_busy_i      => eth_tx_busy_i,
          dbg_o          => eth_dbg_o,
-         dbg2_o         => eth_dbg2_o
+         dbg2_o         => eth_dbg2_o,
+         dma_o          => eth_dma_o
       ); -- i_sonic
 
    -- (ram-copy, 2026-11-16) the RAM side of the blitter's copy from RAM

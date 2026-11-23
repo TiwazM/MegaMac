@@ -89,7 +89,11 @@ entity mac_sonic is
       -- sonic-dmalat (2026-11-17): the DMA path since the reset, for the trace's words 32..36:
       -- accesses, the longest coherency wait and the longest SDRAM wait (clocks, saturating),
       -- the last load-CAM's duration (clocks / 16) and its entry count (CDC)
-      dbg2_o         : out std_logic_vector(79 downto 0)
+      dbg2_o         : out std_logic_vector(79 downto 0);
+      -- sonic-dmatrace (2026-11-23): every DMA access as it completes, for the trace ring:
+      -- [69] strobe (one clock), [68] write, [67..64] byte enables, [63..32] the Macintosh
+      -- byte address, [31..0] the longword written / read
+      dma_o          : out std_logic_vector(69 downto 0)
    );
 end entity mac_sonic;
 
@@ -196,6 +200,11 @@ architecture synthesis of mac_sonic is
    signal d_wdata   : std_logic_vector(31 downto 0) := (others => '0');
    signal d_busy    : std_logic := '0';
    signal d_rdata   : std_logic_vector(31 downto 0) := (others => '0');
+   signal dq_stb    : std_logic := '0';                            -- sonic-dmatrace: the completed access
+   signal dq_we     : std_logic := '0';
+   signal dq_be     : std_logic_vector(3 downto 0) := (others => '0');
+   signal dq_addr   : std_logic_vector(31 downto 0) := (others => '0');
+   signal dq_wdata  : std_logic_vector(31 downto 0) := (others => '0');
    signal dm_req    : std_logic := '0';
    signal dl_cnt    : unsigned(15 downto 0) := (others => '0');   -- sonic-dmalat: the counters
    signal dl_dc     : unsigned(15 downto 0) := (others => '0');
@@ -391,6 +400,8 @@ begin
    irq_o      <= irq;
    dw         <= r(R_DCR)(5);
    dbg_o      <= r(R_CR) & r(R_ISR) & std_logic_vector(n_tx) & std_logic_vector(n_rx);
+   dma_o      <= dq_stb & dq_we & dq_be & dq_addr & dq_wdata when dq_we = '1' else   -- sonic-dmatrace
+                 dq_stb & dq_we & dq_be & dq_addr & d_rdata;
    dbg2_o     <= dl_lccdc & std_logic_vector(dl_lcdur) & std_logic_vector(dl_dmmax) & std_logic_vector(dl_dcmax) & std_logic_vector(dl_cnt);
 
    dm_req_o     <= dm_req;
@@ -415,6 +426,7 @@ begin
    begin
       if rising_edge(clk_i) then
          snoop_stb <= '0';
+         dq_stb    <= '0';
          -- sonic-dmalat: the waits of the access in flight, their maxima since the reset
          if d_busy = '1' and d_coh = '1' and dl_dc /= x"FFFF" then dl_dc <= dl_dc + 1; end if;
          if d_busy = '1' and d_coh = '0' and dl_dm /= x"FFFF" then dl_dm <= dl_dm + 1; end if;
@@ -443,6 +455,11 @@ begin
          elsif d_busy = '1' and dm_ack_i = dm_req then
             d_busy <= '0';
             if dl_dm > dl_dmmax then dl_dmmax <= dl_dm; end if;
+            dq_stb   <= '1';                              -- sonic-dmatrace: the access, for the ring
+            dq_we    <= d_we;
+            dq_be    <= d_be;
+            dq_addr  <= d_addr;
+            dq_wdata <= d_wdata;
             v_k := to_integer(unsigned(d_addr(3 downto 2)));
             d_rdata <= dm_rdata_i(127 - 32 * v_k downto 96 - 32 * v_k);
          end if;

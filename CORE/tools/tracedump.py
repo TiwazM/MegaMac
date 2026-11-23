@@ -20,7 +20,8 @@ def main():
     ap.add_argument('-n', '--last', type=int, default=0, help='print only the last N entries')
     ap.add_argument('-c', '--cmd', default=None,
                     help="send these command bytes instead of a dump: r = reset the Mac, a/v/i/m = "
-                         "trace filter all / video board $F9 / I/O slice $50 / RAM; e.g. -c vr")
+                         "trace filter all / video board $F9 / I/O slice $50 / RAM, e/E = the SONIC's DMA "
+                         "accesses into the ring on/off (sonic-dmatrace); e.g. -c vr")
     a = ap.parse_args()
 
     fd = os.open(a.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)

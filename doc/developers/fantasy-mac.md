@@ -5074,5 +5074,7 @@ loopback frame with a bit-13 word behind the CAM descriptor, the next RDA descri
 the last one as the driver does (a new CRDA while the chip sits in its end-of-list state is NOT the
 protocol: it re-reads the old last link): red on the old model (byte count 70 = 66 + 4, CRCI set),
 green with the fix. Also seen in the warm dump: EtherTalk up, the live LAN's broadcasts streaming
-through the ring (560-byte frames: a 554-byte UDP broadcast, padded). Build M6-txcfg-R6 from
-M6-dmatrace-R6.
+through the ring (560-byte frames: a 554-byte UDP broadcast, padded). **Build M6-txcfg-R6** from
+M6-dmatrace-R6: +0.249 (the reference's placement kept), saved with its firmware checkpoint at 01:15;
+not loaded yet - the board test (one Special > Restart with Ethernet selected, EtherTalk up at boot)
+is the next session's first step.

@@ -382,7 +382,8 @@ verbatim so upstream merges stay easy:
   firmware only). **cue/bin:** the CD: line takes a raw .bin (2352-byte sectors, by its sync) and a .cue (one
   BINARY FILE, the first TRACK data; audio/WAVE/more files refused) - `mac_scsi` raw mode (`u1_raw`/`u1_rbase`,
   SCSI words $E/$10/$11), firmware `CD_PREP` in code bank 4; `iso2bin.py` makes a test bin/cue. ROM 32737/32768:
-  new texts go to `m2m-rodata.asm`. Build M6-cuebin-R6. History "2026-12-04 (afternoon)".
+  new texts go to `m2m-rodata.asm`. **M6-cuebin-R6 + patched.bit board-confirmed 14:15 (tools.cue mounts) = the REF.**
+  History "2026-12-04 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

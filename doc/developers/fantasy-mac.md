@@ -5154,7 +5154,14 @@ sit in a partial sector - a Mac CD's last block is rarely read), writes the raw 
 count as 4 x size / ssize (`divu32`). tb_scsi: four raw cases (a MODE1 block, two blocks = two ATA
 commands, MODE2/2336, a pregap base) against the ATA model's pattern. ROM: 32737/32768 words - the
 next text goes to the rodata device. `CORE/tools/iso2bin.py` wraps an ISO as a MODE1/2352 bin + cue
-for the board test (`~/Desktop/megamac/cuebin/tools.bin/.cue` = the tools ISO).
+for the board test (`~/Desktop/megamac/cuebin/tools.bin/.cue` = the tools ISO). **Board, 14:15:** the
+first try refused `tools.cue` with E_CUE - the parser read the text from byte 16: the header check's
+seek back to 0 is a no-op in this FAT32 library (its FILE_SEEK only goes forward), so the first word
+was BINARY and TRACK came before any FILE; fixed by replaying the 16 header bytes to the parser
+(2c7282f; also the word reader's length moved from R9, which f32_fread overwrites, to R3). With the
+patched firmware `tools.cue` mounts: MegaMac_Tools on the desktop out of MODE1/2352 sectors -
+the cue parse, the file open in the cue's folder, the raw words and mac_scsi's block reads all
+confirmed in one go. M6-cuebin-R6 (+ patched.bit) = the REF.
 
 **2026-12-04 (afternoon, 2): why StuffIt Expander is slow - the instruction fetch path.** Steve: an
 unstuff crawls and the disk LED hardly blinks. `pcprof.py` over 20 s of it (23,296 PC samples):

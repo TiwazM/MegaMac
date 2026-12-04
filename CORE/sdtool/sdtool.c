@@ -394,7 +394,20 @@ static unsigned long MacSeconds(const Entry *e)
     return ((unsigned long)e->days + 27029UL) * 86400UL + (unsigned long)e->minute * 60UL + (unsigned long)e->tick / 50UL;
 }
 
-static OSErr WriteFork(short refNum, long fh, long total, long *progress, const unsigned char *name)
+/* the Disk Copy 4.2 data checksum: the big-endian words summed, the sum rotated right by one
+   after each */
+static void Dc42Sum(unsigned long *sum, const volatile unsigned char *d, long n)
+{
+    long i;
+    unsigned long v = *sum;
+    for (i = 0; i + 1 < n; i += 2) {
+        v += ((unsigned long)d[i] << 8) | d[i + 1];
+        v = (v >> 1) | (v << 31);
+    }
+    *sum = v;
+}
+
+static OSErr WriteFork(short refNum, long fh, long total, long *progress, const unsigned char *name, unsigned long *sum)
 {
     long left = total, got, count;
     OSErr err = noErr;
@@ -404,6 +417,8 @@ static OSErr WriteFork(short refNum, long fh, long total, long *progress, const 
             return ioErr;
         if (got == 0)
             break;
+        if (sum)
+            Dc42Sum(sum, SHR_DATA, got);
         count = got;
         err = FSWrite(refNum, &count, (void *)SHR_DATA);
         if (err)
@@ -422,9 +437,12 @@ typedef struct {
     Str63          macName;
     OSType         type, creator;
     Boolean        macBinary;
+    Boolean        dc42;            /* a raw floppy image: gets a Disk Copy 4.2 header on the copy */
+    unsigned char  dc42Enc, dc42Fmt;
     unsigned long  dataLen, rsrcLen;
     unsigned short finderFlags;
 } Probe;
+
 
 static Boolean ProbeEntry(Entry *e, Probe *p)
 {
@@ -435,6 +453,7 @@ static Boolean ProbeEntry(Entry *e, Probe *p)
         p->macName[0] = 31;
     TypeFromName(e->name, &p->type, &p->creator);
     p->macBinary = false;
+    p->dc42 = false;
     p->dataLen = e->size;
     p->rsrcLen = 0;
     p->finderFlags = 0;
@@ -461,13 +480,19 @@ static Boolean ProbeEntry(Entry *e, Probe *p)
                 p->rsrcLen = GetLong(header + 87);
             } else if (p->type == 'dImg' && !(header[0x52] == 1 && header[0x53] == 0)) {
                 /* 2026-12-04: an .img/.dsk without the Disk Copy 4.2 magic ($0100 at $52) is a
-                   RAW floppy image (what the core's Floppy: line takes): typed as a raw device
-                   image, like an .iso, which Disk Copy 6.3.3 mounts as it is. Typed 'dImg' it
-                   read the zeros as a header, refused the image with -8819 and, with the QDAccel
-                   INIT loaded, bombed (type 1) on its own error path. CORE/tools/raw2dc42.py
-                   wraps such an image in a real header instead. */
-                p->type = 'rohd';
-                p->creator = 'ddsk';
+                   RAW image. Typed 'dImg' Disk Copy 6.3.3 read a raw floppy's zeros as a header,
+                   refused it with -8819 and, with the QDAccel INIT loaded, bombed (type 1) on its
+                   own error path; typed as a raw device image ('rohd') it wants a partition map
+                   and fails with -39. So a raw FLOPPY (400K/800K/720K/1440K, what the core's
+                   Floppy: line takes) gets a real Disk Copy 4.2 header on the copy (the name, the
+                   sizes, the checksum, the encoding and format, the magic) - the same thing
+                   CORE/tools/raw2dc42.py does on the Mac - and any other size is typed as a raw
+                   device image. */
+                if (e->size == 409600L)       { p->dc42 = true; p->dc42Enc = 0; p->dc42Fmt = 0x12; }
+                else if (e->size == 819200L)  { p->dc42 = true; p->dc42Enc = 1; p->dc42Fmt = 0x22; }
+                else if (e->size == 737280L)  { p->dc42 = true; p->dc42Enc = 2; p->dc42Fmt = 0x24; }
+                else if (e->size == 1474560L) { p->dc42 = true; p->dc42Enc = 3; p->dc42Fmt = 0x22; }
+                else { p->type = 'rohd'; p->creator = 'ddsk'; }
             }
         }
     }
@@ -498,7 +523,7 @@ static Boolean CopyToSpec(Entry *e, Probe *p, FSSpec *spec)
         ReadFile(fh, 128);
         oerr = FSpOpenDF(spec, fsWrPerm, &refNum);
         if (!oerr) {
-            oerr = WriteFork(refNum, fh, p->dataLen, &progress, e->name);
+            oerr = WriteFork(refNum, fh, p->dataLen, &progress, e->name, NULL);
             FSClose(refNum);
         }
         pad = (128 - (p->dataLen & 127)) & 127;
@@ -507,14 +532,48 @@ static Boolean CopyToSpec(Entry *e, Probe *p, FSSpec *spec)
         if (!oerr && p->rsrcLen) {
             oerr = FSpOpenRF(spec, fsWrPerm, &refNum);
             if (!oerr) {
-                oerr = WriteFork(refNum, fh, p->rsrcLen, &progress, e->name);
+                oerr = WriteFork(refNum, fh, p->rsrcLen, &progress, e->name, NULL);
                 FSClose(refNum);
             }
+        }
+    } else if (p->dc42) {
+        /* the Disk Copy 4.2 header (84 bytes) in front of the raw floppy, the data checksum
+           summed while the data streams and written into the header at the end */
+        unsigned char hdr[84];
+        unsigned long sum = 0;
+        long count;
+        short n = p->macName[0], i;
+        if (n >= 4 && p->macName[n - 3] == '.')
+            n -= 4;                                        /* the name without its .img */
+        if (n > 63)
+            n = 63;
+        memset(hdr, 0, sizeof(hdr));
+        hdr[0] = (unsigned char)n;
+        for (i = 0; i < n; i++)
+            hdr[1 + i] = p->macName[1 + i];
+        hdr[0x40] = (unsigned char)(p->dataLen >> 24); hdr[0x41] = (unsigned char)(p->dataLen >> 16);
+        hdr[0x42] = (unsigned char)(p->dataLen >> 8);  hdr[0x43] = (unsigned char)p->dataLen;
+        hdr[0x50] = p->dc42Enc; hdr[0x51] = p->dc42Fmt; hdr[0x52] = 1; hdr[0x53] = 0;
+        oerr = FSpOpenDF(spec, fsWrPerm, &refNum);
+        if (!oerr) {
+            count = 84;
+            oerr = FSWrite(refNum, &count, hdr);
+            if (!oerr)
+                oerr = WriteFork(refNum, fh, p->dataLen, &progress, e->name, &sum);
+            if (!oerr) {
+                hdr[0] = (unsigned char)(sum >> 24); hdr[1] = (unsigned char)(sum >> 16);
+                hdr[2] = (unsigned char)(sum >> 8);  hdr[3] = (unsigned char)sum;
+                oerr = SetFPos(refNum, fsFromStart, 0x48);
+                count = 4;
+                if (!oerr)
+                    oerr = FSWrite(refNum, &count, hdr);
+            }
+            FSClose(refNum);
         }
     } else {
         oerr = FSpOpenDF(spec, fsWrPerm, &refNum);
         if (!oerr) {
-            oerr = WriteFork(refNum, fh, p->dataLen, &progress, e->name);
+            oerr = WriteFork(refNum, fh, p->dataLen, &progress, e->name, NULL);
             FSClose(refNum);
         }
     }

@@ -6075,7 +6075,7 @@ SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or t
 
 CDP_TOK         .EQU    16                      ; a word of the cue (15 characters)
 CDP_NAME        .EQU    64                      ; a FILE's name (63 characters)
-CDP_FRAME       .EQU    96                      ; [pushback 1][token 16][name 64][FDH 15]
+CDP_FRAME       .EQU    113                     ; [pushback 1][replay index 1][header 16][token 16][name 64][FDH 15]
 
 B4_CD_PREP      INCRB
                 MOVE    R10, @--SP
@@ -6088,47 +6088,43 @@ B4_CD_PREP      INCRB
                 MOVE    0, @R1++
                 MOVE    0, @R1
                 SUB     CDP_FRAME, SP
-                MOVE    SP, R7                  ; R7: the pushback character
+                MOVE    SP, R7                  ; R7: the pushback character, +1 the header's replay index, +2.. its 16 bytes
                 MOVE    0, @R7
                 MOVE    R7, R12
-                ADD     1, R12                  ; R12: the token
+                ADD     18, R12                 ; R12: the token
                 MOVE    R12, R4
                 ADD     CDP_TOK, R4             ; R4: the FILE's name
                 MOVE    R4, R6
                 ADD     CDP_NAME, R6            ; R6: the FILE's handle
                 XOR     R5, R5                  ; R5: bit 0 a FILE is open, bit 1 the data track is known
 
-                ; the first 16 bytes, as 8 words in the token buffer
-                XOR     R3, R3
+                ; the first 16 bytes (the handle stands at its start; this library's seek only
+                ; goes forward, so they are read once and replayed to the cue's reader)
+                MOVE    R7, R1
+                ADD     2, R1
+                MOVE    16, R3
 _CDP_H          MOVE    R0, R8
-                MOVE    R3, R9
-                ADD     R9, R9
-                XOR     R10, R10
-                RSUB    FDH_RDW, 1
-                CMP     0, R11
+                SYSCALL(f32_fread, 1)
+                CMP     0, R10
                 RBRA    _CDP_PLAIN, !Z          ; shorter than 16 bytes: DISK_PREP says what it is
-                MOVE    R12, R1
-                ADD     R3, R1
-                MOVE    R10, @R1
-                ADD     1, R3
-                CMP     8, R3
+                MOVE    R9, @R1++
+                SUB     1, R3
                 RBRA    _CDP_H, !Z
 
                 ; the sync pattern: a raw .bin
-                MOVE    R12, R1
-                CMP     0x00FF, @R1++
+                MOVE    R7, R1
+                ADD     2, R1
+                CMP     0, @R1++
                 RBRA    _CDP_NSYNC, !Z
-                MOVE    6, R3
-_CDP_SY         CMP     0xFFFF, @R1++
+                MOVE    10, R3
+_CDP_SY         CMP     0x00FF, @R1++
                 RBRA    _CDP_NSYNC, !Z
                 SUB     1, R3
                 RBRA    _CDP_SY, !Z
-                MOVE    @R1, R2                 ; FF, then the mode byte
-                MOVE    R2, R3
-                AND     0xFF00, R3
-                CMP     0xFF00, R3
+                CMP     0, @R1++                ; byte 11
                 RBRA    _CDP_NSYNC, !Z
-                AND     0x00FF, R2
+                ADD     3, R1                   ; byte 15: the mode
+                MOVE    @R1, R2
                 MOVE    1, R3                   ; MODE1/2352
                 CMP     2, R2
                 RBRA    _CDP_BIN, !Z
@@ -6147,36 +6143,25 @@ _CDP_NSYNC      MOVE    R0, R1
                 MOVE    @R1, R1
                 CMP     R1, 0x7FFF
                 RBRA    _CDP_PLAIN, N           ; 32K or more
-                XOR     R11, R11                ; R11: the text's first byte (3 behind a byte order mark)
-                MOVE    R12, R1
-                MOVE    8, R3
-                MOVE    @R1, R2
-                AND     0xFF00, R2
-                CMP     0xEF00, R2              ; a UTF-8 byte order mark: EF BB BF
-                RBRA    _CDP_TX, !Z
-                MOVE    3, R11
+                MOVE    R7, R1
                 ADD     2, R1
-                SUB     2, R3
-_CDP_TX         MOVE    @R1++, R2
-                MOVE    R2, R8
-                AND     0xFFFB, SR
-                SHR     8, R8
-                RSUB    _CDP_ISTXT, 1
-                CMP     0, R8
-                RBRA    _CDP_PLAIN, Z
-                MOVE    R2, R8
-                AND     0x00FF, R8
+                MOVE    16, R3
+                MOVE    R7, R2
+                ADD     1, R2                   ; the replay index: the header from its start,
+                MOVE    0, @R2                  ; or behind a UTF-8 byte order mark (EF BB BF)
+                CMP     0x00EF, @R1
+                RBRA    _CDP_TX, !Z
+                MOVE    3, @R2
+                ADD     3, R1
+                SUB     3, R3
+_CDP_TX         MOVE    @R1++, R8
                 RSUB    _CDP_ISTXT, 1
                 CMP     0, R8
                 RBRA    _CDP_PLAIN, Z
                 SUB     1, R3
                 RBRA    _CDP_TX, !Z
 
-                ; a cue: from its first line
-                MOVE    R0, R8
-                MOVE    R11, R9
-                XOR     R10, R10
-                RSUB    FAT32$FILE_SEEK, 1
+                ; a cue: from its first line (the 16 bytes replayed, then the file)
 _CDP_LINE       RSUB    _CDP_WORD, 1            ; R9: its length, R8: the character after it
                 CMP     0, R9
                 RBRA    _CDP_LEND, Z            ; nothing on the line, or the file's end
@@ -6325,11 +6310,22 @@ _CDP_RET        ADD     CDP_FRAME, SP
                 DECRB
                 RET
 
-; _CDP_GETC: the cue's next character in R8 (0 at its end); the pushback first
+; _CDP_GETC: the cue's next character in R8 (0 at its end): the pushback first, then the
+; header's 16 bytes from the replay index, then the file. R9..R11 clobbered.
 _CDP_GETC       CMP     0, @R7
-                RBRA    _CDG_RD, Z
+                RBRA    _CDG_RP, Z
                 MOVE    @R7, R8
                 MOVE    0, @R7
+                RET
+_CDG_RP         MOVE    R7, R8
+                ADD     1, R8
+                CMP     16, @R8
+                RBRA    _CDG_RD, Z
+                MOVE    @R8, R9
+                ADD     1, @R8
+                ADD     R7, R9
+                ADD     2, R9
+                MOVE    @R9, R8
                 RET
 _CDG_RD         MOVE    R0, R8
                 SYSCALL(f32_fread, 1)
@@ -6343,8 +6339,8 @@ _CDG_EOF        XOR     R8, R8
 ; _CDP_WORD: blanks (space, tab) skipped, then a word of up to 15 characters, upper
 ; case, into the token buffer (zero-terminated); it ends at a blank or a line end,
 ; which is pushed back. R9 = its length (0: a line end or the file's end came first),
-; R8 = the character that ended it (0: the end). R2 clobbered.
-_CDP_WORD       XOR     R9, R9
+; R8 = the character that ended it (0: the end). R2, R3 clobbered (the reader takes R9).
+_CDP_WORD       XOR     R3, R3
                 MOVE    R12, R2
 _CDW_SK         RSUB    _CDP_GETC, 1
                 CMP     0x0020, R8
@@ -6361,7 +6357,7 @@ _CDW_CH         CMP     0, R8
                 RBRA    _CDW_END, Z
                 CMP     0x0009, R8
                 RBRA    _CDW_END, Z
-                CMP     R9, 14                  ; 15 characters at most
+                CMP     R3, 14                  ; 15 characters at most
                 RBRA    _CDW_NX, N
                 CMP     0x0061, R8              ; 'a'..'z' to upper case
                 RBRA    _CDW_ST, N
@@ -6369,11 +6365,12 @@ _CDW_CH         CMP     0, R8
                 RBRA    _CDW_ST, N
                 SUB     0x0020, R8
 _CDW_ST         MOVE    R8, @R2++
-                ADD     1, R9
+                ADD     1, R3
 _CDW_NX         RSUB    _CDP_GETC, 1
                 RBRA    _CDW_CH, 1
 _CDW_PB         MOVE    R8, @R7                 ; the line end: pushed back
 _CDW_END        MOVE    0, @R2
+                MOVE    R3, R9
                 RET
 
 ; _CDP_NAMEP: a FILE's name into the name buffer - "quoted" (blanks allowed) or a word.

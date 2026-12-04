@@ -397,7 +397,7 @@ verbatim so upstream merges stay easy:
   end clock by clock. Next M8 candidates: BTB (1 clock a taken branch), RAS (3 an rts, `CPU040_OPTS` bit
   3), the 12-clock stall of a load from a just-stored address (push / `movea.l (a7)`). History
   "2026-12-04 (night): M8 begins".
-- **M8 round 2 (2026-12-04 late night, build M8-r2-R6):** three changes for the load/store side:
+- **M8 round 2 (2026-12-04 late night, build M8-r2-R6 at +0.373 = the REF; board-confirmed: Speedometer runs through, integer average 1.85 -> 1.91, Towers/Permute/Quicksort +6-9 %):** three changes for the load/store side:
   **fwd2** - WB's store answers a read waiting in the bus unit's slot when it covers it whole
   (`fw2_ok` in `ap040_pipe_bcu.v`, `d_rd_fwd2`/`slot_ram` in `ap040_pipe_core.v`): the push-then-
   load pattern (`move.l a3,-(a7) / movea.l (a7),a0`) no longer waits ~12 clocks for the store to

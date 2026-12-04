@@ -5377,3 +5377,11 @@ pair run slowly (CPUSHA and a gap); the push forms on the real stack; an LZ copy
 Regressions on the final RTL with RAS and BTB on: fwd.s, the directed FPU suite (12 runs), the random
 sequences (seeds 1-4), DMA stress (6), misalign (2), three generated stale programs and the L2 race -
 all PASS. Build M8-r2-R6 from M8-ifetch-R6: +0.373 (incremental, 70 min next to the simulations).
+
+**M8-r2-R6 on the board (2026-12-05, 00:xx):** boots, the full Speedometer suite runs through.
+Against M8-ifetch-R6: CPU 1.59 -> 1.73, integer average 1.85 -> 1.91 (above the Quadra 800
+record's 1.88 for the first time), Towers 1.36 -> 1.44, Permute 1.02 -> 1.11, Quicksort 1.71 ->
+1.83, Sieve 2.10 -> 2.23, Dhry 1.15 -> 1.20 (the recursive ones gain most: the return stack),
+FPU 0.95 -> 0.97, 8-bit 1.23 -> 1.25, 16-bit 1.39 -> 1.42, Graf/B&W/2-bit unchanged at ~0.55
+(the ROM's drawing against the VRAM, still). Speedometer's loops are straight bodies and show
+3-9 %; the push-then-load and byte-loop gains are StuffIt's to show.

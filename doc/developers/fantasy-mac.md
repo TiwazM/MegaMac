@@ -5225,3 +5225,20 @@ PDMA window caught one PDMA read and no CDB. The disc's layout answered instead.
 capacity the core reports for a multi-file cue is the data file's blocks (22,182 x 2048 = 45 MB),
 the DDM claims the whole disc (238 MB): the driver did not mind so far; summing the cue's tracks
 into the capacity is the next refinement if a disc does.
+
+**2026-12-04 (evening): Monkey Island still unreadable - the SCSI command log.** Neither the 512-byte
+raw mode (M6-cuebin2-R6) nor the whole-disc capacity (f45bab6: the cue's audio files and gaps summed,
+the parser reads the whole sheet now) opened the hybrid; the Finder's dialog is the same. The CD
+driver's commands cannot be read from the 53C96's registers: its CDBs travel through the PDMA window
+together with the data (the register ring shows only `41`/`C1` selects, TEST UNIT READY and
+PREVENT through the FIFO, REQUEST SENSE's data by PDMA), the `G` freeze on the window caught one
+PDMA read, a dump loop only the idle polling. So **scsi-log** (6ce8801, 029d11a): `mac_scsi` reports
+every command it decodes as a DMA-style record into the trace ring - the top byte `$C` + the target
++ its block size shift, the opcode, the transfer length, the LBA - through `mac_io scsi_log_o` and
+main.vhd's mux into `eth_dma_o` behind the SONIC's records; firmware `e` switches both on;
+`scsilog.py` prints disk/CD/floppy, the block size, the command, the LBA and its byte. Build
+M6-scsilog-R6 from M6-cuebin2-R6 (next to a MegaPPC build in the same Docker, the evening of
+2026-12-04 - the classifier refused a `docker kill` that would have hit it; good). The Monkey
+Island facts so far: an Apple hybrid, DDM `ER` 488,272 blocks of 512, Apple_partition_map at block
+1, Apple_HFS at block 3 (byte 1536), ISO 9660 PVD at block 16, the HFS volume "Mono_92_3FS"; the
+Mac reads block 0 (the dialog's 238.4 MB is the DDM's) and fails somewhere after.

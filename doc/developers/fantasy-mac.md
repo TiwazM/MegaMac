@@ -5173,8 +5173,11 @@ instructions) 24.1, four dependent loads + the loop 25.1, `bsr`+`rts` + the loop
 `bne` 25.1, the virtual call + the loop 60.1. Read: **every instruction costs ~2.5 CPU clocks and a
 taken branch ~12.5 on top**, whatever the instruction (a nop = a load = an addq); the flag-to-branch
 dependency plays no part (the nops between subq and bne change nothing), and the pipe's branch
-options - `RAS` (the return stack), `BTFN` (backward taken, forward not), the `BTB` - change NOTHING
-either (RAS=1: bsr/rts 35.1 -> 35.1). The pipe itself is not the limit: tb_fdiv_irq's bare core
+options `RAS` (the return stack) and `BTFN` (backward taken, forward not) change NOTHING (RAS=1:
+bsr/rts 35.1 -> 35.1), and the `BTB` (the fetch unit's branch target buffer, `AP040_BTB`, not wired
+into the island's parameters today) takes exactly 5 clocks off every taken branch and nothing else
+(the bare loop 15.0 -> 10.1, bsr/rts 35.1 -> 30.1, the virtual call 60.1 -> 55.1): the earlier
+redirect saves 5 of the ~12.5, the fetch after it still costs ~7.5, and the 2.5 a word stays. The pipe itself is not the limit: tb_fdiv_irq's bare core
 with its own 4096-line L1 ran 3-instruction loop turns in 6 clocks. In the island the pipe's L1 is
 four lines (`L1_AW(2)` in the compat) and instructions come through the IFP (the instruction fast
 port into the compat's cache): a redirect costs ~12 clocks until the first word, and sequential code

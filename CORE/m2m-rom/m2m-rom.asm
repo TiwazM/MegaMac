@@ -55,6 +55,9 @@ FILTER_FILES    XOR     R8, R8
 ; loader writes the first 1 MB). The "Disk:" and "CD:" lines (M4): the image is
 ; mounted behind the SCSI target (DISK_PREP) and the Shell streams nothing.
 PREP_LOAD_IMAGE INCRB
+                MOVE    SF_VIRTUAL, R0          ; "<No disk>" chosen (BROWSE_EXTRA, 2026-12-04):
+                CMP     0, @R0                  ; the line's medium goes instead of a mount
+                RBRA    _PLI_EJECT, !Z
                 CMP     MAC_OPTM_G_DISK, R10
                 RBRA    _PLI_DISK, Z
                 CMP     MAC_OPTM_G_CD, R10
@@ -72,6 +75,72 @@ _PLI_MOUNT      RSUB    DISK_PREP, 1
                 DECRB
                 RET
 _PLI_FLP        RSUB    FLOP_PREP, 1            ; the floppy image (2026-11-07)
+                DECRB
+                RET
+_PLI_EJECT      CMP     MAC_OPTM_G_CD, R10
+                RBRA    _PLI_EJCD, Z
+                CMP     MAC_OPTM_G_FLP, R10
+                RBRA    _PLI_EJFLP, Z
+                XOR     R8, R8                  ; (no other line offers the entry)
+                XOR     R9, R9
+                DECRB
+                RET
+_PLI_EJCD       RSUB    DISK_EJECT, 1
+                DECRB
+                RET
+_PLI_EJFLP      RSUB    FLOP_EJECT, 1
+                DECRB
+                RET
+
+; DISK_EJECT (2026-12-04): the "<No disk>" entry of the CD: line - the disc leaves the
+; drive: sectors 0 (MEDIUM NOT PRESENT: the AppleCD driver's poll sees it), the engine
+; off, the image file free for the shared folder - unless the Macintosh holds the disc
+; (PREVENT MEDIUM REMOVAL): the Finder's eject first, as DISK_PREP says.
+; Output as DISK_PREP: R8 = 0 or an error code with R9 = the message.
+DISK_EJECT      INCRB
+                MOVE    1, R8
+                RSUB    SCSI_UNIT, 1            ; R8: unit 1's SCSI words (the device selected)
+                MOVE    SCSI_U0, R1
+                ADD     6, R1                   ; word 6 bit 1: the Mac holds the CD
+                MOVE    @R1, R1
+                AND     0x0002, R1
+                RBRA    _DE_LOCKED, !Z
+                ADD     1, R8
+                MOVE    0, @R8++                ; sectors lo, hi = 0: no medium
+                MOVE    0, @R8
+                MOVE    1, R8
+                RSUB    ENG_UNIT, 1
+                MOVE    ENG_MODE_OFF, @R8
+                MOVE    DISK_CLUS, R1           ; unit 1's image: no longer in use
+                ADD     2, R1
+                MOVE    0, @R1++
+                MOVE    0, @R1
+                XOR     R8, R8
+                XOR     R9, R9
+                DECRB
+                RET
+_DE_LOCKED      MOVE    DISK_E_LOCK, R8
+                MOVE    DISK_ERR_LOCK, R9
+                DECRB
+                RET
+
+; FLOP_EJECT (2026-12-04): the "<No disk>" entry of the Floppy: line - the medium goes
+; (sectors 0): the Floppy extension's poll finds no disk and unmounts the volume; the
+; target stays (FLP_ON), the next mount's 0 -> n step is the insertion. R8 = 0, R9 = 0.
+FLOP_EJECT      INCRB
+                MOVE    FLP_ON, R0
+                CMP     0, @R0
+                RBRA    _FE_RET, Z              ; no target (no disk mounted): nothing to do
+                MOVE    FLP_SECTS, R1
+                MOVE    0, @R1++
+                MOVE    0, @R1
+                MOVE    2, R8
+                RSUB    SCSI_UNIT, 1
+                ADD     1, R8
+                MOVE    0, @R8++
+                MOVE    0, @R8
+_FE_RET         XOR     R8, R8
+                XOR     R9, R9
                 DECRB
                 RET
 
@@ -924,11 +993,24 @@ DISK_ERR_LOCK   .ASCII_W "The Macintosh holds the CD that is\nin the drive: ejec
 DISK_ERR_FAT    .ASCII_W "Reading the image's cluster chain\nfailed.\n"
 
 ; BROWSE_EXTRA (M2M-UPSTREAM cfg-strings): entries of the browser that are no
-; files. None here. Input: R8 index, R9 context, R10 group, R11 slot;
-; output: R8 = 0 (no more entries), R9 id; R10..R12 preserved
-BROWSE_EXTRA    XOR     R8, R8
+; files. Input: R8 index, R9 context, R10 group, R11 slot; output: R8 = 0 (no
+; more entries), R9 id; R10..R12 preserved. Here (2026-12-04): one entry,
+; "<No disk>", at the top of the CD: and Floppy: lines' browsers - chosen, it
+; reaches PREP_LOAD_IMAGE as an empty handle with SF_VIRTUAL set, which ejects
+; the line's medium (DISK_EJECT / FLOP_EJECT) instead of mounting a file.
+BROWSE_EXTRA    CMP     0, R8
+                RBRA    _BX_NONE, !Z
+                CMP     MAC_OPTM_G_CD, R10
+                RBRA    _BX_YES, Z
+                CMP     MAC_OPTM_G_FLP, R10
+                RBRA    _BX_YES, Z
+_BX_NONE        XOR     R8, R8
                 XOR     R9, R9
                 RET
+_BX_YES         MOVE    NODISK_NAME, R8
+                XOR     R9, R9
+                RET
+NODISK_NAME     .ASCII_W "<No disk>"
 
 ; ----------------------------------------------------------------------------
 ; Core specific callback functions: Custom tasks

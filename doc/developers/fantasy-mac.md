@@ -5112,3 +5112,11 @@ mounts them, all three at once for the installer; the converted set is in `~/Des
 INIT's stack use in Thread Manager threads) was the right direction for the wrong reason.
 Also asked: a Finder eject (drag to the trash) of the floppy still shows it mounted in the help
 menu - the known `state_o` unit-2 gap of the floppy line, a core change.
+**Board-confirmed 11:43:** with the rebuilt tools ISO (the first copy to the card was 800 KB short -
+the Finder's "unreadable disk ... Macintosh 1.2 MB" was the CD line's 632 blocks, found through the
+drive queue: `.AppleCD` drive 4 at 2528 blocks, the floppy drive 10 at 2880 as it should be), the SD
+Card Tool's copy of DISK01.IMG opens in Disk Copy 6.3.3 and "System 7.5.5 Update - 1" mounts
+(Installer, About, Disk First Aid). Typed as a raw device image (rohd) Disk Copy had answered -39,
+end of file: that kind wants a partition map, so a naked floppy has no kind in Disk Copy and the DC42
+header on the copy is the way (5013f18). The drive queue / VCB readers of today: `ramdump` $308 and
+the element's size words at +12/+14 for qType 1 (the four bytes before it are the drive flags).

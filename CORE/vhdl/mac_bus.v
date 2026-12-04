@@ -162,7 +162,7 @@ ap040_island #(
 	.FWD(CPU040_OPTS[2]),         .RAS(CPU040_OPTS[3]),
 	.PRECISE(CPU040_OPTS[4]),     .SB_MMU(CPU040_OPTS[5]),
 	.BTFN(CPU040_OPTS[6]),        .LDX(CPU040_OPTS[7]),
-	.COPYBACK(CPU040_OPTS[8]),
+	.COPYBACK(CPU040_OPTS[8]),    .BTB(CPU040_OPTS[9]),       // MegaMac M8 round 2: bit 9 = the branch target buffer (831 = 311 + RAS 8 + BTB 512)
 	.MISPLIT(1),                    // MegaMac 2026-10-26: Mac OS's word-aligned stack (every push/pop a longword at 2 mod 4) - reads and stores (the FP hang seen with it was the released-FP-op bug in ap040_ea_fetch.v, fixed)
 	.WRITE_BUF(1),
 	.FASTRAM(1),

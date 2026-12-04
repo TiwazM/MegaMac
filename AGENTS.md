@@ -397,6 +397,19 @@ verbatim so upstream merges stay easy:
   end clock by clock. Next M8 candidates: BTB (1 clock a taken branch), RAS (3 an rts, `CPU040_OPTS` bit
   3), the 12-clock stall of a load from a just-stored address (push / `movea.l (a7)`). History
   "2026-12-04 (night): M8 begins".
+- **M8 round 2 (2026-12-04 late night, build M8-r2-R6):** three changes for the load/store side:
+  **fwd2** - WB's store answers a read waiting in the bus unit's slot when it covers it whole
+  (`fw2_ok` in `ap040_pipe_bcu.v`, `d_rd_fwd2`/`slot_ram` in `ap040_pipe_core.v`): the push-then-
+  load pattern (`move.l a3,-(a7) / movea.l (a7),a0`) no longer waits ~12 clocks for the store to
+  drain; **RAS + BTB on** - `CPU040_OPTS` 831 (311 + bit 3 the return stack + bit 9 the fetch unit's
+  branch target buffer, new island parameter `BTB`); **ovl-byte** - the pending-store overlap tests
+  (`lwo`/`lwol`, `sb_lo/sb_hi`) compare byte intervals of the page offset, not longwords (byte loops
+  took the slow path behind a store to the neighbour byte). pipe.s: virtual call 36.1 -> 23.1,
+  bsr/rts 11.1 -> 8.1, byte shift 11.5 -> 8.8, bare loop 3.0 -> 2.6. `move16_asm/gen_fwd.py` ->
+  `fwd.s` = the self-checking forwarding program (tb_dmastress `+nodma +noirq +tmo=4000`, ~30 min);
+  `tb_move16.sv` TRACE=5 = the data side clock by clock. Run fwd.s, misalign, dmastress, rand and
+  stale after any change to the forwarding, the overlap tests or the bus unit's slot. History
+  "2026-12-04 (late night): M8 round 2".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

@@ -71,6 +71,7 @@ module ap040_island
 	parameter SB_MMU      = 0,
 	parameter BTFN        = 0,
 	parameter LDX         = 0,
+	parameter BTB         = 0,   // MegaMac M8 round 2 (2026-12-04): the fetch unit's branch target buffer (ap040_inst_fetch.v)
 	// MegaMac 2026-10-26: 1 = a longword at 2 mod 4 (and a word at an odd address) is
 	// split into pieces the cache serves and the store buffer posts (ap040_pipe_bcu
 	// MISPLIT); 0 = it goes to the bus as a whole, unposted and uncached. Mac OS keeps
@@ -697,6 +698,7 @@ ap040_pipe_tg68k_compat #(
 	.AP040_SB_MMU(SB_MMU),
 	.AP040_BTFN(BTFN),
 	.AP040_LDX(LDX),
+	.AP040_BTB(BTB),
 	.AP040_MISPLIT(MISPLIT),
 	.AP040_COPYBACK(COPYBACK),
 	.AP040_MACBUS(MACBUS)

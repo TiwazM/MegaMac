@@ -588,13 +588,16 @@ ap040_pipe_l1 #(
 	.wr_ready  (d_wr_ready)
 );
 
-// (PRECISE) do two accesses touch a common longword of the page offset
-// (addr[11:2], the first and last byte's)
+// (PRECISE) do two accesses touch a common BYTE of the page offset (addr[11:0]; MegaMac
+// M8 round 2 ovl-byte, 2026-12-04: longwords before - a store to the neighbour byte of a
+// read's longword refused the read's fast answer and sent it behind the store's drain,
+// ~12 clocks, in every byte loop: pipe.s's byte shift, an LZ copy).  An access that
+// wraps the page meets everything (the conservative side).
 function automatic logic lwo(input logic [31:0] a1, input logic [1:0] s1, input logic [31:0] a2, input logic [1:0] s2);
-	logic [31:0] e1, e2;
-	e1 = a1 + ((s1 == SZ_L) ? 32'd3 : (s1 == SZ_W) ? 32'd1 : 32'd0);
-	e2 = a2 + ((s2 == SZ_L) ? 32'd3 : (s2 == SZ_W) ? 32'd1 : 32'd0);
-	return (a1[11:2] == a2[11:2]) || (a1[11:2] == e2[11:2]) || (e1[11:2] == a2[11:2]) || (e1[11:2] == e2[11:2]);
+	logic [11:0] e1, e2;
+	e1 = a1[11:0] + ((s1 == SZ_L) ? 12'd3 : (s1 == SZ_W) ? 12'd1 : 12'd0);
+	e2 = a2[11:0] + ((s2 == SZ_L) ? 12'd3 : (s2 == SZ_W) ? 12'd1 : 12'd0);
+	return (e1 < a1[11:0]) || (e2 < a2[11:0]) || ((a1[11:0] <= e2) && (a2[11:0] <= e1));
 endfunction
 // MegaMac (move16line): the same with a line (16 bytes, aligned) on either side - the
 // longword intervals of the page offset meet (a line covers four longwords, so the
@@ -605,8 +608,9 @@ function automatic logic lwol(input logic [31:0] a1, input logic [1:0] s1, input
 	if (!l1 && !l2) return lwo(a1, s1, a2, s2);
 	e1 = a1 + (l1 ? 32'd15 : (s1 == SZ_L) ? 32'd3 : (s1 == SZ_W) ? 32'd1 : 32'd0);
 	e2 = a2 + (l2 ? 32'd15 : (s2 == SZ_L) ? 32'd3 : (s2 == SZ_W) ? 32'd1 : 32'd0);
-	return (e1[11:2] < a1[11:2]) || (e2[11:2] < a2[11:2]) ||
-	       ((a1[11:2] <= e2[11:2]) && (a2[11:2] <= e1[11:2]));
+	// (ovl-byte: byte intervals, as lwo)
+	return (e1[11:0] < a1[11:0]) || (e2[11:0] < a2[11:0]) ||
+	       ((a1[11:0] <= e2[11:0]) && (a2[11:0] <= e1[11:0]));
 endfunction
 wire older_store = eaf_valid && (eaf_o.st_v || eaf_o.dk == DK_MEM ||
                                  eaf_o.cls == CL_BSR || eaf_o.cls == CL_JSR);
@@ -656,6 +660,7 @@ end else begin : g_bus
 	// blocks every read, as before.
 	wire sb_ovl, sb_kfifo;
 	wire d_rd_fwd, fw_ok;
+	wire d_rd_fwd2, fw2_ok;   // MegaMac M8 round 2 (fwd2): WB's store answers the slot
 	// EX holds a BSR/JSR: its store is the push (execute.v's CL_BSR/CL_JSR
 	// arm sets its address, data and size whatever the micro-op carries)
 	wire ex_push = eaf_valid && (eaf_o.cls == CL_BSR || eaf_o.cls == CL_JSR);
@@ -692,7 +697,20 @@ end else begin : g_bus
 		// lookup (fw_ok)
 		assign d_rd_fwd  = (FWD != 0) && dfp_look && dfp_fq1 && ((PRECISE != 0) ? !ex_st_ans : !older_store) &&
 		                   dfp_ram && fw_ok && !dfp_ln;
-		assign d_rd_fast = dfp_look && dfp_q1 && st_quiet_a && dfp_hit && !((STORE_BUF != 0) && sb_ovl) && !d_rd_fwd && !dfp_ln;
+		// (fwd2) the store that sat in EX when the read issued reaches WB one or two clocks
+		// later (a push's EX takes two): in any clock the read waits in the slot and WB's store
+		// covers it whole, the slot takes its bytes (fw2_ok, combinational in the BCU).  Older
+		// stores are in the FIFO (older than WB's); a store in EX now is younger than WB's and
+		// older than the read, so one that overlaps forbids it (ex_st_ans), exactly as for
+		// d_rd_fwd.  The lookup's RAM verdict (dfp_ram, a one-clock pulse) is held in slot_ram
+		// for the slot's lifetime; a read without a lookup (locked, line) is refused by fw2_ok.
+		reg slot_ram;
+		always @(posedge clk)
+			if (!nreset) slot_ram <= 1'b0;
+			else if (ce && dfp_look) slot_ram <= dfp_ram;
+		assign d_rd_fwd2 = (FWD != 0) && (dfp_look ? dfp_ram : slot_ram) &&
+		                   ((PRECISE != 0) ? !ex_st_ans : !older_store) && fw2_ok;
+		assign d_rd_fast = dfp_look && dfp_q1 && st_quiet_a && dfp_hit && !((STORE_BUF != 0) && sb_ovl) && !d_rd_fwd && !d_rd_fwd2 && !dfp_ln;
 		// a locked RMW's read never takes the fast path: it goes out of the
 		// BCU with mem_lock, where the MMU checks write protection on it
 		// (nor a line read: the path holds one longword of a line)
@@ -703,6 +721,7 @@ end else begin : g_bus
 	end else begin : g_nodfp
 		assign d_rd_fast = 1'b0;
 		assign d_rd_fwd  = 1'b0;
+		assign d_rd_fwd2 = 1'b0;
 		assign dfp_req  = 1'b0;
 		assign dfp_addr = 32'd0;
 		assign dfp_size = 2'd0;
@@ -802,6 +821,7 @@ end else begin : g_bus
 		.wbs_v(exe_valid && exe_o.st_v), .wbs_ok(!exe_o.stf.lk),
 		.wbs_addr(exe_o.st_addr), .wbs_size(exe_o.st_size), .wbs_data(exe_o.st_data), .wbs_fc(exe_o.st_fc),
 		.fw_ok(fw_ok), .fw_data(fw_data), .rd_fwd(d_rd_fwd), .dq_a_o(slot_a), .dq_s_o(slot_s), .st_sync_ok(pg_rec),
+		.fw2_ok(fw2_ok), .fw2_data(), .rd_fwd2(d_rd_fwd2),   // (fwd2)
 		.rd_req(d_rd_req), .rd_addr(d_rd_addr), .rd_size(d_rd_size), .rd_fc(d_rd_fc), .rd_lk(d_rd_lk),
 		.rd_ack(d_rd_ack), .rd_data(d_rd_data), .rd_err(d_rd_err),
 		.rd_fast(d_rd_fast), .rd_fast_data(dfp_data),

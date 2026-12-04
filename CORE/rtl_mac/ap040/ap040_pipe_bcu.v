@@ -136,6 +136,15 @@ module ap040_pipe_bcu
 	output reg        fw_ok,
 	output reg [31:0] fw_data,
 	input             rd_fwd,
+	// MegaMac M8 round 2 (2026-12-04, fwd2): WB's store against the read WAITING IN THE SLOT,
+	// combinational - the store that was in EX when the read issued (its data unknown then,
+	// so fw_ok could not take it) is WB's store in the answer clock; if it covers the slot's
+	// read whole, the core answers the slot from it (rd_fwd2) instead of waiting for it to
+	// reach memory (~12 clocks for a push followed by a load from the same address: the
+	// virtual call's `move.l a3,-(a7) / movea.l (a7),a0`, every StuffIt inner loop).
+	output            fw2_ok,
+	output     [31:0] fw2_data,
+	input             rd_fwd2,
 
 	// data reads (EA-fetch)
 	input             rd_req,
@@ -207,8 +216,9 @@ reg  [1:0] sb_s [0:SB_N-1];
 reg  [2:0] sb_f [0:SB_N-1];
 reg        sb_b [0:SB_N-1];
 reg        sb_vld [0:SB_N-1];   // (MIX) the entry holds a store not yet in memory
-reg  [9:0] sb_lo [0:SB_N-1];    // ... its first and last byte's longword (addr[11:2])
-reg  [9:0] sb_hi [0:SB_N-1];
+reg [11:0] sb_lo [0:SB_N-1];    // ... its first and last byte in the page (addr[11:0]; MegaMac M8 round 2
+reg [11:0] sb_hi [0:SB_N-1];    // ovl-byte: bytes, not longwords - a store to the neighbour byte of a read's
+                                // longword no longer costs the fast answer: the byte loops)
 reg        sb_ln [0:SB_N-1];    // (move16line) a line store, longwords 1..3 in sb_dx
 reg [95:0] sb_dx [0:SB_N-1];
 reg [PW-1:0] sb_rp, sb_wp;
@@ -252,9 +262,9 @@ wire go_st   = go_fifo || go_sync;
 // A read goes from the slot, never in the clock it is requested: EA-fetch
 // may be sending the older instruction's store to EX in that same clock
 // (an early read), and older_st sees it only once it is there.
-wire go_rd   = idle && !sp_on && (sb_cnt == 0) && !st_v && !older_st && dq_v && !rd_fast && !rd_fwd;
-assign rd_fast_now = (rd_fast || rd_fwd) && dq_v;
-assign rd_data_c   = rd_fwd ? fw_data : rd_fast_data;
+wire go_rd   = idle && !sp_on && (sb_cnt == 0) && !st_v && !older_st && dq_v && !rd_fast && !rd_fwd && !rd_fwd2;
+assign rd_fast_now = (rd_fast || rd_fwd || rd_fwd2) && dq_v;
+assign rd_data_c   = rd_fwd2 ? fw2_data : rd_fwd ? fw_data : rd_fast_data;   // (fwd2: WB's store is the youngest)
 // (MIX) nor while WB holds a store it posts: it is older than any fetch,
 // and a refetch after self-modifying code (WB's wb_smc, in that very
 // clock) must not read the code before the store lands (smc.s)
@@ -318,19 +328,19 @@ always @(posedge clk)
 		st_done_q <= st_done_c; st_ferr_q <= st_ferr_c; st_fatc_q <= st_fatc_c; st_fma_q <= st_fma_c;
 	end
 
-// the longword (addr[11:2]) of an access's last byte (move16line: a line's is +15)
-function automatic logic [9:0] lw_last(input logic [31:0] a, input logic [1:0] sz, input logic ln);
+// the page offset (addr[11:0]) of an access's last byte (move16line: a line's is +15;
+// ovl-byte: bytes, where this was the longword addr[11:2])
+function automatic logic [11:0] lw_last(input logic [31:0] a, input logic [1:0] sz, input logic ln);
 	logic [31:0] e;
 	e = a + (ln ? 32'd15 : (sz == SZ_L) ? 32'd3 : (sz == SZ_W) ? 32'd1 : 32'd0);
-	return e[11:2];
+	return e[11:0];
 endfunction
-wire [9:0] lk_lo = lk_addr[11:2];
-wire [9:0] lk_hi = lw_last(lk_addr, lk_size, lk_line);
+wire [11:0] lk_lo = lk_addr[11:0];
+wire [11:0] lk_hi = lw_last(lk_addr, lk_size, lk_line);
 reg        lk_hit;
 integer    q;
-// (move16line) the longword intervals meet - a line covers four longwords, so the
-// end-point equalities of the longword-only version are not enough; an interval that
-// wrapped the page (hi < lo) meets everything
+// (move16line) the byte intervals meet (ovl-byte; longword intervals before); an interval
+// that wrapped the page (hi < lo) meets everything
 always @* begin
 	lk_hit = 1'b0;
 	for (q = 0; q < SB_N; q = q + 1)
@@ -418,6 +428,12 @@ always @* begin
 	end
 end
 
+// (fwd2) WB's store now against the slot's read now: a plain store (not a line, not
+// locked), the same function code, the read's bytes inside it
+assign fw2_ok   = (FWD != 0) && dq_v && !dq_ln && !dq_l && wbs_v && wbs_ok && !wbs_line &&
+                  (wbs_fc == dq_f) && f_cov(wbs_addr, wbs_size, dq_a, dq_s);
+assign fw2_data = f_ext(wbs_data, wbs_addr, wbs_size, dq_a, dq_s);
+
 integer k;
 always @(posedge clk) begin
 	if (!nreset) begin
@@ -432,7 +448,7 @@ always @(posedge clk) begin
 		st_err <= 1'b0;
 		for (k = 0; k < SB_N; k = k + 1) begin
 			sb_a[k] <= 32'd0; sb_d[k] <= 32'd0; sb_s[k] <= SZ_L; sb_f[k] <= 3'd5; sb_b[k] <= 1'b0;
-			sb_vld[k] <= 1'b0; sb_lo[k] <= 10'd0; sb_hi[k] <= 10'd0;
+			sb_vld[k] <= 1'b0; sb_lo[k] <= 12'd0; sb_hi[k] <= 12'd0;
 			sb_ln[k] <= 1'b0; sb_dx[k] <= 96'd0;
 		end
 		sb_ovl <= 1'b0; fw_ok <= 1'b0; fw_data <= 32'd0;
@@ -448,7 +464,7 @@ always @(posedge clk) begin
 		if (lk_v) begin fw_ok <= (FWD != 0) && fw_hit; fw_data <= fw_d; end
 		// a store committed by WB (posted)
 		if ((POST && st_v) || (MIX && sp_v)) begin
-			sb_vld[sb_wp] <= 1'b1; sb_lo[sb_wp] <= st_addr[11:2]; sb_hi[sb_wp] <= lw_last(st_addr, st_size, st_line);
+			sb_vld[sb_wp] <= 1'b1; sb_lo[sb_wp] <= st_addr[11:0]; sb_hi[sb_wp] <= lw_last(st_addr, st_size, st_line);
 			sb_a[sb_wp] <= st_addr; sb_d[sb_wp] <= st_data; sb_s[sb_wp] <= st_size; sb_f[sb_wp] <= st_fc;
 			sb_ln[sb_wp] <= st_line; sb_dx[sb_wp] <= st_dline;
 			sb_b[sb_wp] <= st_rb;
@@ -460,9 +476,9 @@ always @(posedge clk) begin
 		// a data read request waits in the slot
 		if (rd_req) begin dq_v <= 1'b1; dq_a <= rd_addr; dq_s <= rd_size; dq_f <= rd_fc; dq_l <= rd_lk; dq_ln <= rd_line; end
 		// ... unless the data read path answers it (M14 step 3)
-		if ((rd_fast || rd_fwd) && dq_v) begin
+		if ((rd_fast || rd_fwd || rd_fwd2) && dq_v) begin
 			dq_v <= 1'b0;
-			rd_ack <= 1'b1; rd_data <= rd_fwd ? fw_data : rd_fast_data;
+			rd_ack <= 1'b1; rd_data <= rd_data_c;
 			rd_err <= 1'b0; rd_atc <= 1'b0; rd_ma <= 1'b0;
 		end
 		// completion

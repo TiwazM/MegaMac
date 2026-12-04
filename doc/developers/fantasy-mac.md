@@ -5329,3 +5329,51 @@ path) against the VRAM, not system-heap code. Disk 2.83 against 4.45 on 2026-11-
 Finder cache and disk; not this change - it touched no data path). So the fix shows in the colour
 rows and will show in Toolbox-heavy work that Speedometer does not time; the StuffIt timing is still
 owed. Next M8 round: RAS (3 clocks an rts), the BTB (1 a taken branch), the push-then-load stall.
+
+### 2026-12-04 (late night): M8 round 2 - the push-then-load stall, RAS, BTB, byte-precise overlaps
+
+Steve: "unstuff still seems fairly slow" after ifetch-2mb (expected: StuffIt's own code had the
+read path; its loops are loads, pushes of loaded values, byte copies, calls through pointers).
+A second trace in `tb_move16.sv` (`TRACE = 5`: WB's store commits, the bus unit's FIFO and port,
+the read slot, the fast and forwarded answers and every reason they are refused) over the
+virtual call's 36 clocks found the hole: `move.l a3,-(a7)` then `movea.l (a7),a0` - the read
+issues while the push is still in EX (its data unknown, so the lookup's forwarding `fw_ok`
+cannot take it), the fast cache answer is refused (`st_quiet`: an older store overlaps), the slot
+read waits for the store to drain - WB commit, the FIFO, the port, the cache write, then the
+read's own port turn: ~12 clocks. The pipe's forwarding (`FWD`) covered only stores already in
+WB or the FIFO at the lookup. Three changes:
+
+1. **fwd2** (`ap040_pipe_bcu.v` `fw2_ok/fw2_data`, `ap040_pipe_core.v` `d_rd_fwd2`): WB's store
+   is compared with the read WAITING IN THE SLOT in every clock (combinational: `f_cov`/`f_ext`,
+   the same functions as the lookup's); when it covers the read whole - same function code, not
+   a line, not locked - the slot takes its bytes that clock. The store that was in EX at the issue
+   reaches WB one or two clocks later (a push's EX takes two: the first attempt, answer-clock
+   only, changed nothing), so the lookup's RAM verdict (`dfp_ram`, a one-clock pulse) is held in
+   `slot_ram` for the slot's lifetime. Ordering: the FIFO's stores are older than WB's, a store in
+   EX now is younger than WB's and older than the read, so an overlapping one forbids it
+   (`ex_st_ans`), as for `d_rd_fwd`. Virtual call 36.1 -> 27.1.
+2. **RAS and BTB on the board**: `CPU040_OPTS` 311 -> 831 (`main.vhd`): bit 3 the return stack
+   (3 clocks an `rts`), bit 9 (new: `ap040_island.v` parameter `BTB` -> the compat's
+   `AP040_BTB`, `mac_bus.v`) the fetch unit's 16-entry branch target buffer (a clock a taken
+   branch). bsr/rts 11.1 -> 8.1, the bare loop 3.0 -> 2.6, the virtual call -> 23.1.
+3. **ovl-byte**: the pending-store overlap tests were longword-granular (`lwo`/`lwol` in the
+   core, `sb_lo/sb_hi` + `lk_hit` in the bus unit: "do the accesses touch a common longword of
+   the page offset"): a store to the NEIGHBOUR byte of a read's longword refused the read's fast
+   answer and sent it behind the store's drain - every byte loop (pipe.s's shift, an LZ copy with
+   a short distance). Now byte intervals of the page offset (12-bit compares, a wrapped interval
+   meets everything). The cache's bytes a pending store does not touch are correct, so the fast
+   answer is right; the forwarding's own cover test was byte-exact already. The byte-shift loop
+   10.3 -> 8.8 (with RAS/BTB; 11.5 before the round).
+
+pipe.s, CPU clocks a turn (1024 turns): 1 byte shift 11.5 -> 8.8, 2 bsr+rts 11.1 -> 8.1, 3 virtual
+call 36.1 -> 23.1 (60.1 this afternoon), 4 dependent loads 17.1 -> 17.1 (3.5 a load: the cache
+hit's latency, the 040's is 3), 5 bare loop 3.0 -> 2.6, 6/9 eight ALU + loop 11.1 -> 10.1, 8
+subq + 4 nops + bne 7.1 -> 6.1. New: `move16_asm/gen_fwd.py` -> `fwd.s`, a self-checking
+forwarding program (tb_dmastress `+nodma +noirq`): in copyback, write-through and
+non-cacheable RAM every store of 1/2/4 bytes at offsets 0..7 followed by a load of 1/2/4 at
+0..7, back to back and one or two ALU instructions apart, resident and not, against the same
+pair run slowly (CPUSHA and a gap); the push forms on the real stack; an LZ copy with distance
+1 and the byte-shift loop verified from memory.
+Regressions on the final RTL with RAS and BTB on: fwd.s, the directed FPU suite (12 runs), the random
+sequences (seeds 1-4), DMA stress (6), misalign (2), three generated stale programs and the L2 race -
+all PASS. Build M8-r2-R6 from M8-ifetch-R6: +0.373 (incremental, 70 min next to the simulations).

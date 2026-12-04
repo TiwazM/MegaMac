@@ -228,7 +228,7 @@ architecture synthesis of main is
 
    component mac_bus is
       generic (
-         CPU040_OPTS : integer := 311
+         CPU040_OPTS : integer := 831
       );
       port (
          clk          : in  std_logic;
@@ -409,7 +409,7 @@ begin
 
    i_cpu_wrapper : mac_bus
       generic map (
-         CPU040_OPTS => 311
+         CPU040_OPTS => 831   -- M8 round 2 (2026-12-04): 311 + RAS (8) + BTB (512)
       )
       port map (
          clk          => clk_main_i,

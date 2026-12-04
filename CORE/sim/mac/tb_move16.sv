@@ -325,6 +325,23 @@ module tb_move16;
 		         `CORE.id_valid, `CORE.id_o.pc, `CORE.ea_stall, `CORE.eaf_stall, `CORE.ex_stall, `CORE.retire);
 	end
 
+	// TRACE = 5 (M8 round 2): the data side clock by clock - WB's store commits, the bus unit's
+	// FIFO and port, the read slot, the fast/forwarded answers and why they are refused
+`define BCU dut.core.core.g_bus.u_bcu
+`define GB dut.core.core.g_bus
+	always @(posedge clk_cpu) if (TRACE == 5 && win && pass == TRACE_PASS && c_cpu < 120) begin
+		$display("  %4d pc %h id@%h | st %s %h sb_cnt %0d | mem req %b wr %b ack %b addr %h | rd req %b @%h ack %b fast %b fwd %b | fw_ok %b dfp hit %b ram %b ovl %b | exst_iss %b wbst_iss %b exst_ans %b older %b | dq_v %b go_rd %b | dc req %b ack %b cst %0d | stall ea %b eaf %b ex %b",
+		         c_cpu, dbg_pc, `CORE.id_o.pc, (`CORE.retire && `CORE.exe_o.st_v) ? "WR" : "--", `CORE.exe_o.st_addr, `BCU.sb_cnt,
+		         `CORE.mem_req, `CORE.mem_write, `CORE.mem_ack, `CORE.mem_addr,
+		         `CORE.d_rd_req, `CORE.d_rd_addr, `CORE.d_rd_ack, `GB.d_rd_fast, `GB.d_rd_fwd,
+		         `GB.fw_ok, dut.core.dfp_hit, dut.core.dfp_ram, `GB.sb_ovl,
+		         `GB.ex_st_iss, `GB.wb_st_iss, `GB.ex_st_ans, `CORE.older_store, `BCU.dq_v, `BCU.go_rd,
+		         `DC.c_req, `DC.c_ack, `DC.cst, `CORE.ea_stall, `CORE.eaf_stall, `CORE.ex_stall);
+		$display("         fwd2: look %b exe_v %b st_v %b stf.lk %b fw2_ok %b d_rd_fwd2 %b ex_st_ans %b dfp_ram %b dfp_ln %b | wb st %h sz %0d fc %0d | dq %h sz %0d fc %0d lk %b ln %b",
+		         `GB.g_dfp.dfp_look, `CORE.exe_valid, `CORE.exe_o.st_v, `CORE.exe_o.stf.lk, `GB.fw2_ok, `GB.d_rd_fwd2, `GB.ex_st_ans, dut.core.dfp_ram, `GB.g_dfp.dfp_ln,
+		         `CORE.exe_o.st_addr, `CORE.exe_o.st_size, `CORE.exe_o.st_fc, `BCU.dq_a, `BCU.dq_s, `BCU.dq_f, `BCU.dq_l, `BCU.dq_ln);
+	end
+
 	integer i;
 	initial begin
 		for (i = 0; i < (1 << 20); i = i + 1) mem[i] = 32'h00000000;

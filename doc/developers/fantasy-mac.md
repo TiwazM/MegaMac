@@ -5083,3 +5083,32 @@ came up with EtherTalk: scr=0028 (RXEN|ST), 29 frames sent and 77 received by th
 was up, dmn=B209 from the LAN's broadcasts (the open itself long pushed out of the ring by them).
 A second Special > Restart passed too (no X on the network extension, scr=0028, 58 sent / 93 received).
 The failed open of 2026-11-07..23 is closed; M6-txcfg-R6 = the REF.
+
+**2026-12-04: Disk Copy 6.3.3's "error of type 1" - Disk Copy's own bug on a raw image, not the
+core.** Caught with the firmware's exact single-shot watch on the system error code (`tracewait.py`:
+`a`, `E`, then `g00100AF00001` - the masked `G` watch hits at once on the ROM's routine clearing of
+$AF0; the ring unfiltered, the DMA entries off). The frozen ring (`~/megamac-builds/diskcopy/
+hit1.txt`) ends with the SCSI driver fetching the launch, the Process Manager's switch into the new
+process (StkLowPt/ApplZone/TheZone at $110..$11E), one stack write by system-heap code at $275F22,
+then the ROM's exception handler pushing registers at $039F3F22 and the system error path writing 1
+three times; no bus timeout counted (`be=0`), so an MMU access error. The 68040's format-7 frame
+sat right above the handler's pushes (`ramdump` 039F3E00: SR 2001, PC 4080DBD4, FA 672E71F4, SSW
+0525 = an ATC fault on a supervisor byte read), and the saved A0 next to the trap word $A023 says
+DisposeHandle(672E7200). The caller ($27A9CA, return $27A9CC) is Disk Copy's resident image driver
+in the system heap (its code pushes the tags hdi1..hdi6, bcem/bcm#; strings "Image file DISK01.IMG
+on volume Apps"), compiled C: the image-open function at $27A63E switches on the kind (DART, DC42,
+hdcm, D:\>, NDIF, NDF#, raw), zeroes its error word at entry but NOT the handle local -$14(a6), sets
+that local only in the DC42 branch after its allocation, and every early error jumps to an epilogue
+that disposes it - an uninitialized handle. The first call ($2777A6, the header/checksum step)
+returned the error, and the error word on the stack is DD8D = -8819, Disk Copy's "image damaged".
+So the two symptoms of 2026-11-07 are one: -8819 with or without the INIT, and with the INIT the
+stack slot happens to hold garbage ("g.r\0") instead of something DisposeHandle survives. The images:
+Steve's `DISK01..03.IMG` of "MacOS 7.5.5 Update (3.5)" (winworldpc) are RAW 1,474,560-byte floppy
+images (HFS "System 7.5.5 Update - 1", no DC42 header, no $0100 magic) - exactly what the core's
+Floppy: line mounts, and what Disk Copy 6.3.3 cannot. `CORE/tools/raw2dc42.py` wraps a raw image in a
+DC42 header (name, sizes, the rotate-right checksum, encoding 3 / format $22 for 1440K) so Disk Copy
+mounts them, all three at once for the installer; the converted set is in `~/Desktop/megamac/755/`
+(to be tried on the board). The Disk Copy open item of 2026-11-07 is closed; the earlier guess (the
+INIT's stack use in Thread Manager threads) was the right direction for the wrong reason.
+Also asked: a Finder eject (drag to the trash) of the floppy still shows it mounted in the help
+menu - the known `state_o` unit-2 gap of the floppy line, a core change.

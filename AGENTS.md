@@ -371,9 +371,13 @@ verbatim so upstream merges stay easy:
   entries, firmware `e`/`E`, `sonicframe.py`). Rules: no RAM read before the Finder is up (a 64 KB
   dump starves the disk service: "System file may be damaged"); arm the trace >= 60 s after a load.
   **M6-txcfg-R6 board-confirmed 2026-12-04: EtherTalk up on the first hard boot (scr=0028) = the REF.**
-  History "2026-11-23/24". Open: Disk Copy 6.3.3 bombs (type 1)
-  with the QDAccel INIT, -8819 without; "unreadable disk, 2,047.9 GB" at some boots (an imageless SCSI
-  target at the ROM's scan) - always Eject.
+  History "2026-11-23/24". **Disk Copy 6.3.3's type 1 / -8819 (closed 2026-12-04):** raw floppy images
+  (no DC42 header) - -8819 is Disk Copy's checksum refusal, the type 1 its own bug on that error path
+  (an uninitialized handle disposed; the INIT only changes the stack garbage). `CORE/tools/raw2dc42.py`
+  wraps a raw image for Disk Copy; `tracewait.py` = the single-shot watch with its answer (`g00100AF00001`
+  = DSErrCode 1, the masked G hits on the ROM's routine clearing). Open: "unreadable disk, 2,047.9 GB" at
+  some boots (an imageless SCSI target at the ROM's scan) - always Eject; the help menu does not see a
+  Finder eject of the floppy (`state_o` unit 2).
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

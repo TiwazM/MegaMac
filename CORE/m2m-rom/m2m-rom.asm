@@ -1043,7 +1043,7 @@ DISK_ERR_FAT    .ASCII_W "Reading the image's cluster chain\nfailed.\n"
 CD_E_CUE        .EQU    0x0E0A                  ; cue/bin (2026-12-04)
 CD_E_FILE       .EQU    0x0E0B
 CD_ERR_CUE      .ASCII_W "Not a cue this core reads: one\nBINARY FILE, a data TRACK first.\n"
-CD_ERR_FILE     .ASCII_W "The cue's FILE is not in its folder.\n"
+CD_ERR_FILE     .ASCII_W "The cue's FILE is missing.\n"
 
 ; BROWSE_EXTRA (M2M-UPSTREAM cfg-strings): entries of the browser that are no
 ; files. Input: R8 index, R9 context, R10 group, R11 slot; output: R8 = 0 (no
@@ -1628,6 +1628,8 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_F, Z
                 CMP     0x0067, R1              ; 'g': single-shot watch, 12 hex digits, then the spin (2026-10-29)
                 RBRA    _HCIO_F, Z
+                CMP     0x006A, R1              ; 'j': the same watch, polled by the main loop (no spin: the
+                RBRA    _HCIO_F, Z              ; menu stays usable), 12 hex digits (2026-12-04)
                 CMP     0x0047, R1              ; 'G': masked single-shot watch, 16 hex digits (address, mask), any data (2026-11-04)
                 RBRA    _HCIO_F, Z
                 CMP     0x0057, R1              ; 'W': reset the Macintosh and spin on the watch
@@ -2095,11 +2097,23 @@ _HX_DIG         MOVE    TRF_CNT, R3
                 ADD     1, @R3
                 MOVE    TRF_STATE, R4
                 CMP     0x0067, @R4             ; 'g' takes 12 digits: then the single-shot spin
-                RBRA    _HX_NG, !Z
+                RBRA    _HX_NJ, !Z
                 CMP     12, @R3
                 RBRA    _HCIO_RET, !Z
                 MOVE    0, @R4
                 RBRA    _HCIO_GSPIN, 1
+_HX_NJ          CMP     0x006A, @R4             ; 'j' takes 12 digits: the watch armed for the main loop
+                RBRA    _HX_NG, !Z
+                CMP     12, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    0, @R4
+                MOVE    WATCH_ANY, R0           ; any of the newest 256 entries, as 'g'
+                MOVE    1, @R0
+                MOVE    WATCH_N, R0
+                MOVE    1, @R0
+                MOVE    WATCH_ON, R0
+                MOVE    1, @R0
+                RBRA    _HCIO_RET, 1
 _HX_NG          CMP     0x0047, @R4             ; 'G' takes 16 digits: the masked single-shot spin
                 RBRA    _HX_NGM, !Z
                 CMP     16, @R3

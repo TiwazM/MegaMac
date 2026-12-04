@@ -390,6 +390,13 @@ verbatim so upstream merges stay easy:
   MDB, bitmap, extents and catalog headers, as a Quadra would, and says unreadable. The cue/bin path still
   needs a real Mac hybrid image as its test. `tb_scsi` has the FIFO-way READ(10) with ATN. History
   "2026-12-04 (night)".
+- **M8 ifetch-2mb (2026-12-04 night, build M8-ifetch-R6):** the pipe's instruction read path (`IFP`, a
+  longword a clock) refused the first 2 MB (`ia_chip`, the Amiga's chip RAM) - the Mac's system heap took
+  the slow fetch slot, ~2.5 clocks an instruction and ~12 a taken branch instead of ~1 and ~2 (pipe.s at
+  $9D00 vs $209D00; the one-line fix in `ap040_pipe_tg68k_compat.v`). `tb_move16.sv` TRACE=4 = the front
+  end clock by clock. Next M8 candidates: BTB (1 clock a taken branch), RAS (3 an rts, `CPU040_OPTS` bit
+  3), the 12-clock stall of a load from a just-stored address (push / `movea.l (a7)`). History
+  "2026-12-04 (night): M8 begins".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

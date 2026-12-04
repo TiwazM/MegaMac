@@ -5274,3 +5274,48 @@ Apple CD-ROM driver reads the same four blocks, rejects the catalog header and s
 which is what MegaMac did on three builds. The cue/bin path is proven only by `tools.cue` so far;
 a real Macintosh hybrid or Mac-only disc image is the test still owed (the Mac Monkey Island is on
 the LucasArts Macintosh archives, not on this disc).
+
+### 2026-12-04 (night): M8 begins - the instruction read path was off below 2 MB (ifetch-2mb)
+
+The "2.5 CPU clocks an instruction, 12.5 a taken branch" of the afternoon's measurement was not the
+island's fetch path at all. The pipe's instruction read path (plan M14's `IFP`: the compat looks every
+fetch up in its read-only copy of the I bank and the MMU's instruction-ATC copy, and answers a hit the
+next clock) refuses the first 2 MB of the address space: `ia_chip = (ifp_pa[31:21] == 0)` in
+`ap040_pipe_tg68k_compat.v`, the Amiga's chip RAM, which the I-cache must not serve (Enigma, the blitter
+writing code). MegaMac took that exclusion out of the CACHE (`cache_chip` is 0 with MACBUS, M1) but not out
+of the read path's verdict, so every fetch below 2 MB - the whole system heap: every ROM patch, driver,
+extension, the Toolbox's patched traps - went the slow way through the BCU's fetch slot: ~5 clocks a
+longword, a redirect ~12 clocks to the first word. The bench's `pipe.s` ran its code at $9D00 and so
+measured exactly that case. A new front-end trace in `tb_move16.sv` (`TRACE = 4`, `TRACE_PASS`: IF's
+port and queue, the read path's verdicts, ID's consumption, the stalls, retire, clock by clock) showed
+`ifp try 0 hit 0` on every fetch; `pipe2.s` (the same code at $209D00, a page table for $200000) ran
+3-5 x faster on the unchanged RTL; the one-line fix (`ia_chip` 0 with MACBUS) makes $9D00 equal to it.
+CPU clocks a loop turn (1024 turns, the island bench, code in RAM, warm):
+
+| loop | before | after | +BTB | +RAS |
+|---|---|---|---|---|
+| 5 the bare `subq.l / bne` | 15.0 | 3.0 | 2.5 | |
+| 7 `dbra` | 15.1 | 3.1 | 2.6 | |
+| 8 `subq` + 4 `nop` + `bne` | 25.1 | 7.1 | 6.1 | |
+| 6 eight `addq.l` + the loop | 35.1 | 11.1 | 10.1 | |
+| 9 eight `moveq` + the loop | 35.1 | 11.1 | 10.1 | |
+| 1 the byte-shift loop (4 instructions) | 24.1 | 11.5 | 10.3 | |
+| 4 four dependent loads + the loop | 25.1 | 17.1 | 17.1 | |
+| 2 `bsr` + `rts` + the loop | 35.1 | 11.1 | 11.1 | 8.1 |
+| 3 the virtual call (8 instructions) | 60.1 | 36.1 | 35.1 | 33.1 |
+
+So the island runs ~1 instruction a clock and a taken branch costs ~2 where the read path serves -
+68040 territory - and the pipe's own `BTB` (not in the island's parameters; the compat's `AP040_BTB`
+forced to 1 in a bench copy) is worth another clock a taken branch, the return stack `RAS`
+(`CPU040_OPTS` bit 3, off in 311) 3 clocks an `rts`. Both are candidates for the next round, one at a
+time on the board. The virtual call's 36 clocks hold the next real target: 12 clocks of EA-fetch stall on
+`movea.l (a7),a0` right after `move.l a3,-(a7)` - a load from the address just stored; the store has to
+reach the cache before the load reads it (the forwarding `FWD` does not cover this case), and StuffIt's
+profile is made of pushes of loaded values and this very call sequence. The afternoon's conclusion ("a
+real L1 instruction cache in the CPU clock domain") is withdrawn: the path exists and is a word a clock.
+What the fix buys on the board is every piece of code in the first 2 MB - the system heap; an
+application's own code (above 2 MB) already had the path, so StuffIt's own loops will not change, its
+Toolbox calls will. Build M8-ifetch-R6 from M6-scsilog-R6 (+0.249, incremental, 25 min), with the scsi-log's length x 4; the island
+regressions (`run_funimp_isl.sh`, `run_rand_isl.sh` seeds 1-5, `run_dmastress.sh`, `misalign`) on the fix.
+Also: the benches' own code at low addresses now goes through the read path too (`cache_allow_all` is 0
+in the island benches), which is more coverage of it, not less.

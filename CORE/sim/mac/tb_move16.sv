@@ -313,6 +313,18 @@ module tb_move16;
 		$display("  %4d bus | rp %0d empty %b b_fp %b b_pf %b b_fill %b fp_req %b ack %b fp_line %b addr %h | pf_tr %b ack_tr %b",
 		         c_bus, dut.b_rp, dut.b_empty, dut.b_fp, dut.b_pf, dut.b_fill, fp_req, fp_ack, fp_line, {fp_addr, 2'b00}, dut.b_pf_tr, dut.b_ack_tr);
 
+	// TRACE = 4 (M8, 2026-12-04): the front end clock by clock through pass TRACE_PASS's first
+	// clocks - IF's fetch port and queue, the instruction read path's verdicts, ID's consumption,
+	// the stages' stalls and WB's retire (pipe.s: where a loop turn's clocks go)
+	parameter TRACE_PASS = 4;
+`define IF dut.core.core.u_if
+	always @(posedge clk_cpu) if (TRACE == 4 && win && pass == TRACE_PASS && c_cpu < 120) begin
+		$display("  %4d pc %h | IF req %b gnt %b ack %b data %h fpc %h | q %0d @%h w0 %h w1 %h cons %0d | redir %b->%h | ifp try %b hit %b | id_v %b @%h | stall ea %b eaf %b ex %b | ret %b",
+		         c_cpu, dbg_pc, `IF.f_req, `IF.f_gnt, `IF.f_ack, `IF.f_data, `IF.fpc, `IF.qcnt, `IF.qpc, `IF.q_w0, `IF.q_w1, `IF.consume,
+		         `IF.redirect_valid, `IF.redirect_pc, dut.core.ifp_try, dut.core.ifp_hit,
+		         `CORE.id_valid, `CORE.id_o.pc, `CORE.ea_stall, `CORE.eaf_stall, `CORE.ex_stall, `CORE.retire);
+	end
+
 	integer i;
 	initial begin
 		for (i = 0; i < (1 << 20); i = i + 1) mem[i] = 32'h00000000;

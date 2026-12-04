@@ -810,7 +810,11 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 	always @(posedge clk)
 		if (!nreset) ifp_ie_q <= 1'b0;
 		else if (ce_core) ifp_ie_q <= ifp_req && cacr_out[15];
-	wire ia_chip  = (ifp_pa[31:21] == 11'd0);
+	// MegaMac M8 (2026-12-04): no chip RAM on the Macintosh - the first 2 MB are the system heap
+	// (every ROM patch, driver and extension runs there) and were excluded from the instruction
+	// read path since M1: every fetch below 2 MB took the slow port, ~2.5 CPU clocks a word and
+	// ~12 a taken branch where the read path gives ~1 and ~3 (pipe.s at $9D00 against $209D00)
+	wire ia_chip  = (AP040_MACBUS != 0) ? 1'b0 : (ifp_pa[31:21] == 11'd0);
 	wire ia_win   = (AP040_MACBUS != 0) ? ((ifp_pa[31:26] == 6'd0) || (ifp_pa[31:28] == 4'h4)) :   // MegaMac (64 MB, 2026-10-26)
 		((ifp_pa[31:24] == w_z3b0) && w_z3e0) ||
 		((ifp_pa[31:25] == w_z3b1) && w_z3e1) ||

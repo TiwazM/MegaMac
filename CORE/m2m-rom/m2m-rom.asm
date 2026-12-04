@@ -69,9 +69,10 @@ PREP_LOAD_IMAGE INCRB
                 DECRB
                 RET
 _PLI_DISK       XOR     R9, R9                  ; unit 0: the hard disk
-                RBRA    _PLI_MOUNT, 1
-_PLI_CD         MOVE    1, R9                   ; unit 1: the CD-ROM
 _PLI_MOUNT      RSUB    DISK_PREP, 1
+                DECRB
+                RET
+_PLI_CD         RSUB    CD_PREP, 1              ; unit 1: the CD-ROM - an ISO, a raw .bin or a .cue (cue/bin, 2026-12-04)
                 DECRB
                 RET
 _PLI_FLP        RSUB    FLOP_PREP, 1            ; the floppy image (2026-11-07)
@@ -185,8 +186,13 @@ DISK_PREP       INCRB
                 MOVE    @R1, R3
                 MOVE    R2, R1
                 AND     0x01FF, R1
-                RBRA    _DP_BADSZ, !Z
-                CMP     0, R3
+                RBRA    _DP_SZ1, Z
+                CMP     1, R6                   ; (cue/bin, 2026-12-04) a raw CD image has 2352-byte
+                RBRA    _DP_BADSZ, !Z           ; sectors: whole 512s are not required of it (the
+                MOVE    CD_RAW, R1              ; engine gets the whole ones)
+                CMP     0, @R1
+                RBRA    _DP_BADSZ, Z
+_DP_SZ1         CMP     0, R3
                 RBRA    _DP_SZOK, !Z
                 CMP     0, R2
                 RBRA    _DP_BADSZ, Z
@@ -324,7 +330,39 @@ _DP_SHD         MOVE    2, R7
                 ; 4. the SCSI target: sectors, then the flags
                 MOVE    R6, R8
                 RSUB    SCSI_UNIT, 1            ; R8: flags, sectors lo, hi
-                MOVE    R8, R1
+                CMP     1, R6                   ; (cue/bin, 2026-12-04) the CD: its raw words - SCSI_RAW
+                RBRA    _DP_S4, !Z              ; the sector kind, SCSI_RBASE the byte of block 0 - and,
+                MOVE    CD_RAW, R2              ; raw, the SCSI sectors = 4 x the 2048-byte blocks
+                MOVE    @R2, R7                 ; (the size / 2352 or 2336; the engine keeps the 512s)
+                MOVE    SCSI_RAW, R2
+                MOVE    R7, @R2
+                MOVE    CD_RBASE, R3
+                MOVE    SCSI_RBASE, R2
+                MOVE    @R3++, @R2++
+                MOVE    @R3, @R2
+                CMP     0, R7
+                RBRA    _DP_S4, Z
+                MOVE    R8, @--SP
+                MOVE    R0, R1
+                ADD     FAT32$FDH_SIZE_LO, R1
+                MOVE    @R1, R8                 ; R9:R8 = the size
+                MOVE    R0, R1
+                ADD     FAT32$FDH_SIZE_HI, R1
+                MOVE    @R1, R9
+                MOVE    2352, R10
+                XOR     R11, R11
+                CMP     3, R7
+                RBRA    _DP_S4D, !Z
+                MOVE    2336, R10
+_DP_S4D         SYSCALL(divu32, 1)              ; R9:R8 = the blocks
+                ADD     R8, R8                  ; x 4
+                ADDC    R9, R9
+                ADD     R8, R8
+                ADDC    R9, R9
+                MOVE    R8, R4
+                MOVE    R9, R5
+                MOVE    @SP++, R8
+_DP_S4          MOVE    R8, R1
                 ADD     1, R1
                 MOVE    R4, @R1++
                 MOVE    R5, @R1
@@ -983,6 +1021,8 @@ SCSI_U2         .EQU    0x8007                  ; the floppy target (word 6 is t
 SCSI_FL_PRESENT .EQU    1
 SCSI_FL_CDROM   .EQU    2
 SCSI_FL_WPROT   .EQU    4
+SCSI_RAW        .EQU    0x800E                  ; cue/bin (2026-12-04): the CD image's sector kind (0 ISO,
+SCSI_RBASE      .EQU    0x8010                  ; 1 MODE1/2352, 2 MODE2/2352, 3 MODE2/2336), block 0's byte lo/hi
 DISK_E_SIZE     .EQU    0x0E01
 DISK_E_FRAG     .EQU    0x0E02
 DISK_E_LOCK     .EQU    0x0E03                  ; M5: the Mac holds the CD (PREVENT MEDIUM REMOVAL)
@@ -991,6 +1031,10 @@ DISK_ERR_SIZE   .ASCII_W "The image is not a whole number of\n512-byte sectors.\
 DISK_ERR_FRAG   .ASCII_W "The image is too fragmented (more\nthan 511 extents): copy it to a\nfreshly formatted card.\n"
 DISK_ERR_LOCK   .ASCII_W "The Macintosh holds the CD that is\nin the drive: eject it in the Finder\nfirst (drag it to the Trash).\n"
 DISK_ERR_FAT    .ASCII_W "Reading the image's cluster chain\nfailed.\n"
+CD_E_CUE        .EQU    0x0E0A                  ; cue/bin (2026-12-04)
+CD_E_FILE       .EQU    0x0E0B
+CD_ERR_CUE      .ASCII_W "Not a cue this core reads: one\nBINARY FILE, a data TRACK first.\n"
+CD_ERR_FILE     .ASCII_W "The cue's FILE is not in its folder.\n"
 
 ; BROWSE_EXTRA (M2M-UPSTREAM cfg-strings): entries of the browser that are no
 ; files. Input: R8 index, R9 context, R10 group, R11 slot; output: R8 = 0 (no
@@ -2498,6 +2542,7 @@ BANK_F32W       .EQU    0                       ; FAT32 write layer: core
 BANK_F32F       .EQU    1                       ; FAT32 write layer: files
 BANK_SHARE      .EQU    2                       ; M5: the shared folder (the SD card application)
 BANK_MAC        .EQU    3                       ; M5: MegaMac's own code: the boot picture (SPLASH_LOAD)
+BANK_CD         .EQU    4                       ; cue/bin (2026-12-04): CD images beyond the ISO (CD_PREP)
 
 ; M5: the shared folder's entry points (Megamiga 0.6.1): code bank BANK_SHARE;
 ; a develop build has no banks, so the folder does nothing there
@@ -2515,6 +2560,8 @@ SHARE_STEP      RET
 #ifdef RELEASE
 SPLASH_LOAD     RSUB    FAR_CALL, 1
                 .DW     BANK_MAC, B3_SPLASH_LOAD
+CD_PREP         RSUB    FAR_CALL, 1             ; cue/bin: the CD: line's mount (code bank BANK_CD)
+                .DW     BANK_CD, B4_CD_PREP
 #else
 SPLASH_LOAD     RET
 #endif
@@ -6008,6 +6055,416 @@ SPL_LOG_OK      .ASCII_W "Splash: /megamac/splash.bin shown, "
 SPL_LOG_X       .ASCII_W " x "
 SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or too short (CORE/tools/make_splash.py)\n"
 ; End of MegaMac's bank
+
+                .ORG    0x9000                  ; M2M$CODE_WIN
+                .DW     0x4B04                  ; bank 4: BANK_CD (cue/bin, 2026-12-04)
+; ----------------------------------------------------------------------------
+; CD images beyond the ISO (cue/bin, 2026-12-04): a raw .bin (2352-byte sectors - the
+; sync pattern 00 FF x 10 00 at its start, MODE2 when byte 15 is 2) and a .cue sheet
+; (text under 32K) that names ONE BINARY file whose first TRACK is data (MODE1/2048,
+; MODE1/2352, MODE2/2352, MODE2/2336); that track's INDEX 01 frames give the byte of
+; block 0. The kind and the byte go to CD_RAW / CD_RBASE, DISK_PREP writes them into
+; the SCSI words (SCSI_RAW / SCSI_RBASE), and mac_scsi reads each block's 2048 bytes
+; out of the raw sectors. Audio tracks, several files, WAVE and the pregap arithmetic
+; are z486's cdimage.asm; the Macintosh path has no CD audio, so this is the data
+; subset: the reading stops after the data track, later tracks and files are ignored.
+;
+; B4_CD_PREP: R8 = the chosen file's handle (the Shell's). Output as DISK_PREP: R8 = 0,
+; or an error code with R9 = the message. R10..R12 kept.
+; ----------------------------------------------------------------------------
+
+CDP_TOK         .EQU    16                      ; a word of the cue (15 characters)
+CDP_NAME        .EQU    64                      ; a FILE's name (63 characters)
+CDP_FRAME       .EQU    96                      ; [pushback 1][token 16][name 64][FDH 15]
+
+B4_CD_PREP      INCRB
+                MOVE    R10, @--SP
+                MOVE    R11, @--SP
+                MOVE    R12, @--SP
+                MOVE    R8, R0                  ; R0: the chosen file's handle
+                MOVE    CD_RAW, R1
+                MOVE    0, @R1
+                MOVE    CD_RBASE, R1
+                MOVE    0, @R1++
+                MOVE    0, @R1
+                SUB     CDP_FRAME, SP
+                MOVE    SP, R7                  ; R7: the pushback character
+                MOVE    0, @R7
+                MOVE    R7, R12
+                ADD     1, R12                  ; R12: the token
+                MOVE    R12, R4
+                ADD     CDP_TOK, R4             ; R4: the FILE's name
+                MOVE    R4, R6
+                ADD     CDP_NAME, R6            ; R6: the FILE's handle
+                XOR     R5, R5                  ; R5: bit 0 a FILE is open, bit 1 the data track is known
+
+                ; the first 16 bytes, as 8 words in the token buffer
+                XOR     R3, R3
+_CDP_H          MOVE    R0, R8
+                MOVE    R3, R9
+                ADD     R9, R9
+                XOR     R10, R10
+                RSUB    FDH_RDW, 1
+                CMP     0, R11
+                RBRA    _CDP_PLAIN, !Z          ; shorter than 16 bytes: DISK_PREP says what it is
+                MOVE    R12, R1
+                ADD     R3, R1
+                MOVE    R10, @R1
+                ADD     1, R3
+                CMP     8, R3
+                RBRA    _CDP_H, !Z
+
+                ; the sync pattern: a raw .bin
+                MOVE    R12, R1
+                CMP     0x00FF, @R1++
+                RBRA    _CDP_NSYNC, !Z
+                MOVE    6, R3
+_CDP_SY         CMP     0xFFFF, @R1++
+                RBRA    _CDP_NSYNC, !Z
+                SUB     1, R3
+                RBRA    _CDP_SY, !Z
+                MOVE    @R1, R2                 ; FF, then the mode byte
+                MOVE    R2, R3
+                AND     0xFF00, R3
+                CMP     0xFF00, R3
+                RBRA    _CDP_NSYNC, !Z
+                AND     0x00FF, R2
+                MOVE    1, R3                   ; MODE1/2352
+                CMP     2, R2
+                RBRA    _CDP_BIN, !Z
+                MOVE    2, R3                   ; MODE2/2352
+_CDP_BIN        MOVE    CD_RAW, R1
+                MOVE    R3, @R1
+                RBRA    _CDP_PLAIN, 1           ; the file itself, raw
+
+                ; text under 32K: a cue (an ISO 9660 image is 36K at least)
+_CDP_NSYNC      MOVE    R0, R1
+                ADD     FAT32$FDH_SIZE_HI, R1
+                CMP     0, @R1
+                RBRA    _CDP_PLAIN, !Z
+                MOVE    R0, R1
+                ADD     FAT32$FDH_SIZE_LO, R1
+                MOVE    @R1, R1
+                CMP     R1, 0x7FFF
+                RBRA    _CDP_PLAIN, N           ; 32K or more
+                XOR     R11, R11                ; R11: the text's first byte (3 behind a byte order mark)
+                MOVE    R12, R1
+                MOVE    8, R3
+                MOVE    @R1, R2
+                AND     0xFF00, R2
+                CMP     0xEF00, R2              ; a UTF-8 byte order mark: EF BB BF
+                RBRA    _CDP_TX, !Z
+                MOVE    3, R11
+                ADD     2, R1
+                SUB     2, R3
+_CDP_TX         MOVE    @R1++, R2
+                MOVE    R2, R8
+                AND     0xFFFB, SR
+                SHR     8, R8
+                RSUB    _CDP_ISTXT, 1
+                CMP     0, R8
+                RBRA    _CDP_PLAIN, Z
+                MOVE    R2, R8
+                AND     0x00FF, R8
+                RSUB    _CDP_ISTXT, 1
+                CMP     0, R8
+                RBRA    _CDP_PLAIN, Z
+                SUB     1, R3
+                RBRA    _CDP_TX, !Z
+
+                ; a cue: from its first line
+                MOVE    R0, R8
+                MOVE    R11, R9
+                XOR     R10, R10
+                RSUB    FAT32$FILE_SEEK, 1
+_CDP_LINE       RSUB    _CDP_WORD, 1            ; R9: its length, R8: the character after it
+                CMP     0, R9
+                RBRA    _CDP_LEND, Z            ; nothing on the line, or the file's end
+                MOVE    R12, R8
+                MOVE    CDK_FILE, R9
+                SYSCALL(strcmp, 1)
+                CMP     0, R10
+                RBRA    _CDP_FILE, Z
+                MOVE    R12, R8
+                MOVE    CDK_TRACK, R9
+                SYSCALL(strcmp, 1)
+                CMP     0, R10
+                RBRA    _CDP_TRACK, Z
+                MOVE    R12, R8
+                MOVE    CDK_INDEX, R9
+                SYSCALL(strcmp, 1)
+                CMP     0, R10
+                RBRA    _CDP_INDEX, Z
+_CDP_SKIP       RSUB    _CDP_EOL, 1             ; anything else: the rest of the line
+                RBRA    _CDP_LINE, 1
+_CDP_LEND       CMP     0, R8
+                RBRA    _CDP_END, Z             ; the file's end
+                RSUB    _CDP_EOL, 1
+                RBRA    _CDP_LINE, 1
+
+                ; FILE "name" BINARY: the one file (another after the data track ends the reading)
+_CDP_FILE       MOVE    R5, R1
+                AND     2, R1
+                RBRA    _CDP_END, !Z
+                MOVE    R5, R1
+                AND     1, R1
+                RBRA    _CDP_ECUE, !Z           ; two FILEs before a data track: not this subset
+                RSUB    _CDP_NAMEP, 1           ; the name into its buffer
+                CMP     0, R8
+                RBRA    _CDP_ECUE, Z
+                RSUB    _CDP_WORD, 1
+                MOVE    R12, R8
+                MOVE    CDK_BINARY, R9
+                SYSCALL(strcmp, 1)
+                CMP     0, R10
+                RBRA    _CDP_ECUE, !Z           ; WAVE, MOTOROLA (audio) or something else
+                MOVE    @R0, R8                 ; the cue's device: the file is in its folder
+                MOVE    R6, R9
+                MOVE    R4, R10
+                XOR     R11, R11
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10
+                RBRA    _CDP_EFILE, !Z
+                OR      1, R5
+                RBRA    _CDP_SKIP, 1
+
+                ; TRACK nn mode: the first must be data
+_CDP_TRACK      MOVE    R5, R1
+                AND     2, R1
+                RBRA    _CDP_END, !Z            ; the second track: done
+                MOVE    R5, R1
+                AND     1, R1
+                RBRA    _CDP_ECUE, Z            ; no FILE before it
+                RSUB    _CDP_WORD, 1            ; the number (unused)
+                RSUB    _CDP_WORD, 1            ; the mode
+                MOVE    CDK_MODES, R1
+_CDP_MODE       CMP     0, @R1
+                RBRA    _CDP_ECUE, Z            ; AUDIO or unknown: not this subset
+                MOVE    R12, R8
+                MOVE    @R1, R9
+                SYSCALL(strcmp, 1)
+                CMP     0, R10
+                RBRA    _CDP_MODEF, Z
+                ADD     2, R1
+                RBRA    _CDP_MODE, 1
+_CDP_MODEF      ADD     1, R1
+                MOVE    CD_RAW, R2
+                MOVE    @R1, @R2                ; the kind
+                OR      2, R5
+                RBRA    _CDP_SKIP, 1
+
+                ; INDEX nn mm:ss:ff - the data track's INDEX 01: block 0's byte = frames x sector size
+_CDP_INDEX      MOVE    R5, R1
+                AND     2, R1
+                RBRA    _CDP_SKIP, Z            ; before the data track: ignored
+                RSUB    _CDP_WORD, 1
+                MOVE    R12, R1
+                RSUB    _CDP_DEC, 1
+                CMP     1, R8
+                RBRA    _CDP_SKIP, !Z           ; INDEX 00 (a pregap in the file): ignored
+                RSUB    _CDP_WORD, 1
+                MOVE    R12, R1
+                RSUB    _CDP_DEC, 1             ; mm
+                MOVE    R8, R2
+                ADD     1, R1
+                RSUB    _CDP_DEC, 1             ; ss
+                MOVE    R8, R3
+                ADD     1, R1
+                RSUB    _CDP_DEC, 1             ; ff
+                MOVE    R8, R1
+                MOVE    R2, R8
+                XOR     R9, R9
+                MOVE    60, R10
+                XOR     R11, R11
+                SYSCALL(mulu32, 1)
+                ADD     R3, R8
+                ADDC    0, R9
+                MOVE    75, R10
+                XOR     R11, R11
+                SYSCALL(mulu32, 1)
+                ADD     R1, R8
+                ADDC    0, R9                   ; R9:R8 = the frames
+                MOVE    CD_RAW, R1
+                MOVE    @R1, R1
+                MOVE    CDK_SSIZE, R2
+                ADD     R1, R2
+                MOVE    @R2, R10                ; the kind's sector size
+                XOR     R11, R11
+                SYSCALL(mulu32, 1)
+                MOVE    CD_RBASE, R1
+                MOVE    R8, @R1++
+                MOVE    R9, @R1
+                RBRA    _CDP_END, 1             ; the data track is complete
+
+                ; the end: the data track of a FILE, or not a cue of this subset
+_CDP_END        MOVE    R5, R1
+                AND     2, R1
+                RBRA    _CDP_ECUE, Z
+                MOVE    R0, R8                  ; the cue to its end: the Shell streams nothing of it
+                MOVE    R0, R9
+                ADD     FAT32$FDH_SIZE_LO, R9
+                MOVE    @R9, R9
+                MOVE    R0, R10
+                ADD     FAT32$FDH_SIZE_HI, R10
+                MOVE    @R10, R10
+                RSUB    FAT32$FILE_SEEK, 1
+                MOVE    R6, R0                  ; the FILE is what DISK_PREP mounts
+_CDP_PLAIN      MOVE    R0, R8
+                MOVE    1, R9
+                RSUB    DISK_PREP, 1
+                RBRA    _CDP_RET, 1
+_CDP_ECUE       MOVE    CD_E_CUE, R8
+                MOVE    CD_ERR_CUE, R9
+                RBRA    _CDP_RET, 1
+_CDP_EFILE      MOVE    CD_E_FILE, R8
+                MOVE    CD_ERR_FILE, R9
+_CDP_RET        ADD     CDP_FRAME, SP
+                MOVE    @SP++, R12
+                MOVE    @SP++, R11
+                MOVE    @SP++, R10
+                DECRB
+                RET
+
+; _CDP_GETC: the cue's next character in R8 (0 at its end); the pushback first
+_CDP_GETC       CMP     0, @R7
+                RBRA    _CDG_RD, Z
+                MOVE    @R7, R8
+                MOVE    0, @R7
+                RET
+_CDG_RD         MOVE    R0, R8
+                SYSCALL(f32_fread, 1)
+                CMP     0, R10
+                RBRA    _CDG_EOF, !Z
+                MOVE    R9, R8
+                RET
+_CDG_EOF        XOR     R8, R8
+                RET
+
+; _CDP_WORD: blanks (space, tab) skipped, then a word of up to 15 characters, upper
+; case, into the token buffer (zero-terminated); it ends at a blank or a line end,
+; which is pushed back. R9 = its length (0: a line end or the file's end came first),
+; R8 = the character that ended it (0: the end). R2 clobbered.
+_CDP_WORD       XOR     R9, R9
+                MOVE    R12, R2
+_CDW_SK         RSUB    _CDP_GETC, 1
+                CMP     0x0020, R8
+                RBRA    _CDW_SK, Z
+                CMP     0x0009, R8
+                RBRA    _CDW_SK, Z
+_CDW_CH         CMP     0, R8
+                RBRA    _CDW_END, Z
+                CMP     0x000A, R8
+                RBRA    _CDW_PB, Z
+                CMP     0x000D, R8
+                RBRA    _CDW_PB, Z
+                CMP     0x0020, R8
+                RBRA    _CDW_END, Z
+                CMP     0x0009, R8
+                RBRA    _CDW_END, Z
+                CMP     R9, 14                  ; 15 characters at most
+                RBRA    _CDW_NX, N
+                CMP     0x0061, R8              ; 'a'..'z' to upper case
+                RBRA    _CDW_ST, N
+                CMP     R8, 0x007A
+                RBRA    _CDW_ST, N
+                SUB     0x0020, R8
+_CDW_ST         MOVE    R8, @R2++
+                ADD     1, R9
+_CDW_NX         RSUB    _CDP_GETC, 1
+                RBRA    _CDW_CH, 1
+_CDW_PB         MOVE    R8, @R7                 ; the line end: pushed back
+_CDW_END        MOVE    0, @R2
+                RET
+
+; _CDP_NAMEP: a FILE's name into the name buffer - "quoted" (blanks allowed) or a word.
+; R8 = its length (0: none). R2, R3 clobbered.
+_CDP_NAMEP      MOVE    R4, R2
+                XOR     R3, R3
+_CDN_SK         RSUB    _CDP_GETC, 1
+                CMP     0x0020, R8
+                RBRA    _CDN_SK, Z
+                CMP     0x0009, R8
+                RBRA    _CDN_SK, Z
+                CMP     0x0022, R8              ; a quote
+                RBRA    _CDN_Q, Z
+_CDN_W          CMP     0x0021, R8              ; below '!': a blank, a line end, the file's end
+                RBRA    _CDN_WE, N
+                RSUB    _CDN_PUT, 1
+                RSUB    _CDP_GETC, 1
+                RBRA    _CDN_W, 1
+_CDN_WE         MOVE    R8, @R7                 ; pushed back (a blank is harmless there)
+                RBRA    _CDN_END, 1
+_CDN_Q          RSUB    _CDP_GETC, 1
+                CMP     0x0022, R8
+                RBRA    _CDN_END, Z
+                CMP     0x0020, R8
+                RBRA    _CDN_END, N             ; a line end or the file's end inside the quotes
+                RSUB    _CDN_PUT, 1
+                RBRA    _CDN_Q, 1
+_CDN_PUT        CMP     R3, 62                  ; 63 characters at most
+                RBRA    _CDN_PR, N
+                MOVE    R8, @R2++
+                ADD     1, R3
+_CDN_PR         RET
+_CDN_END        MOVE    0, @R2
+                MOVE    R3, R8
+                RET
+
+; _CDP_EOL: the rest of the line, through its end (LF or CR; nothing at the file's end)
+_CDP_EOL        RSUB    _CDP_GETC, 1
+                CMP     0, R8
+                RBRA    _CDE_RET, Z
+                CMP     0x000A, R8
+                RBRA    _CDE_RET, Z
+                CMP     0x000D, R8
+                RBRA    _CDP_EOL, !Z
+_CDE_RET        RET
+
+; _CDP_DEC: the decimal number at R1 (in the token): R8 = its value, R1 behind it. R2, R3 clobbered.
+_CDP_DEC        XOR     R8, R8
+_CDD_L          MOVE    @R1, R2
+                CMP     0x0030, R2
+                RBRA    _CDD_RET, N
+                CMP     R2, 0x0039
+                RBRA    _CDD_RET, N
+                SUB     0x0030, R2
+                MOVE    R8, R3                  ; x 10
+                ADD     R8, R8
+                ADD     R8, R8
+                ADD     R3, R8
+                ADD     R8, R8
+                ADD     R2, R8
+                ADD     1, R1
+                RBRA    _CDD_L, 1
+_CDD_RET        RET
+
+; _CDP_ISTXT: R8 = a byte -> R8 = 1 when it may be in a cue (tab, LF, CR, 20h..7Eh), else 0
+_CDP_ISTXT      CMP     0x0009, R8
+                RBRA    _CDT_1, Z
+                CMP     0x000A, R8
+                RBRA    _CDT_1, Z
+                CMP     0x000D, R8
+                RBRA    _CDT_1, Z
+                CMP     0x0020, R8
+                RBRA    _CDT_0, N
+                CMP     R8, 0x007E
+                RBRA    _CDT_0, N
+_CDT_1          MOVE    1, R8
+                RET
+_CDT_0          XOR     R8, R8
+                RET
+
+CDK_FILE        .ASCII_W "FILE"
+CDK_TRACK       .ASCII_W "TRACK"
+CDK_INDEX       .ASCII_W "INDEX"
+CDK_BINARY      .ASCII_W "BINARY"
+CDK_M1_2048     .ASCII_W "MODE1/2048"
+CDK_M1_2352     .ASCII_W "MODE1/2352"
+CDK_M2_2352     .ASCII_W "MODE2/2352"
+CDK_M2_2336     .ASCII_W "MODE2/2336"
+CDK_MODES       .DW     CDK_M1_2048, 0, CDK_M1_2352, 1, CDK_M2_2352, 2, CDK_M2_2336, 3, 0
+CDK_SSIZE       .DW     2048, 2352, 2352, 2336  ; the sector size of each kind
+; End of the CD images bank
 #endif
 
 ; ----------------------------------------------------------------------------
@@ -6052,6 +6509,8 @@ DISK0_N         .BLOCK 1
 DISK0_SECTS     .BLOCK 2
 FLP_ON          .BLOCK 1                        ; mounted
 FLP_SECTS       .BLOCK 2                        ; the image's sectors (lo, hi)
+CD_RAW          .BLOCK 1                        ; cue/bin (2026-12-04): the CD image's sector kind (SCSI_RAW)
+CD_RBASE        .BLOCK 2                        ; and the byte of its block 0 (lo, hi): CD_PREP -> DISK_PREP
 FLP_IBASE       .BLOCK 2                        ; unit 0 LBA of the image, of the virtual blocks
 FLP_VBASE       .BLOCK 2
 ATA_UNIT        .BLOCK 1                        ; the ATA server's command: unit 0 / 1 (0x10)

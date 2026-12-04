@@ -174,6 +174,8 @@ architecture sim of tb_scsi is
    constant C_U0_SECTS : natural := 131072;    -- 64 MB
    constant C_U1_SECTS : natural := 8192;      -- 4 MB CD = 2048 blocks of 2048
    signal u1_sects   : std_logic_vector(31 downto 0) := std_logic_vector(to_unsigned(C_U1_SECTS, 32));
+   signal u1_raw     : std_logic_vector(1 downto 0) := "00";                  -- cue/bin
+   signal u1_rbase   : std_logic_vector(31 downto 0) := (others => '0');
    signal ustate     : std_logic_vector(5 downto 0);
    -- the floppy target (2026-11-07): its virtual blocks and its image in unit 0 behind the disk
    constant C_FLP_SECTS : natural := 3008;     -- 128 virtual blocks + a 1440 KB image
@@ -195,7 +197,7 @@ begin
       generic map (G_TMO_LOG2 => 14)
       port map (clk_i => clk, rst_i => rst,
                 u0_present_i => u0_present, u0_cdrom_i => '0', u0_wprot_i => '0', u0_sects_i => std_logic_vector(to_unsigned(C_U0_SECTS, 32)),
-                u1_present_i => u1_present, u1_cdrom_i => '1', u1_wprot_i => '0', u1_sects_i => u1_sects, state_o => ustate,
+                u1_present_i => u1_present, u1_cdrom_i => '1', u1_wprot_i => '0', u1_sects_i => u1_sects, u1_raw_i => u1_raw, u1_rbase_i => u1_rbase, state_o => ustate,
                 u2_present_i => u2_present, u2_wprot_i => '0',
                 u2_sects_i => std_logic_vector(to_unsigned(C_FLP_SECTS, 32)),
                 u2_vbase_i => std_logic_vector(to_unsigned(C_FLP_VBASE, 32)),
@@ -215,7 +217,7 @@ begin
       variable v    : std_logic_vector(7 downto 0);
       variable w    : std_logic_vector(15 downto 0);
       type t_bytes is array (natural range <>) of std_logic_vector(7 downto 0);
-      variable buf  : t_bytes(0 to 2047);
+      variable buf  : t_bytes(0 to 4095);          -- (cue/bin: two 2048-byte blocks)
       variable n    : natural;
 
       procedure check(cond : boolean; what : string) is
@@ -464,6 +466,62 @@ begin
       w := std_logic_vector(to_unsigned((16#43# * 256 + 255 + 16#1000#) mod 65536, 16));
       check(buf(2046) = w(15 downto 8) and buf(2047) = w(7 downto 0), "READ(6) CD: last word of ATA sector $43");
       finish(x"00", "READ(6) CD");
+
+      ---------------------------------------------------------------- cue/bin (2026-12-04): raw 2352-byte sectors, MODE1 (data at 16)
+      -- block b's data starts at byte b * 2352 + 16: block $10 at 37648 = ATA sector 73 + 272, its last
+      -- byte at 39695 = sector 77 + 271; one ATA command of 5 sectors
+      u1_raw <= "01";
+      wait for 1 us;
+      n := cmds;
+      cdb6 := (x"08", x"00", x"00", x"10", x"01", x"00");
+      select_cmd(3, cdb6, "001");
+      data_in(2048);
+      w := std_logic_vector(to_unsigned((73 * 256 + 136 + 16#1000#) mod 65536, 16));
+      check(buf(0) = w(15 downto 8) and buf(1) = w(7 downto 0), "raw MODE1 block $10: first word = sector 73, byte 272");
+      w := std_logic_vector(to_unsigned((74 * 256 + 0 + 16#1000#) mod 65536, 16));
+      check(buf(240) = w(15 downto 8) and buf(241) = w(7 downto 0), "raw MODE1 block $10: byte 240 = sector 74's first word");
+      w := std_logic_vector(to_unsigned((77 * 256 + 135 + 16#1000#) mod 65536, 16));
+      check(buf(2046) = w(15 downto 8) and buf(2047) = w(7 downto 0), "raw MODE1 block $10: last word = sector 77, byte 270");
+      check(cmds = n + 1, "raw MODE1 block: one ATA command (5 sectors)");
+      finish(x"00", "READ(6) raw MODE1");
+
+      -- two blocks: $10 then $11 (its data at 40000 = sector 78 + 64); two ATA commands
+      n := cmds;
+      cdb10 := (x"28", x"00", x"00", x"00", x"00", x"10", x"00", x"00", x"02", x"00");
+      select_cmd(3, cdb10, "001");
+      data_in(4096);
+      w := std_logic_vector(to_unsigned((73 * 256 + 136 + 16#1000#) mod 65536, 16));
+      check(buf(0) = w(15 downto 8) and buf(1) = w(7 downto 0), "raw two blocks: block $10's first word");
+      w := std_logic_vector(to_unsigned((78 * 256 + 32 + 16#1000#) mod 65536, 16));
+      check(buf(2048) = w(15 downto 8) and buf(2049) = w(7 downto 0), "raw two blocks: block $11's first word = sector 78, byte 64");
+      w := std_logic_vector(to_unsigned((82 * 256 + 31 + 16#1000#) mod 65536, 16));
+      check(buf(4094) = w(15 downto 8) and buf(4095) = w(7 downto 0), "raw two blocks: block $11's last word = sector 82, byte 62");
+      check(cmds = n + 2, "raw two blocks: two ATA commands");
+      finish(x"00", "READ(10) raw two blocks");
+
+      -- MODE2/2336 (data at 8): block 5 at 5 * 2336 + 8 = 11688 = sector 22 + 424
+      u1_raw <= "11";
+      wait for 1 us;
+      cdb6 := (x"08", x"00", x"00", x"05", x"01", x"00");
+      select_cmd(3, cdb6, "001");
+      data_in(2048);
+      w := std_logic_vector(to_unsigned((22 * 256 + 212 + 16#1000#) mod 65536, 16));
+      check(buf(0) = w(15 downto 8) and buf(1) = w(7 downto 0), "raw MODE2/2336 block 5: first word = sector 22, byte 424");
+      finish(x"00", "READ(6) raw MODE2/2336");
+
+      -- a pregap base: MODE1/2352 with block 0 at byte 352800 (150 frames) -> 352816 = sector 689 + 48
+      u1_raw <= "01";
+      u1_rbase <= std_logic_vector(to_unsigned(352800, 32));
+      wait for 1 us;
+      cdb6 := (x"08", x"00", x"00", x"00", x"01", x"00");
+      select_cmd(3, cdb6, "001");
+      data_in(2048);
+      w := std_logic_vector(to_unsigned((689 * 256 + 24 + 16#1000#) mod 65536, 16));
+      check(buf(0) = w(15 downto 8) and buf(1) = w(7 downto 0), "raw with a pregap base: block 0 = sector 689, byte 48");
+      finish(x"00", "READ(6) raw with a base");
+      u1_raw <= "00";
+      u1_rbase <= (others => '0');
+      wait for 1 us;
 
       ---------------------------------------------------------------- WRITE(10) 1 block at 7
       cdb10 := (x"2A", x"00", x"00", x"00", x"00", x"07", x"00", x"00", x"01", x"00");

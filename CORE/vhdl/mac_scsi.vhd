@@ -74,6 +74,12 @@ entity mac_scsi is
       u1_cdrom_i     : in  std_logic;
       u1_wprot_i     : in  std_logic;
       u1_sects_i     : in  std_logic_vector(31 downto 0);
+      -- cue/bin (2026-12-04): the CD image's raw sectors - 0 = 2048-byte sectors (an ISO),
+      -- 1 = 2352 with the user data at 16 (MODE1/2352), 2 = 2352 at 24 (MODE2/2352 form 1),
+      -- 3 = 2336 at 8 (MODE2/2336); u1_rbase_i = the image's byte of block 0 (a cue's
+      -- INDEX 01 pregap in the file). u1_sects_i then counts 4 x the 2048-byte blocks.
+      u1_raw_i       : in  std_logic_vector(1 downto 0) := "00";
+      u1_rbase_i     : in  std_logic_vector(31 downto 0) := (others => '0');
       u2_present_i   : in  std_logic := '0';                                   -- the floppy target
       u2_wprot_i     : in  std_logic := '0';
       u2_sects_i     : in  std_logic_vector(31 downto 0) := (others => '0');   -- 128 virtual blocks + the image
@@ -147,7 +153,7 @@ architecture synthesis of mac_scsi is
    type t_state is (
       S_FREE, S_MSGOUT, S_CMD, S_DECODE, S_BUILD, S_DIN, S_DOUT, S_MSEL,
       S_XFER_SETUP, S_ATA_TF, S_ATA_POLL, S_RD_WORD, S_RD_CHK, S_RD_LPOLL, S_RD_B0, S_RD_B1, S_WR_B0, S_WR_B1, S_WR_WORD,
-      S_SECT_END, S_STATUS, S_MSGIN, S_WAIT_ACC
+      S_SECT_END, S_RAW_CALC, S_RD_NEXT, S_STATUS, S_MSGIN, S_WAIT_ACC
    );
    signal state     : t_state := S_FREE;
    signal ret_state : t_state := S_FREE;        -- after an ATA access
@@ -205,6 +211,17 @@ architecture synthesis of mac_scsi is
    signal u_rmb     : std_logic := '0';                           -- the floppy: a removable disk (INQUIRY RMB), so the
                                                                   -- Mac's driver watches it for a medium like a cartridge drive
    signal u_shift   : natural range 0 to 2 := 0;
+   -- cue/bin (2026-12-04): a raw-sector CD image - each 2048-byte block is read as the 4 or 5
+   -- ATA sectors that hold it (its first byte = rbase + block * ssize + offset), the words
+   -- before and after its 2048 bytes taken from the board but not sent
+   signal u_raw     : std_logic_vector(1 downto 0) := "00";
+   signal u_rbase   : unsigned(31 downto 0) := (others => '0');
+   signal rw_on     : std_logic := '0';                           -- this transfer is raw
+   signal rw_step   : natural range 0 to 2 := 0;
+   signal blk_lba   : unsigned(31 downto 0) := (others => '0');   -- the block being read
+   signal rw_byte   : unsigned(32 downto 0) := (others => '0');   -- its first data byte in the image
+   signal rw_skip   : unsigned(8 downto 0) := (others => '0');    -- bytes before it in its first ATA sector
+   signal rw_pos    : unsigned(11 downto 0) := (others => '0');   -- bytes taken of the block's ATA sectors
 
    -- generated data: a 256-byte buffer
    type t_buf is array (0 to 255) of std_logic_vector(7 downto 0);
@@ -546,6 +563,7 @@ begin
                      u_cdrom <= u0_cdrom_i; u_wprot <= u0_wprot_i or u0_cdrom_i; u_sects <= unsigned(u0_sects_i);
                   elsif tgt = 1 then
                      u_cdrom <= u1_cdrom_i; u_wprot <= u1_wprot_i or u1_cdrom_i; u_sects <= unsigned(u1_sects_i);
+                     u_raw <= u1_raw_i; u_rbase <= unsigned(u1_rbase_i);
                   else
                      u_cdrom <= '0'; u_wprot <= u2_wprot_i; u_sects <= unsigned(u2_sects_i);
                   end if;
@@ -893,7 +911,14 @@ begin
                      to_status;
                   elsif v_n = 0 then
                      to_status;
+                  elsif tgt = 1 and u_raw /= "00" and u_shift = 2 then
+                     -- cue/bin: block by block (lba, remain stay in 2048-byte blocks)
+                     rw_on   <= '1';
+                     blk_lba <= lba;
+                     rw_step <= 0;
+                     state   <= S_RAW_CALC;
                   else
+                     rw_on <= '0';
                      if tgt /= 2 then lba <= v_lba;                      -- the floppy: its two pieces in unit 0 (a transfer
                      elsif v_lba < 128 then lba <= v_lba + u_vbase;      -- never spans the two: the Mac reads the map and
                      else lba <= v_lba - 128 + u_ibase; end if;          -- the driver block by block, the HFS partition starts at 128)
@@ -958,6 +983,9 @@ begin
                      -- the ATA command is over (status without DRQ)
                      if remain = 0 then
                         to_status;
+                     elsif rw_on = '1' then
+                        rw_step <= 0;                                     -- cue/bin: the next block
+                        state   <= S_RAW_CALC;
                      else
                         if remain > 256 then chunk <= to_unsigned(256, 9); else chunk <= remain(8 downto 0); end if;
                         tf_step <= 0;
@@ -1001,7 +1029,10 @@ begin
                   end if;
 
                when S_RD_B0 =>
-                  if rx_valid = '0' then
+                  if rw_on = '1' and (rw_pos < resize(rw_skip, 12) or rw_pos >= resize(rw_skip, 12) + 2048) then
+                     rw_pos <= rw_pos + 2;                                -- cue/bin: outside the block's data: taken, not sent
+                     state  <= S_RD_NEXT;
+                  elsif rx_valid = '0' then
                      rx_data  <= word(15 downto 8);
                      rx_valid <= '1';
                   elsif rx_ack_i = '1' then
@@ -1015,15 +1046,53 @@ begin
                      rx_valid <= '1';
                   elsif rx_ack_i = '1' then
                      rx_valid <= '0';
-                     if lpolled = '1' then
-                        to_status;
-                     elsif words = 255 then
-                        state <= S_SECT_END;
-                     else
-                        words <= words + 1;
-                        state <= S_RD_WORD;
-                     end if;
+                     rw_pos   <= rw_pos + 2;
+                     state    <= S_RD_NEXT;
                   end if;
+
+               when S_RD_NEXT =>
+                  -- after a word (sent or skipped): the sector's next, the sector's end, or the end.
+                  -- cue/bin: the last block's data complete - the STATUS phase now, while the raw
+                  -- sector's tail is still taken from the board (the initiator reads the phase
+                  -- right after its count; the status byte follows when the drain is done)
+                  if rw_on = '1' and remain = 1 and rw_pos = resize(rw_skip, 12) + 2048 then
+                     phase <= PH_ST;
+                  end if;
+                  if lpolled = '1' then
+                     to_status;
+                  elsif words = 255 then
+                     state <= S_SECT_END;
+                  else
+                     words <= words + 1;
+                     state <= S_RD_WORD;
+                  end if;
+
+               when S_RAW_CALC =>
+                  -- cue/bin: the block's first data byte = rbase + block * ssize + offset, in three
+                  -- steps (2352 = 2048 + 256 + 32 + 16, 2336 = 2048 + 256 + 32); then its ATA
+                  -- sector, the bytes before it there, and 4 or 5 sectors to read
+                  case rw_step is
+                     when 0 =>
+                        rw_byte <= resize(u_rbase, 33) + shift_left(resize(blk_lba, 33), 11) + shift_left(resize(blk_lba, 33), 8);
+                        rw_step <= 1;
+                     when 1 =>
+                        if u_raw = "11" then
+                           rw_byte <= rw_byte + shift_left(resize(blk_lba, 33), 5) + 8;
+                        elsif u_raw = "10" then
+                           rw_byte <= rw_byte + shift_left(resize(blk_lba, 33), 5) + shift_left(resize(blk_lba, 33), 4) + 24;
+                        else
+                           rw_byte <= rw_byte + shift_left(resize(blk_lba, 33), 5) + shift_left(resize(blk_lba, 33), 4) + 16;
+                        end if;
+                        rw_step <= 2;
+                     when others =>
+                        lba     <= resize(rw_byte(32 downto 9), 32);
+                        rw_skip <= rw_byte(8 downto 0);
+                        rw_pos  <= (others => '0');
+                        if rw_byte(8 downto 0) = 0 then chunk <= to_unsigned(4, 9); else chunk <= to_unsigned(5, 9); end if;
+                        tf_step <= 0;
+                        lpolled <= '0';
+                        state   <= S_ATA_TF;
+                  end case;
 
                when S_WR_B0 =>
                   if tx_stb_i = '1' then
@@ -1048,8 +1117,13 @@ begin
 
                when S_SECT_END =>
                   lba    <= lba + 1;
-                  remain <= remain - 1;
                   chunk  <= chunk - 1;
+                  if rw_on = '0' then
+                     remain <= remain - 1;
+                  elsif chunk = 1 then                                    -- cue/bin: the block's last sector
+                     remain  <= remain - 1;
+                     blk_lba <= blk_lba + 1;
+                  end if;
                   tmo    <= (others => '0');
                   -- a WRITE's last sector: the STATUS phase at once, while the board still
                   -- puts it on the card (tens of ms); the status byte follows when it is done

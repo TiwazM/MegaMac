@@ -208,6 +208,7 @@ module tb_move16;
 	// the measured window: the program's word writes to $50F3DFF0 on the 16-bit bus
 	// ---------------------------------------------------------------------------------
 	integer pass = 0;
+	reg [1023:0] hexfile;
 	reg     win = 0;
 	integer vfail, vi; reg [31:0] vexp, vgot;
 	integer t_open, c_bus, c_cpu;
@@ -316,7 +317,8 @@ module tb_move16;
 	initial begin
 		for (i = 0; i < (1 << 20); i = i + 1) mem[i] = 32'h00000000;
 		for (i = 0; i < 65536; i = i + 1) vram[i] = i;
-		$readmemh("move16_asm/move16.hex", mem);
+		if (!$value$plusargs("hex=%s", hexfile)) hexfile = "move16_asm/move16.hex";   // (2026-12-04: +hex= another program, e.g. pipe.hex)
+		$readmemh(hexfile, mem);
 		mem[32'h200] = SRC; mem[32'h201] = DST; mem[32'h202] = N; mem[32'h203] = PASSES;
 		// the source: distinct longwords (RAM: fp byte 1 MB + address)
 		for (i = 0; i < 16384; i = i + 1) mem[(32'h40000) + (SRC[21:2]) + i] = 32'hA5000000 + i;

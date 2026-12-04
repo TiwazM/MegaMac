@@ -5155,3 +5155,36 @@ count as 4 x size / ssize (`divu32`). tb_scsi: four raw cases (a MODE1 block, tw
 commands, MODE2/2336, a pregap base) against the ATA model's pattern. ROM: 32737/32768 words - the
 next text goes to the rodata device. `CORE/tools/iso2bin.py` wraps an ISO as a MODE1/2352 bin + cue
 for the board test (`~/Desktop/megamac/cuebin/tools.bin/.cue` = the tools ISO).
+
+**2026-12-04 (afternoon, 2): why StuffIt Expander is slow - the instruction fetch path.** Steve: an
+unstuff crawls and the disk LED hardly blinks. `pcprof.py` over 20 s of it (23,296 PC samples):
+95.7 % in the application's own code at $03932D00-$03938400, 1.6 % ROM, 2.5 % system heap - no
+trap or exception overhead; the trace's counters over 50 s: NO uncached RAM reads (`br` unchanged),
+2.9 M line fills, 8 M writes, 2.7 M page walks - cached, and not memory-bound. The hot instructions
+(capstone on the dumped code, the samples per instruction): loads and pushes of loaded values
+(`move.l $4(a2),-(a7)` 405, `movea.l $24(a2),a1` 572, `movea.l $56(a2),a0` 862, `move.l $52(a2),d0`
+403), `rts` (247, 153), a byte-shift loop's backward `bne` (1267 of the loop's 1877) and the virtual
+call `move.l a3,-(a7) / movea.l (a7),a0 / movea.l (a0),a1 / movea.l $c(a1),a1 / jsr (a1)`. So a
+micro-benchmark on the island bench, `move16_asm/pipe.s` (tb_move16.sv takes `+hex=` now; the
+setup of move16.s, the code in RAM at $9D00, a warm-up pass, one PERF window a loop, 1024 turns,
+CPU clocks a turn): the bare `subq.l / bne` loop **15.0**, `dbra` 15.1, the byte-shift loop (4
+instructions) 24.1, four dependent loads + the loop 25.1, `bsr`+`rts` + the loop 35.1, eight
+`addq.l` + the loop 35.1, eight `nop` 35.1, eight independent `moveq` 35.1, `subq` + four `nop` +
+`bne` 25.1, the virtual call + the loop 60.1. Read: **every instruction costs ~2.5 CPU clocks and a
+taken branch ~12.5 on top**, whatever the instruction (a nop = a load = an addq); the flag-to-branch
+dependency plays no part (the nops between subq and bne change nothing), and the pipe's branch
+options - `RAS` (the return stack), `BTFN` (backward taken, forward not), the `BTB` - change NOTHING
+either (RAS=1: bsr/rts 35.1 -> 35.1). The pipe itself is not the limit: tb_fdiv_irq's bare core
+with its own 4096-line L1 ran 3-instruction loop turns in 6 clocks. In the island the pipe's L1 is
+four lines (`L1_AW(2)` in the compat) and instructions come through the IFP (the instruction fast
+port into the compat's cache): a redirect costs ~12 clocks until the first word, and sequential code
+streams at ~0.8 bytes a clock - 16 bytes a ~20 clocks, which is exactly 2.5 clocks a one-word
+instruction. The 68040 at 33 MHz issues most of these in one clock and takes a branch in 2-3: on
+this kind of code (calls, returns, short loops: StuffIt, Dhrystone, every Toolbox call) the island
+is 3-4 x slower than its clock promises, while Speedometer's array loops (long straight bodies,
+memory-bound) hide it. **The M8 item with the biggest payoff is therefore the instruction fetch
+path**: a real L1 instruction cache in the CPU clock domain (a word a clock, a 1-2 clock redirect,
+coherent through CINV/CPUSHA as Mac OS flushes it: BlockMove flushes the I-cache on the 040, the
+Segment Loader's code goes through it) or at least a next-line prefetch and a wider IFP answer.
+The ROM-side control in pipe.s (passes 11/12) is meaningless: the bench's ROM region sits behind
+the slow 16-bit model. The bench variants: `sed` on `work/rtl` copies, not the sources.

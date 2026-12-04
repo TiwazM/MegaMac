@@ -5198,3 +5198,30 @@ coherent through CINV/CPUSHA as Mac OS flushes it: BlockMove flushes the I-cache
 Segment Loader's code goes through it) or at least a next-line prefetch and a wider IFP answer.
 The ROM-side control in pipe.s (passes 11/12) is meaningless: the bench's ROM region sits behind
 the slow 16-bit model. The bench variants: `sed` on `work/rtl` copies, not the sources.
+
+**2026-12-04 (afternoon, 3): Monkey Island's cue - two more lessons.** Steve's redump set (one .bin a
+track, track 1 MODE1/2352, 24 audio tracks behind it) mounted as "This disk is unreadable ...
+Macintosh 238.4 MB". The image, read on the Mac: the data track is a real Apple hybrid - block 0 a
+driver descriptor (`ER`, 488,272 blocks of 512 = the 238.4 MB, the whole disc with its audio), a
+partition map (Apple_partition_map at block 1, **Apple_HFS at block 3** of 512 bytes = byte 1536,
+not on a 2048-byte boundary), the ISO 9660 descriptor at block 16, the HFS volume "Mono_92_3FS".
+So the core read block 0 through the raw path (the dialog's size is the DDM's), and what failed is
+how the AppleCD driver reads an HFS partition on a 512-byte boundary: it switches the drive to
+512-byte blocks with MODE SELECT (the reason mac_scsi learned the command in M4), and the raw path
+served only 2048-byte blocks - in 512 mode it fell back to plain sectors of the raw file. Fixed
+(bd9f4b4): a 512-byte block is a quarter of a raw sector's data (`rw_len`, one or two ATA sectors;
+tb_scsi: block 3, blocks 7/8 in 512 mode); build M6-cuebin2-R6 from M6-cuebin-R6. The second
+lesson came on the second mount attempt: **"FATAL ERROR: File selected in the browser not found"**
+- hard rule 11 in a new costume: the fork's FAT32 library tracks the owner of its one sector buffer
+BY ADDRESS and asks it to write back before another handle re-fills the buffer (FLUSH_OWNER in
+FILE_OPEN); CD_PREP's handle for the cue's bin lived on the stack, so after the mount the device
+pointed at a dead address and the Shell's next open failed. Fixed (2c5a037): the handle is static
+(`CD_FDH`), and the cue - the Shell's own handle - is seeked last so it owns the buffer again. The
+capture method for the driver's SCSI commands (`scsiring.py`, the filter `f50F10000FFFFFF00` on the
+53C96's registers, the PDMA window excluded) showed only the idle polling (TEST UNIT READY, REQUEST
+SENSE, PREVENT, every second) and DMA selects whose CDBs go through the PDMA window - a mount's
+commands are gone from the 1024-entry ring within ~20 s; the dump loop and the `G` freeze on the
+PDMA window caught one PDMA read and no CDB. The disc's layout answered instead. Also: the
+capacity the core reports for a multi-file cue is the data file's blocks (22,182 x 2048 = 45 MB),
+the DDM claims the whole disc (238 MB): the driver did not mind so far; summing the cue's tracks
+into the capacity is the next refinement if a disc does.

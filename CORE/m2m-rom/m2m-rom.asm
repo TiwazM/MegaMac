@@ -341,7 +341,7 @@ _DP_SHD         MOVE    2, R7
                 MOVE    @R3++, @R2++
                 MOVE    @R3, @R2
                 CMP     0, R7
-                RBRA    _DP_S4, Z
+                RBRA    _DP_S4X, Z
                 MOVE    R8, @--SP
                 MOVE    R0, R1
                 ADD     FAT32$FDH_SIZE_LO, R1
@@ -362,6 +362,15 @@ _DP_S4D         SYSCALL(divu32, 1)              ; R9:R8 = the blocks
                 MOVE    R8, R4
                 MOVE    R9, R5
                 MOVE    @SP++, R8
+_DP_S4X         MOVE    CD_XFRM, R1             ; + the cue's other tracks (audio, in 2352-byte frames) and its
+                MOVE    @R1++, R2               ; gaps: the disc's size as a drive reports it (the lead-out), which
+                MOVE    @R1, R3                 ; an Apple hybrid's partition map expects (Monkey Island: 238 MB
+                ADD     R2, R2                  ; of data + 24 audio tracks; the data file alone is 45 MB)
+                ADDC    R3, R3
+                ADD     R2, R2
+                ADDC    R3, R3
+                ADD     R2, R4
+                ADDC    R3, R5
 _DP_S4          MOVE    R8, R1
                 ADD     1, R1
                 MOVE    R4, @R1++
@@ -6075,7 +6084,8 @@ SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or t
 
 CDP_TOK         .EQU    16                      ; a word of the cue (15 characters)
 CDP_NAME        .EQU    64                      ; a FILE's name (63 characters)
-CDP_FRAME       .EQU    98                      ; [pushback 1][replay index 1][header 16][token 16][name 64]
+CDP_FRAME       .EQU    113                     ; [pushback 1][replay index 1][header 16][token 16][name 64][a FILE's handle
+                                                ; for its size only, 15 - DISK_PREP's own handle takes the buffer back]
 
 B4_CD_PREP      INCRB
                 MOVE    R10, @--SP
@@ -6085,6 +6095,9 @@ B4_CD_PREP      INCRB
                 MOVE    CD_RAW, R1
                 MOVE    0, @R1
                 MOVE    CD_RBASE, R1
+                MOVE    0, @R1++
+                MOVE    0, @R1
+                MOVE    CD_XFRM, R1
                 MOVE    0, @R1++
                 MOVE    0, @R1
                 SUB     CDP_FRAME, SP
@@ -6099,7 +6112,7 @@ B4_CD_PREP      INCRB
                                                 ; ADDRESS (hard rule 11) and asks it to write back at the next
                                                 ; open; a dead stack address there stopped the core with "file
                                                 ; selected not found" on the second mount (board, 2026-12-04)
-                XOR     R5, R5                  ; R5: bit 0 a FILE is open, bit 1 the data track is known
+                XOR     R5, R5                  ; R5: bit 0 a FILE is open, bit 1 the data track is known, bit 2 its INDEX 01 taken
 
                 ; the first 16 bytes (the handle stands at its start; this library's seek only
                 ; goes forward, so they are read once and replayed to the cue's reader)
@@ -6183,6 +6196,16 @@ _CDP_LINE       RSUB    _CDP_WORD, 1            ; R9: its length, R8: the charac
                 SYSCALL(strcmp, 1)
                 CMP     0, R10
                 RBRA    _CDP_INDEX, Z
+                MOVE    R12, R8
+                MOVE    CDK_PREGAP, R9
+                SYSCALL(strcmp, 1)
+                CMP     0, R10
+                RBRA    _CDP_GAP, Z
+                MOVE    R12, R8
+                MOVE    CDK_POSTGAP, R9
+                SYSCALL(strcmp, 1)
+                CMP     0, R10
+                RBRA    _CDP_GAP, Z
 _CDP_SKIP       RSUB    _CDP_EOL, 1             ; anything else: the rest of the line
                 RBRA    _CDP_LINE, 1
 _CDP_LEND       CMP     0, R8
@@ -6193,7 +6216,7 @@ _CDP_LEND       CMP     0, R8
                 ; FILE "name" BINARY: the one file (another after the data track ends the reading)
 _CDP_FILE       MOVE    R5, R1
                 AND     2, R1
-                RBRA    _CDP_END, !Z
+                RBRA    _CDP_XFILE, !Z          ; behind the data track: an audio file - its frames count
                 MOVE    R5, R1
                 AND     1, R1
                 RBRA    _CDP_ECUE, !Z           ; two FILEs before a data track: not this subset
@@ -6216,10 +6239,35 @@ _CDP_FILE       MOVE    R5, R1
                 OR      1, R5
                 RBRA    _CDP_SKIP, 1
 
+                ; a FILE behind the data track (audio, 2352-byte frames): its size into the disc's
+                ; frames, through a handle of its own (unknown file: ignored)
+_CDP_XFILE      RSUB    _CDP_NAMEP, 1
+                CMP     0, R8
+                RBRA    _CDP_SKIP, Z
+                MOVE    @R0, R8
+                MOVE    R4, R9
+                ADD     CDP_NAME, R9            ; the frame's scratch handle
+                MOVE    R4, R10
+                XOR     R11, R11
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10
+                RBRA    _CDP_SKIP, !Z
+                MOVE    R9, R1
+                ADD     FAT32$FDH_SIZE_LO, R1
+                MOVE    @R1, R8
+                MOVE    R9, R1
+                ADD     FAT32$FDH_SIZE_HI, R1
+                MOVE    @R1, R9
+                MOVE    2352, R10
+                XOR     R11, R11
+                SYSCALL(divu32, 1)              ; R9:R8 = its frames
+                RSUB    _CDP_ADDX, 1
+                RBRA    _CDP_SKIP, 1
+
                 ; TRACK nn mode: the first must be data
 _CDP_TRACK      MOVE    R5, R1
                 AND     2, R1
-                RBRA    _CDP_END, !Z            ; the second track: done
+                RBRA    _CDP_SKIP, !Z           ; a later track: its file counted, its mode does not matter
                 MOVE    R5, R1
                 AND     1, R1
                 RBRA    _CDP_ECUE, Z            ; no FILE before it
@@ -6243,8 +6291,9 @@ _CDP_MODEF      ADD     1, R1
 
                 ; INDEX nn mm:ss:ff - the data track's INDEX 01: block 0's byte = frames x sector size
 _CDP_INDEX      MOVE    R5, R1
-                AND     2, R1
-                RBRA    _CDP_SKIP, Z            ; before the data track: ignored
+                AND     6, R1
+                CMP     2, R1
+                RBRA    _CDP_SKIP, !Z           ; before the data track, or its INDEX 01 taken: ignored
                 RSUB    _CDP_WORD, 1
                 MOVE    R12, R1
                 RSUB    _CDP_DEC, 1
@@ -6252,26 +6301,7 @@ _CDP_INDEX      MOVE    R5, R1
                 RBRA    _CDP_SKIP, !Z           ; INDEX 00 (a pregap in the file): ignored
                 RSUB    _CDP_WORD, 1
                 MOVE    R12, R1
-                RSUB    _CDP_DEC, 1             ; mm
-                MOVE    R8, R2
-                ADD     1, R1
-                RSUB    _CDP_DEC, 1             ; ss
-                MOVE    R8, R3
-                ADD     1, R1
-                RSUB    _CDP_DEC, 1             ; ff
-                MOVE    R8, R1
-                MOVE    R2, R8
-                XOR     R9, R9
-                MOVE    60, R10
-                XOR     R11, R11
-                SYSCALL(mulu32, 1)
-                ADD     R3, R8
-                ADDC    0, R9
-                MOVE    75, R10
-                XOR     R11, R11
-                SYSCALL(mulu32, 1)
-                ADD     R1, R8
-                ADDC    0, R9                   ; R9:R8 = the frames
+                RSUB    _CDP_MSF, 1             ; R9:R8 = the frames
                 MOVE    CD_RAW, R1
                 MOVE    @R1, R1
                 MOVE    CDK_SSIZE, R2
@@ -6282,7 +6312,15 @@ _CDP_INDEX      MOVE    R5, R1
                 MOVE    CD_RBASE, R1
                 MOVE    R8, @R1++
                 MOVE    R9, @R1
-                RBRA    _CDP_END, 1             ; the data track is complete
+                OR      4, R5                   ; the data track is complete; the rest of the cue sizes the disc
+                RBRA    _CDP_SKIP, 1
+
+                ; PREGAP / POSTGAP mm:ss:ff: frames in no file, part of the disc's size
+_CDP_GAP        RSUB    _CDP_WORD, 1
+                MOVE    R12, R1
+                RSUB    _CDP_MSF, 1             ; R9:R8 = the frames
+                RSUB    _CDP_ADDX, 1
+                RBRA    _CDP_SKIP, 1
 
                 ; the end: the data track of a FILE, or not a cue of this subset
 _CDP_END        MOVE    R5, R1
@@ -6427,6 +6465,35 @@ _CDP_EOL        RSUB    _CDP_GETC, 1
                 RBRA    _CDP_EOL, !Z
 _CDE_RET        RET
 
+; _CDP_MSF: the mm:ss:ff at R1 (in the token) as frames in R9:R8. R1..R3, R10, R11 clobbered.
+_CDP_MSF        RSUB    _CDP_DEC, 1             ; mm
+                MOVE    R8, R2
+                ADD     1, R1
+                RSUB    _CDP_DEC, 1             ; ss
+                MOVE    R8, R3
+                ADD     1, R1
+                RSUB    _CDP_DEC, 1             ; ff
+                MOVE    R8, R1
+                MOVE    R2, R8
+                XOR     R9, R9
+                MOVE    60, R10
+                XOR     R11, R11
+                SYSCALL(mulu32, 1)
+                ADD     R3, R8
+                ADDC    0, R9
+                MOVE    75, R10
+                XOR     R11, R11
+                SYSCALL(mulu32, 1)
+                ADD     R1, R8
+                ADDC    0, R9
+                RET
+
+; _CDP_ADDX: R9:R8 frames into CD_XFRM. R1 clobbered.
+_CDP_ADDX       MOVE    CD_XFRM, R1
+                ADD     R8, @R1++
+                ADDC    R9, @R1
+                RET
+
 ; _CDP_DEC: the decimal number at R1 (in the token): R8 = its value, R1 behind it. R2, R3 clobbered.
 _CDP_DEC        XOR     R8, R8
 _CDD_L          MOVE    @R1, R2
@@ -6465,6 +6532,8 @@ CDK_FILE        .ASCII_W "FILE"
 CDK_TRACK       .ASCII_W "TRACK"
 CDK_INDEX       .ASCII_W "INDEX"
 CDK_BINARY      .ASCII_W "BINARY"
+CDK_PREGAP      .ASCII_W "PREGAP"
+CDK_POSTGAP     .ASCII_W "POSTGAP"
 CDK_M1_2048     .ASCII_W "MODE1/2048"
 CDK_M1_2352     .ASCII_W "MODE1/2352"
 CDK_M2_2352     .ASCII_W "MODE2/2352"
@@ -6519,6 +6588,7 @@ FLP_SECTS       .BLOCK 2                        ; the image's sectors (lo, hi)
 CD_RAW          .BLOCK 1                        ; cue/bin (2026-12-04): the CD image's sector kind (SCSI_RAW)
 CD_RBASE        .BLOCK 2                        ; and the byte of its block 0 (lo, hi): CD_PREP -> DISK_PREP
 CD_FDH          .BLOCK 15                       ; a cue's FILE: its handle (FAT32$FDH_STRUCT_SIZE; static, hard rule 11)
+CD_XFRM         .BLOCK 2                        ; the cue's frames beyond the data file (lo, hi): audio tracks, gaps
 FLP_IBASE       .BLOCK 2                        ; unit 0 LBA of the image, of the virtual blocks
 FLP_VBASE       .BLOCK 2
 ATA_UNIT        .BLOCK 1                        ; the ATA server's command: unit 0 / 1 (0x10)

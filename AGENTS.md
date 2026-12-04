@@ -383,7 +383,13 @@ verbatim so upstream merges stay easy:
   BINARY FILE, the first TRACK data; audio/WAVE/more files refused) - `mac_scsi` raw mode (`u1_raw`/`u1_rbase`,
   SCSI words $E/$10/$11), firmware `CD_PREP` in code bank 4; `iso2bin.py` makes a test bin/cue. ROM 32737/32768:
   new texts go to `m2m-rodata.asm`. **M6-cuebin-R6 + patched.bit board-confirmed 14:15 (tools.cue mounts) = the REF.**
-  History "2026-12-04 (afternoon)".
+  History "2026-12-04 (afternoon)". **scsi-log** (M6-scsilog-R6, evening): mac_scsi reports every command
+  into the trace ring (firmware `e`, `scsilog.py`); the length rides x 4 since the night commit because
+  mac_trace drops a DMA address's two low bits (`--v1` for M6-scsilog-R6 dumps). **Monkey Island = the disc:**
+  the redump is the PC CD with a mastering-stub HFS (its catalog points into the ISO file area); the Mac reads
+  MDB, bitmap, extents and catalog headers, as a Quadra would, and says unreadable. The cue/bin path still
+  needs a real Mac hybrid image as its test. `tb_scsi` has the FIFO-way READ(10) with ATN. History
+  "2026-12-04 (night)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

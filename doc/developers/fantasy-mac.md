@@ -5242,3 +5242,35 @@ M6-scsilog-R6 from M6-cuebin2-R6 (next to a MegaPPC build in the same Docker, th
 Island facts so far: an Apple hybrid, DDM `ER` 488,272 blocks of 512, Apple_partition_map at block
 1, Apple_HFS at block 3 (byte 1536), ISO 9660 PVD at block 16, the HFS volume "Mono_92_3FS"; the
 Mac reads block 0 (the dialog's 238.4 MB is the DDM's) and fails somewhere after.
+
+**2026-12-04 (night): Monkey Island closed - the disc, not the core.** The log of a mount (the DMA
+filter `fFFFFFFFFFFFFFFFF` leaves only the records) reads: TEST UNIT READY, READ TOC x 2, READ CAPACITY,
+READ TOC x 2, READ(10) of blocks 0, 16, 16, 0 (2048-byte blocks: the DDM, the ISO PVD), READ TOC,
+PREVENT, INQUIRY, then READ(10) of 1, 0, 1, 1, 1, 5, 515, and after 42 ms once more 1 - every
+READ(10) shown with `n=0`. Chased as a model bug for an hour: the FIFO-way READ(10) with ATN was
+caught in the register ring (`j50F100202828` on the 53C96 page: IDENTIFY + `28 00 00 00 00 00 00 00
+01 00`, eleven byte writes with a status read between each, `42`), replayed in `tb_scsi` (the new
+"non-DMA READ(10)" case: the length decodes as 1, the data phase follows, the log says 1) - and the
+answer was the trace: `mac_trace` stores a DMA record's address as `addr(31 downto 2) & "00"` /
+`"10"` (the half marker), the scsi-log carried the transfer length in the address's low 16 bits, so
+every length lost its two low bits (1 -> 0, REQUEST SENSE's 18 -> 16; the TOC's 4/12/20/48 survived
+by luck). The log now carries the length x 4 (14 bits; `scsilog.py --v1` decodes a dump of
+M6-scsilog-R6), unbuilt. Two more lessons from that hour: a `j` watch on a FIFO byte trips on the
+hard disk's READ(10)s too (`1212` matched the LBA low byte of a disk read at $E412), and entries at or
+above the dump's `wp` are the ring's PREVIOUS lap (a "command register reads 41 after a write of 42"
+was three stale entries).
+
+The reads themselves tell the story, against the image on this Mac (`~/Downloads/monkey_island`,
+`monkey01.bin` MODE1/2352, 22,182 frames): block 1 (2048) holds the MDB at 512-byte block 5 (`BD`,
+"Mono_92_3FS", 61,029 allocation blocks of 4 KB, drAlBlSt 18) and the volume bitmap at 6; the
+extents tree's first allocation block is 0 -> 512-byte block 3 + 18 + 0 = 21 -> 2048-byte block 5
+(a proper header node); the catalog's is 255 -> 512-byte block 2061 -> 2048-byte block 515 - exactly
+the driver's sequence MDB, bitmap, extents header, catalog header. And 2048-byte block 515 holds
+game data (the ISO's ENGLISH folder: `e9 a9 e9 ea ...`), the whole data track has ONE B-tree
+header node (the extents') and the volume name occurs only in the MDB: the HFS half of this redump
+is a mastering stub (an 'ER' map + an MDB whose trees point into the ISO file area), the ISO half
+is the PC game (MONKEY.COM, MONKEY.BIN, ENGLISH/FRENCH/GERMAN/ITALIAN/SPANISH). A Quadra with the
+Apple CD-ROM driver reads the same four blocks, rejects the catalog header and says "unreadable" -
+which is what MegaMac did on three builds. The cue/bin path is proven only by `tools.cue` so far;
+a real Macintosh hybrid or Mac-only disc image is the test still owed (the Mac Monkey Island is on
+the LucasArts Macintosh archives, not on this disc).

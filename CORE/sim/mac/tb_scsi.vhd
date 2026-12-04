@@ -177,6 +177,8 @@ architecture sim of tb_scsi is
    signal u1_raw     : std_logic_vector(1 downto 0) := "00";                  -- cue/bin
    signal u1_rbase   : std_logic_vector(31 downto 0) := (others => '0');
    signal ustate     : std_logic_vector(5 downto 0);
+   signal log_o      : std_logic_vector(69 downto 0);
+   signal slog       : std_logic_vector(63 downto 0) := (others => '0');   -- the last scsi-log record (addr & data)
    -- the floppy target (2026-11-07): its virtual blocks and its image in unit 0 behind the disk
    constant C_FLP_SECTS : natural := 3008;     -- 128 virtual blocks + a 1440 KB image
    signal u2_present : std_logic := '0';
@@ -198,6 +200,7 @@ begin
       port map (clk_i => clk, rst_i => rst,
                 u0_present_i => u0_present, u0_cdrom_i => '0', u0_wprot_i => '0', u0_sects_i => std_logic_vector(to_unsigned(C_U0_SECTS, 32)),
                 u1_present_i => u1_present, u1_cdrom_i => '1', u1_wprot_i => '0', u1_sects_i => u1_sects, u1_raw_i => u1_raw, u1_rbase_i => u1_rbase, state_o => ustate,
+                log_o => log_o,
                 u2_present_i => u2_present, u2_wprot_i => '0',
                 u2_sects_i => std_logic_vector(to_unsigned(C_FLP_SECTS, 32)),
                 u2_vbase_i => std_logic_vector(to_unsigned(C_FLP_VBASE, 32)),
@@ -207,6 +210,13 @@ begin
                 rx_valid_o => rx_valid, rx_data_o => rx_data, rx_ack_i => rx_ack, msgacc_i => msgacc, busrst_i => busrst,
                 ata_sel_o => a_sel, ata_rw_o => a_rw, ata_addr_o => a_addr, ata_uds_n_o => a_uds_n, ata_lds_n_o => a_lds_n,
                 ata_data_o => a_din, ata_data_i => a_dout, ata_ready_i => a_ready, activity_o => activity);
+
+   p_log : process (clk)
+   begin
+      if rising_edge(clk) then
+         if log_o(69) = '1' then slog <= log_o(63 downto 0); end if;
+      end if;
+   end process;
 
    ata : entity work.tb_ata_model
       port map (clk_i => clk, sel_i => a_sel, rw_i => a_rw, addr_i => a_addr, data_i => a_din, data_o => a_dout,
@@ -719,6 +729,26 @@ begin
       rdr(x"4", v); check(v(2 downto 0) = "011", "non-DMA: status phase");
       rdr(x"7", v); check(v = x"00", "non-DMA: FIFO drained");
       finish(x"00", "non-DMA TUR");
+
+      ---------------------------------------------------------------- the FIFO way with ATN: the Apple CD-ROM driver's READ(10)
+      -- (Monkey Island 2026-12-04: IDENTIFY + 10 CDB bytes pushed one by one, SELECT WITH ATN 42; the
+      -- scsi-log in the trace ring showed the length as 0 - the trace keeps a DMA record's address
+      -- without its two low bits, so the log now carries the length x 4 - and the data phase here.
+      -- The CD is still in 512-byte-block mode from the MODE SELECT above.)
+      wr(x"2", x"80"); wr(x"2", x"28"); wr(x"2", x"00"); wr(x"2", x"00"); wr(x"2", x"00"); wr(x"2", x"00");
+      wr(x"2", x"10"); wr(x"2", x"00"); wr(x"2", x"00"); wr(x"2", x"01"); wr(x"2", x"00");
+      wr(x"4", x"03"); wr(x"3", x"42");
+      wait_irq("non-DMA READ(10) selection");
+      rdr(x"5", v); check(v = x"18", "non-DMA READ(10): BS|FC");
+      rdr(x"3", v); check(v = x"42", "non-DMA READ(10): the command register reads 42 (" & integer'image(to_integer(unsigned(v))) & ")");
+      rdr(x"6", v); check(v = x"04", "non-DMA READ(10): seq step 4");
+      rdr(x"4", v); check(v(2 downto 0) = "001", "non-DMA READ(10): data in phase (" & integer'image(to_integer(unsigned(v))) & ")");
+      check(slog(63 downto 56) = x"C4" and slog(55 downto 48) = x"28", "non-DMA READ(10): the log's target 1, 512-byte blocks, opcode 28");
+      check(slog(47 downto 32) = x"0004", "non-DMA READ(10): the log's length 1 (x 4: " & integer'image(to_integer(unsigned(slog(47 downto 32)))) & ")");
+      check(slog(31 downto 0) = x"00000010", "non-DMA READ(10): the log's LBA 16");
+      data_in(512);
+      check(buf(0) = x"20" and buf(1) = x"00", "non-DMA READ(10): block 16's first word");
+      finish(x"00", "non-DMA READ(10) CD");
 
       ---------------------------------------------------------------- the floppy target (ID 1)
       u2_present <= '1'; wait for 3*T;

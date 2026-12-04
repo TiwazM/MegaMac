@@ -94,7 +94,8 @@ entity mac_scsi is
       -- entries' format (mac_sonic dma_o): [69] strobe, [68] 0, [67..66] the target (0 disk,
       -- 1 CD, 2 floppy), [65..64] its block size shift (0 = 512, 2 = 2048), [63..32] $C, the
       -- target and the shift again (the dump shows no byte enables), the opcode, the transfer
-      -- length (16), [31..0] the LBA (6-byte CDBs: 21 bits)
+      -- length x 4 (14 bits; the trace drops a DMA address's two low bits), [31..0] the LBA
+      -- (6-byte CDBs: 21 bits)
       log_o          : out std_logic_vector(69 downto 0);
 
       -- the SCSI bus (mac_esp.vhd)
@@ -578,12 +579,15 @@ begin
                   log_stb <= '1';
                   log_be  <= std_logic_vector(to_unsigned(tgt, 2)) & std_logic_vector(to_unsigned(bs_shift(v_u), 2));
                   -- (the record's top byte: $C, the target, its block size shift - the dump prints
-                  -- no byte-enable bits for a DMA entry, so they ride in the address)
+                  -- no byte-enable bits for a DMA entry, so they ride in the address; the transfer
+                  -- length x 4, because the trace stores a DMA record's address without its two low
+                  -- bits (the half marker lives there): a READ(10) of one block read as "n=0" and
+                  -- REQUEST SENSE's 18 as 16 on 2026-12-04, the model was fine)
                   if cdb(0)(7 downto 5) = "000" then
-                     log_addr <= x"C" & std_logic_vector(to_unsigned(tgt, 2)) & std_logic_vector(to_unsigned(bs_shift(v_u), 2)) & cdb(0) & x"00" & cdb(4);
+                     log_addr <= x"C" & std_logic_vector(to_unsigned(tgt, 2)) & std_logic_vector(to_unsigned(bs_shift(v_u), 2)) & cdb(0) & "000000" & cdb(4) & "00";
                      log_data <= "00000000000" & cdb(1)(4 downto 0) & cdb(2) & cdb(3);
                   else
-                     log_addr <= x"C" & std_logic_vector(to_unsigned(tgt, 2)) & std_logic_vector(to_unsigned(bs_shift(v_u), 2)) & cdb(0) & cdb(7) & cdb(8);
+                     log_addr <= x"C" & std_logic_vector(to_unsigned(tgt, 2)) & std_logic_vector(to_unsigned(bs_shift(v_u), 2)) & cdb(0) & cdb(7)(5 downto 0) & cdb(8) & "00";
                      log_data <= cdb(2) & cdb(3) & cdb(4) & cdb(5);
                   end if;
                   -- the unit's parameters

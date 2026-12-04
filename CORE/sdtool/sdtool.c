@@ -459,6 +459,15 @@ static Boolean ProbeEntry(Entry *e, Probe *p)
                 p->finderFlags = (unsigned short)header[73] << 8 | header[101];
                 p->dataLen = GetLong(header + 83);
                 p->rsrcLen = GetLong(header + 87);
+            } else if (p->type == 'dImg' && !(header[0x52] == 1 && header[0x53] == 0)) {
+                /* 2026-12-04: an .img/.dsk without the Disk Copy 4.2 magic ($0100 at $52) is a
+                   RAW floppy image (what the core's Floppy: line takes): typed as a raw device
+                   image, like an .iso, which Disk Copy 6.3.3 mounts as it is. Typed 'dImg' it
+                   read the zeros as a header, refused the image with -8819 and, with the QDAccel
+                   INIT loaded, bombed (type 1) on its own error path. CORE/tools/raw2dc42.py
+                   wraps such an image in a real header instead. */
+                p->type = 'rohd';
+                p->creator = 'ddsk';
             }
         }
     }

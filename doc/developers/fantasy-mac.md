@@ -5319,3 +5319,13 @@ Toolbox calls will. Build M8-ifetch-R6 from M6-scsilog-R6 (+0.249, incremental, 
 regressions (`run_funimp_isl.sh`, `run_rand_isl.sh` seeds 1-5, `run_dmastress.sh`, `misalign`) on the fix.
 Also: the benches' own code at low addresses now goes through the read path too (`cache_allow_all` is 0
 in the island benches), which is more coverage of it, not less.
+
+**M8-ifetch-R6 on the board (2026-12-04, late):** boots, the full Speedometer suite runs through (the
+1-bit to 2-bit switch included). Against the 2026-11-15 numbers: 16-bit colour 1.197 -> 1.39, 8-bit
+1.198 -> 1.23, 4-bit 0.72 -> 0.75, CPU 1.59, integer average 1.85 (1.84), FPU 0.95 (0.93), KWhet 4.35
+(unchanged, as expected: Speedometer's own loops live above 2 MB), B&W 0.58 / 2-bit 0.52 / Graf 0.52
+unchanged - those rows run the ROM's own 1-bit drawing routines (the ROM window always had the read
+path) against the VRAM, not system-heap code. Disk 2.83 against 4.45 on 2026-11-15 (a different day's
+Finder cache and disk; not this change - it touched no data path). So the fix shows in the colour
+rows and will show in Toolbox-heavy work that Speedometer does not time; the StuffIt timing is still
+owed. Next M8 round: RAS (3 clocks an rts), the BTB (1 a taken branch), the push-then-load stall.

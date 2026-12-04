@@ -390,7 +390,7 @@ verbatim so upstream merges stay easy:
   MDB, bitmap, extents and catalog headers, as a Quadra would, and says unreadable. The cue/bin path still
   needs a real Mac hybrid image as its test. `tb_scsi` has the FIFO-way READ(10) with ATN. History
   "2026-12-04 (night)".
-- **M8 ifetch-2mb (2026-12-04 night, build M8-ifetch-R6):** the pipe's instruction read path (`IFP`, a
+- **M8 ifetch-2mb (2026-12-04 night, build M8-ifetch-R6 at +0.249, board-confirmed: Speedometer runs through, 16-bit colour 1.197 -> 1.39, 8-bit 1.23; B&W/Graf unchanged at ~0.5 = the ROM's drawing against the VRAM):** the pipe's instruction read path (`IFP`, a
   longword a clock) refused the first 2 MB (`ia_chip`, the Amiga's chip RAM) - the Mac's system heap took
   the slow fetch slot, ~2.5 clocks an instruction and ~12 a taken branch instead of ~1 and ~2 (pipe.s at
   $9D00 vs $209D00; the one-line fix in `ap040_pipe_tg68k_compat.v`). `tb_move16.sv` TRACE=4 = the front

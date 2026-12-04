@@ -665,6 +665,34 @@ begin
       check(buf(0) = w(15 downto 8) and buf(1) = w(7 downto 0), "READ(6) CD block $10 now = ATA sector $10");
       finish(x"00", "READ(6) CD 512");
 
+      -- cue/bin in 512-byte mode (the AppleCD driver's MODE SELECT for an HFS partition on a 512-byte
+      -- boundary - Monkey Island's starts at block 3): a block = a quarter of a raw sector's 2048 bytes.
+      -- block 3 = raw sector 0, quarter 3: byte 16 + 1536 = 1552 = ATA sector 3 + 16, its last byte 2063 =
+      -- sector 4 + 15 (two ATA sectors); block 7 = raw sector 1, quarter 3: 2352 + 16 + 1536 = 3904 = sector 7 + 320
+      u1_raw <= "01";
+      wait for 1 us;
+      n := cmds;
+      cdb6 := (x"08", x"00", x"00", x"03", x"01", x"00");
+      select_cmd(3, cdb6, "001");
+      data_in(512);
+      w := std_logic_vector(to_unsigned((3 * 256 + 8 + 16#1000#) mod 65536, 16));
+      check(buf(0) = w(15 downto 8) and buf(1) = w(7 downto 0), "raw 512-byte block 3: first word = sector 3, byte 16");
+      w := std_logic_vector(to_unsigned((4 * 256 + 7 + 16#1000#) mod 65536, 16));
+      check(buf(510) = w(15 downto 8) and buf(511) = w(7 downto 0), "raw 512-byte block 3: last word = sector 4, byte 14");
+      check(cmds = n + 1, "raw 512-byte block: one ATA command (2 sectors)");
+      finish(x"00", "READ(6) raw 512 block 3");
+      cdb10 := (x"28", x"00", x"00", x"00", x"00", x"07", x"00", x"00", x"02", x"00");   -- blocks 7 and 8
+      select_cmd(3, cdb10, "001");
+      data_in(1024);
+      w := std_logic_vector(to_unsigned((7 * 256 + 160 + 16#1000#) mod 65536, 16));
+      check(buf(0) = w(15 downto 8) and buf(1) = w(7 downto 0), "raw 512-byte block 7: first word = sector 7, byte 320");
+      -- block 8 = raw sector 2, quarter 0: 4704 + 16 = 4720 = sector 9 + 112
+      w := std_logic_vector(to_unsigned((9 * 256 + 56 + 16#1000#) mod 65536, 16));
+      check(buf(512) = w(15 downto 8) and buf(513) = w(7 downto 0), "raw 512-byte block 8: first word = sector 9, byte 112");
+      finish(x"00", "READ(10) raw 512 blocks 7, 8");
+      u1_raw <= "00";
+      wait for 1 us;
+
       ---------------------------------------------------------------- READ TOC
       cdb10 := (x"43", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"14", x"00");
       select_cmd(3, cdb10, "001");

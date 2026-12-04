@@ -222,6 +222,9 @@ architecture synthesis of mac_scsi is
    signal rw_byte   : unsigned(32 downto 0) := (others => '0');   -- its first data byte in the image
    signal rw_skip   : unsigned(8 downto 0) := (others => '0');    -- bytes before it in its first ATA sector
    signal rw_pos    : unsigned(11 downto 0) := (others => '0');   -- bytes taken of the block's ATA sectors
+   signal rw_len    : unsigned(11 downto 0) := (others => '0');   -- the block's data: 2048, or 512 after a MODE SELECT to
+                                                                  -- 512-byte blocks (the AppleCD driver's way to an HFS
+                                                                  -- partition on a 512-byte boundary: a quarter of a sector)
 
    -- generated data: a 256-byte buffer
    type t_buf is array (0 to 255) of std_logic_vector(7 downto 0);
@@ -433,6 +436,7 @@ begin
       variable v_u     : natural range 0 to 2;
       variable v_n     : unsigned(32 downto 0);
       variable v_lba   : unsigned(31 downto 0);
+      variable v_sec   : unsigned(31 downto 0);                     -- cue/bin: the raw sector of the block
       variable v_alloc : natural range 0 to 65535;
       variable v_plist : t_plist;
       variable v_pn    : natural range 0 to 6;
@@ -911,8 +915,10 @@ begin
                      to_status;
                   elsif v_n = 0 then
                      to_status;
-                  elsif tgt = 1 and u_raw /= "00" and u_shift = 2 then
-                     -- cue/bin: block by block (lba, remain stay in 2048-byte blocks)
+                  elsif tgt = 1 and u_raw /= "00" then
+                     -- cue/bin: block by block (lba, remain stay in the unit's blocks: 2048, or 512
+                     -- after a MODE SELECT - then a block is a quarter of a raw sector's data)
+                     if u_shift = 2 then rw_len <= to_unsigned(2048, 12); else rw_len <= to_unsigned(512, 12); end if;
                      rw_on   <= '1';
                      blk_lba <= lba;
                      rw_step <= 0;
@@ -1029,7 +1035,7 @@ begin
                   end if;
 
                when S_RD_B0 =>
-                  if rw_on = '1' and (rw_pos < resize(rw_skip, 12) or rw_pos >= resize(rw_skip, 12) + 2048) then
+                  if rw_on = '1' and (rw_pos < resize(rw_skip, 12) or rw_pos >= resize(rw_skip, 12) + rw_len) then
                      rw_pos <= rw_pos + 2;                                -- cue/bin: outside the block's data: taken, not sent
                      state  <= S_RD_NEXT;
                   elsif rx_valid = '0' then
@@ -1055,7 +1061,7 @@ begin
                   -- cue/bin: the last block's data complete - the STATUS phase now, while the raw
                   -- sector's tail is still taken from the board (the initiator reads the phase
                   -- right after its count; the status byte follows when the drain is done)
-                  if rw_on = '1' and remain = 1 and rw_pos = resize(rw_skip, 12) + 2048 then
+                  if rw_on = '1' and remain = 1 and rw_pos = resize(rw_skip, 12) + rw_len then
                      phase <= PH_ST;
                   end if;
                   if lpolled = '1' then
@@ -1068,27 +1074,39 @@ begin
                   end if;
 
                when S_RAW_CALC =>
+                  if u_shift = 2 then v_sec := blk_lba; else v_sec := shift_right(blk_lba, 2); end if;
                   -- cue/bin: the block's first data byte = rbase + block * ssize + offset, in three
                   -- steps (2352 = 2048 + 256 + 32 + 16, 2336 = 2048 + 256 + 32); then its ATA
                   -- sector, the bytes before it there, and 4 or 5 sectors to read
+                  -- (v_sec: the raw sector's number = the block in 2048-byte mode, the block / 4 in 512-byte
+                  -- mode, where the quarter adds 512 bytes each)
                   case rw_step is
                      when 0 =>
-                        rw_byte <= resize(u_rbase, 33) + shift_left(resize(blk_lba, 33), 11) + shift_left(resize(blk_lba, 33), 8);
+                        if u_shift = 2 then
+                           rw_byte <= resize(u_rbase, 33) + shift_left(resize(blk_lba, 33), 11) + shift_left(resize(blk_lba, 33), 8);
+                        else
+                           rw_byte <= resize(u_rbase, 33) + shift_left(resize(blk_lba(31 downto 2), 33), 11) + shift_left(resize(blk_lba(31 downto 2), 33), 8)
+                                      + shift_left(resize(blk_lba(1 downto 0), 33), 9);
+                        end if;
                         rw_step <= 1;
                      when 1 =>
                         if u_raw = "11" then
-                           rw_byte <= rw_byte + shift_left(resize(blk_lba, 33), 5) + 8;
+                           rw_byte <= rw_byte + shift_left(resize(v_sec, 33), 5) + 8;
                         elsif u_raw = "10" then
-                           rw_byte <= rw_byte + shift_left(resize(blk_lba, 33), 5) + shift_left(resize(blk_lba, 33), 4) + 24;
+                           rw_byte <= rw_byte + shift_left(resize(v_sec, 33), 5) + shift_left(resize(v_sec, 33), 4) + 24;
                         else
-                           rw_byte <= rw_byte + shift_left(resize(blk_lba, 33), 5) + shift_left(resize(blk_lba, 33), 4) + 16;
+                           rw_byte <= rw_byte + shift_left(resize(v_sec, 33), 5) + shift_left(resize(v_sec, 33), 4) + 16;
                         end if;
                         rw_step <= 2;
                      when others =>
                         lba     <= resize(rw_byte(32 downto 9), 32);
                         rw_skip <= rw_byte(8 downto 0);
                         rw_pos  <= (others => '0');
-                        if rw_byte(8 downto 0) = 0 then chunk <= to_unsigned(4, 9); else chunk <= to_unsigned(5, 9); end if;
+                        if rw_len = 2048 then
+                           if rw_byte(8 downto 0) = 0 then chunk <= to_unsigned(4, 9); else chunk <= to_unsigned(5, 9); end if;
+                        else
+                           if rw_byte(8 downto 0) = 0 then chunk <= to_unsigned(1, 9); else chunk <= to_unsigned(2, 9); end if;
+                        end if;
                         tf_step <= 0;
                         lpolled <= '0';
                         state   <= S_ATA_TF;

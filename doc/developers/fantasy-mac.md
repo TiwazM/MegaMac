@@ -5076,5 +5076,9 @@ protocol: it re-reads the old last link): red on the old model (byte count 70 = 
 green with the fix. Also seen in the warm dump: EtherTalk up, the live LAN's broadcasts streaming
 through the ring (560-byte frames: a 554-byte UDP broadcast, padded). **Build M6-txcfg-R6** from
 M6-dmatrace-R6: +0.249 (the reference's placement kept), saved with its firmware checkpoint at 01:15;
-not loaded yet - the board test (one Special > Restart with Ethernet selected, EtherTalk up at boot)
-is the next session's first step.
+**board-confirmed 2026-12-04:** loaded by JTAG (Steve's own `~/mega65-jtag-rs/target/release/m65rs`,
+the Studio volume was not mounted), the register filter and the DMA entries armed 60 s after the load,
+and the very first boot - a hard boot, the kind that failed 7 of 7 times on the three cores before -
+came up with EtherTalk: scr=0028 (RXEN|ST), 29 frames sent and 77 received by the time the Finder
+was up, dmn=B209 from the LAN's broadcasts (the open itself long pushed out of the ring by them).
+The failed open of 2026-11-07..23 is closed; M6-txcfg-R6 = the REF.

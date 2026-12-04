@@ -370,6 +370,7 @@ verbatim so upstream merges stay easy:
   the echo 4 bytes short; seen with **sonic-dmatrace** (ee3f6ac: the SONIC's DMA accesses as ring
   entries, firmware `e`/`E`, `sonicframe.py`). Rules: no RAM read before the Finder is up (a 64 KB
   dump starves the disk service: "System file may be damaged"); arm the trace >= 60 s after a load.
+  **M6-txcfg-R6 board-confirmed 2026-12-04: EtherTalk up on the first hard boot (scr=0028) = the REF.**
   History "2026-11-23/24". Open: Disk Copy 6.3.3 bombs (type 1)
   with the QDAccel INIT, -8819 without; "unreadable disk, 2,047.9 GB" at some boots (an imageless SCSI
   target at the ROM's scan) - always Eject.

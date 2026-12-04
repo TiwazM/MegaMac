@@ -5081,4 +5081,5 @@ the Studio volume was not mounted), the register filter and the DMA entries arme
 and the very first boot - a hard boot, the kind that failed 7 of 7 times on the three cores before -
 came up with EtherTalk: scr=0028 (RXEN|ST), 29 frames sent and 77 received by the time the Finder
 was up, dmn=B209 from the LAN's broadcasts (the open itself long pushed out of the ring by them).
+A second Special > Restart passed too (no X on the network extension, scr=0028, 58 sent / 93 received).
 The failed open of 2026-11-07..23 is closed; M6-txcfg-R6 = the REF.

@@ -5120,3 +5120,38 @@ Card Tool's copy of DISK01.IMG opens in Disk Copy 6.3.3 and "System 7.5.5 Update
 end of file: that kind wants a partition map, so a naked floppy has no kind in Disk Copy and the DC42
 header on the copy is the way (5013f18). The drive queue / VCB readers of today: `ramdump` $308 and
 the element's size words at +12/+14 for qType 1 (the four bytes before it are the drive flags).
+
+**2026-12-04 (afternoon): "<No disk>" on the mount lines, and cue/bin CDs.** Steve's two asks after
+the Disk Copy morning. (1) **No disk** (c00cefa, firmware only, patched into M6-txcfg-R6 as
+`patched-nodisk.bit` and loaded 12:03): the framework's virtual browser entries (M2M exception 17,
+`BROWSE_EXTRA`, Megamiga's partitions) give the CD: and Floppy: browsers a `<No disk>` first entry;
+chosen, the Shell hands `PREP_LOAD_IMAGE` an empty handle with `SF_VIRTUAL` set, and that ejects
+instead of mounting: `DISK_EJECT` (the CD's sectors 0 = MEDIUM NOT PRESENT for the AppleCD driver's
+poll, the engine off, the image free for the shared folder; refused with the known message while the
+Mac holds the disc) and `FLOP_EJECT` (the floppy target's sectors 0: the Floppy extension's poll finds
+no disk and unmounts; the target stays for the next 0 -> n insertion). The drive-queue reading of the
+morning: a disk the Finder calls unreadable is found by its drive number there, not guessed.
+(2) **cue/bin** (921d9d2, 6c2a434; build M6-cuebin-R6 from M6-txcfg-R6): z486's cdimage.asm is the
+model (1700 lines: cues with audio, WAVE, several files, pregaps, a track table in its CD model); the
+Macintosh path has no CD audio, so MegaMac takes the data subset. `mac_scsi.vhd` gets a raw-sector
+mode for the CD unit: `u1_raw` (1 MODE1/2352 with the data at 16, 2 MODE2/2352 at 24, 3 MODE2/2336
+at 8) and `u1_rbase` (the image's byte of block 0); each 2048-byte block is read as the 4 or 5 ATA
+sectors that hold it (its first byte = rbase + block x ssize + offset, computed in three clocks as
+shifts: 2352 = 2048 + 256 + 32 + 16), the words before and after its data are taken from the board but
+not sent (`S_RD_NEXT`), one ATA command a block (`S_RAW_CALC` between blocks), and the STATUS phase
+is shown the moment the last block's data is out while the raw tail still drains - the firmware's
+53C96 dialogue reads the phase right after its count (the bench caught the lingering DATA IN first).
+The SCSI config words: $E the kind, $10/$11 the base, a 5-bit decode in mega65.vhd (the vector 203
+bits through main/mac_io); `u1_sects` carries 4 x the blocks. The firmware: the CD: line goes through
+`CD_PREP` in a new code bank 4 (`BANK_CD`, 658 words): the first 16 bytes by `FDH_RDW` - the sync
+pattern 00 FF x 10 00 = a raw .bin (MODE2 by byte 15), else text under 32K = a cue (an ISO is 36K at
+least), parsed streaming through `f32_fread` with a one-character pushback: `FILE "name" BINARY` (one;
+opened by `f32_fopen` on the cue's device = its folder; a second file before the data track, WAVE or
+MOTOROLA refused), `TRACK nn MODEx/size` (the first must be data), `INDEX 01 mm:ss:ff` (frames x the
+kind's sector size = the base, `mulu32`), the reading stops after the data track. `DISK_PREP` exempts
+a raw image from the whole-512-sectors rule (the engine gets the whole ones; the last block's tail may
+sit in a partial sector - a Mac CD's last block is rarely read), writes the raw words and the SCSI
+count as 4 x size / ssize (`divu32`). tb_scsi: four raw cases (a MODE1 block, two blocks = two ATA
+commands, MODE2/2336, a pregap base) against the ATA model's pattern. ROM: 32737/32768 words - the
+next text goes to the rodata device. `CORE/tools/iso2bin.py` wraps an ISO as a MODE1/2352 bin + cue
+for the board test (`~/Desktop/megamac/cuebin/tools.bin/.cue` = the tools ISO).

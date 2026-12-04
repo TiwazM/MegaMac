@@ -5385,3 +5385,21 @@ record's 1.88 for the first time), Towers 1.36 -> 1.44, Permute 1.02 -> 1.11, Qu
 FPU 0.95 -> 0.97, 8-bit 1.23 -> 1.25, 16-bit 1.39 -> 1.42, Graf/B&W/2-bit unchanged at ~0.55
 (the ROM's drawing against the VRAM, still). Speedometer's loops are straight bodies and show
 3-9 %; the push-then-load and byte-loop gains are StuffIt's to show.
+
+**2026-12-05 (00:xx): the unstuff is page-table walks.** M8-r2-R6 takes the 4 MB archive from 10-11
+to 8:20 min (EtherTalk on; ~8 KB/s, ~5,000 CPU clocks a byte: no fetch or load path explains that).
+The trace device's counters sampled every 10 s during the run (two `t` dumps, the differences; the
+counters count since the Mac's reset): **~250,000 table walks a second**, 200-400 k line fills,
+700 k-1 M writes, 0.2-0.8 M L2 hits (idle: 24 k walks/s, 43 k fills/s). `move16_asm/pipe3.s` (the
+pipe2 setup with $200000-$2FFFFF mapped in 8 KB pages; K pages 128 KB apart = one ATC set, one load
+each, 256 a window): K = 4 (fits the four ways) 11.0 clocks a turn, K = 5/6/7 (a walk every load)
+~101 - **a walk costs ~90 CPU clocks** (2.1 us: the walker's descriptor reads enter the island's
+SDRAM queue directly, `n_walk` in ap040_island.v, never the L2); a store that walks 75. 250 k x 90 =
+54 % of the 42 MHz, the fills another 15-25 %: StuffIt's decoder gets a quarter of the machine. The
+data ATC is 16 sets x 4 ways (the 040's size, with a 20-clock walk behind it); the decoder's working
+set aliases in those sets. The finer PC profile (`pcprof.py -b 16`, 25 s) agrees: the time sits on
+the loads (`$03932D50`, `$039383F0`, `$03933270` buckets at 3-4 % each). **Round 3 = the MMU side:**
+the walker's reads through the L2 (a descriptor hit ~10 clocks: 3 x; the U/M write-backs update it
+too), then a 64-set ATC (x 4; the read paths' `iatc`/`datc` copies grow with it). Also noted: the
+glitch of the "games" window at 256 colours (short dashes left in an erased area) does NOT happen
+with the QDAccel acceleration off - the extension's fill path, to be chased with its counters.

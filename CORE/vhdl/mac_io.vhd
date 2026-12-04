@@ -113,7 +113,8 @@ entity mac_io is
       ata_data_i     : in  std_logic_vector(15 downto 0) := (others => '0');
       ata_ready_i    : in  std_logic := '0';
       scsi_act_o     : out std_logic;
-      scsi_state_o   : out std_logic_vector(5 downto 0)    -- the units: locked, medium, ejected (mac_scsi.vhd)
+      scsi_state_o   : out std_logic_vector(5 downto 0);   -- the units: locked, medium, ejected (mac_scsi.vhd)
+      scsi_log_o     : out std_logic_vector(69 downto 0)   -- scsi-log (2026-12-04): each command, for the trace ring
    );
 end entity mac_io;
 
@@ -446,7 +447,8 @@ begin
          ata_data_i   => ata_data_i,
          ata_ready_i  => ata_ready_i,
          activity_o   => scsi_act_o,
-         state_o      => scsi_state_o
+         state_o      => scsi_state_o,
+         log_o        => scsi_log_o
       ); -- i_scsi
 
    -- the RTC/PRAM chip on PB0 (data), PB1 (clock), PB2 (enable, low)

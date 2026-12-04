@@ -350,6 +350,8 @@ architecture synthesis of main is
    -- island's coherency handshake, one at a time each (the arbiters below)
    signal sn_dm_req, sn_dm_we, sn_dm_ack : std_logic := '0';
    signal sn_dm_addr       : std_logic_vector(25 downto 2);
+   signal sn_dma           : std_logic_vector(69 downto 0);   -- the SONIC's DMA records (sonic-dmatrace)
+   signal scsi_log         : std_logic_vector(69 downto 0);   -- the SCSI commands (scsi-log): both into eth_dma_o
    signal sn_dm_be         : std_logic_vector(3 downto 0);
    signal sn_dm_data       : std_logic_vector(31 downto 0);
    signal rb_dm_req, rb_dm_ack : std_logic := '0';
@@ -540,8 +542,13 @@ begin
          tx_busy_i      => eth_tx_busy_i,
          dbg_o          => eth_dbg_o,
          dbg2_o         => eth_dbg2_o,
-         dma_o          => eth_dma_o
+         dma_o          => sn_dma
       ); -- i_sonic
+
+   -- the trace's DMA entries: the SONIC's accesses, and the SCSI commands between them (scsi-log,
+   -- 2026-12-04; a command in the same clock as a DMA record is lost - they never coincide in
+   -- practice, the driver waits for its data)
+   eth_dma_o <= sn_dma when sn_dma(69) = '1' else scsi_log;
 
    -- (ram-copy, 2026-11-16) the RAM side of the blitter's copy from RAM
    i_ramblit : entity work.mac_ramblit
@@ -699,7 +706,8 @@ begin
          ata_data_i   => ide_data_i,
          ata_ready_i  => ide_ready_i,
          scsi_act_o   => open,
-         scsi_state_o => scsi_state_o
+         scsi_state_o => scsi_state_o,
+         scsi_log_o   => scsi_log
       ); -- i_mac_io
 
    -- the ADB devices' sources: the MEGA65 keyboard and the DB9 mouse

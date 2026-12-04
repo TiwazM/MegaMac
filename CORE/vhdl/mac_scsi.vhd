@@ -90,6 +90,11 @@ entity mac_scsi is
       -- REMOVAL: the Mac holds the disc, a mount must wait for its eject), 3..2 a medium,
       -- 5..4 ejected
       state_o        : out std_logic_vector(5 downto 0);
+      -- scsi-log (2026-12-04): every command as it is decoded, for the trace ring in the DMA
+      -- entries' format (mac_sonic dma_o): [69] strobe, [68] 0, [67..66] the target (0 disk,
+      -- 1 CD, 2 floppy), [65..64] its block size shift (0 = 512, 2 = 2048), [63..32] $CD, the
+      -- opcode, the transfer length (16), [31..0] the LBA (6-byte CDBs: 21 bits)
+      log_o          : out std_logic_vector(69 downto 0);
 
       -- the SCSI bus (mac_esp.vhd)
       sel_stb_i      : in  std_logic;                      -- a selection attempt
@@ -222,6 +227,10 @@ architecture synthesis of mac_scsi is
    signal rw_byte   : unsigned(32 downto 0) := (others => '0');   -- its first data byte in the image
    signal rw_skip   : unsigned(8 downto 0) := (others => '0');    -- bytes before it in its first ATA sector
    signal rw_pos    : unsigned(11 downto 0) := (others => '0');   -- bytes taken of the block's ATA sectors
+   signal log_stb   : std_logic := '0';                           -- scsi-log
+   signal log_be    : std_logic_vector(3 downto 0) := (others => '0');
+   signal log_addr  : std_logic_vector(31 downto 0) := (others => '0');
+   signal log_data  : std_logic_vector(31 downto 0) := (others => '0');
    signal rw_len    : unsigned(11 downto 0) := (others => '0');   -- the block's data: 2048, or 512 after a MODE SELECT to
                                                                   -- 512-byte blocks (the AppleCD driver's way to an HFS
                                                                   -- partition on a 512-byte boundary: a quarter of a sector)
@@ -419,6 +428,7 @@ begin
                           (unsigned(sel_id_i) = G_ID_CD   and u1_present_i = '1') or
                           (unsigned(sel_id_i) = G_ID_FLP  and u2_present_i = '1') else '0';
    sel_ok_o   <= sel_ok;
+   log_o      <= log_stb & '0' & log_be & log_addr & log_data;   -- scsi-log
 
    ata_sel_o   <= ata_sel;
    ata_rw_o    <= ata_rw;
@@ -483,6 +493,7 @@ begin
          attn_clr  <= '0';
          eject_set <= '0';
          lock_set  <= '0';
+         log_stb   <= '0';
          lock_clr  <= '0';
 
          ------------------------------------------------------------------
@@ -562,6 +573,16 @@ begin
                   end if;
 
                when S_DECODE =>
+                  -- scsi-log: the command for the trace ring
+                  log_stb <= '1';
+                  log_be  <= std_logic_vector(to_unsigned(tgt, 2)) & std_logic_vector(to_unsigned(bs_shift(v_u), 2));
+                  if cdb(0)(7 downto 5) = "000" then
+                     log_addr <= x"CD" & cdb(0) & x"00" & cdb(4);
+                     log_data <= "00000000000" & cdb(1)(4 downto 0) & cdb(2) & cdb(3);
+                  else
+                     log_addr <= x"CD" & cdb(0) & cdb(7) & cdb(8);
+                     log_data <= cdb(2) & cdb(3) & cdb(4) & cdb(5);
+                  end if;
                   -- the unit's parameters
                   if tgt = 0 then
                      u_cdrom <= u0_cdrom_i; u_wprot <= u0_wprot_i or u0_cdrom_i; u_sects <= unsigned(u0_sects_i);

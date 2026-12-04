@@ -6075,7 +6075,7 @@ SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or t
 
 CDP_TOK         .EQU    16                      ; a word of the cue (15 characters)
 CDP_NAME        .EQU    64                      ; a FILE's name (63 characters)
-CDP_FRAME       .EQU    113                     ; [pushback 1][replay index 1][header 16][token 16][name 64][FDH 15]
+CDP_FRAME       .EQU    98                      ; [pushback 1][replay index 1][header 16][token 16][name 64]
 
 B4_CD_PREP      INCRB
                 MOVE    R10, @--SP
@@ -6094,8 +6094,11 @@ B4_CD_PREP      INCRB
                 ADD     18, R12                 ; R12: the token
                 MOVE    R12, R4
                 ADD     CDP_TOK, R4             ; R4: the FILE's name
-                MOVE    R4, R6
-                ADD     CDP_NAME, R6            ; R6: the FILE's handle
+                MOVE    CD_FDH, R6              ; R6: the FILE's handle - static, never on the stack: the FAT32
+                                                ; library remembers the handle that filled its sector buffer BY
+                                                ; ADDRESS (hard rule 11) and asks it to write back at the next
+                                                ; open; a dead stack address there stopped the core with "file
+                                                ; selected not found" on the second mount (board, 2026-12-04)
                 XOR     R5, R5                  ; R5: bit 0 a FILE is open, bit 1 the data track is known
 
                 ; the first 16 bytes (the handle stands at its start; this library's seek only
@@ -6285,15 +6288,22 @@ _CDP_INDEX      MOVE    R5, R1
 _CDP_END        MOVE    R5, R1
                 AND     2, R1
                 RBRA    _CDP_ECUE, Z
-                MOVE    R0, R8                  ; the cue to its end: the Shell streams nothing of it
-                MOVE    R0, R9
+                MOVE    R6, R8                  ; the FILE is what DISK_PREP mounts
+                MOVE    1, R9
+                RSUB    DISK_PREP, 1
+                MOVE    R8, R2                  ; its result
+                MOVE    R9, R3
+                MOVE    R0, R8                  ; then the cue to its end: the Shell streams nothing of it,
+                MOVE    R0, R9                  ; and the sector buffer's owner is the Shell's handle again
                 ADD     FAT32$FDH_SIZE_LO, R9
                 MOVE    @R9, R9
                 MOVE    R0, R10
                 ADD     FAT32$FDH_SIZE_HI, R10
                 MOVE    @R10, R10
                 RSUB    FAT32$FILE_SEEK, 1
-                MOVE    R6, R0                  ; the FILE is what DISK_PREP mounts
+                MOVE    R2, R8
+                MOVE    R3, R9
+                RBRA    _CDP_RET, 1
 _CDP_PLAIN      MOVE    R0, R8
                 MOVE    1, R9
                 RSUB    DISK_PREP, 1
@@ -6508,6 +6518,7 @@ FLP_ON          .BLOCK 1                        ; mounted
 FLP_SECTS       .BLOCK 2                        ; the image's sectors (lo, hi)
 CD_RAW          .BLOCK 1                        ; cue/bin (2026-12-04): the CD image's sector kind (SCSI_RAW)
 CD_RBASE        .BLOCK 2                        ; and the byte of its block 0 (lo, hi): CD_PREP -> DISK_PREP
+CD_FDH          .BLOCK 15                       ; a cue's FILE: its handle (FAT32$FDH_STRUCT_SIZE; static, hard rule 11)
 FLP_IBASE       .BLOCK 2                        ; unit 0 LBA of the image, of the virtual blocks
 FLP_VBASE       .BLOCK 2
 ATA_UNIT        .BLOCK 1                        ; the ATA server's command: unit 0 / 1 (0x10)

@@ -45,7 +45,9 @@ module tb_move16;
 	wire        nresetout, dbg_halted, cache_maint, ids_rdy, mac_overlay; wire [1:0] ids_cons;
 
 	ap040_island #(
-		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(0), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(0),
+		// MegaMac 2026-12-05: RAS and BTB on = the board's CPU040_OPTS 831 since M8 round 2 (the
+		// bench ran pipe.s with them off and reported the pre-round-2 clocks)
+		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(1), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(0), .BTB(1),
 		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(14)
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(1'b1), .berr(1'b0),

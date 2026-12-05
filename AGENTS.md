@@ -426,7 +426,22 @@ verbatim so upstream merges stay easy:
   is the block RAM's zero initialisation (`ap040_dpram.v` and the `iatc`/`datc` copies zero themselves
   under `ifndef SYNTHESIS` - a plain reg array's X hung the first translated fetch in simulation,
   found with tb_move16 TRACE=8). Rule: no more flop arrays indexed by the ATC set. Build M8-r3b-R6
-  (+0.271, 95.0k LUTs = the REF candidate). History "2026-12-05 (early morning)".
+  (+0.271, 95.0k LUTs). **On the board 2026-12-05 = the REF: boots, Speedometer flat against r2
+  (integer 1.92, FPU 0.96, 16-bit 1.45), the unstuff 8:20 -> 8:06 - three percent, not the half the
+  walk counters promised; the walks were a symptom or are still there (a flush between them), to be
+  measured on the rerun (counters, pcprof, the RAM ring). `wk` reads 0 since walk-l2 (the walker's
+  misses are fills).** History "2026-12-05 (early morning)". **Measured (midday): the memory side is a
+  quarter of r2's and the CPU is 98 % in StuffIt's C++ decoder - the time is the CALL FRAMES (link, pushes,
+  pops, unlk, rts; a call per bit, a virtual call per byte, byte/word pushes that leave callees on a 2-mod-4
+  stack). `move16_asm/pipe4.s` (the island bench, RAS/BTB on: `tb_move16.sv` now matches the board's 831; the
+  other island benches still run RAS off): the six-register C call 50 clocks (128 at 2 mod 4), four pushes
+  3.8 each, four 2-mod-4 pops 28 clocks instead of 9. TRACE=5: stores drain ONE PER FOUR CLOCKS (the FIFO
+  fills, the cache's 2-cycle hit accepts nothing in its ack clock, the bus unit idles a clock between
+  stores), and the fast data path refuses every misaligned read (`dfp_ok_q`: aligned only) - six clocks
+  through the slot, ten for a line crossing. Round 4 = the store throughput, then the misaligned stack.
+  Bench traps: tb_move16 writes its parameters at byte $800 (keep code out of $800-$80F); two vvp side by
+  side overrun a 20-min `timeout`, which kills vvp before it flushes. `CORE/tools/runprobe.sh` = counters
+  around pcprof rounds. History "2026-12-05 (midday)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

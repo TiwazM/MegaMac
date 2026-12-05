@@ -5501,3 +5501,77 @@ stale programs and the race, pipe3 (walk cost unchanged: pass 1..10 = 3005/12633
 dmastress x 6, misalign x 2) and `run_upstream.sh` running while the build ran (the upstream
 suite's first run had failed in the hoister because two scripts refreshed `work/rtl` at once - a
 tooling collision, not a core problem). Build **M8-r3b-R6** from M8-r2-R6: **+0.271 ns**, 95.0k LUTs (r2: 95.2k - the MMU is smaller than before atc-64), 172 BRAM tiles (+1.5), 92.6 % of the nets reused, no congestion warning.
+
+**M8-r3b-R6 on the board (2026-12-05, 10:15):** boots at the first JTAG load, the Finder up (the
+HDMI capture through MEGA65 Studio shows it; the serial `screenshot.py` assumes 640x480 and turns
+the 832x624 8-bit desktop into stripes - capture first, next time). Speedometer runs through and is
+flat against r2, as expected (its loops never walk): CPU 1.73 / 1.73, integer average 1.91 -> 1.92,
+FPU 0.97 -> 0.96, 8-bit 1.25 -> 1.27, 16-bit 1.42 -> 1.45, Graf 0.54, B&W 0.59, Disk 2.85. **The
+unstuff: 8:20 -> 8:06 min** (network off both times) - three percent from a round that cut the
+walk from ~90 to ~26 clocks and quadrupled the ATC, after the counters had put the walks at half
+the machine. So either the 250,000 walks a second were not the cost they looked (the time sits
+elsewhere, the walks were a symptom), or they are still there (a flush between them - a PFLUSHA
+empties all 512 entries as it emptied 128, and the OS flushes on every MMU mode swap - or
+descriptors that the walker must write back on every visit), and the ATC size never mattered.
+The trace's `wk` counter cannot say: since walk-l2 the walker's misses enter the queue as line
+fills (`fp_walk` 0 on this core). Next: the unstuff rerun with the counters sampled (fills,
+writes, L2 hits per 10 s against r2's 200-400 k / 0.7-1 M / 0.2-0.8 M) and `pcprof.py` at 16-byte
+buckets, then the ring on the RAM filter during the run (the access pattern of the hot loop, and
+whether PFLUSH or TC writes appear - a `movec` to TC is a supervisor instruction the ring does not
+see, but the walks it causes are).
+
+### 2026-12-05 (midday): where the unstuff's time really is - the call frames
+
+The probe (`CORE/tools/runprobe.sh`: the trace counters around 25-second `pcprof.py -b 16` profiles)
+during the unstuff on M8-r3b-R6: fills 37-71 k/s, writes 140-224 k/s, L2 hits 42-95 k/s - a quarter of
+r2's (200-400 k / 0.7-1 M / 0.2-0.8 M), the walks gone, the SDRAM nearly idle - and the CPU 98.4 % in
+StuffIt's decoder in RAM ($03932xxx-$03938xxx), 1.6 % in the ROM. The code read out of RAM (`ramdump.py`,
+capstone) with the samples per instruction: the hot spots are the instruction after every `link.w`
+(the `movem.l`/`move.l` push through the fresh a7: `$393300A` 3.6 %, `$3932F8E` 1.8 %, `$3932F1E` 1.2 %,
+`$393412A` 1.3 %), the pops and `unlk`/`rts` (`$3932F82`/`$3932FFC` 1.2 %), loop heads behind taken
+branches (`$3932F48` 1.4 %, `$3932D58` 2.2 %), the `divu.l`s of the bit reader, the reload after a
+read-modify-write (`$3933278` 1.4 %). A C++ decoder: a function call per bit (`$3933004`: link, two
+pushes, the shift, two pops, unlk, rts), a virtual call per output byte through `movea.l (a7),a0 /
+movea.l (a0),a1 / movea.l $c(a1),a1 / jsr (a1)`, a CRC call per byte, and `move.b d4,-(a7)` /
+`move.w #$ffff,-(a7)` pushes that leave the callees on a 2-mod-4 stack. Speedometer says the same from
+the other side: the call-heavy rows are BELOW a 33 MHz Quadra 800 at 42 MHz (Permute 1.11 vs 1.28,
+Dhrystone 1.20 vs 1.45, Queens 1.26 vs 1.31) while the array loops are far above. The disk is not in
+it (so the RAM-disk experiment can only confirm that).
+
+**`move16_asm/pipe4.s`** = those sequences on the island bench (1024 turns, CPU clocks a turn; the
+bench with RAS and BTB on = the board's 831 - `tb_move16.sv` had RAS(0) and no BTB and reported the
+pre-round-2 clocks for pipe.s, so it now instantiates the island with `.RAS(1), .BTB(1)`; the other
+island benches still run with RAS off): the six-register C call (push arg, bsr, link, movem.l 6 regs,
+a load, movem.l pop, unlk, rts, addq) **50.1**; the one-bit reader call 35.1; the CRC call 94.0; the
+`divu.l <mem>` loop 34.1 (the divide ~27, the 040's 38); the virtual call with a memory operand pushed
+25.1; the RMW + reload 8.1; link/push/pop/unlk 12.7; two pushes + two pops 12.7; four back-to-back
+pushes 19.0 (**3.8 a push**), four pops 13.1 (2.4 a pop); and on a 2-mod-4 stack: the C call **128.1**,
+the bit reader 91.1, push/push/pop/pop 20.1, four pushes with one line crossing 23.8, **four pops with
+one line crossing 37.1**. (A bench trap on the way: tb_move16 writes SRC/DST/N/PASSES into memory at
+byte $800 at reset - a program's code must keep clear of $800-$80F; pipe4's first layout ran through
+it, which made its window 12 run garbage and the 17-window version hang in the warm-up. And two vvp
+side by side exceeded the 20-minute `timeout`, which kills vvp before it flushes its output: run them
+alone or with a longer limit.)
+
+TRACE=5 (the data side clock by clock) on the two tell-tale windows: **(1) stores drain one per four
+clocks** - the posted-store FIFO (4 deep) fills on the first four pushes, then every store is request /
+held / acknowledge / advance: the cache's hit takes two cycles request-to-ack and accepts nothing in
+its ack clock (`!ack_r`), the bus unit raises the next request only after an idle clock (`idle =
+!mem_req`), so the pipe runs at the drain rate on every push sequence - the eight pushes of a C prologue
+= 32 clocks; a real 040 retires a store a clock. **(2) a pop at 2 mod 4 is refused by the fast data path**
+("fast 0" on every one: `dfp_hit` wants the access inside one aligned longword), goes through the read
+slot into the cache (C_LOOK, C_LOOK2) and comes back after six clocks, one at a time; the one that
+crosses a 16-byte line is split into two word reads by the bus unit (`misal`, MISPLIT 1) and takes ten
+(twelve more on its first miss). Four pops: 28 clocks instead of 9. The same pop aligned: the fast
+path answers in two, pipelined.
+
+**Round 4 therefore = the store throughput and the misaligned stack**, in that order: (a) a store every
+two clocks and then every clock - the FIFO's next store issued in the ack clock, the cache accepting a
+store in its ack clock (the tag compare of the next store overlapped with the data write of the last;
+or the store hit decided in the fast path's copy of the tags, as the reads are); (b) in-line misaligned
+reads answered by the fast data path from the line's two words (the cache's C_LOOK2 already has the
+two-word extract), in-line misaligned stores through the update path's merge; (c) a line-crossing
+longword as two back-to-back pieces that neither wait for the FIFO to drain nor go out as serialized
+words. Open until the next unstuff on the board: how much of StuffIt's time runs on a 2-mod-4 stack
+(the ring on the RAM filter during the run: the addresses under the hot PCs). The `wk` counter is
+blind since walk-l2 (a walker miss is a fill).

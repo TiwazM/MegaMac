@@ -5686,6 +5686,11 @@ Quicksort 1.97 (1.32), Bubble Sort 1.73 (1.33), Queens 1.50 (1.31), Puzzle 1.89 
 this morning (Dhrystone, Permute) gained most, as the 2-mod-4 frames predicted. FPU average 0.96 ->
 1.07 (Q800 0.98; FFT 0.93, KWhet 1.20, Matrix 1.09). Colour: B&W 0.59 -> 0.61, 2 bit 0.55, 4 bit
 0.72 -> 0.79, 8 bit 1.27 -> 1.33, 16 bit 1.45 -> 1.49, average 0.95. Graf 0.55, Disk 3.01, Math
-24.60, PR 1.15. One oddity to watch: the headline CPU figure reads 1.57 against 1.73 on r3b while
-every integer row rose - whatever that composite measures, recheck it on the next run before
-reading anything into it.
+24.60, PR 1.15. One oddity: the headline CPU figure reads 1.57 against 1.73 on r3b while every
+integer row rose. **A second run reproduced every figure to the hundredth (CPU 1.56, integer 2.35,
+FPU 1.07, 8 bit 1.34, 16 bit 1.50)**, so that composite really lost 10 % on r4 - something in its
+instruction mix got slower with the chain, the fast path's misaligned reads or the one-clock merge,
+and pipe4.s has no window that moved the wrong way. Open: profile the CPU test alone with
+`pcprof.py` (Steve starts just that test), read its hot routine out of RAM, and put its sequence
+into pipe4.s against r3b's RTL (git `2a51ad9` for the island files) before anything else is built
+on r4.

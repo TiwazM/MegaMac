@@ -463,8 +463,9 @@ verbatim so upstream merges stay easy:
   writes, 453 push sequences, all at 2 mod 4 - the app's and the system's), so dfp-mis/mis-one hit every
   push, pop, call and return. **The unstuff 8:06 -> 6:10 on M8-r4-R6** (board, 2026-12-05 19:10);
   Speedometer integer average 1.92 -> 2.35 (every row above the Quadra 800 now; Dhrystone 1.20 ->
-  1.61, Permute 1.11 -> 1.62), FPU 0.96 -> 1.07, 8 bit 1.33, 16 bit 1.49; the headline CPU figure
-  1.73 -> 1.57 is unexplained (recheck). History "2026-12-05 (afternoon)".
+  1.61, Permute 1.11 -> 1.62), FPU 0.96 -> 1.07, 8 bit 1.33, 16 bit 1.49; **the headline CPU figure
+  1.73 -> 1.56 is a real 10 % loss (two runs identical) - OPEN: profile that test alone (pcprof) and
+  bench its sequence against r3b's island before building on r4.** History "2026-12-05 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

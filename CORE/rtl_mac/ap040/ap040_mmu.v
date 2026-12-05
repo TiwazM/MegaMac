@@ -199,34 +199,42 @@ endfunction
 // preservation and the lookup guard remain single-cycle.
 localparam EW   = 45;            // {tag[16:0], pa[19:0], attr[7:0]}
 localparam ROWW = 4*EW;
+// MegaMac 2026-12-05 (M8 round 3, atc-64): SB set bits per bank - 6 = 64 sets x 4 ways x 2
+// banks = 512 entries (the 68040's own ATCs are 16 sets: SB = 4, the value until today).
+// StuffIt's unstuff made 250,000 table walks a second on the board, its working set aliasing
+// in 16 sets; the tag keeps its 17 bits (redundant over the extra set bits, harmless), the
+// row RAM grows to 2^(SB+1) rows, the validity flops to 4 x that, the read paths' copies
+// (iatc/datc) to 2^SB rows.
+localparam SB   = 6;
+localparam NROW = 2 << SB;       // rows: {bank, set}
 
-reg         atc_v    [0:127];
-reg   [1:0] atc_rr   [0:31];    // round robin per {bank, set}
+reg         atc_v    [0:4*NROW-1];
+reg   [1:0] atc_rr   [0:NROW-1]; // round robin per {bank, set}
 // ATC entries survive RSTI.  Clear them only at FPGA configuration/cold
 // start; the initialized flag makes later nreset assertions architectural
 // warm resets.
 reg         atc_reset_seen = 1'b0;
 
 wire        a_super = c_fc[2];
-wire  [3:0] a_set   = tc_p ? c_addr[16:13] : c_addr[15:12];
+wire [SB-1:0] a_set = tc_p ? c_addr[SB+12:13] : c_addr[SB+11:12];
 wire [16:0] a_tag   = tc_p ? {a_super, c_addr[31:17], 1'b0}
                            : {a_super, c_addr[31:16]};
-wire  [4:0] a_row   = {c_instr, a_set};
+wire [SB:0] a_row   = {c_instr, a_set};
 
 // port A: lookup reads, and the PFLUSH/PTEST sweep while the core is
 // stalled behind pf_req/pt_req.  port B: the walker's fill row -- its
 // address holds {f_bank, f_set} for the whole walk, so q_b carries the
 // row to compose the read-modify-write fill from.
 reg         sweep_on;
-reg   [5:0] sweep_cnt;
+reg [SB+1:0] sweep_cnt;
 wire        fill_we;             // assigned below the walker state decls
-wire  [4:0] sweep_row = sweep_cnt[4:0];
+wire [SB:0] sweep_row = sweep_cnt[SB:0];
 wire [ROWW-1:0] row_q, frow_q;
 
 // free-running one-clock lookup pipe: the request is level-held, so the
 // piped row is judged fresh when it still describes the live request.
 // Sweeps and fill writes poison the pipe for one clock.
-reg   [4:0] l_row;
+reg  [SB:0] l_row;
 reg  [16:0] l_tag;
 reg         l_ld;
 always @(posedge clk) begin
@@ -341,11 +349,11 @@ wire walk_err = w_active && w_issued && walker_berr;
 // q_b has been holding the fill row since the walk started (address_b is
 // stable), so the compare and the read-modify-write composition are
 // combinational over it.
-wire  [3:0] f_set = tc_p ? w_la[16:13] : w_la[15:12];
+wire [SB-1:0] f_set = tc_p ? w_la[SB+12:13] : w_la[SB+11:12];
 wire [16:0] f_tag = tc_p ? {w_super, w_la[31:17], 1'b0}
                          : {w_super, w_la[31:16]};
 reg         f_bank;
-wire  [4:0] fill_row = {f_bank, f_set};
+wire [SB:0] fill_row = {f_bank, f_set};
 wire [EW-1:0] f_w0 = frow_q[0*EW +: EW];
 wire [EW-1:0] f_w1 = frow_q[1*EW +: EW];
 wire [EW-1:0] f_w2 = frow_q[2*EW +: EW];
@@ -373,7 +381,7 @@ wire [ROWW-1:0] fill_wrow = {
 // robin pointer has already advanced under f_way's feet
 assign fill_we = (wst == W_FILL) && !w_active && ce;
 
-ap040_dpram #(5, ROWW) atc_ram
+ap040_dpram #(SB + 1, ROWW) atc_ram
 (
 	.clock     (clk),
 	.address_a (sweep_on ? sweep_row : a_row),
@@ -515,8 +523,8 @@ always @(posedge clk) begin
 		pf_done <= 0;
 		sweep_on <= 0; sweep_cnt <= 0; sw_pt <= 0;
 		if (!atc_reset_seen) begin
-			for (k = 0; k < 128; k = k + 1) atc_v[k] <= 0;
-			for (k = 0; k < 32; k = k + 1) atc_rr[k] <= 0;
+			for (k = 0; k < 4*NROW; k = k + 1) atc_v[k] <= 0;
+			for (k = 0; k < NROW; k = k + 1) atc_rr[k] <= 0;
 		end
 		atc_reset_seen <= 1;
 	end
@@ -548,7 +556,7 @@ always @(posedge clk) begin
 					// core is stalled behind pf_req the whole time and
 					// PFLUSH is rare, so the ~34 cycles are free.
 					if (pf_mode == 2'b11) begin
-						for (k = 0; k < 128; k = k + 1) atc_v[k] <= 0;
+						for (k = 0; k < 4*NROW; k = k + 1) atc_v[k] <= 0;
 						pf_done <= 1;
 					end
 					else begin
@@ -600,34 +608,34 @@ always @(posedge clk) begin
 			// addressed at count N is judged at count N+1 from q_a.
 			W_SWEEP: begin : sweep
 				reg [16:0] sw_tag;
-				reg  [3:0] sw_set;
+				reg [SB-1:0] sw_set;
 				reg        sw_match;
 				integer    w;
 				sw_tag = sw_pt ? (tc_p ? {pt_fc[2], pt_addr[31:17], 1'b0}
 				                       : {pt_fc[2], pt_addr[31:16]})
 				               : (tc_p ? {pf_fc[2], pf_addr[31:17], 1'b0}
 				                       : {pf_fc[2], pf_addr[31:16]});
-				sw_set = sw_pt ? (tc_p ? pt_addr[16:13] : pt_addr[15:12])
-				               : (tc_p ? pf_addr[16:13] : pf_addr[15:12]);
+				sw_set = sw_pt ? (tc_p ? pt_addr[SB+12:13] : pt_addr[SB+11:12])
+				               : (tc_p ? pf_addr[SB+12:13] : pf_addr[SB+11:12]);
 				if (sweep_cnt != 0) begin : sweep_act
-					reg [4:0] pr;
-					pr = sweep_cnt[4:0] - 5'd1;
+					reg [SB:0] pr;
+					pr = sweep_cnt[SB:0] - 1'b1;
 					for (w = 0; w < 4; w = w + 1) begin : sweep_way
 						reg [EW-1:0] e;
 						e = row_q[w*EW +: EW];
 						if (sw_pt) begin
-							if (pr[3:0] == sw_set && e[44:28] == sw_tag)
+							if (pr[SB-1:0] == sw_set && e[44:28] == sw_tag)
 								atc_v[{pr, w[1:0]}] <= 0;
 						end
 						else begin
 							sw_match = pf_mode[1] ||
-							           (pr[3:0] == sw_set && e[44:28] == sw_tag);
+							           (pr[SB-1:0] == sw_set && e[44:28] == sw_tag);
 							if (sw_match && (pf_mode[0] || !e[7]))
 								atc_v[{pr, w[1:0]}] <= 0;
 						end
 					end
 				end
-				if (sweep_cnt == 6'd32) begin
+				if (sweep_cnt == NROW) begin
 					sweep_on  <= 0;
 					sweep_cnt <= 0;
 					if (!sw_pt) begin
@@ -862,16 +870,16 @@ end
 // translation-off case are the same functions the request port uses.
 generate
 if (IFP != 0) begin : g_ifp
-	reg [ROWW-1:0] iatc [0:15];
+	reg [ROWW-1:0] iatc [0:(1<<SB)-1];
 	reg [ROWW-1:0] irow_q;
 	reg     [31:0] i_la;
 	reg            i_sup, i_tce, i_tcp, i_ttr, i_tci, i_col;
-	reg      [3:0] i_set;
-	wire     [3:0] ls_set = tc_p ? ifp_addr[16:13] : ifp_addr[15:12];
+	reg   [SB-1:0] i_set;
+	wire  [SB-1:0] ls_set = tc_p ? ifp_addr[SB+12:13] : ifp_addr[SB+11:12];
 	wire           l_ta   = ttr_match(itt0, ifp_addr, ifp_s);
 	wire           l_tb   = ttr_match(itt1, ifp_addr, ifp_s);
 	always @(posedge clk) begin
-		if (fill_we && fill_row[4]) iatc[fill_row[3:0]] <= fill_wrow;
+		if (fill_we && fill_row[SB]) iatc[fill_row[SB-1:0]] <= fill_wrow;
 		if (ce & ifp_en) begin
 			irow_q <= iatc[ls_set];
 			i_la   <= ifp_addr;
@@ -919,16 +927,16 @@ endgenerate
 // space.  Writes never use this port.
 generate
 if (IFP != 0) begin : g_dfp
-	reg [ROWW-1:0] datc [0:15];
+	reg [ROWW-1:0] datc [0:(1<<SB)-1];
 	reg [ROWW-1:0] drow_q;
 	reg     [31:0] d_la;
 	reg            d_sup, d_tce, d_tcp, d_ttr, d_tci, d_col, d_dsp;
-	reg      [3:0] d_set;
-	wire     [3:0] ld_set = tc_p ? dfp_addr[16:13] : dfp_addr[15:12];
+	reg   [SB-1:0] d_set;
+	wire  [SB-1:0] ld_set = tc_p ? dfp_addr[SB+12:13] : dfp_addr[SB+11:12];
 	wire           ld_ta  = ttr_match(dtt0, dfp_addr, dfp_fc[2]);
 	wire           ld_tb  = ttr_match(dtt1, dfp_addr, dfp_fc[2]);
 	always @(posedge clk) begin
-		if (fill_we && !fill_row[4]) datc[fill_row[3:0]] <= fill_wrow;
+		if (fill_we && !fill_row[SB]) datc[fill_row[SB-1:0]] <= fill_wrow;
 		if (ce & dfp_en) begin
 			drow_q <= datc[ld_set];
 			d_la   <= dfp_addr;

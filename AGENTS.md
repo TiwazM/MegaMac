@@ -410,6 +410,13 @@ verbatim so upstream merges stay easy:
   `tb_move16.sv` TRACE=5 = the data side clock by clock. Run fwd.s, misalign, dmastress, rand and
   stale after any change to the forwarding, the overlap tests or the bus unit's slot. History
   "2026-12-04 (late night): M8 round 2".
+- **M8 round 3 (2026-12-05, build M8-r3-R6):** the unstuff was PAGE-TABLE WALKS (250,000 a second at
+  ~90 CPU clocks: the trace counters during the run, `pipe3.s`). **walk-l2**: the walker's reads look
+  the L2 up and a miss fetches the descriptor's line into it (`ap040_island.v` `wl_*`, `c_wln`; every
+  mux that meant "the walker's push" must key on `n_walk`, not `wk_req`) - a walk 68 -> 26 clocks;
+  **atc-64**: `ap040_mmu.v` `SB` = 6 set bits, 512 ATC entries instead of 128. Benches `pipe3.s`
+  (K pages of one set), `pipe3w.s` (the pure walk cost), `pipe3v.s` (values checked), tb_move16
+  TRACE=6/7 (the walker's reads / handshake). History "2026-12-05: M8 round 3".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

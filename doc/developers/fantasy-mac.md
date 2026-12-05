@@ -5403,3 +5403,39 @@ the walker's reads through the L2 (a descriptor hit ~10 clocks: 3 x; the U/M wri
 too), then a 64-set ATC (x 4; the read paths' `iatc`/`datc` copies grow with it). Also noted: the
 glitch of the "games" window at 256 colours (short dashes left in an erased area) does NOT happen
 with the QDAccel acceleration off - the extension's fill path, to be chased with its counters.
+
+### 2026-12-05: M8 round 3 - the MMU side (walk-l2, atc-64)
+
+Two changes against the 250,000 walks a second:
+
+1. **walk-l2** (`ap040_island.v`): the page-table walker's READS look the L2 up first, as fills
+   do (`wl_go`/`wl_look`/`wl_miss`, the L2's lookup port shared, `l_addr` muxed on the request
+   clock); a hit answers the walker in 3 clocks with the line's longword (`lw128`); a miss queues
+   the read as a LINE fill - the entry's walk bit and fill bit both set, the bus side reads the
+   line, the answer is allocated into the L2 (`c_wln`, `c_wlw` = the longword's place in the line)
+   - so the next walk through the same descriptors hits; a read the L2 cannot serve (not ready,
+   not RAM) goes the old longword way. The walker's writes (the U/M bits) updated the L2 already.
+   Two bugs of the first cut, both from signals that assumed "a walker request is a walker push":
+   the L2 store-update address mux (`l2_waddr = wk_req ? ...`) wrote a CPU store's data into the
+   ROOT DESCRIPTOR's L2 line while the walker waited for its lookup (the root read $10020A came
+   back as $21100 = the data of `move.l #$21100,$21000`; caught by the TRACE=6 walker trace,
+   pipe3.s hung), and the queue's push condition (`n_go ... (wk_req || ...)`) pushed a PHANTOM
+   entry (the CPU's idle request fields, a bogus bus read) on every walker read - 15 clocks each
+   and a stray read of whatever address the fields held. Both keyed on `n_walk` now.
+   `pipe3w.s` (pages of one ATC set whose data lines stay cached: the pure walk cost): 79.0 ->
+   37.4 clocks a load, i.e. **a walk 68 -> 26 clocks** (three descriptor reads at ~6 each plus
+   the MMU's state machine and the load's restart).
+2. **atc-64** (`ap040_mmu.v`): `SB` set bits per bank, 4 -> 6: 64 sets x 4 ways x 2 banks = 512
+   entries (the 040's own 16 sets were the value); the row RAM 32 -> 128 rows (one BRAM), the
+   validity flops 128 -> 512, the round-robin pointers, the PFLUSH/PTEST sweep (128 rows), the
+   read paths' `iatc`/`datc` copies 16 -> 64 rows (synchronous-read arrays: LUTRAM). The 17-bit
+   tag stays (redundant over the new set bits). pipe3.s's K = 5..7 loops (pages 128 KB apart)
+   no longer share a set: 75 -> 48 clocks a load with the data lines thrashing the L1/L2 in that
+   layout, pipe3w 37.4 -> 10.7 = no walks at all. `pipe3v.s` = pipe3 with every load's value
+   checked (page k holds k; the store loops store k too).
+
+Benches: `tb_move16.sv` TRACE=6 (one line per walker read: address, data, L2 or memory, the
+PC; the allocations, lookups and pushes) and TRACE=7 (the walker handshake clock by clock).
+`run.sh` had been broken since ram-copy (tb_blitter needs mac_ramblit.vhd in the nvc list):
+fixed. The regression set of round 2 plus pipe3v, the stale programs, dmacoh/vinv/l2 on the
+final RTL; build M8-r3-R6 from M8-r2-R6.

@@ -252,6 +252,20 @@ reg [127:0] f_data;
 // (write-through); the cache holds the island back while a store is in work (l2_srdy).
 reg          l2_look;                     // a lookup runs
 reg          l2_miss;                     // it missed: the fill takes the queue
+// MegaMac 2026-12-05 (M8 round 3, walk-l2): the page-table walker's READS look the L2 up too
+// (its writes updated it already, l2_swe). A hit answers the walker in 3 clocks with the
+// line's longword; a miss queues the walker's read as a LINE fill (the walk bit and the fill
+// bit both set: the bus side reads the line, the answer allocates it), so the next walk
+// through the same descriptors hits. Before: every descriptor read went to the SDRAM
+// (~30 CPU clocks each, ~90 a walk), and StuffIt's unstuff made 250,000 walks a second.
+reg          wl_look;                     // the walker's lookup runs
+reg          wl_miss;                     // it missed (or could not look): the queue
+reg          wl_ln;                       // ... as a line fill (else the plain longword read)
+reg    [1:0] c_wlw;                       // the queued walker read's longword in its line
+reg          c_wln;                       // ... and whether it is a line read
+function [31:0] lw128(input [127:0] l, input [1:0] k);   // longword k of a line (bits 127..120 = the first byte)
+	lw128 = l >> (32 * (3 - k));
+endfunction
 wire         l2_done, l2_hit, l2_ready, l2_srdy;
 wire [127:0] l2_rdata;
 reg          l2_pend;                     // a queued fill waits for its line
@@ -330,11 +344,13 @@ wire [31:0] b_snp_addr;
 
 // a request to queue: the walker first, then a fill. An entry wants an answer
 // unless it is a write and WRITE_BUF is set; then it is acknowledged when queued.
-wire        n_walk  = wk_req;
+wire        n_walk  = wk_req && (wk_we || L2 == 0 || wl_miss);                 // (walk-l2: a read after its lookup missed)
 wire        n_fill  = !wk_req && f_req && FASTRAM != 0 && (L2 == 0 || l2_miss);   // MegaMac: after the L2 missed
 wire        n_write = n_walk ? wk_we : !n_fill && m_write;
 wire        n_ans   = !(n_write && WRITE_BUF != 0);
-wire [QE-1:0] n_ent = n_walk ? {n_ans, 1'b1, 1'b0, wk_we, 1'b0, `AP040_SZ_L, 3'd5, wk_addr, wk_wdat}
+wire        n_wln   = n_walk && !wk_we && L2 != 0 && wl_ln;                        // (walk-l2) the walker's read as a line fill
+wire [QE-1:0] n_ent = n_wln  ? {1'b1, 1'b1, 1'b1, 1'b0, 1'b0, `AP040_SZ_L, 3'd5, {wk_addr[31:4], 4'd0}, 32'd0}
+                    : n_walk ? {n_ans, 1'b1, 1'b0, wk_we, 1'b0, `AP040_SZ_L, 3'd5, wk_addr, wk_wdat}
                     : n_fill ? {1'b1, 1'b0, 1'b1, 1'b0, 1'b0, `AP040_SZ_L, 3'd5, f_addr, 4'd0, 32'd0}
                              : {n_ans, 1'b0, 1'b0, m_write, m_instr, m_size, m_fc, mq_addr, mq_wdat};   // (move16line: longword c_lk of a line)
 
@@ -397,16 +413,19 @@ always @(posedge clk) begin
 end
 
 // MegaMac: the L2's view of the request at hand (after every declaration it uses)
-wire [31:0]  l2_waddr = wk_req ? wk_addr : mq_addr;                                               // the store on its way to the queue (move16line: the line's longword)
-wire  [2:0]  l2_wn    = wk_req ? 3'd4 : (m_size == `AP040_SZ_B) ? 3'd1 : (m_size == `AP040_SZ_W) ? 3'd2 : 3'd4;
+// (walk-l2: n_walk, not wk_req - a walker read whose lookup is pending leaves the queue to the
+// core, and a CPU store pushed then must update ITS line, not the walker's: the first run wrote a
+// store's data into the root descriptor's L2 line, pipe3.s)
+wire [31:0]  l2_waddr = n_walk ? wk_addr : mq_addr;                                               // the store on its way to the queue (move16line: the line's longword)
+wire  [2:0]  l2_wn    = n_walk ? 3'd4 : (m_size == `AP040_SZ_B) ? 3'd1 : (m_size == `AP040_SZ_W) ? 3'd2 : 3'd4;
 wire [31:4]  l2_wline2 = l2_waddr[31:4] + 1'b1;
 wire         l2_wcross = ({1'b0, l2_waddr[3:0]} + {2'b0, l2_wn}) > 5'd16;
 wire         l2_whits  = l2_pend && (l2_waddr[31:4] == l2_paddr || (l2_wcross && l2_wline2 == l2_paddr));
 wire         pf_whits  = (pf_req || pf_pend || pf_alloc) && (l2_waddr[31:4] == pf_paddr || (l2_wcross && l2_wline2 == pf_paddr));   // (move16line)
 // the normal request chain's push (declared ahead of the always block that uses it)
 wire         n_go      = !c_busy && !m_ack && !wk_ack && !wk_berr && !f_ack &&
-                         (wk_req || n_fill || m_req) && !c_full &&
-                         (L2 == 0 || l2_look == 0) &&                       // MegaMac: not while the L2 looks a fill up
+                         (n_walk || n_fill || m_req) && !c_full &&                 // (walk-l2: n_walk, not wk_req - a walker read waiting for its lookup pushed a phantom entry)
+                         (L2 == 0 || (l2_look == 0 && wl_look == 0)) &&     // MegaMac: not while the L2 looks a fill (or the walker's read) up
                          (L2 == 0 || !n_write || n_board || (l2_srdy && !l2_swe));   // MegaMac: the L2 takes a store first
 // (MegaMac 2026-10-31 (l2-store-pace): "takes a store first" means l2_srdy AND no store handed
 // over in the last clock - the L2 sees that store (s_we) only now, its s_rdy still says idle,
@@ -423,6 +442,10 @@ wire         l2_go    = L2 != 0 && !l2_look && !l2_miss && !l2_alloc && f_req &&
                         !c_busy && !f_ack && !m_ack && !wk_ack && !wk_berr && l2_ready && !l2_blk && l2_ok(f_addr) &&
                         l2_srdy && !l2_swe &&
                         !pf_alloc;                // (move16line) an answered prefetch allocates first (port A; a fill waiting for that line looked up for ever otherwise)
+// (walk-l2) the walker's read: the same rules, the walker ahead of a fill (as in the queue)
+wire         wl_go    = L2 != 0 && !l2_look && !wl_look && !wl_miss && !l2_alloc && wk_req && !wk_we &&
+                        !c_busy && !f_ack && !m_ack && !wk_ack && !wk_berr && l2_ready && !l2_blk && l2_ok(wk_addr[31:4]) &&
+                        l2_srdy && !l2_swe && !pf_alloc;
 
 always @(posedge clk_cpu) begin
 	c_ack_s  <= {c_ack_s[0], b_ack_t};
@@ -454,6 +477,7 @@ always @(posedge clk_cpu) begin
 		c_snp_stb <= 0;
 		l2_look   <= 0;
 		l2_miss   <= 0;
+		wl_look   <= 0; wl_miss <= 0; wl_ln <= 0; c_wlw <= 0; c_wln <= 0;   // (walk-l2)
 		l2_pend   <= 0;
 		l2_poison <= 0;
 		l2_alloc  <= 0;
@@ -485,6 +509,23 @@ always @(posedge clk_cpu) begin
 			         !m_ack && !wk_ack && !wk_berr && !l2_alloc && l2_srdy && !l2_swe &&
 			         !(l2_ready && !l2_blk && l2_ok(f_addr)))
 				l2_miss <= 1;                     // not cacheable (or not ready): the queue
+			// (walk-l2) the walker's read
+			if (wl_go) wl_look <= 1;
+			else if (!wl_look && !wl_miss && wk_req && !wk_we && !c_busy && !f_ack &&
+			         !m_ack && !wk_ack && !wk_berr && !l2_alloc && l2_srdy && !l2_swe && !l2_look &&
+			         !(l2_ready && !l2_blk && l2_ok(wk_addr[31:4]))) begin
+				wl_miss <= 1; wl_ln <= 0;         // not cacheable (or not ready): the plain read
+			end
+			if (wl_look && l2_done) begin
+				wl_look <= 0;
+				if (l2_hit) begin
+					wk_data <= lw128(l2_rdata, wk_addr[3:2]);
+					wk_ack  <= 1;
+				end
+				else if (!((pf_pend || pf_alloc) && wk_addr[31:4] == pf_paddr && !pf_poison)) begin
+					wl_miss <= 1; wl_ln <= 1;     // the line, allocated with its answer (not while a prefetch of it is on its way)
+				end
+			end
 			if (l2_look && l2_done) begin
 				l2_look <= 0;
 				if (l2_hit) begin
@@ -583,9 +624,15 @@ always @(posedge clk_cpu) begin
 			if (c_ack_s[1] != c_ack_p) begin
 				c_busy <= 0;
 				if (c_walk) begin
-					wk_data <= b_rdata[31:0];
+					wk_data <= c_wln ? lw128(b_rdata, c_wlw) : b_rdata[31:0];   // (walk-l2: the line's longword)
 					wk_ack  <= ~b_err;
 					wk_berr <= b_err;
+					if (L2 != 0 && c_wln && l2_pend && !l2_poison && !l2_blk && !b_err) begin   // (walk-l2) the line into the L2
+						l2_alloc <= 1;
+						l2_aaddr <= l2_paddr;
+						l2_adata <= b_rdata;
+					end
+					if (c_wln) l2_pend <= 0;
 				end
 				else if (c_fill) begin
 					f_data  <= b_rdata;
@@ -635,6 +682,16 @@ always @(posedge clk_cpu) begin
 					pf_poison <= 0;
 				end
 			end
+			if (L2 != 0 && n_walk && !wk_we) begin         // (walk-l2) the walker's read: a line fill allocates its answer
+				wl_miss <= 0;
+				c_wlw   <= wk_addr[3:2];
+				c_wln   <= n_wln;
+				if (n_wln) begin
+					l2_pend   <= l2_ready && !l2_blk && l2_ok(wk_addr[31:4]);
+					l2_paddr  <= wk_addr[31:4];
+					l2_poison <= 0;
+				end
+			end
 			if (L2 != 0 && n_write && !n_board) begin      // MegaMac: a store, for the L2 too
 				l2_swe   <= l2_ram(l2_waddr);
 				l2_saddr <= l2_waddr;
@@ -669,7 +726,7 @@ end
 generate if (L2 != 0) begin : g_l2
 	ap040_l2 #(.IDX(L2_IDX)) l2 (
 		.clk(clk_cpu), .nreset(c_nreset),
-		.l_req(l2_go), .l_addr(f_addr), .l_done(l2_done), .l_hit(l2_hit), .l_data(l2_rdata),
+		.l_req(l2_go || wl_go), .l_addr(wl_go ? wk_addr[31:4] : f_addr), .l_done(l2_done), .l_hit(l2_hit), .l_data(l2_rdata),   // (walk-l2)
 		.a_we(l2_alloc), .a_addr(l2_aaddr), .a_data(l2_adata),
 		.s_we(l2_swe), .s_addr(l2_saddr), .s_size(l2_ssize), .s_wdata(l2_sdata), .s_rdy(l2_srdy),
 		.i_we(l2_inv), .i_addr(l2_iaddr),

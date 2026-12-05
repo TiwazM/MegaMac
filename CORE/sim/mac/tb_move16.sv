@@ -342,6 +342,33 @@ module tb_move16;
 		         `CORE.exe_o.st_addr, `CORE.exe_o.st_size, `CORE.exe_o.st_fc, `BCU.dq_a, `BCU.dq_s, `BCU.dq_f, `BCU.dq_l, `BCU.dq_ln);
 	end
 
+	// TRACE = 6 (walk-l2): one line per walker read answered (the L2 or the queue), with the PC
+	integer t6_n = 0;
+	reg t6_look = 0; always @(posedge clk_cpu) t6_look <= dut.wl_look;
+	always @(posedge clk_cpu) if (TRACE == 6 && (dut.wk_ack || dut.wk_berr) && t6_n < 4000) begin t6_n = t6_n + 1;
+		$display("  %0t walk %s addr %h data %h %s pc %h", $time/1000, dut.wk_we ? "WR" : "rd", dut.wk_addr, dut.wk_data,
+		         dut.wk_berr ? "BERR" : (t6_look && dut.l2_hit && !dut.c_busy) ? "L2" : "mem", dbg_pc);
+	end
+	always @(posedge clk_cpu) if (TRACE == 6 && t6_n < 4000) begin
+		if (dut.l2_alloc) $display("  %0t ALLOC %h", $time/1000, {dut.l2_aaddr, 4'd0});
+		if (dut.wl_look && dut.l2_done) $display("  %0t WLOOK %h hit %b pend %b poison %b", $time/1000, dut.wk_addr, dut.l2_hit, dut.l2_pend, dut.l2_poison);
+		if (dut.n_go && dut.n_walk && !dut.wk_we) $display("  %0t WPUSH %h wln %b l2_pend_now %b", $time/1000, dut.wk_addr, dut.n_wln, dut.l2_pend);
+	end
+	// TRACE = 7 (walk-l2): the walker's request path clock by clock through two walks
+	integer t7_n = 0;
+	always @(posedge clk_cpu) if (TRACE == 7 && $time > 1663300000 && (dut.core.g_mmu.mmu.w_active || dut.wk_req || dut.wk_ack) && t7_n < 160) begin t7_n = t7_n + 1;
+		$display("  %0t wst %0d active %b issued %b pend %b wait %b (cache wk_wait %b dma_hold %b gap %b) | wk_req %b addr %h | wl go %b look %b miss %b | l2 done %b hit %b srdy %b swe %b alloc %b | busy %b f_ack %b m_ack %b | wk_ack %b",
+		         $time/1000, dut.core.g_mmu.mmu.wst, dut.core.g_mmu.mmu.w_active, dut.core.g_mmu.mmu.w_issued, dut.core.g_mmu.mmu.walk_pend, dut.core.g_mmu.mmu.walk_wait,
+		         dut.core.wk_wait, dut.core.dma_hold, dut.core.dma_gap, dut.wk_req, dut.wk_addr, dut.wl_go, dut.wl_look, dut.wl_miss,
+		         dut.l2_done, dut.l2_hit, dut.l2_srdy, dut.l2_swe, dut.l2_alloc, dut.c_busy, dut.f_ack, dut.m_ack, dut.wk_ack);
+	end
+	integer t6b_n = 0;
+	always @(posedge clk) if (TRACE == 6 && $time > 447200000 && (dut.b_fp || dut.b_req || !dut.b_empty || dut.b_walk) && t6b_n < 60) begin t6b_n = t6b_n + 1;
+		$display("  %0t BUS empty %b b_fp %b b_req %b b_ans %b b_walk %b b_fill %b b_pf %b | fp_req %b ack %b line %b we %b addr %h | fpv_req %b ack %b | e_fp %b e_mram %b e_fill %b e_addr %h | a_ack %b berr %b | ack_tr %b",
+		         $time/1000, dut.b_empty, dut.b_fp, dut.b_req, dut.b_ans, dut.b_walk, dut.b_fill, dut.b_pf, fp_req, fp_ack, fp_line, fp_we, {fp_addr, 2'b00},
+		         fpv_req, fpv_ack, dut.e_fp, dut.e_mram, dut.e_fill, dut.e_addr, dut.a_ack, dut.berr, dut.b_ack_tr);
+	end
+
 	integer i;
 	initial begin
 		for (i = 0; i < (1 << 20); i = i + 1) mem[i] = 32'h00000000;

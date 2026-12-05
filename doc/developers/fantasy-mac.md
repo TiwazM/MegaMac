@@ -5736,7 +5736,8 @@ colour 0.61 / 0.55 / 0.79 / 1.34 / 1.50 (average 0.95), Graf 0.56, Disk 3.00, Ma
 - all unchanged. **The unstuff on r4b: 5:53** (r4 6:10, r3b 8:06; the same archive from the hard
 disk, Expander at its default partition - dfp-col's 4.6 %, the same order as its integer rows).
 Round 4 on the board, final: the unstuff 8:06 -> 5:53, integer 1.92 -> 2.41 (the Quadra 800
-record 1.88), FPU 0.96 -> 1.07, nothing lost. Steve's next run tries Expander's Preferred Size at
-4096 KB (the profile says the decoder is CPU-bound, so little is expected). Lesson for the next chain: a
+record 1.88), FPU 0.96 -> 1.07, nothing lost. Expander's Preferred Size at 4096 KB: 5:51 - two
+seconds, noise; the decoder is CPU-bound, as the profile said, and the partition stays at its
+default. Lesson for the next chain: a
 faster drain moves merges into clocks the fast path was never asked about; the refusal rules want
 re-reading whenever the store pace changes.

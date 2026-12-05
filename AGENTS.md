@@ -461,7 +461,8 @@ verbatim so upstream merges stay easy:
   M8-r3b-R6 at +0.038, 95.3k LUTs, 177.5 BRAM tiles; **boots on the board (2026-12-05 18:52) = the REF**;
   **The Mac's stacks ARE at 2 mod 4** (ring samples during the unstuff: 906 of 906 single longword
   writes, 453 push sequences, all at 2 mod 4 - the app's and the system's), so dfp-mis/mis-one hit every
-  push, pop, call and return. Speedometer and the unstuff timing pending. History "2026-12-05 (afternoon)".
+  push, pop, call and return. **The unstuff 8:06 -> 6:10 on M8-r4-R6** (board, 2026-12-05 19:10);
+  Speedometer pending. History "2026-12-05 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

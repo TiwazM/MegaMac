@@ -5673,4 +5673,7 @@ Expander loaded there from the RAM Disk; $0393xxxx this morning) and frame point
 stack ($01FF4xxx, under ROM PCs) is at 2 mod 4 as well, and so are the block writes (runs of 4-6
 cycles). So every push, pop, call and return of the unstuff - and of Mac OS - is a misaligned
 access, exactly what dfp-mis / mis-one serve now (`scratchpad/ringruns.py` did the grouping; worth a
-home in `CORE/tools` if used again). The unstuff's time on r4 is Steve's measurement.
+home in `CORE/tools` if used again). **The unstuff on M8-r4-R6: 6:10** (r3b 8:06, r2 8:20; from
+the RAM Disk this time, which the morning's profile said would not matter) - 24 % off, the first
+round of M8 that moved it by more than a few percent, and the measure of how much of Mac OS runs
+on that misaligned stack. Speedometer on r4 is still to come.

@@ -5657,3 +5657,6 @@ ports plus the read make three, and Vivado built all sixteen halves and the fast
 LUTs. Rule: a block RAM array gets exactly ONE write statement; where two sources can write it, mux
 address, data and enable first (`cd_wee/cd_weo/cd_wie/cd_wio/cd_wde/cd_wdo`). The second build
 (M8-r4-R6, from M8-r3b-R6) follows with that; the halves double the array COUNT, not the bits.
+**M8-r4-R6 built 18:19: WNS +0.038** (thin: the route's intermediate summaries swung between -0.87
+and +0.37), 95.3k LUTs (r3b 95.0k), 177.5 block RAM tiles (154 RAMB36 + 47 RAMB18). Saved under
+`~/megamac-builds/M8-r4-R6` with its `fw/`; the board run waits for Steve's go.

@@ -456,7 +456,9 @@ verbatim so upstream merges stay easy:
   stores (two word pieces, chained), a read and a store a clock on the aligned side, write-allocate on
   a copyback store miss (pushes into a line never read back drain to the island, 4 clocks each: window
   14). Run `misalign.s`/`misalign_nc.s`, dmastress, stale, upstream, run.sh after any change to the
-  cache's arrays, the fast path or the bus unit's issue logic. History "2026-12-05 (afternoon)".
+  cache's arrays, the fast path or the bus unit's issue logic. Rule learned there: a block RAM array
+  gets ONE write statement (two, even to different halves, became 345k LUTs). Build M8-r4-R6 from
+  M8-r3b-R6 at +0.038, 95.3k LUTs, 177.5 BRAM tiles; board run pending. History "2026-12-05 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

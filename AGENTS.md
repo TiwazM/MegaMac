@@ -459,7 +459,9 @@ verbatim so upstream merges stay easy:
   cache's arrays, the fast path or the bus unit's issue logic. Rule learned there: a block RAM array
   gets ONE write statement (two, even to different halves, became 345k LUTs). Build M8-r4-R6 from
   M8-r3b-R6 at +0.038, 95.3k LUTs, 177.5 BRAM tiles; **boots on the board (2026-12-05 18:52) = the REF**;
-  Speedometer and the unstuff timing pending. History "2026-12-05 (afternoon)".
+  **The Mac's stacks ARE at 2 mod 4** (ring samples during the unstuff: 906 of 906 single longword
+  writes, 453 push sequences, all at 2 mod 4 - the app's and the system's), so dfp-mis/mis-one hit every
+  push, pop, call and return. Speedometer and the unstuff timing pending. History "2026-12-05 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

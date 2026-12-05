@@ -5660,5 +5660,17 @@ address, data and enable first (`cd_wee/cd_weo/cd_wie/cd_wio/cd_wde/cd_wdo`). Th
 **M8-r4-R6 built 18:19: WNS +0.038** (thin: the route's intermediate summaries swung between -0.87
 and +0.37), 95.3k LUTs (r3b 95.0k), 177.5 block RAM tiles (154 RAMB36 + 47 RAMB18). Saved under
 `~/megamac-builds/M8-r4-R6` with its `fw/`. **On the board 18:50 (Steve's go): boots to the Finder**
-(HDMI capture at 18:52, the restored windows and the RAM Disk in place) = the REF. Speedometer and
-the unstuff (with the stack-alignment ring check) follow.
+(HDMI capture at 18:52, the restored windows and the RAM Disk in place) = the REF.
+
+**The stack-alignment question is answered (18:59, two ring samples during the unstuff on r4, the
+`m` filter = RAM writes):** the ring holds each longword write as two 16-bit cycles (trace-pair), so
+single entries say nothing; grouped into address runs, a run of exactly two cycles is one longword
+write and a run four bytes below the one before is a push. Sample a: 444 single longword writes,
+ALL at 2 mod 4, 211 push sequences, all at 2 mod 4; sample b: 462 / 242, the same. The data confirm
+the phase: the pairs carry return addresses into the app's code ($01F6xxxx this run - StuffIt
+Expander loaded there from the RAM Disk; $0393xxxx this morning) and frame pointers, e.g.
+`01F46C6A 01F6 / 01F46C6C 5ADC` = the return address $01F65ADC pushed at $01F46C6A. The system's
+stack ($01FF4xxx, under ROM PCs) is at 2 mod 4 as well, and so are the block writes (runs of 4-6
+cycles). So every push, pop, call and return of the unstuff - and of Mac OS - is a misaligned
+access, exactly what dfp-mis / mis-one serve now (`scratchpad/ringruns.py` did the grouping; worth a
+home in `CORE/tools` if used again). The unstuff's time on r4 is Steve's measurement.

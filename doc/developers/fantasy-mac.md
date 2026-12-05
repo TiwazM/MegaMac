@@ -5728,7 +5728,12 @@ the final RTL keeps every round-4 gain (windows 1-17 unchanged to the clock) and
 into a better spot), 95.4k LUTs, 177.5 BRAM tiles; built next to a MegaPPC build in a second
 container, which costs nothing but a few minutes (the VM has 16 CPUs and 31 GB; a build takes two
 cores and 4-5 GB). Saved under `~/megamac-builds/M8-r4b-R6`. **On the board 2026-12-06 00:00
-(Steve's go): boots to the Finder (HDMI capture 00:02) = the REF**; Speedometer's CPU figure
-(expected back at 1.73 or above) is the check still to run. Lesson for the next chain: a
+(Steve's go): boots to the Finder (HDMI capture 00:02) = the REF. Speedometer on it (00:10): CPU
+1.73** - back exactly to r3b's figure - **and the integer rows above r4's: average 2.35 -> 2.41**
+(Permute 1.62 -> 1.77, Towers 1.83 -> 1.91, KWhet 6.57 -> 6.89, Dhrystone 1.61 -> 1.65; the
+exact rule frees reads behind stores to the same line everywhere, not only in the sort), FPU 1.07,
+colour 0.61 / 0.55 / 0.79 / 1.34 / 1.50 (average 0.95), Graf 0.56, Disk 3.00, Math 25.54, PR 1.19
+- all unchanged. Round 4 on the board, final: the unstuff 8:06 -> 6:10, integer 1.92 -> 2.41 (the
+Quadra 800 record 1.88), FPU 0.96 -> 1.07, nothing lost. Lesson for the next chain: a
 faster drain moves merges into clocks the fast path was never asked about; the refusal rules want
 re-reading whenever the store pace changes.

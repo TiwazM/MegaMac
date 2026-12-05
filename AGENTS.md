@@ -471,8 +471,9 @@ verbatim so upstream merges stay easy:
   d_busy_now) - pipe4.s windows 18-21 (the sort; `pipe4b.s` = 18/19 alone) back at r3b's clocks.
   Bench: `tb_move16` TRACE_FROM/TRACE_LEN pick the traced clocks. Rule: whenever the store pace
   changes, re-read the fast path's refusal rules. Build M8-r4b-R6 from M8-r4-R6 at +0.374, 95.4k
-  LUTs; **boots on the board (2026-12-06 00:02) = the REF**, Speedometer's CPU figure still to be
-  rechecked. Two Vivado builds in parallel are
+  LUTs; **boots on the board (2026-12-06 00:02) = the REF; Speedometer CPU 1.73 again, integer
+  average 2.41 (r4 2.35, r3b 1.92; Permute 1.77, Towers 1.91), FPU 1.07, colour 1.34/1.50 - round 4
+  final on the board with the unstuff at 6:10.** Two Vivado builds in parallel are
   fine (16 CPUs / 31 GB in the VM, ~2 cores and 5 GB a build). History "2026-12-05 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,

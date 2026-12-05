@@ -5727,7 +5727,8 @@ the final RTL keeps every round-4 gain (windows 1-17 unchanged to the clock) and
 (23:50): WNS +0.374** (r4 +0.038 - the incremental run re-placed the fast path's changed logic
 into a better spot), 95.4k LUTs, 177.5 BRAM tiles; built next to a MegaPPC build in a second
 container, which costs nothing but a few minutes (the VM has 16 CPUs and 31 GB; a build takes two
-cores and 4-5 GB). Saved under `~/megamac-builds/M8-r4b-R6`; the board run waits for Steve's go,
-with Speedometer's CPU figure (expected back at 1.73 or above) as the check. Lesson for the next chain: a
+cores and 4-5 GB). Saved under `~/megamac-builds/M8-r4b-R6`. **On the board 2026-12-06 00:00
+(Steve's go): boots to the Finder (HDMI capture 00:02) = the REF**; Speedometer's CPU figure
+(expected back at 1.73 or above) is the check still to run. Lesson for the next chain: a
 faster drain moves merges into clocks the fast path was never asked about; the refusal rules want
 re-reading whenever the store pace changes.

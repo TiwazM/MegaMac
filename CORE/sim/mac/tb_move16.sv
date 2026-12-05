@@ -331,7 +331,9 @@ module tb_move16;
 	// FIFO and port, the read slot, the fast/forwarded answers and why they are refused
 `define BCU dut.core.core.g_bus.u_bcu
 `define GB dut.core.core.g_bus
-	always @(posedge clk_cpu) if (TRACE == 5 && win && pass == TRACE_PASS && c_cpu < 120) begin
+	parameter TRACE_FROM = 0;   // (2026-12-05) the first CPU clock of the window the TRACE=5 print starts at ...
+	parameter TRACE_LEN = 120;  // ... and how many clocks it prints
+	always @(posedge clk_cpu) if (TRACE == 5 && win && pass == TRACE_PASS && c_cpu >= TRACE_FROM && c_cpu < TRACE_FROM + TRACE_LEN) begin
 		$display("  %4d pc %h id@%h | st %s %h sb_cnt %0d | mem req %b wr %b ack %b addr %h | rd req %b @%h ack %b fast %b fwd %b | fw_ok %b dfp hit %b ram %b ovl %b | exst_iss %b wbst_iss %b exst_ans %b older %b | dq_v %b go_rd %b | dc req %b ack %b cst %0d | stall ea %b eaf %b ex %b",
 		         c_cpu, dbg_pc, `CORE.id_o.pc, (`CORE.retire && `CORE.exe_o.st_v) ? "WR" : "--", `CORE.exe_o.st_addr, `BCU.sb_cnt,
 		         `CORE.mem_req, `CORE.mem_write, `CORE.mem_ack, `CORE.mem_addr,
@@ -432,7 +434,7 @@ module tb_move16;
 		// the source: distinct longwords (RAM: fp byte 1 MB + address)
 		for (i = 0; i < 16384; i = i + 1) mem[(32'h40000) + (SRC[21:2]) + i] = 32'hA5000000 + i;
 		#200000 nreset = 1;
-		#60000000000;
+		#300000000000;   // (2026-12-05: 300 ms - pipe4.s with the bubble-sort windows runs past 60 ms)
 		$display("FAIL: timeout, pass %0d, pc %h", pass, dbg_pc);
 		$finish;
 	end

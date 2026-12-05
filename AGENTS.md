@@ -463,9 +463,14 @@ verbatim so upstream merges stay easy:
   writes, 453 push sequences, all at 2 mod 4 - the app's and the system's), so dfp-mis/mis-one hit every
   push, pop, call and return. **The unstuff 8:06 -> 6:10 on M8-r4-R6** (board, 2026-12-05 19:10);
   Speedometer integer average 1.92 -> 2.35 (every row above the Quadra 800 now; Dhrystone 1.20 ->
-  1.61, Permute 1.11 -> 1.62), FPU 0.96 -> 1.07, 8 bit 1.33, 16 bit 1.49; **the headline CPU figure
-  1.73 -> 1.56 is a real 10 % loss (two runs identical) - OPEN: profile that test alone (pcprof) and
-  bench its sequence against r3b's island before building on r4.** History "2026-12-05 (afternoon)".
+  1.61, Permute 1.11 -> 1.62), FPU 0.96 -> 1.07, 8 bit 1.33, 16 bit 1.49; the headline CPU figure
+  1.73 -> 1.56 (a bubble sort of 2048 words, `CPUTest`) was the chain's doing: the chained second
+  store's merge landed in the next read's answer clock and the fast path's set-wide data-write
+  collision rule refused it (six clocks instead of two). **dfp-col**: a data write refuses a lookup
+  only at the lookup's own index in the launch edge (`g_dfp` w_dat_e/w_dat_o; no data term in
+  d_busy_now) - pipe4.s windows 18-21 (the sort; `pipe4b.s` = 18/19 alone) back at r3b's clocks.
+  Bench: `tb_move16` TRACE_FROM/TRACE_LEN pick the traced clocks. Rule: whenever the store pace
+  changes, re-read the fast path's refusal rules. History "2026-12-05 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

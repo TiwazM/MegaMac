@@ -145,6 +145,18 @@ start:	move.l	#$80008000,d0
 	jsr	$9D00+(sect15-code)	; 17: pops at 2 mod 4
 	move.w	#0,$50F3DFF0
 	addq.l	#2,a7
+	move.w	#1,$50F3DFF0
+	jsr	$9D00+(sect18-code)	; 18: Speedometer's CPU test (a bubble pass), the array at 0 mod 4
+	move.w	#0,$50F3DFF0
+	move.w	#1,$50F3DFF0
+	jsr	$9D00+(sect19-code)	; 19: the same, the array at 2 mod 4
+	move.w	#0,$50F3DFF0
+	move.w	#1,$50F3DFF0
+	jsr	$9D00+(sect20-code)	; 20: window 18 with a CPUSHA BC a turn (the test's harness flushes
+	move.w	#0,$50F3DFF0		;     both caches through the Memory Manager every iteration)
+	move.w	#1,$50F3DFF0
+	jsr	$9D00+(sect21-code)	; 21: the test's real size - a pass over 2048 words at 2 mod 4 (4 KB =
+	move.w	#0,$50F3DFF0		;     the whole L1 D: the stack and the globals evict array lines), 16 turns
 	move.w	#$600D,$50F3DFF2
 stop:	bra	stop
 
@@ -173,6 +185,10 @@ code:	bsr.w	sect1
 	bsr.w	sect12
 	bsr.w	sect14
 	bsr.w	sect15
+	bsr.w	sect18
+	bsr.w	sect19
+	bsr.w	sect20
+	bsr.w	sect21
 	rts
 	; 1: the six-register C function
 sect1:	move.l	#1024,d7
@@ -333,6 +349,81 @@ sect15:	move.l	#1024,d7
 	move.l	(a7)+,d3
 	subq.l	#1,d7
 	bne.b	.l15
+	rts
+	; 18/19: Speedometer 4's Performance Test "CPU" = CPUTest at $01F281D2 (2026-12-05, read out of
+	; RAM): a bubble sort of 2048 words at -$5a66(a5) - cmpm.w (a1)+,(a2)+ / bls / swap / dbra, 93 %
+	; of the test's samples (56 % on the dbra, 18 % on the bls). Here one pass over 64 words a turn,
+	; the words refilled first (alternating pairs: every second compare swaps, as a random sort's
+	; average), the array at 0 mod 4 (18) or at 2 mod 4 (19, the test's a5-relative odd-word offset)
+sect18:	lea	$24000,a3
+	moveq	#0,d4
+	bra.b	bub
+sect19:	lea	$24002,a3
+	moveq	#0,d4
+	bra.b	bub
+sect20:	lea	$24000,a3
+	moveq	#1,d4			; a flush a turn
+bub:	lea	$24100,a0		; the source pattern: words 1,0,3,2,5,4,...
+	moveq	#0,d0
+.i:	move.w	d0,2(a0)
+	addq.w	#1,d0
+	move.w	d0,(a0)+
+	addq.w	#1,d0
+	addq.l	#2,a0
+	cmpi.w	#64,d0
+	bne.b	.i
+	move.l	#256,d7			; (256 turns: 64 compares + 64 moves a turn would run the bench past its wall)
+.t:	tst.w	d4
+	beq.b	.nf
+	cpusha	bc
+.nf:	lea	$24100,a0		; refill (64 word moves, the same in both RTLs)
+	movea.l	a3,a1
+	moveq	#63,d0
+.c:	move.w	(a0)+,(a1)+
+	dbra	d0,.c
+	movea.l	a3,a1			; the pass, the test's own instructions
+	move.l	#62,d1
+	lea	2(a1),a2
+.l:	cmpm.w	(a1)+,(a2)+
+	bls.b	.n
+	move.w	-(a1),d3
+	move.w	-(a2),(a1)+
+	move.w	d3,(a2)+
+	bset	#0,d2
+.n:	dbra	d1,.l
+	subq.l	#1,d7
+	bne.b	.t
+	rts
+sect21:	lea	$26000,a0		; the pattern: 2048 words 1,0,3,2,...
+	moveq	#0,d0
+.i21:	move.w	d0,2(a0)
+	addq.w	#1,d0
+	move.w	d0,(a0)+
+	addq.w	#1,d0
+	addq.l	#2,a0
+	cmpi.w	#2048,d0
+	bne.b	.i21
+	moveq	#16,d7
+.t21:	lea	$26000,a0		; refill 2048 words
+	lea	$24002,a1
+	move.w	#2047,d0
+.c21:	move.w	(a0)+,(a1)+
+	dbra	d0,.c21
+	lea	$24002,a1		; the pass: CPUTest's own instructions over its size
+	move.l	#$7ff,d1
+	subq.w	#1,d1
+	lea	2(a1),a2
+	bclr	#0,d2
+	subq.w	#1,d1
+.l21:	cmpm.w	(a1)+,(a2)+
+	bls.b	.n21
+	move.w	-(a1),d3
+	move.w	-(a2),(a1)+
+	move.w	d3,(a2)+
+	bset	#0,d2
+.n21:	dbra	d1,.l21
+	subq.l	#1,d7
+	bne.b	.t21
 	rts
 sub:	rts
 

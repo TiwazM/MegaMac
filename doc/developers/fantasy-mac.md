@@ -5694,3 +5694,35 @@ and pipe4.s has no window that moved the wrong way. Open: profile the CPU test a
 `pcprof.py` (Steve starts just that test), read its hot routine out of RAM, and put its sequence
 into pipe4.s against r3b's RTL (git `2a51ad9` for the island files) before anything else is built
 on r4.
+
+**Found and fixed the same evening (dfp-col).** The CPU figure is one routine, `CPUTest` at
+$01F281D2 (its MacsBug name in front of it; read out of RAM with `ramdump.py`, 93 % of the
+test's samples in a single-iteration profile): a bubble sort of 2048 words at -$5a66(a5) -
+`cmpm.w (a1)+,(a2)+` / `bls` / a three-move swap / `dbra`, half the samples on the `dbra`. (A 50 s
+profile of a 20-iteration Performance Test caught the Disk and Graphics parts instead: the trap
+dispatcher, the Memory Manager's handle checks and `cpusha #3` through jCacheFlush at $40885030 -
+Mac OS flushes both caches in the Memory Manager on the 040; not the CPU test's business.) pipe4.s
+windows 18/19 (one pass over 64 words a turn, refilled first, alternating pairs so every second
+compare swaps, at 0 and 2 mod 4), 20 (with a CPUSHA BC a turn) and 21 (the test's real size, 2048
+words, 16 turns) reproduce it: r3b 359,866 / 359,505 / 519,344 / 1,179,066 clocks, r4 428,971 /
+427,325 / 584,847 / 1,314,029 - **+19 % on the loop, +11 % at the real size, the board's 10 %**.
+The bisect by file: r3b + the bus unit's chain alone = 428,571 (the loss), r3b + the cache and
+compat changes = 359,483 (none). TRACE=5 of the swap, both islands side by side (`TRACE_FROM`/
+`TRACE_LEN` are new bench parameters - the loop sits behind a 260-clock refill): the read after the
+swap is forwarded from the FIFO on both; the read after that, of the next word in the SAME line,
+hits the fast path on r3b (two clocks) but on r4 the chained second store's merge lands in that
+read's answer clock, the fast path's set-wide collision rule (`d_busy_now`'s data term) refuses it,
+and the read goes through the slot and the FSM: six clocks, four more a swap. r3b's idle clock
+between the two stores happened to keep the merge out of the read's answer clock. The rule was
+conservative: a data write in the ANSWER clock is a store that was still in the FIFO when the
+lookup was launched, so the bus unit's overlap test has already judged it (no overlap: the
+captured data stands; overlap: the read was never fast), and a write to another longword of the
+set in the LAUNCH edge cannot touch the captured data either. Now (`ap040_cache.v` g_dfp) a data
+write refuses a lookup only when it writes the very index the lookup reads (either half, `cd_wie
+== l_ie` / `cd_wio == l_io`), in the launch edge - the copy's read-during-write of one address,
+whose store has just left the FIFO; tag writes, invalidates and the VRAM sweep stay set-wide. The
+bubble windows: 359,449 / 359,470, r3b's figure and a hair better; the whole 21-window table on
+the final RTL keeps every round-4 gain (windows 1-17 unchanged to the clock) and puts 18-21 at
+359,849 / 359,481 / 515,730 / 1,170,906, 0 to 0.7 % under r3b. Lesson for the next chain: a
+faster drain moves merges into clocks the fast path was never asked about; the refusal rules want
+re-reading whenever the store pace changes.

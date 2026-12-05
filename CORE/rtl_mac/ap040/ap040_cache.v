@@ -1731,7 +1731,16 @@ if (IFP != 0) begin : g_dfp
 	// a write of the data bank's set l_set in this edge
 	wire w_tag = ce & tag_we & !tag_widx[6];
 	wire w_inv = inv_wren & !inv_idx[6];
-	wire w_dat = ce & (|cd_we) & !cd_widx[8];
+	// MegaMac M8 round 4 (dfp-col, 2026-12-05): a DATA write collides with a lookup only when it
+	// writes the very index the lookup reads, in the launch edge (the copy's read-during-write
+	// of one address); a write to another longword of the set leaves the captured data right, and
+	// a write in the ANSWER clock is a store that was still in the FIFO when the lookup was
+	// launched - the bus unit's overlap test has judged it (no overlap: the data stands; overlap:
+	// the read was never fast). The set-wide test refused the read after a chained store's merge
+	// (Speedometer's CPU test: cmpm.w / swap / cmpm.w, four clocks a swap, the board's 1.73 ->
+	// 1.56). Tag writes, invalidates and the VRAM sweep stay set-wide: they change what hits.
+	wire w_dat_e = ce & (|cd_wee) & !cd_widx[8];   // the even half's write this edge (cd_wie) ...
+	wire w_dat_o = ce & (|cd_weo) & !cd_widx[8];   // ... and the odd half's (cd_wio)
 	always @(posedge clk) begin
 		if (w_tag) begin dtag[tag_widx[5:0]] <= tag_wdat[87:0]; dtag2[tag_widx[5:0]] <= tag_wdat[87:0]; end
 		// the data bank's writes, the misaligned store's second longword included (mis-one: cd_wee/cd_weo
@@ -1760,12 +1769,12 @@ if (IFP != 0) begin : g_dfp
 			g_x     <= l_x;
 			g_col   <= (w_tag && tag_widx[5:0] == l_set) ||
 			           (w_inv && inv_idx[5:0] == l_set) ||
-			           (w_dat && cd_widx[7:2] == l_set) ||
+			           (w_dat_e && cd_wie[6:0] == l_ie) ||       // (dfp-col) the lookup's own two indices
+			           (w_dat_o && cd_wio[6:0] == l_io) ||
 			           (vs_we && sweep_cnt[5:0] == l_set);   // MegaMac (blit-sweep)
 			g_col2  <= (w_tag && tag_widx[5:0] == l_set2) ||
 			           (w_inv && inv_idx[5:0] == l_set2) ||
-			           (w_dat && cd_widx[7:2] == l_set2) ||
-			           (vs_we && sweep_cnt[5:0] == l_set2);
+			           (vs_we && sweep_cnt[5:0] == l_set2);   // (the data indices are in g_col)
 		end
 	end
 	// the valid bits are the main lookup's (vb): the same writes
@@ -1786,8 +1795,7 @@ if (IFP != 0) begin : g_dfp
 	wire [3:0] dmask_prev = (dm_v && dm_set == g_set) ? (4'd1 << dm_way) : 4'd0;
 	wire       d_busy_now = (w_inv && inv_idx[5:0] == g_set) ||
 	                        (w_tag && tag_widx[5:0] == g_set) ||
-	                        (w_dat && cd_widx[7:2] == g_set) ||
-	                        (vs_we && sweep_cnt[5:0] == g_set);   // MegaMac (blit-sweep)
+	                        (vs_we && sweep_cnt[5:0] == g_set);   // MegaMac (blit-sweep); (dfp-col: no data term)
 	wire [3:0] dvv = vb[{1'b0, g_set}] & ~dmask_now & ~dmask_prev;
 	wire e0 = dvv[0] && (dtag_q[21:0]  == dfp_ptag);
 	wire e1 = dvv[1] && (dtag_q[43:22] == dfp_ptag);
@@ -1800,7 +1808,6 @@ if (IFP != 0) begin : g_dfp
 	wire [3:0] dmask_prev2 = (dm_v && dm_set == g_set2) ? (4'd1 << dm_way) : 4'd0;
 	wire       d_busy_now2 = (w_inv && inv_idx[5:0] == g_set2) ||
 	                         (w_tag && tag_widx[5:0] == g_set2) ||
-	                         (w_dat && cd_widx[7:2] == g_set2) ||
 	                         (vs_we && sweep_cnt[5:0] == g_set2);
 	wire [3:0] dvv2 = vb[{1'b0, g_set2}] & ~dmask_now2 & ~dmask_prev2;
 	wire f0 = dvv2[0] && (dtag2_q[21:0]  == ptag2);

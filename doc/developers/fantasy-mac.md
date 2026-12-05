@@ -5676,4 +5676,16 @@ access, exactly what dfp-mis / mis-one serve now (`scratchpad/ringruns.py` did t
 home in `CORE/tools` if used again). **The unstuff on M8-r4-R6: 6:10** (r3b 8:06, r2 8:20; from
 the RAM Disk this time, which the morning's profile said would not matter) - 24 % off, the first
 round of M8 that moved it by more than a few percent, and the measure of how much of Mac OS runs
-on that misaligned stack. Speedometer on r4 is still to come.
+on that misaligned stack.
+
+**Speedometer 4.02 on M8-r4-R6 (Steve's run, against r3b this morning / the Quadra 800 record):**
+integer average **1.92 -> 2.35** (the Quadra 800 record 1.88: now 25 % above it, and above it in
+every row) - Dhrystone 1.20 -> 1.61 (Q800 1.45), Permute 1.11 -> 1.62 (1.28), Towers 1.83 (1.35),
+Quicksort 1.97 (1.32), Bubble Sort 1.73 (1.33), Queens 1.50 (1.31), Puzzle 1.89 (1.35), Int. Matrix
+2.50 (1.34), Sieve 2.23 (1.37), KWhet 6.58 (6.74); the call-heavy rows that were below the Quadra
+this morning (Dhrystone, Permute) gained most, as the 2-mod-4 frames predicted. FPU average 0.96 ->
+1.07 (Q800 0.98; FFT 0.93, KWhet 1.20, Matrix 1.09). Colour: B&W 0.59 -> 0.61, 2 bit 0.55, 4 bit
+0.72 -> 0.79, 8 bit 1.27 -> 1.33, 16 bit 1.45 -> 1.49, average 0.95. Graf 0.55, Disk 3.01, Math
+24.60, PR 1.15. One oddity to watch: the headline CPU figure reads 1.57 against 1.73 on r3b while
+every integer row rose - whatever that composite measures, recheck it on the next run before
+reading anything into it.

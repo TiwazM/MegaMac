@@ -5668,13 +5668,13 @@ single entries say nothing; grouped into address runs, a run of exactly two cycl
 write and a run four bytes below the one before is a push. Sample a: 444 single longword writes,
 ALL at 2 mod 4, 211 push sequences, all at 2 mod 4; sample b: 462 / 242, the same. The data confirm
 the phase: the pairs carry return addresses into the app's code ($01F6xxxx this run - StuffIt
-Expander loaded there from the RAM Disk; $0393xxxx this morning) and frame pointers, e.g.
+Expander relaunched, another heap address; $0393xxxx this morning) and frame pointers, e.g.
 `01F46C6A 01F6 / 01F46C6C 5ADC` = the return address $01F65ADC pushed at $01F46C6A. The system's
 stack ($01FF4xxx, under ROM PCs) is at 2 mod 4 as well, and so are the block writes (runs of 4-6
 cycles). So every push, pop, call and return of the unstuff - and of Mac OS - is a misaligned
 access, exactly what dfp-mis / mis-one serve now (`scratchpad/ringruns.py` did the grouping; worth a
-home in `CORE/tools` if used again). **The unstuff on M8-r4-R6: 6:10** (r3b 8:06, r2 8:20; from
-the RAM Disk this time, which the morning's profile said would not matter) - 24 % off, the first
+home in `CORE/tools` if used again). **The unstuff on M8-r4-R6: 6:10** (r3b 8:06, r2 8:20; every run from the hard disk - the RAM Disk
+on the desktop was never used for it, Steve 2026-12-06) - 24 % off, the first
 round of M8 that moved it by more than a few percent, and the measure of how much of Mac OS runs
 on that misaligned stack.
 

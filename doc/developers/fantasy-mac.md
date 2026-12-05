@@ -5650,5 +5650,10 @@ Regressions on the final RTL (chain + dfp-mis/cross + mis-one), all passing: the
 size and offset of a line, caches on and off; run on every stage as it landed), tb_dmastress's six
 cases (both stacks, DMA + interrupts), `run_stale.sh` p1-p5/p10/p11 + the race, `fwd.s`
 (forwarding), pfstress's six cases, funimp_isl (eight cases) and rand_isl (four seeds agree).
-Build M8-r4-R6 from M8-r3b-R6 follows. The cache's data arrays doubled in count (sixteen halves +
-the fast path's eight + `dtag2`), so the BRAM and timing of that build are the next thing to read.
+The first build (17:39) died in the placer's DRC: **345k LUTs** against the part's 134k - mis-one's
+second write (`cd_we2`, the misaligned store's other longword) was a second write STATEMENT on every
+half array (each half gets at most one write a clock, but the synthesizer cannot see that), two write
+ports plus the read make three, and Vivado built all sixteen halves and the fast path's eight out of
+LUTs. Rule: a block RAM array gets exactly ONE write statement; where two sources can write it, mux
+address, data and enable first (`cd_wee/cd_weo/cd_wie/cd_wio/cd_wde/cd_wdo`). The second build
+(M8-r4-R6, from M8-r3b-R6) follows with that; the halves double the array COUNT, not the bits.

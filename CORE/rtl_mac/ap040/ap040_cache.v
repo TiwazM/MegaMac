@@ -272,6 +272,15 @@ wire  [7:0] cd_rie = {cd_ridx[8:2], cd_ridx[1] | (cd_ridx[0] & cd_pair)};
 wire  [7:0] cd_rio = cd_ridx[8:1];
 wire  [7:0] cd_wi  = cd_widx[8:1];
 wire  [7:0] cd_wi2 = {cd_widx[8:2], cd_widx[1] | cd_widx[0]};   // word k + 1, in the other half
+// ONE write port per half (two write statements, even to different halves, made Vivado build
+// the arrays out of LUTs: 345k of them, build M8-r4 of 2026-12-05 17:39): the even half takes
+// the first word when it is even, else the second; the odd half the other way round
+wire  [3:0] cd_wee = cd_widx[0] ? cd_we2 : cd_we;
+wire  [3:0] cd_weo = cd_widx[0] ? cd_we  : cd_we2;
+wire  [7:0] cd_wie = cd_widx[0] ? cd_wi2 : cd_wi;
+wire  [7:0] cd_wio = cd_widx[0] ? cd_wi  : cd_wi2;
+wire [31:0] cd_wde = cd_widx[0] ? cd_wdat2 : cd_wdat;
+wire [31:0] cd_wdo = cd_widx[0] ? cd_wdat  : cd_wdat2;
 
 // Reads free-run: the address is held for the whole request, so a stalled
 // ce simply re-reads the same row.  Only the writes are ce-gated.
@@ -292,14 +301,14 @@ ap040_dpram #(7, ROWW) ctag_ram
 );
 
 always @(posedge clk) begin
-	if (ce & cd_we[0]) begin if (cd_widx[0]) cdata0o[cd_wi] <= cd_wdat; else cdata0e[cd_wi] <= cd_wdat; end
-	if (ce & cd_we[1]) begin if (cd_widx[0]) cdata1o[cd_wi] <= cd_wdat; else cdata1e[cd_wi] <= cd_wdat; end
-	if (ce & cd_we[2]) begin if (cd_widx[0]) cdata2o[cd_wi] <= cd_wdat; else cdata2e[cd_wi] <= cd_wdat; end
-	if (ce & cd_we[3]) begin if (cd_widx[0]) cdata3o[cd_wi] <= cd_wdat; else cdata3e[cd_wi] <= cd_wdat; end
-	if (ce & cd_we2[0]) begin if (cd_widx[0]) cdata0e[cd_wi2] <= cd_wdat2; else cdata0o[cd_wi2] <= cd_wdat2; end
-	if (ce & cd_we2[1]) begin if (cd_widx[0]) cdata1e[cd_wi2] <= cd_wdat2; else cdata1o[cd_wi2] <= cd_wdat2; end
-	if (ce & cd_we2[2]) begin if (cd_widx[0]) cdata2e[cd_wi2] <= cd_wdat2; else cdata2o[cd_wi2] <= cd_wdat2; end
-	if (ce & cd_we2[3]) begin if (cd_widx[0]) cdata3e[cd_wi2] <= cd_wdat2; else cdata3o[cd_wi2] <= cd_wdat2; end
+	if (ce & cd_wee[0]) cdata0e[cd_wie] <= cd_wde;
+	if (ce & cd_weo[0]) cdata0o[cd_wio] <= cd_wdo;
+	if (ce & cd_wee[1]) cdata1e[cd_wie] <= cd_wde;
+	if (ce & cd_weo[1]) cdata1o[cd_wio] <= cd_wdo;
+	if (ce & cd_wee[2]) cdata2e[cd_wie] <= cd_wde;
+	if (ce & cd_weo[2]) cdata2o[cd_wio] <= cd_wdo;
+	if (ce & cd_wee[3]) cdata3e[cd_wie] <= cd_wde;
+	if (ce & cd_weo[3]) cdata3o[cd_wio] <= cd_wdo;
 	if (ce & cd_rd_en) begin
 		cq0e <= cdata0e[cd_rie]; cq0o <= cdata0o[cd_rio];
 		cq1e <= cdata1e[cd_rie]; cq1o <= cdata1o[cd_rio];
@@ -1725,15 +1734,16 @@ if (IFP != 0) begin : g_dfp
 	wire w_dat = ce & (|cd_we) & !cd_widx[8];
 	always @(posedge clk) begin
 		if (w_tag) begin dtag[tag_widx[5:0]] <= tag_wdat[87:0]; dtag2[tag_widx[5:0]] <= tag_wdat[87:0]; end
-		if (ce & cd_we[0] & !cd_widx[8]) begin if (cd_widx[0]) ddat0o[cd_widx[7:1]] <= cd_wdat; else ddat0e[cd_widx[7:1]] <= cd_wdat; end
-		if (ce & cd_we[1] & !cd_widx[8]) begin if (cd_widx[0]) ddat1o[cd_widx[7:1]] <= cd_wdat; else ddat1e[cd_widx[7:1]] <= cd_wdat; end
-		if (ce & cd_we[2] & !cd_widx[8]) begin if (cd_widx[0]) ddat2o[cd_widx[7:1]] <= cd_wdat; else ddat2e[cd_widx[7:1]] <= cd_wdat; end
-		if (ce & cd_we[3] & !cd_widx[8]) begin if (cd_widx[0]) ddat3o[cd_widx[7:1]] <= cd_wdat; else ddat3e[cd_widx[7:1]] <= cd_wdat; end
-		// (mis-one) the misaligned store's second longword, the other half (a store is the data bank's)
-		if (ce & cd_we2[0]) begin if (cd_widx[0]) ddat0e[cd_wi2[6:0]] <= cd_wdat2; else ddat0o[cd_wi2[6:0]] <= cd_wdat2; end
-		if (ce & cd_we2[1]) begin if (cd_widx[0]) ddat1e[cd_wi2[6:0]] <= cd_wdat2; else ddat1o[cd_wi2[6:0]] <= cd_wdat2; end
-		if (ce & cd_we2[2]) begin if (cd_widx[0]) ddat2e[cd_wi2[6:0]] <= cd_wdat2; else ddat2o[cd_wi2[6:0]] <= cd_wdat2; end
-		if (ce & cd_we2[3]) begin if (cd_widx[0]) ddat3e[cd_wi2[6:0]] <= cd_wdat2; else ddat3o[cd_wi2[6:0]] <= cd_wdat2; end
+		// the data bank's writes, the misaligned store's second longword included (mis-one: cd_wee/cd_weo
+		// are the muxed single write ports; a store is the data bank's, cd_widx[8] = 0)
+		if (ce & cd_wee[0] & !cd_widx[8]) ddat0e[cd_wie[6:0]] <= cd_wde;
+		if (ce & cd_weo[0] & !cd_widx[8]) ddat0o[cd_wio[6:0]] <= cd_wdo;
+		if (ce & cd_wee[1] & !cd_widx[8]) ddat1e[cd_wie[6:0]] <= cd_wde;
+		if (ce & cd_weo[1] & !cd_widx[8]) ddat1o[cd_wio[6:0]] <= cd_wdo;
+		if (ce & cd_wee[2] & !cd_widx[8]) ddat2e[cd_wie[6:0]] <= cd_wde;
+		if (ce & cd_weo[2] & !cd_widx[8]) ddat2o[cd_wio[6:0]] <= cd_wdo;
+		if (ce & cd_wee[3] & !cd_widx[8]) ddat3e[cd_wie[6:0]] <= cd_wde;
+		if (ce & cd_weo[3] & !cd_widx[8]) ddat3o[cd_wio[6:0]] <= cd_wdo;
 		if (ce & dfp_en) begin
 			dtag_q  <= dtag[l_set];
 			dtag2_q <= dtag2[l_set2];

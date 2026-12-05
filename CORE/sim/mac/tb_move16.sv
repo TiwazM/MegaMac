@@ -362,6 +362,51 @@ module tb_move16;
 		         dut.core.wk_wait, dut.core.dma_hold, dut.core.dma_gap, dut.wk_req, dut.wk_addr, dut.wl_go, dut.wl_look, dut.wl_miss,
 		         dut.l2_done, dut.l2_hit, dut.l2_srdy, dut.l2_swe, dut.l2_alloc, dut.c_busy, dut.f_ack, dut.m_ack, dut.wk_ack);
 	end
+	reg t8_go = 0; always @(posedge clk_cpu) if (dut.core.g_mmu.mmu.tc_e) t8_go <= 1;
+	// TRACE = 8 (atc-rows, 2026-12-05): the MMU around a TC enable - the PFLUSH/sweep handshake
+	// (every clock a flush is pending), then from the first clock with TC.E set: the PC with the
+	// MMU's state, the request port's hold, the cache's state and the island's bus flags clock by
+	// clock, and the walk condition's terms while a request waits. It found the first translated
+	// fetch hanging on an X from the fast-path copies (iatc/datc, plain reg arrays: unwritten = X).
+	integer t8_n = 0;
+	always @(posedge clk_cpu) if (TRACE == 8 && (dut.core.g_mmu.mmu.pf_req || dut.core.g_mmu.mmu.sweep_on || dut.core.g_mmu.mmu.pf_done) && t8_n < 400) begin t8_n = t8_n + 1;
+		$display("  %0t pf_req %b mode %b done %b | wst %0d sweep_on %b cnt %0d sw_we %b pb_we %b row %h | ce %b | pc %h",
+		         $time/1000, dut.core.g_mmu.mmu.pf_req, dut.core.g_mmu.mmu.pf_mode, dut.core.g_mmu.mmu.pf_done, dut.core.g_mmu.mmu.wst,
+		         dut.core.g_mmu.mmu.sweep_on, dut.core.g_mmu.mmu.sweep_cnt, dut.core.g_mmu.mmu.sw_we, dut.core.g_mmu.mmu.pb_we, dut.core.g_mmu.mmu.pb_row, dut.core.g_mmu.mmu.ce, dbg_pc);
+	end
+	reg [31:0] t8_pc = 0; integer t8_m = 0;
+	always @(posedge clk_cpu) if (TRACE == 8 && t8_go && dbg_pc != t8_pc && t8_m < 300) begin t8_m = t8_m + 1; t8_pc <= dbg_pc;
+		$display("  %0t PC %h | wst %0d c_req %b tc_e %b | ifp_en %b ifp_ok %b | dfp_en %b dfp_ok %b", $time/1000, dbg_pc, dut.core.g_mmu.mmu.wst, dut.core.g_mmu.mmu.c_req, dut.core.g_mmu.mmu.tc_e,
+		         dut.core.g_mmu.mmu.ifp_en, dut.core.g_mmu.mmu.ifp_ok, dut.core.g_mmu.mmu.dfp_en, dut.core.g_mmu.mmu.dfp_ok);
+	end
+	integer t8_k = 0;
+	always @(posedge clk_cpu) if (TRACE == 8 && t8_go && dut.core.g_mmu.mmu.c_req && t8_k < 12) begin t8_k = t8_k + 1;
+		$display("  %0t REQ addr %h need_walk %b lk_fresh %b l_ld %b atc_hit %b ttr_hit %b walk_hold %b pass_hold %b c_flt %b hit0 %b a_w0 %h row_q[45:0] %h l_row %h a_row %h",
+		         $time/1000, dut.core.g_mmu.mmu.c_addr, dut.core.g_mmu.mmu.need_walk, dut.core.g_mmu.mmu.lk_fresh, dut.core.g_mmu.mmu.l_ld, dut.core.g_mmu.mmu.atc_hit,
+		         dut.core.g_mmu.mmu.ttr_hit, dut.core.g_mmu.mmu.walk_hold, dut.core.g_mmu.mmu.pass_hold, dut.core.g_mmu.mmu.c_flt, dut.core.g_mmu.mmu.hit0,
+		         dut.core.g_mmu.mmu.a_w0, dut.core.g_mmu.mmu.row_q[45:0], dut.core.g_mmu.mmu.l_row, dut.core.g_mmu.mmu.a_row);
+	end
+	integer t8_j = 0;
+	always @(posedge clk_cpu) if (TRACE == 8 && t8_go && t8_j < 140) begin t8_j = t8_j + 1;
+		$display("  %0t HOLD c_req %b c_addr %h c_instr %b tc_e %b | pass_ok %b pass_hold %b pass_pa %h | m_req %b m_addr %h m_ack %b | wst %0d sweep_on %b pb_we %b | ifp_en %b ok %b pa %h | pc %h",
+		         $time/1000, dut.core.g_mmu.mmu.c_req, dut.core.g_mmu.mmu.c_addr, dut.core.g_mmu.mmu.c_instr, dut.core.g_mmu.mmu.tc_e, dut.core.g_mmu.mmu.pass_ok, dut.core.g_mmu.mmu.pass_hold,
+		         dut.core.g_mmu.mmu.pass_pa, dut.core.g_mmu.mmu.m_req, dut.core.g_mmu.mmu.m_addr, dut.core.g_mmu.mmu.m_ack, dut.core.g_mmu.mmu.wst, dut.core.g_mmu.mmu.sweep_on, dut.core.g_mmu.mmu.pb_we,
+		         dut.core.g_mmu.mmu.ifp_en, dut.core.g_mmu.mmu.ifp_ok, dut.core.g_mmu.mmu.ifp_pa, dbg_pc);
+	end
+	integer t8_c = 0;
+	always @(posedge clk_cpu) if (TRACE == 8 && t8_go && t8_c < 140) begin t8_c = t8_c + 1;
+		$display("  %0t CACHE c_req %b c_addr %h instr %b | cst %0d ack_r %b err_hold %b dr_active %b bypass %b cinv %b/%b vinv %b/%b ci_inv_pend %b pass_active %b | m_req %b m_ack %b | isl b_fp %b b_req %b f_ack %b c_busy %b m_ack %b",
+		         $time/1000, dut.core.g_cache.cache.c_req, dut.core.g_cache.cache.c_addr, dut.core.g_cache.cache.c_instr, dut.core.g_cache.cache.cst, dut.core.g_cache.cache.ack_r,
+		         dut.core.g_cache.cache.err_hold, dut.core.g_cache.cache.dr_active, dut.core.g_cache.cache.bypass, dut.core.g_cache.cache.cinv_req, dut.core.g_cache.cache.cinv_done,
+		         dut.core.g_cache.cache.vinv_req, dut.core.g_cache.cache.vinv_done, dut.core.g_cache.cache.ci_inv_pend, dut.core.g_cache.cache.pass_active,
+		         dut.core.g_cache.cache.m_req, dut.core.g_cache.cache.m_ack, dut.b_fp, dut.b_req, dut.f_ack, dut.c_busy, dut.m_ack);
+	end
+	integer t8_b = 0;
+	always @(posedge clk) if (TRACE == 8 && t8_go && t8_b < 70) begin t8_b = t8_b + 1;
+		$display("  %0t BUS8 empty %b b_fp %b b_req %b b_ans %b b_walk %b b_fill %b b_pf %b | fp_req %b ack %b line %b we %b addr %h | fpv_req %b ack %b | e_fp %b e_mram %b e_fill %b e_addr %h | a_ack %b berr %b | ack_tr %b | c_busy %b f_ack %b m_ack %b wk_req %b wl_look %b l2_look %b",
+		         $time/1000, dut.b_empty, dut.b_fp, dut.b_req, dut.b_ans, dut.b_walk, dut.b_fill, dut.b_pf, fp_req, fp_ack, fp_line, fp_we, {fp_addr, 2'b00},
+		         fpv_req, fpv_ack, dut.e_fp, dut.e_mram, dut.e_fill, dut.e_addr, dut.a_ack, dut.berr, dut.b_ack_tr, dut.c_busy, dut.f_ack, dut.m_ack, dut.wk_req, dut.wl_look, dut.l2_look);
+	end
 	integer t6b_n = 0;
 	always @(posedge clk) if (TRACE == 6 && $time > 447200000 && (dut.b_fp || dut.b_req || !dut.b_empty || dut.b_walk) && t6b_n < 60) begin t6b_n = t6b_n + 1;
 		$display("  %0t BUS empty %b b_fp %b b_req %b b_ans %b b_walk %b b_fill %b b_pf %b | fp_req %b ack %b line %b we %b addr %h | fpv_req %b ack %b | e_fp %b e_mram %b e_fill %b e_addr %h | a_ack %b berr %b | ack_tr %b",

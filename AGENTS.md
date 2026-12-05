@@ -416,7 +416,17 @@ verbatim so upstream merges stay easy:
   mux that meant "the walker's push" must key on `n_walk`, not `wk_req`) - a walk 68 -> 26 clocks;
   **atc-64**: `ap040_mmu.v` `SB` = 6 set bits, 512 ATC entries instead of 128. Benches `pipe3.s`
   (K pages of one set), `pipe3w.s` (the pure walk cost), `pipe3v.s` (values checked), tb_move16
-  TRACE=6/7 (the walker's reads / handshake). History "2026-12-05: M8 round 3".
+  TRACE=6/7 (the walker's reads / handshake). History "2026-12-05: M8 round 3". **M8-r3-R6 FAILED
+  timing by 5.8 ns** - not a slow path but congestion (86-90 % in the island's band, the router gave
+  up everywhere): atc-64's 512 valid FLOPS with sixteen 128:1 read muxes and a 512-way write decode
+  next to the hot lookups. **atc-rows (2026-12-05 early morning):** the valid bits and the round-robin
+  pointer live in the block RAM rows (`EW` 46, `ROWW` 186); every PFLUSH variant (PFLUSHA included,
+  ~130 clocks) and the PTEST pre-flush clear through the sweep, which writes the judged row back on
+  port B (`pb_*` = the fill or the sweep; the copies and the poisons key on it); the cold-start clear
+  is the block RAM's zero initialisation (`ap040_dpram.v` and the `iatc`/`datc` copies zero themselves
+  under `ifndef SYNTHESIS` - a plain reg array's X hung the first translated fetch in simulation,
+  found with tb_move16 TRACE=8). Rule: no more flop arrays indexed by the ATC set. Build M8-r3b-R6
+  (+0.271, 95.0k LUTs = the REF candidate). History "2026-12-05 (early morning)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

@@ -5439,3 +5439,65 @@ PC; the allocations, lookups and pushes) and TRACE=7 (the walker handshake clock
 `run.sh` had been broken since ram-copy (tb_blitter needs mac_ramblit.vhd in the nvc list):
 fixed. The regression set of round 2 plus pipe3v, the stale programs, dmacoh/vinv/l2 on the
 final RTL; build M8-r3-R6 from M8-r2-R6.
+
+### 2026-12-05 (early morning): M8-r3-R6 failed timing by 5.8 ns - the ATC's valid flops; atc-rows
+
+**M8-r3-R6 (incremental from M8-r2-R6) came back at WNS -5.844 ns, TNS -6253, 3335 failing
+endpoints**, hold -0.41 too, after the router warned "Congestion is preventing the router from
+routing all nets" (86-90 % in the island's region, INT X16-31 / Y26-89). Not a slow path: the worst
+failing path (`u_eac/eac_o_reg` -> the BCU's `fw_data_reg`, 31 logic levels) was 5.5 ns of logic
+and 25.5 ns of ROUTE, and no failing path anywhere had more than 6 ns of logic; the failing
+endpoints were spread over the whole design (the framework's resets, ascal, QNICE, the HyperRAM)
+because the router gave up optimising once it could not complete the island's band.
+`report_design_analysis -congestion` on the routed checkpoint (`~/megamac-builds/cong_r3.tcl`,
+`r3_cong.rpt`, `r3_hier.rpt`): the level-5 windows hold the island core (46-69 %), the EA fetch
+unit and the MMU (10-11 %); the MMU had grown to 3,609 LUTs. The design grew only 2.4k LUTs and
+620 flops over r2 (97.6k LUTs), so it was the SHAPE, not the size: atc-64 made the ATC's validity
+array `atc_v` 512 flops, read by FOUR lookups x four ways = sixteen 128:1 muxes (the request
+port's pipe, the fill's way choice, the instruction and the data fast path) and written by a
+512-way decode (the fill's set, the sweep's clears, the clear-all), all of it wanting to sit next
+to the hot lookups that the incremental placement (high reuse of r2's cells) could not move
+apart. `atc_rr` (128 x 2 flops) the same way, smaller.
+
+**atc-rows** (`ap040_mmu.v`): the valid bits and the round-robin pointer live IN THE ROWS. An
+entry is 46 bits (`EW`: V, tag, PA, attributes), a row 4 x 46 + 2 (`ROWW` 186, the RR on top),
+in the same block RAMs (`atc_ram` 128 x 186 and the two copies 64 x 186 - which were block RAM
+already, not LUTRAM as the round-3 entry says; 5-6 tiles each way). A hit is "V and the tag
+matches" over the RAM's output register (`a_w0[45]`, `iw0[45]`, `dw0[45]`, the fill's `f_w0[45]`),
+nothing else; the fill composes `fill_wrow` with V set in the chosen way and the advanced pointer
+(`f_rr_new`: unchanged when the page's own entry is overwritten, `f_way_hit`). The clears: EVERY
+PFLUSH variant (PFLUSHA too, whose one-clock clear-all is gone) and the PTEST pre-flush run the
+sweep, which now judges the row read a clock ago combinationally (`sw_clr[w]` = V and the
+variant's match: `pf_mode[1]` = every entry, `pf_mode[0]` = ignore G, `sw_pt` = the probed page)
+and writes the row back with those V bits cleared through PORT B (`sw_we/sw_row/sw_wrow`, a write
+only when a bit changes) - port B is the fill's, and the walker is idle in W_SWEEP while the core
+is stalled behind pf_req/pt_req; `pb_we/pb_row/pb_wrow` mux the fill and the sweep onto it, and
+the copies and the three poisons (`l_ld`, `i_col`, `d_col`) key on `pb_*`, so a lookup launched in
+a write-back's clock is refused exactly as one in a fill's clock. PFLUSHA costs NROW + 2 = 130
+clocks (~3 us) now instead of one; Mac OS flushes rarely (the ROM's MMU setup, VM). The cold-start
+clear (`atc_reset_seen`) is gone: a block RAM without an INIT is all zeros at configuration, and
+the entries survive a warm reset as before. For the simulation `ap040_dpram.v` zeroes its memory
+in an `initial` loop under `ifndef SYNTHESIS` (the cache's tag RAM and the L2 get it too; both
+have their own valid flops, so nothing changes for them).
+
+**The simulation hole, one hour of the night:** with the new RTL `pipe3v.s` hung at the `movec
+d0,tc` after its PFLUSHA (the bench's TRACE=8, written for this: the flush handshake, the PC with
+the MMU's state from the TC enable on, the request port's hold, the cache's state, the island's
+bus flags - and the same build against the OLD MMU, `git stash` of the two files, to diff the
+routes). The sweep ran its 130 clocks and finished; the first translated fetch ($40800520) went
+through the request port, the hold latched it, the cache filled it from the ROM and acknowledged
+- and then the core issued NO further request, ever. The next fetch had gone to the instruction
+fast path, whose copy `iatc` is a plain `reg` array inside the MMU: unwritten rows are X in
+iverilog, so `iw0[45]` was X, `ihit` X, `ifp_ok` X, and the fetch unit's decision never resolved.
+Before, the validity came from `atc_v` flops reset to zero and masked the X. In hardware the copy
+is a block RAM and starts zeroed; the copies now get the same simulation-only `initial` zero as
+the dpram. Then pipe3v runs its ten windows with the SAME clock counts as the old RTL (pass 10:
+4431 vs 4433), and ends the way it always did (the eleventh window from the ROM copy outlives the
+60 ms limit, old pc $944c / new $93cc, no $BAD9).
+
+Regression on the final RTL: `run.sh` 16/16 (dmacoh and vinv included this time), the three
+stale programs and the race, pipe3 (walk cost unchanged: pass 1..10 = 3005/12633/12533/12337/
+3406/4170/2773/3677/3616/3923), pipe3v; `work/run_rb.sh` (funimp directed 12, rand seeds 1-4,
+dmastress x 6, misalign x 2) and `run_upstream.sh` running while the build ran (the upstream
+suite's first run had failed in the hoister because two scripts refreshed `work/rtl` at once - a
+tooling collision, not a core problem). Build **M8-r3b-R6** from M8-r2-R6: **+0.271 ns**, 95.0k LUTs (r2: 95.2k - the MMU is smaller than before atc-64), 172 BRAM tiles (+1.5), 92.6 % of the nets reused, no congestion warning.

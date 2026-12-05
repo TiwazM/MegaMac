@@ -20,6 +20,15 @@ module ap040_dpram #(parameter AW = 8, parameter DW = 8) (
 	input [AW-1:0] address_b, input [DW-1:0] data_b, input wren_b, output reg [DW-1:0] q_b
 );
 	(* ram_style = "block" *) reg [DW-1:0] mem [0:(1<<AW)-1];
+	// MegaMac 2026-12-05 (atc-rows): the simulation starts with the RAM
+	// zeroed, as the configured FPGA does (a block RAM without an INIT is
+	// all zeros) - the MMU's ATC rows carry their valid bits since then and
+	// have no reset clear.  Synthesis sees nothing here (SYNTHESIS is
+	// Vivado's own macro).
+`ifndef SYNTHESIS
+	integer ii;
+	initial for (ii = 0; ii < (1<<AW); ii = ii + 1) mem[ii] = {DW{1'b0}};
+`endif
 	always @(posedge clock) begin
 		if (wren_a) mem[address_a] <= data_a;
 		q_a <= mem[address_a];

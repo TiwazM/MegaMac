@@ -194,26 +194,30 @@ endfunction
 // costs ~5.7K registers plus the 4-way mux fabric (the single largest
 // ALM sink in the design); the M10K row costs a one-clock lookup pipe
 // on ENABLED translation only -- TC.E=0 and TTR hits stay combinational
-// and pay nothing, which is the common Amiga configuration.  Validity
-// and the round-robin pointers stay in flops so PFLUSHA, warm-reset
-// preservation and the lookup guard remain single-cycle.
-localparam EW   = 45;            // {tag[16:0], pa[19:0], attr[7:0]}
-localparam ROWW = 4*EW;
+// and pay nothing, which is the common Amiga configuration.
+//
+// MegaMac 2026-12-05 (atc-rows): the validity bits and the round-robin
+// pointers live in the rows too (entry bit 45 = V, the row's top two bits =
+// RR).  They were flop arrays read in the answer clock; at 512 entries
+// (atc-64) that is 512 flops with sixteen 128:1 read muxes (four readers x
+// four ways) and a 512-way write decode, all of it wanting to sit next to
+// the hot lookups -- build M8-r3-R6 congested the island's region at 90 %
+// and failed timing by 5.8 ns.  In the rows they cost nothing: the hit is
+// "V and the tag matches" over the RAM's output register, a fill writes the
+// composed row as before, and every PFLUSH variant (PFLUSHA included) and the
+// PTEST pre-flush clear through the sweep, which writes the judged row back
+// on port B (idle: the walker is stalled with the core).  The cold-start
+// clear is the block RAM's zero initialisation (ap040_dpram's simulation
+// init); entries survive a warm reset as before.
+localparam EW   = 46;            // {v, tag[16:0], pa[19:0], attr[7:0]}
+localparam ROWW = 4*EW + 2;      // four ways + the row's round-robin pointer
 // MegaMac 2026-12-05 (M8 round 3, atc-64): SB set bits per bank - 6 = 64 sets x 4 ways x 2
 // banks = 512 entries (the 68040's own ATCs are 16 sets: SB = 4, the value until today).
 // StuffIt's unstuff made 250,000 table walks a second on the board, its working set aliasing
 // in 16 sets; the tag keeps its 17 bits (redundant over the extra set bits, harmless), the
-// row RAM grows to 2^(SB+1) rows, the validity flops to 4 x that, the read paths' copies
-// (iatc/datc) to 2^SB rows.
+// row RAM grows to 2^(SB+1) rows, the read paths' copies (iatc/datc) to 2^SB rows.
 localparam SB   = 6;
 localparam NROW = 2 << SB;       // rows: {bank, set}
-
-reg         atc_v    [0:4*NROW-1];
-reg   [1:0] atc_rr   [0:NROW-1]; // round robin per {bank, set}
-// ATC entries survive RSTI.  Clear them only at FPGA configuration/cold
-// start; the initialized flag makes later nreset assertions architectural
-// warm resets.
-reg         atc_reset_seen = 1'b0;
 
 wire        a_super = c_fc[2];
 wire [SB-1:0] a_set = tc_p ? c_addr[SB+12:13] : c_addr[SB+11:12];
@@ -228,6 +232,7 @@ wire [SB:0] a_row   = {c_instr, a_set};
 reg         sweep_on;
 reg [SB+1:0] sweep_cnt;
 wire        fill_we;             // assigned below the walker state decls
+wire        pb_we;               // port B written (a fill or a sweep write-back)
 wire [SB:0] sweep_row = sweep_cnt[SB:0];
 wire [ROWW-1:0] row_q, frow_q;
 
@@ -240,7 +245,7 @@ reg         l_ld;
 always @(posedge clk) begin
 	l_row <= a_row;
 	l_tag <= a_tag;
-	l_ld  <= c_req && !sweep_on && !fill_we;
+	l_ld  <= c_req && !sweep_on && !pb_we;
 end
 wire lk_fresh = l_ld && (l_row == a_row) && (l_tag == a_tag);
 
@@ -249,10 +254,10 @@ wire [EW-1:0] a_w1 = row_q[1*EW +: EW];
 wire [EW-1:0] a_w2 = row_q[2*EW +: EW];
 wire [EW-1:0] a_w3 = row_q[3*EW +: EW];
 
-wire hit0 = lk_fresh && atc_v[{l_row, 2'd0}] && (a_w0[44:28] == l_tag);
-wire hit1 = lk_fresh && atc_v[{l_row, 2'd1}] && (a_w1[44:28] == l_tag);
-wire hit2 = lk_fresh && atc_v[{l_row, 2'd2}] && (a_w2[44:28] == l_tag);
-wire hit3 = lk_fresh && atc_v[{l_row, 2'd3}] && (a_w3[44:28] == l_tag);
+wire hit0 = lk_fresh && a_w0[45] && (a_w0[44:28] == l_tag);
+wire hit1 = lk_fresh && a_w1[45] && (a_w1[44:28] == l_tag);
+wire hit2 = lk_fresh && a_w2[45] && (a_w2[44:28] == l_tag);
+wire hit3 = lk_fresh && a_w3[45] && (a_w3[44:28] == l_tag);
 wire atc_hit = hit0 | hit1 | hit2 | hit3;
 
 wire [EW-1:0] h_ent = hit0 ? a_w0 : hit1 ? a_w1 : hit2 ? a_w2 : a_w3;
@@ -358,20 +363,25 @@ wire [EW-1:0] f_w0 = frow_q[0*EW +: EW];
 wire [EW-1:0] f_w1 = frow_q[1*EW +: EW];
 wire [EW-1:0] f_w2 = frow_q[2*EW +: EW];
 wire [EW-1:0] f_w3 = frow_q[3*EW +: EW];
-wire fhit0 = atc_v[{fill_row, 2'd0}] && (f_w0[44:28] == f_tag);
-wire fhit1 = atc_v[{fill_row, 2'd1}] && (f_w1[44:28] == f_tag);
-wire fhit2 = atc_v[{fill_row, 2'd2}] && (f_w2[44:28] == f_tag);
-wire fhit3 = atc_v[{fill_row, 2'd3}] && (f_w3[44:28] == f_tag);
+wire fhit0 = f_w0[45] && (f_w0[44:28] == f_tag);
+wire fhit1 = f_w1[45] && (f_w1[44:28] == f_tag);
+wire fhit2 = f_w2[45] && (f_w2[44:28] == f_tag);
+wire fhit3 = f_w3[45] && (f_w3[44:28] == f_tag);
 wire       f_way_hit = fhit0 | fhit1 | fhit2 | fhit3;
+wire [1:0] f_rr  = frow_q[4*EW +: 2];   // the row's round-robin pointer
 wire [1:0] f_way = fhit0 ? 2'd0 : fhit1 ? 2'd1 : fhit2 ? 2'd2 : fhit3 ? 2'd3
-                 : atc_rr[fill_row];
+                 : f_rr;
+// a fill into a fresh way advances the pointer; a fill over the page's own
+// entry (f_way_hit) leaves it
+wire [1:0] f_rr_new = f_way_hit ? f_rr : f_rr + 2'd1;
 
 // the freshly walked entry and the composed fill row
 wire [19:0] f_pa_new   = tc_p ? {w_desc[31:13], 1'b0} : w_desc[31:12];
 wire  [7:0] f_attr_new = {w_desc[10], w_desc[9:8], w_desc[7], w_desc[6:5],
                           w_desc[4], (w_wp | w_desc[2])};
-wire [EW-1:0] f_ent_new = {f_tag, f_pa_new, f_attr_new};
+wire [EW-1:0] f_ent_new = {1'b1, f_tag, f_pa_new, f_attr_new};
 wire [ROWW-1:0] fill_wrow = {
+	f_rr_new,
 	(f_way == 2'd3) ? f_ent_new : f_w3,
 	(f_way == 2'd2) ? f_ent_new : f_w2,
 	(f_way == 2'd1) ? f_ent_new : f_w1,
@@ -381,6 +391,39 @@ wire [ROWW-1:0] fill_wrow = {
 // robin pointer has already advanced under f_way's feet
 assign fill_we = (wst == W_FILL) && !w_active && ce;
 
+// The sweep's judgement of the row it addressed a clock ago (row sweep_cnt
+// - 1, in row_q): the PFLUSH variants -- pf_mode[1] matches every entry
+// (PFLUSHA/PFLUSHAN), pf_mode[0] ignores G (PFLUSHA/PFLUSH) -- and the PTEST
+// pre-flush (sw_pt: the probed page in both banks) clear the matching ways'
+// V bits, and the row goes back through port B when a bit changed.  The
+// walker is idle in W_SWEEP, so port B is free; the core is stalled behind
+// pf_req/pt_req, and a lookup launched in a write-back's clock is poisoned
+// (lk_fresh, i_col, d_col) exactly as one in a fill's clock.
+wire [16:0] sw_tag = sw_pt ? (tc_p ? {pt_fc[2], pt_addr[31:17], 1'b0}
+                                   : {pt_fc[2], pt_addr[31:16]})
+                           : (tc_p ? {pf_fc[2], pf_addr[31:17], 1'b0}
+                                   : {pf_fc[2], pf_addr[31:16]});
+wire [SB-1:0] sw_set = sw_pt ? (tc_p ? pt_addr[SB+12:13] : pt_addr[SB+11:12])
+                             : (tc_p ? pf_addr[SB+12:13] : pf_addr[SB+11:12]);
+wire [SB:0]   sw_row = sweep_cnt[SB:0] - 1'b1;
+wire    [3:0] sw_clr;
+genvar sw_w;
+generate for (sw_w = 0; sw_w < 4; sw_w = sw_w + 1) begin : g_sw
+	wire [EW-1:0] e = row_q[sw_w*EW +: EW];
+	wire          m = (sw_row[SB-1:0] == sw_set) && (e[44:28] == sw_tag);
+	assign sw_clr[sw_w] = e[45] &&
+	                      (sw_pt ? m : ((pf_mode[1] || m) && (pf_mode[0] || !e[7])));
+end endgenerate
+wire [ROWW-1:0] sw_mask = {2'b00, sw_clr[3], {(EW-1){1'b0}}, sw_clr[2], {(EW-1){1'b0}},
+                                  sw_clr[1], {(EW-1){1'b0}}, sw_clr[0], {(EW-1){1'b0}}};
+wire [ROWW-1:0] sw_wrow = row_q & ~sw_mask;
+wire            sw_we   = sweep_on && ce && (sweep_cnt != 0) && (|sw_clr);
+
+// port B: the fill, or the sweep's write-back
+assign pb_we = sweep_on ? sw_we : fill_we;
+wire [SB:0]     pb_row  = sweep_on ? sw_row  : fill_row;
+wire [ROWW-1:0] pb_wrow = sweep_on ? sw_wrow : fill_wrow;
+
 ap040_dpram #(SB + 1, ROWW) atc_ram
 (
 	.clock     (clk),
@@ -388,9 +431,9 @@ ap040_dpram #(SB + 1, ROWW) atc_ram
 	.data_a    ({ROWW{1'b0}}),
 	.wren_a    (1'b0),
 	.q_a       (row_q),
-	.address_b (fill_row),
-	.data_b    (fill_wrow),
-	.wren_b    (fill_we),
+	.address_b (pb_row),
+	.data_b    (pb_wrow),
+	.wren_b    (pb_we),
 	.q_b       (frow_q)
 );
 
@@ -508,8 +551,6 @@ task wwr;
 	end
 endtask
 
-integer k;
-
 always @(posedge clk) begin
 	if (!nreset) begin
 		wst <= W_IDLE;
@@ -522,11 +563,8 @@ always @(posedge clk) begin
 		pt_done <= 0; pt_mmusr <= 0;
 		pf_done <= 0;
 		sweep_on <= 0; sweep_cnt <= 0; sw_pt <= 0;
-		if (!atc_reset_seen) begin
-			for (k = 0; k < 4*NROW; k = k + 1) atc_v[k] <= 0;
-			for (k = 0; k < NROW; k = k + 1) atc_rr[k] <= 0;
-		end
-		atc_reset_seen <= 1;
+		// the ATC rows are not touched: entries survive a warm reset, and
+		// the cold start finds the block RAM zeroed (V = 0 everywhere)
 	end
 	else if (ce) begin
 		c_flt <= 0;
@@ -550,21 +588,14 @@ always @(posedge clk) begin
 		else case (wst)
 			W_IDLE: begin
 				if (pf_req && !pf_done) begin
-					// PFLUSHA (mode 11) needs no tags: clear every valid
-					// flop in one cycle.  Every other variant reads tags/G
-					// from the BRAM rows, so it sweeps them (W_SWEEP); the
-					// core is stalled behind pf_req the whole time and
-					// PFLUSH is rare, so the ~34 cycles are free.
-					if (pf_mode == 2'b11) begin
-						for (k = 0; k < 4*NROW; k = k + 1) atc_v[k] <= 0;
-						pf_done <= 1;
-					end
-					else begin
-						sweep_on  <= 1;
-						sweep_cnt <= 0;
-						sw_pt     <= 0;
-						wst       <= W_SWEEP;
-					end
+					// Every variant (PFLUSHA too, since atc-rows) sweeps
+					// the rows (W_SWEEP): the core is stalled behind pf_req
+					// the whole time and PFLUSH is rare, so the NROW + 2
+					// clocks (~130) are free.
+					sweep_on  <= 1;
+					sweep_cnt <= 0;
+					sw_pt     <= 0;
+					wst       <= W_SWEEP;
 				end
 				else if (pt_req && !pt_done) begin
 					// A PTEST first discards the matching entry in BOTH ATCs,
@@ -603,38 +634,11 @@ always @(posedge clk) begin
 				end
 			end
 
-			// Tag sweep for PFLUSH page/nonglobal variants and the PTEST
-			// pre-flush.  Two-cycle pipeline over the 32 rows: the row
-			// addressed at count N is judged at count N+1 from q_a.
-			W_SWEEP: begin : sweep
-				reg [16:0] sw_tag;
-				reg [SB-1:0] sw_set;
-				reg        sw_match;
-				integer    w;
-				sw_tag = sw_pt ? (tc_p ? {pt_fc[2], pt_addr[31:17], 1'b0}
-				                       : {pt_fc[2], pt_addr[31:16]})
-				               : (tc_p ? {pf_fc[2], pf_addr[31:17], 1'b0}
-				                       : {pf_fc[2], pf_addr[31:16]});
-				sw_set = sw_pt ? (tc_p ? pt_addr[SB+12:13] : pt_addr[SB+11:12])
-				               : (tc_p ? pf_addr[SB+12:13] : pf_addr[SB+11:12]);
-				if (sweep_cnt != 0) begin : sweep_act
-					reg [SB:0] pr;
-					pr = sweep_cnt[SB:0] - 1'b1;
-					for (w = 0; w < 4; w = w + 1) begin : sweep_way
-						reg [EW-1:0] e;
-						e = row_q[w*EW +: EW];
-						if (sw_pt) begin
-							if (pr[SB-1:0] == sw_set && e[44:28] == sw_tag)
-								atc_v[{pr, w[1:0]}] <= 0;
-						end
-						else begin
-							sw_match = pf_mode[1] ||
-							           (pr[SB-1:0] == sw_set && e[44:28] == sw_tag);
-							if (sw_match && (pf_mode[0] || !e[7]))
-								atc_v[{pr, w[1:0]}] <= 0;
-						end
-					end
-				end
+			// Tag sweep for every PFLUSH variant and the PTEST pre-flush.
+			// Two-cycle pipeline over the NROW rows: the row addressed at
+			// count N is judged at count N+1 from q_a (sw_clr, above the
+			// RAM) and written back through port B in that same clock.
+			W_SWEEP: begin
 				if (sweep_cnt == NROW) begin
 					sweep_on  <= 0;
 					sweep_cnt <= 0;
@@ -808,10 +812,8 @@ always @(posedge clk) begin
 					if (walk_ack) w_active <= 0;
 				end
 				else if (w_pt) begin
-					atc_v[{fill_row, f_way}] <= 1;
-					// fill_we writes fill_wrow at this same edge
-					if (!f_way_hit)
-						atc_rr[fill_row] <= atc_rr[fill_row] + 2'd1;
+					// fill_we writes fill_wrow at this same edge (V set,
+					// the round-robin pointer advanced in the row)
 					// PTEST reports the PAGE FRAME, not the translated
 					// address of the probed LA.  In 8K mode that means
 					// bit 12 is CLEAR: the frame is 8K-aligned, and the
@@ -834,10 +836,7 @@ always @(posedge clk) begin
 					wst <= W_IDLE;
 				end
 				else begin
-					atc_v[{fill_row, f_way}] <= 1;
 					// fill_we writes fill_wrow at this same edge
-					if (!f_way_hit)
-						atc_rr[fill_row] <= atc_rr[fill_row] + 2'd1;
 					wst <= W_IDLE;   // the held request now hits and forwards
 				end
 			end
@@ -862,24 +861,28 @@ end
 //---------------------------------------------------------------------------
 // A read-only copy of the ATC's INSTRUCTION bank rows (bank 1 of atc_ram),
 // written by exactly the fill writes the ATC takes for those rows -- the
-// walker's fill is the ATC's only writer -- and read by its own port.
-// Validity is atc_v itself, read in the answer clock, so PFLUSH, the reset
-// clear and a fill's invalidate are seen as they happen.  A fill of the row
-// in the launch edge poisons that lookup (the copy's read and write
-// collide), exactly as the main lookup pipe does.  TTR matching and the
+// walker's fill and the sweep's write-backs are the ATC's only writers --
+// and read by its own port.  Validity is the entry's V bit in the row, so
+// a PFLUSH or a fill's replacement is seen once its row is written; a write
+// of the row in the launch edge poisons that lookup (the copy's read and
+// write collide), exactly as the main lookup pipe does.  TTR matching and the
 // translation-off case are the same functions the request port uses.
 generate
 if (IFP != 0) begin : g_ifp
 	reg [ROWW-1:0] iatc [0:(1<<SB)-1];
 	reg [ROWW-1:0] irow_q;
+`ifndef SYNTHESIS
+	// (atc-rows) the copy carries the V bits: zero at the start, as the block
+	// RAM it becomes is at configuration (X here hung the first translated fetch)
+	integer ii; initial for (ii = 0; ii < (1<<SB); ii = ii + 1) iatc[ii] = {ROWW{1'b0}};
+`endif
 	reg     [31:0] i_la;
 	reg            i_sup, i_tce, i_tcp, i_ttr, i_tci, i_col;
-	reg   [SB-1:0] i_set;
 	wire  [SB-1:0] ls_set = tc_p ? ifp_addr[SB+12:13] : ifp_addr[SB+11:12];
 	wire           l_ta   = ttr_match(itt0, ifp_addr, ifp_s);
 	wire           l_tb   = ttr_match(itt1, ifp_addr, ifp_s);
 	always @(posedge clk) begin
-		if (fill_we && fill_row[SB]) iatc[fill_row[SB-1:0]] <= fill_wrow;
+		if (pb_we && pb_row[SB]) iatc[pb_row[SB-1:0]] <= pb_wrow;
 		if (ce & ifp_en) begin
 			irow_q <= iatc[ls_set];
 			i_la   <= ifp_addr;
@@ -888,8 +891,7 @@ if (IFP != 0) begin : g_ifp
 			i_tcp  <= tc_p;
 			i_ttr  <= l_ta | l_tb;
 			i_tci  <= l_ta ? itt0[6] : itt1[6];
-			i_set  <= ls_set;
-			i_col  <= fill_we && fill_row == {1'b1, ls_set};
+			i_col  <= pb_we && pb_row == {1'b1, ls_set};
 		end
 	end
 	wire [16:0] i_tag = i_tcp ? {i_sup, i_la[31:17], 1'b0} : {i_sup, i_la[31:16]};
@@ -897,10 +899,10 @@ if (IFP != 0) begin : g_ifp
 	wire [EW-1:0] iw1 = irow_q[1*EW +: EW];
 	wire [EW-1:0] iw2 = irow_q[2*EW +: EW];
 	wire [EW-1:0] iw3 = irow_q[3*EW +: EW];
-	wire ih0 = atc_v[{1'b1, i_set, 2'd0}] && (iw0[44:28] == i_tag);
-	wire ih1 = atc_v[{1'b1, i_set, 2'd1}] && (iw1[44:28] == i_tag);
-	wire ih2 = atc_v[{1'b1, i_set, 2'd2}] && (iw2[44:28] == i_tag);
-	wire ih3 = atc_v[{1'b1, i_set, 2'd3}] && (iw3[44:28] == i_tag);
+	wire ih0 = iw0[45] && (iw0[44:28] == i_tag);
+	wire ih1 = iw1[45] && (iw1[44:28] == i_tag);
+	wire ih2 = iw2[45] && (iw2[44:28] == i_tag);
+	wire ih3 = iw3[45] && (iw3[44:28] == i_tag);
 	wire ihit = !i_col && (ih0 | ih1 | ih2 | ih3);
 	wire [EW-1:0] ient = ih0 ? iw0 : ih1 ? iw1 : ih2 ? iw2 : iw3;
 	wire [19:0] ipa   = ient[27:8];
@@ -929,14 +931,16 @@ generate
 if (IFP != 0) begin : g_dfp
 	reg [ROWW-1:0] datc [0:(1<<SB)-1];
 	reg [ROWW-1:0] drow_q;
+`ifndef SYNTHESIS
+	integer di; initial for (di = 0; di < (1<<SB); di = di + 1) datc[di] = {ROWW{1'b0}};
+`endif
 	reg     [31:0] d_la;
 	reg            d_sup, d_tce, d_tcp, d_ttr, d_tci, d_col, d_dsp;
-	reg   [SB-1:0] d_set;
 	wire  [SB-1:0] ld_set = tc_p ? dfp_addr[SB+12:13] : dfp_addr[SB+11:12];
 	wire           ld_ta  = ttr_match(dtt0, dfp_addr, dfp_fc[2]);
 	wire           ld_tb  = ttr_match(dtt1, dfp_addr, dfp_fc[2]);
 	always @(posedge clk) begin
-		if (fill_we && !fill_row[SB]) datc[fill_row[SB-1:0]] <= fill_wrow;
+		if (pb_we && !pb_row[SB]) datc[pb_row[SB-1:0]] <= pb_wrow;
 		if (ce & dfp_en) begin
 			drow_q <= datc[ld_set];
 			d_la   <= dfp_addr;
@@ -946,8 +950,7 @@ if (IFP != 0) begin : g_dfp
 			d_tcp  <= tc_p;
 			d_ttr  <= ld_ta | ld_tb;
 			d_tci  <= ld_ta ? dtt0[6] : dtt1[6];
-			d_set  <= ld_set;
-			d_col  <= fill_we && fill_row == {1'b0, ld_set};
+			d_col  <= pb_we && pb_row == {1'b0, ld_set};
 		end
 	end
 	wire [16:0] d_tag = d_tcp ? {d_sup, d_la[31:17], 1'b0} : {d_sup, d_la[31:16]};
@@ -955,10 +958,10 @@ if (IFP != 0) begin : g_dfp
 	wire [EW-1:0] dw1 = drow_q[1*EW +: EW];
 	wire [EW-1:0] dw2 = drow_q[2*EW +: EW];
 	wire [EW-1:0] dw3 = drow_q[3*EW +: EW];
-	wire dh0 = atc_v[{1'b0, d_set, 2'd0}] && (dw0[44:28] == d_tag);
-	wire dh1 = atc_v[{1'b0, d_set, 2'd1}] && (dw1[44:28] == d_tag);
-	wire dh2 = atc_v[{1'b0, d_set, 2'd2}] && (dw2[44:28] == d_tag);
-	wire dh3 = atc_v[{1'b0, d_set, 2'd3}] && (dw3[44:28] == d_tag);
+	wire dh0 = dw0[45] && (dw0[44:28] == d_tag);
+	wire dh1 = dw1[45] && (dw1[44:28] == d_tag);
+	wire dh2 = dw2[45] && (dw2[44:28] == d_tag);
+	wire dh3 = dw3[45] && (dw3[44:28] == d_tag);
 	wire dhit = !d_col && (dh0 | dh1 | dh2 | dh3);
 	wire [EW-1:0] dent = dh0 ? dw0 : dh1 ? dw1 : dh2 ? dw2 : dw3;
 	wire [19:0] dpa  = dent[27:8];

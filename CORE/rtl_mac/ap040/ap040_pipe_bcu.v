@@ -256,7 +256,18 @@ reg [23:0] sp_acc;         // the bytes read so far
 wire idle    = !mem_req;         // (a new request never starts in the ack clock: one low enabled edge)
 // the FIFO's oldest store (always first: it is older than WB's), or WB's
 // synchronous store once the FIFO is empty
-wire go_fifo = (POST || MIX) && idle && !sp_on && (sb_cnt != 0);
+// MegaMac M8 round 4 (2026-12-05, st-chain): the FIFO's next store goes out in the ACK
+// clock of the one before it (sb_more: the completing store is the FIFO's, not split, no
+// fault, and the next entry is already in the array - sb_cnt >= 2, so an entry WB posts
+// this very clock waits a clock). The request stays high with the new address; the MMU's
+// lookup pipe judges the new address in that clock (pass_hold has let go) and the data
+// cache is back in C_IDLE with ack_r clear when the MMU hands it over, so a store takes
+// two clocks instead of four (MMU, accept, ack, idle): pipe4.s four pushes 19 -> 11 clocks.
+// A read or a fetch still waits for the low clock (idle), as does a store after a fault
+// or a split transfer (the contract in the header holds for everything but this chain).
+wire sb_more = (POST || MIX) && done && (kind == K_ST) && k_fifo && !sp_on && !mem_flt && (sb_cnt >= 3'd2);
+wire [PW-1:0] sb_ix = sb_more ? sb_rp + 1'b1 : sb_rp;
+wire go_fifo = (POST || MIX) && ((idle && !sp_on && (sb_cnt != 0)) || sb_more);
 wire go_sync = !POST && idle && !sp_on && st_v && !((DONE_REG != 0) && st_done_q) && (sb_cnt == 0);
 wire go_st   = go_fifo || go_sync;
 // A read goes from the slot, never in the clock it is requested: EA-fetch
@@ -306,7 +317,12 @@ function automatic logic wsplit(input logic [31:0] a, input logic [1:0] sz);
 endfunction
 wire [1:0] sp_nm1 = (sp_w || sp_s != SZ_L) ? 2'd1 : 2'd3;    // the last piece's index
 wire       sp_fin = !sp_on || mem_flt || (sp_i == sp_nm1);   // the transfer ends with this answer
-wire       go_sp  = idle && sp_on;                           // the next byte (first priority)
+// (st-chain) the next piece of a split transfer goes out in the ack clock of the one before
+// it, as the FIFO's next store does (sp_more; a fault ends the transfer: sp_fin): a line-crossing
+// longword on a 2-mod-4 stack is two word pieces at two clocks each instead of four
+wire       sp_more = done && !sp_fin;
+wire       go_sp  = (idle && sp_on) || sp_more;              // the next byte (first priority)
+wire [1:0] sp_n   = sp_more ? sp_i + 2'd1 : sp_i;            // ... its index
 wire [31:0] sp_rd = sp_w ? {sp_acc[15:0], mem_rdata[15:0]} :
                    (sp_s == SZ_L) ? {sp_acc, mem_rdata[7:0]} : {16'd0, sp_acc[7:0], mem_rdata[7:0]};
 
@@ -509,16 +525,16 @@ always @(posedge clk) begin
 		if (go_sp) begin
 			// the next piece of a split transfer (write/fc/kind stand)
 			mem_req <= 1'b1; mem_size <= sp_w ? SZ_W : SZ_B; mem_line <= 1'b0;
-			mem_addr <= sp_w ? sp_a + {29'd0, sp_i, 1'b0} : sp_a + {30'd0, sp_i};
-			mem_wdata <= sp_w ? {16'd0, sp_i[0] ? sp_d[15:0] : sp_d[31:16]} : {24'd0, sp_byte(sp_d, sp_s, sp_i)};
+			mem_addr <= sp_w ? sp_a + {29'd0, sp_n, 1'b0} : sp_a + {30'd0, sp_n};
+			mem_wdata <= sp_w ? {16'd0, sp_n[0] ? sp_d[15:0] : sp_d[31:16]} : {24'd0, sp_byte(sp_d, sp_s, sp_n)};
 		end else if (go_st) begin : g_st
 			// the store WB holds (stable until st_done), or the FIFO's oldest
 			logic [31:0] a, d; logic [1:0] z; logic ln;
-			a = go_fifo ? sb_a[sb_rp] : st_addr; d = go_fifo ? sb_d[sb_rp] : st_data; z = go_fifo ? sb_s[sb_rp] : st_size;
-			ln = go_fifo ? sb_ln[sb_rp] : st_line;
+			a = go_fifo ? sb_a[sb_ix] : st_addr; d = go_fifo ? sb_d[sb_ix] : st_data; z = go_fifo ? sb_s[sb_ix] : st_size;
+			ln = go_fifo ? sb_ln[sb_ix] : st_line;   // (st-chain: sb_ix = the next entry in the ack clock)
 			mem_req <= 1'b1; kind <= K_ST; k_fifo <= go_fifo; mem_write <= 1'b1; mem_instr <= 1'b0; mem_lock <= 1'b0;
-			mem_fc <= go_fifo ? sb_f[sb_rp] : st_fc; mem_rb <= go_fifo ? sb_b[sb_rp] : st_rb;
-			mem_line <= ln; mem_wline <= go_fifo ? sb_dx[sb_rp] : st_dline;   // (move16line: a line never splits)
+			mem_fc <= go_fifo ? sb_f[sb_ix] : st_fc; mem_rb <= go_fifo ? sb_b[sb_ix] : st_rb;
+			mem_line <= ln; mem_wline <= go_fifo ? sb_dx[sb_ix] : st_dline;   // (move16line: a line never splits)
 			if (!ln && (crosses(tc_e, tc_p, a, z) || misal(a, z, 1'b1))) begin
 				sp_on <= 1'b1; sp_w <= wsplit(a, z); sp_i <= 2'd0; sp_s <= z; sp_a <= a; sp_d <= d;
 				mem_addr <= a;

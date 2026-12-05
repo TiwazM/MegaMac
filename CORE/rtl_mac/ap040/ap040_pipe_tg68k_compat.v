@@ -850,10 +850,13 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 	always @(posedge clk)
 		if (!nreset) begin dfp_ok_q <= 1'b0; dfp_rok_q <= 1'b0; end
 		else if (ce_core) begin
+			// MegaMac M8 round 4 (dfp-mis, dfp-cross): any access inside ONE PAGE - the path
+			// reads the two longwords it spans, from two lines if need be (ap040_cache.v g_dfp);
+			// the one translation looked up is the whole read's
 			dfp_ok_q <= dfp_req && cacr_out[31] &&
 				((dfp_size == `AP040_SZ_B) ||
-				 (dfp_size == `AP040_SZ_W && !dfp_addr[0]) ||
-				 (dfp_size == `AP040_SZ_L && dfp_addr[1:0] == 2'b00));
+				 (dfp_size == `AP040_SZ_W && dfp_addr[11:0] != 12'hFFF) ||
+				 (dfp_size == `AP040_SZ_L && dfp_addr[11:0] < 12'hFFD));
 			// (forwarding) any alignment, but inside one 4K page: the
 			// translation looked up is the whole read's
 			dfp_rok_q <= dfp_req && cacr_out[31] &&

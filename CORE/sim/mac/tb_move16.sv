@@ -339,6 +339,12 @@ module tb_move16;
 		         `GB.fw_ok, dut.core.dfp_hit, dut.core.dfp_ram, `GB.sb_ovl,
 		         `GB.ex_st_iss, `GB.wb_st_iss, `GB.ex_st_ans, `CORE.older_store, `BCU.dq_v, `BCU.go_rd,
 		         `DC.c_req, `DC.c_ack, `DC.cst, `CORE.ea_stall, `CORE.eaf_stall, `CORE.ex_stall);
+		// (M8 round 4) the data cache's verdicts on the request: update path, merge, drain, enables, the master side
+		$display("         dc: upd_ok %b fits %b de %b nocache %b cb %b | look_hit %b merge %b dr_active %b posted %b | m_req %b m_ack %b | ce %b",
+		         `DC.st_upd_ok, `DC.fits, `DC.de, `DC.c_nocache, `DC.c_cb, `DC.look_hit, `DC.st_merge, `DC.dr_active, `DC.st_posted, `DC.m_req, `DC.m_ack, `DC.ce);
+		$display("         vb: set3d %b db %b | set3e %b db %b | set3f %b db %b | tag_we %b widx %h | inv_wren %b idx %h snoop %b | r_row %h r_tag %h a_row %h a_tag %h vq %b h %b%b%b%b",
+		         `DC.vb[7'h3D], `DC.db[6'h3D], `DC.vb[7'h3E], `DC.db[6'h3E], `DC.vb[7'h3F], `DC.db[6'h3F], `DC.tag_we, `DC.tag_widx, `DC.inv_wren, `DC.inv_idx, `DC.snoop_wr,
+		         `DC.r_row, `DC.r_tag, `DC.a_row, `DC.a_tag, `DC.vq, `DC.h3, `DC.h2, `DC.h1, `DC.h0);
 		$display("         fwd2: look %b exe_v %b st_v %b stf.lk %b fw2_ok %b d_rd_fwd2 %b ex_st_ans %b dfp_ram %b dfp_ln %b | wb st %h sz %0d fc %0d | dq %h sz %0d fc %0d lk %b ln %b",
 		         `GB.g_dfp.dfp_look, `CORE.exe_valid, `CORE.exe_o.st_v, `CORE.exe_o.stf.lk, `GB.fw2_ok, `GB.d_rd_fwd2, `GB.ex_st_ans, dut.core.dfp_ram, `GB.g_dfp.dfp_ln,
 		         `CORE.exe_o.st_addr, `CORE.exe_o.st_size, `CORE.exe_o.st_fc, `BCU.dq_a, `BCU.dq_s, `BCU.dq_f, `BCU.dq_l, `BCU.dq_ln);

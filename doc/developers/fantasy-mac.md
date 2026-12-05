@@ -5575,3 +5575,80 @@ longword as two back-to-back pieces that neither wait for the FIFO to drain nor 
 words. Open until the next unstuff on the board: how much of StuffIt's time runs on a 2-mod-4 stack
 (the ring on the RAM filter during the run: the addresses under the hot PCs). The `wk` counter is
 blind since walk-l2 (a walker miss is a fill).
+
+### 2026-12-05 (afternoon): M8 round 4 - the store chain and the misaligned stack
+
+Four changes to the island's data side, each measured on `move16_asm/pipe4.s` (CPU clocks a turn,
+1024 turns; the columns are M8-r3b-R6, then each change on top of the one before):
+
+| window | r3b | st-chain | + dfp-mis/cross | + mis-one |
+|---|---|---|---|---|
+| 1 the six-register C call | 50.1 | 43.1 | 43.1 | 43.1 |
+| 2 the one-bit reader | 35.1 | 35.1 | 35.1 | 35.1 |
+| 3 the CRC call (a byte push) | 94.0 | 90.0 | 58.4 | 53.3 |
+| 4 `divu.l <mem>` (a 2-mod-4 operand) | 34.1 | 34.1 | 29.1 | 29.1 |
+| 10 the C call on a 2-mod-4 stack | 128.1 | 122.1 | 64.2 | **53.2** |
+| 11 the bit reader at 2 mod 4 | 91.1 | 86.1 | 57.1 | **51.1** |
+| 13 push/push/pop/pop at 2 mod 4 | 20.1 | 19.1 | 19.1 | 17.1 |
+| 14 four aligned pushes (misses) | 19.0 | 19.0 | 19.0 | 19.0 |
+| 17 four pops at 2 mod 4, one line crossing | 37.1 | 37.1 | **13.1** | 13.1 |
+
+(aligned: 9 = push/push/pop/pop 12.7, 15 = four pops 13.1; windows 5-9, 12, 15 unchanged throughout)
+
+**st-chain** (`ap040_pipe_bcu.v`): the FIFO's next store goes out in the ACK clock of the one before
+it (`sb_more`: the completing store is the FIFO's, not split, no fault, and the next entry is already
+in the array - `sb_cnt >= 2`, so a store WB posts in that very clock waits a clock), the request stays
+high with the new address. The MMU's free-running lookup pipe judges the new address in that clock
+(`pass_hold` has let go with the ack; the same page is fresh at once, another page costs the pipe's
+clock) and the data cache is back in C_IDLE with `ack_r` clear when the MMU hands it over, so a store
+hit is two clocks instead of four. The pieces of a split transfer chain the same way (`sp_more`, the
+next piece issued in the ack clock of the one before it). Reads and fetches still wait for the idle
+clock: the header's contract ("a new request never starts in the ack clock") holds for everything but
+these two chains. The warm C call (TRACE=5, with the cache's verdicts added to the trace line - the
+first traced turn had cold lines and misled for an hour: every read missed and two stores drained):
+nine stores at two clocks = 18 of the 43, then ten reads at two clocks = 20 (the two loads, six pops,
+unlk, rts - the fast path answers in the clock after the request, EA-fetch issues the next in the
+ack clock: two a read, where a 040 pops a register a clock), the rest the call itself. Window 14 did
+not move because its pushes MISS (the loop never reads those lines back, a store miss allocates
+nothing): every push drains to the island (`dr_active`), the next store waits in C_IDLE for the drain,
+~4 clocks each - the drain, not the handshake, is that window's pace.
+
+**dfp-mis / dfp-cross** (`ap040_cache.v` g_dfp, the compat's `dfp_ok_q`): the fast data path's copy
+of each way is in two halves, the EVEN longwords of a line (0, 2) and the ODD ones (1, 3), both
+indexed {set, word[1]} (the even half at {set, k[1] | k[0]}, the odd at {set, k[1]} for words k and
+k + 1), so one clock reads the longword an access starts in and the next one, and `mis_extract` (the
+two-word form C_LOOK2 used) gives the operand: a longword at 1/2/3 mod 4 and a word at 3 mod 4 are
+answered in two clocks like an aligned read. A LINE CROSSING (word 3 + word 0 of the next line) is
+served too: a second copy of the tags (`dtag2`) reads the next set in the same clock, the even half
+reads that set's word 0, both lines must hit (in any ways; the next line's tag is the first's plus one
+when the set wrapped - address bit 10 is in the tag), the masks and collision tests apply to the
+second set as well; only a page crossing is refused (one translation). Window 17: 37.1 -> 13.1, the
+aligned figure. `ram_style = "block"` on the halves (128 x 32 would be distributed RAM to Vivado).
+
+**mis-one** (`ap040_cache.v`): the same halves for the MAIN arrays (`cdata*e/o`, {bank, set, word[1]}):
+a lookup reads the pair (`cd_pair`; `data_q*` = the longword asked for, `data_h*` = the next one, by
+the registered parity `rd_odd`), a misaligned hit answers in C_LOOK with `mis_extract`, a misaligned
+store merges both longwords in its first C_PASS clock (`cd_we2`/`cd_wdat2`: a second write, into the
+other half - the halves make the two writes a clock possible; the fast path's copy mirrors it); the
+second-word states C_LOOK2 / C_MERGE2 and the second read (`mis_rd2`) are gone. Fills, pushes and
+line reads address the halves by the beat's parity. Window 10: 64.2 -> 53.2.
+
+What is left on a 2-mod-4 stack: the C call 53.2 against 43.1 aligned (window 13: 17.1 vs 12.7) - the
+line-crossing STORES (two of the frame's nine longwords cross a line at 2 mod 4) still go out as two
+word pieces through the bus unit's split, now chained; serving them whole in the cache would need two
+rows' tags (`ctag_ram` port B is free) and two sets' dirty/valid bookkeeping, left for later. The
+aligned C call's 43 are 18 stores + 20 reads + 5: the next step on the aligned side is a read a clock
+(EA-fetch issuing the next read before the answer, two in flight) and a store a clock (the cache
+accepting a store in the clock it merges the last - a bypass for two stores to one longword, as
+StuffIt's byte and word pushes do - with the bus unit issuing FIFO stores without waiting for the
+ack and rolling back on a missing one, and the MMU's `m_addr` from the fresh lookup instead of
+`pass_hold`); and write-allocate on a copyback store miss (window 14's pushes: a line fill instead of
+four drains, as the 040 does).
+
+Regressions on the final RTL (chain + dfp-mis/cross + mis-one), all passing: the upstream suite
+86/86, run.sh 16/16 (tb_dmacoh, tb_vinv, tb_l2 included), `misalign.s` and `misalign_nc.s` (every
+size and offset of a line, caches on and off; run on every stage as it landed), tb_dmastress's six
+cases (both stacks, DMA + interrupts), `run_stale.sh` p1-p5/p10/p11 + the race, `fwd.s`
+(forwarding), pfstress's six cases, funimp_isl (eight cases) and rand_isl (four seeds agree).
+Build M8-r4-R6 from M8-r3b-R6 follows. The cache's data arrays doubled in count (sixteen halves +
+the fast path's eight + `dtag2`), so the BRAM and timing of that build are the next thing to read.

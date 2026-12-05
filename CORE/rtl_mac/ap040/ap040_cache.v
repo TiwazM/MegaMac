@@ -226,13 +226,30 @@ localparam ROWW = 2 + 4 + 4*TAGW;
 // lets the hit be served in the same cycle the tag compare resolves, so a
 // hit costs two cycles instead of three.  Same total bits as the single
 // {bank, set, way, word} array it replaces.
-(* ramstyle = "no_rw_check" *) reg [31:0] cdata0 [0:511];
-(* ramstyle = "no_rw_check" *) reg [31:0] cdata1 [0:511];
-(* ramstyle = "no_rw_check" *) reg [31:0] cdata2 [0:511];
-(* ramstyle = "no_rw_check" *) reg [31:0] cdata3 [0:511];
+// MegaMac M8 round 4 (2026-12-05, mis-one): each way in two halves, the EVEN longwords of a
+// line (0, 2) and the ODD ones (1, 3), both indexed {bank, set, word[1]}, so a lookup reads
+// the longword an access starts in AND the next one in the same clock (data_q* and data_h*):
+// a misaligned access inside one line is served in the hit clock (C_LOOK) and a misaligned
+// store merges both longwords in its first C_PASS clock, two writes, one into each half -
+// the second-word states C_LOOK2 / C_MERGE2 of MISLINE are gone (one clock each, and the
+// store behind a misaligned one waited for it). Same total bits.
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata0e [0:255];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata0o [0:255];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata1e [0:255];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata1o [0:255];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata2e [0:255];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata2o [0:255];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata3e [0:255];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata3o [0:255];
 
 wire [ROWW-1:0] tag_q;
-reg  [31:0] data_q0, data_q1, data_q2, data_q3;
+reg  [31:0] cq0e, cq0o, cq1e, cq1o, cq2e, cq2o, cq3e, cq3o;
+reg         rd_odd;        // the longword read starts in the odd half
+// the longword asked for (data_q*) and the one after it in the line (data_h*)
+wire [31:0] data_q0 = rd_odd ? cq0o : cq0e, data_h0 = rd_odd ? cq0e : cq0o;
+wire [31:0] data_q1 = rd_odd ? cq1o : cq1e, data_h1 = rd_odd ? cq1e : cq1o;
+wire [31:0] data_q2 = rd_odd ? cq2o : cq2e, data_h2 = rd_odd ? cq2e : cq2o;
+wire [31:0] data_q3 = rd_odd ? cq3o : cq3e, data_h3 = rd_odd ? cq3e : cq3o;
 
 // RAM control (driven combinationally from the FSM state so the arrays
 // infer as block RAM: no resets, enable-gated synchronous reads)
@@ -246,6 +263,15 @@ wire        cd_rd_en;
 wire  [8:0] cd_ridx, cd_widx;
 wire  [3:0] cd_we;               // one per way
 wire [31:0] cd_wdat;
+wire  [3:0] cd_we2;              // (mis-one) the misaligned store's second longword, the other half
+wire [31:0] cd_wdat2;
+wire        cd_pair;             // (mis-one) the read wants words k and k + 1 (a lookup)
+// the halves' indices: the odd one of the pair sits at {.., word[1]}, the even one at
+// {.., word[1] | word[0]} when a pair is wanted (k = 1 -> word 2), else at {.., word[1]}
+wire  [7:0] cd_rie = {cd_ridx[8:2], cd_ridx[1] | (cd_ridx[0] & cd_pair)};
+wire  [7:0] cd_rio = cd_ridx[8:1];
+wire  [7:0] cd_wi  = cd_widx[8:1];
+wire  [7:0] cd_wi2 = {cd_widx[8:2], cd_widx[1] | cd_widx[0]};   // word k + 1, in the other half
 
 // Reads free-run: the address is held for the whole request, so a stalled
 // ce simply re-reads the same row.  Only the writes are ce-gated.
@@ -266,15 +292,20 @@ ap040_dpram #(7, ROWW) ctag_ram
 );
 
 always @(posedge clk) begin
-	if (ce & cd_we[0]) cdata0[cd_widx] <= cd_wdat;
-	if (ce & cd_we[1]) cdata1[cd_widx] <= cd_wdat;
-	if (ce & cd_we[2]) cdata2[cd_widx] <= cd_wdat;
-	if (ce & cd_we[3]) cdata3[cd_widx] <= cd_wdat;
+	if (ce & cd_we[0]) begin if (cd_widx[0]) cdata0o[cd_wi] <= cd_wdat; else cdata0e[cd_wi] <= cd_wdat; end
+	if (ce & cd_we[1]) begin if (cd_widx[0]) cdata1o[cd_wi] <= cd_wdat; else cdata1e[cd_wi] <= cd_wdat; end
+	if (ce & cd_we[2]) begin if (cd_widx[0]) cdata2o[cd_wi] <= cd_wdat; else cdata2e[cd_wi] <= cd_wdat; end
+	if (ce & cd_we[3]) begin if (cd_widx[0]) cdata3o[cd_wi] <= cd_wdat; else cdata3e[cd_wi] <= cd_wdat; end
+	if (ce & cd_we2[0]) begin if (cd_widx[0]) cdata0e[cd_wi2] <= cd_wdat2; else cdata0o[cd_wi2] <= cd_wdat2; end
+	if (ce & cd_we2[1]) begin if (cd_widx[0]) cdata1e[cd_wi2] <= cd_wdat2; else cdata1o[cd_wi2] <= cd_wdat2; end
+	if (ce & cd_we2[2]) begin if (cd_widx[0]) cdata2e[cd_wi2] <= cd_wdat2; else cdata2o[cd_wi2] <= cd_wdat2; end
+	if (ce & cd_we2[3]) begin if (cd_widx[0]) cdata3e[cd_wi2] <= cd_wdat2; else cdata3o[cd_wi2] <= cd_wdat2; end
 	if (ce & cd_rd_en) begin
-		data_q0 <= cdata0[cd_ridx];
-		data_q1 <= cdata1[cd_ridx];
-		data_q2 <= cdata2[cd_ridx];
-		data_q3 <= cdata3[cd_ridx];
+		cq0e <= cdata0e[cd_rie]; cq0o <= cdata0o[cd_rio];
+		cq1e <= cdata1e[cd_rie]; cq1o <= cdata1o[cd_rio];
+		cq2e <= cdata2e[cd_rie]; cq2o <= cdata2o[cd_rio];
+		cq3e <= cdata3e[cd_rie]; cq3o <= cdata3o[cd_rio];
+		rd_odd <= cd_ridx[0];
 	end
 end
 
@@ -341,8 +372,8 @@ localparam C_FILLC = 4'd8;   // A1: line requested over the fill channel
 localparam C_FILLW = 4'd9;   // A1: the delivered line goes into the way
 localparam C_PUSH  = 4'd10;  // (COPYBACK) write dirty ways of a data-bank set back
 localparam C_WLOOK = 4'd11;  // (COPYBACK) the walker's set: is its line dirty here?
-localparam C_LOOK2 = 4'd12;  // (MISLINE) a misaligned hit: the second word is being read
-localparam C_MERGE2 = 4'd13; // (MISLINE) a misaligned store: its second word merges
+// 4'd12 / 4'd13 were MISLINE's C_LOOK2 / C_MERGE2 (the second word of a misaligned access),
+// gone with mis-one (M8 round 4): both words come with the lookup
 localparam C_LRD   = 4'd14;  // (move16line) a line read hit: longwords 1..3 are being read
 localparam C_MERGEL = 4'd15; // (move16line) a line store hit: longwords 1..3 merge
 
@@ -409,7 +440,6 @@ reg  [31:0] fill_hold;           // requested longword captured during fill
 reg  [31:0] fill_hold2;          // (MISLINE) ... and the next one
 reg         r_mis;               // (MISLINE) the request spans two words of its line
 reg   [1:0] r_hway;              // (MISLINE) the way hit, for the second cycle
-reg  [31:0] mis_lo;              // (MISLINE) the first word of a misaligned hit
 reg         ack_r;
 reg  [31:0] rdata_r;
 reg         r_line;              // (move16line) the request is a line transfer
@@ -836,6 +866,9 @@ assign inv_idx  = snoop_wr        ? {1'b0, s_addr[9:4]} :
 wire [31:0] data_hit = (hit_way == 2'd0) ? data_q0 :
                        (hit_way == 2'd1) ? data_q1 :
                        (hit_way == 2'd2) ? data_q2 : data_q3;
+wire [31:0] data_hit_h = (hit_way == 2'd0) ? data_h0 :   // (mis-one) the next longword of the hit way
+                         (hit_way == 2'd1) ? data_h1 :
+                         (hit_way == 2'd2) ? data_h2 : data_h3;
 
 // The merge lands in the first C_PASS cycle of an update-path store: the
 // tag row and the four ways' words were read with the acceptance (the
@@ -866,16 +899,15 @@ wire st_merge = (cst == C_PASS) && st_chk && look_hit && (!st_snooped || hit_dir
 // data bank's)
 wire   push_rd   = (cst == C_PUSH) && !p_ph;
 wire   look_take = look_hit && ((!look_snooped && !snoop_look_row) || look_dirty);
-wire   mis_rd2   = r_mis && (((cst == C_LOOK) && look_take) || ((cst == C_PASS) && st_merge));
 wire [31:0] data_hway = (r_hway == 2'd0) ? data_q0 : (r_hway == 2'd1) ? data_q1 :
                         (r_hway == 2'd2) ? data_q2 : data_q3;
 // (move16line) a line read hit: longword r_beat + 1 of the hit way goes out in C_LOOK (the
 // hit's clock, r_beat = 0) and the two C_LRD clocks after it
 wire   line_rd   = r_line && (((cst == C_LOOK) && look_take) || ((cst == C_LRD) && (r_beat != 2'd3)));
-assign cd_rd_en  = rd_accept | wr_accept_upd | push_rd | mis_rd2 | line_rd;
+assign cd_rd_en  = rd_accept | wr_accept_upd | push_rd | line_rd;
+assign cd_pair   = rd_accept | wr_accept_upd;   // (mis-one) a lookup reads the pair
 assign cd_ridx   = push_rd ? {1'b0, p_set, p_rb[1:0]} :
                    line_rd ? {r_bank, r_row[5:0], r_beat + 2'd1} :
-                   mis_rd2 ? {(cst == C_LOOK) ? r_bank : 1'b0, r_row[5:0], r_addr[3:2] + 2'd1} :   // (a store is the data bank's)
                              {c_instr, a_set, c_addr[3:2]};
 // the pushed way's longword, one clock after its address
 wire [31:0] p_dsel = (p_way == 2'd0) ? data_q0 : (p_way == 2'd1) ? data_q1 :
@@ -903,25 +935,24 @@ always @(posedge clk) begin
 		if ((cst == C_TAGW) && !r_row[6]) db[r_row[5:0]][r_way] <= 1'b0;
 	end
 end
-wire   st_merge2 = (cst == C_MERGE2);
 wire   st_mergel = (cst == C_MERGEL);                                   // (move16line)
 wire [31:0] wline_beat = (r_beat == 2'd1) ? r_wline[95:64] : (r_beat == 2'd2) ? r_wline[63:32] : r_wline[31:0];
 assign cd_we     = ((cst == C_FILL) && r_issued && m_ack && !r_noalloc) ? (4'd1 << r_way) :
                    (cst == C_FILLW)                        ? (4'd1 << r_way) :
                    st_merge                                ? (4'd1 << hit_way) :
-                   st_merge2                               ? (4'd1 << r_hway) :
                    st_mergel                               ? (4'd1 << r_hway) :
                                                              4'd0;
 assign cd_widx   = st_merge  ? {1'b0, r_row[5:0], r_addr[3:2]} :
-                   st_merge2 ? {1'b0, r_row[5:0], r_addr[3:2] + 2'd1} :
                    st_mergel ? {1'b0, r_row[5:0], r_beat} :
                                {r_bank, r_row[5:0], r_beat};
 assign cd_wdat   = st_merge         ? (r_mis ? mis_merge_lo(data_hit, r_wdata, r_size, r_off)
                                              : lw_merge(data_hit, r_wdata, r_size, r_off)) :
-                   st_merge2        ? mis_merge_hi(data_hway, r_wdata, r_size, r_off) :
                    st_mergel        ? wline_beat :
                    (cst == C_FILLW) ? fill_beat :
                                       m_rdata;
+// (mis-one) a misaligned store's bytes in the next longword, written in the same clock
+assign cd_we2    = (st_merge && r_mis) ? (4'd1 << hit_way) : 4'd0;
+assign cd_wdat2  = mis_merge_hi(data_hit_h, r_wdata, r_size, r_off);
 
 
 
@@ -960,7 +991,7 @@ always @(posedge clk) begin
 		r_row <= 0; r_tag <= 0; r_word <= 0; r_way <= 0; r_bank <= 0;
 		r_beat <= 0; r_issued <= 0; r_addr <= 0; r_size <= 0; r_off <= 0;
 		fill_hold <= 0; ack_r <= 0; rdata_r <= 0;
-		fill_hold2 <= 0; r_mis <= 0; r_hway <= 0; mis_lo <= 0;
+		fill_hold2 <= 0; r_mis <= 0; r_hway <= 0;
 		r_line <= 0; r_noalloc <= 0; r_wline <= 0; rline_r <= 0; lrd_snooped <= 0; dr_line <= 0; dr_wline <= 0;
 	end
 	else if (ce) begin
@@ -1187,7 +1218,7 @@ always @(posedge clk) begin
 						store_inv_set  <= r_row[5:0];
 					end
 				end
-				if (st_merge) r_hway <= hit_way;      // (MISLINE) for C_MERGE2
+				if (st_merge) r_hway <= hit_way;      // (move16line) for C_MERGEL
 				if (st_posted && r_cb && st_merge) begin
 					// (COPYBACK) the store hit a line of a copyback page:
 					// it merged and the line is dirty; memory is not written
@@ -1195,7 +1226,7 @@ always @(posedge clk) begin
 					st_flow   <= 0;
 					r_cb      <= 0;
 					r_beat    <= 2'd1;
-					cst <= r_line ? C_MERGEL : r_mis ? C_MERGE2 : C_IDLE;   // (move16line: the line's other three longwords)
+					cst <= r_line ? C_MERGEL : C_IDLE;   // (move16line: the line's other three longwords)
 				end
 				else if (st_posted) begin
 					r_cb <= 0;
@@ -1215,8 +1246,7 @@ always @(posedge clk) begin
 					st_flow   <= 0;
 					r_beat    <= 2'd1;
 					cst <= (winv_pend && (s_stb || store_inv_lost)) ? C_WINV :
-					       (r_line && st_merge) ? C_MERGEL :
-					       (r_mis && st_merge) ? C_MERGE2 : C_IDLE;
+					       (r_line && st_merge) ? C_MERGEL : C_IDLE;
 				end
 				else if (m_err) begin
 					// a passed access faulted: release the bus, but a
@@ -1382,17 +1412,12 @@ always @(posedge clk) begin
 					lrd_snooped <= snoop_look_row;
 					cst <= C_LRD;
 				end
-				else if (look_take && r_mis) begin
-					// (MISLINE) the first word is here, the second is being
-					// read (mis_rd2): one more cycle
-					mis_lo <= data_hit;
-					r_hway <= hit_way;
-					cst <= C_LOOK2;
-				end
 				else if (look_take) begin
 					// all four ways were read alongside the tags, so the
 					// hit completes here: two cycles request-to-ack
-					rdata_r <= lw_extract(data_hit, r_size, r_off);
+					// (mis-one: the next longword came with it)
+					rdata_r <= r_mis ? mis_extract(data_hit, data_hit_h, r_size, r_off)
+					                 : lw_extract(data_hit, r_size, r_off);
 					ack_r <= 1;
 					cst <= C_IDLE;
 				end
@@ -1554,19 +1579,6 @@ always @(posedge clk) begin
 				cst <= C_IDLE;
 			end
 
-			C_LOOK2: begin
-				// (MISLINE) the second word of a misaligned hit
-				rdata_r <= mis_extract(mis_lo, data_hway, r_size, r_off);
-				ack_r <= 1;
-				cst <= C_IDLE;
-			end
-
-			C_MERGE2: begin
-				// (MISLINE) the second word of a misaligned store merges (cd_we); a posted
-				// drain, if any, runs on meanwhile
-				cst <= C_IDLE;
-			end
-
 			default: cst <= C_IDLE;
 		endcase
 	end
@@ -1667,39 +1679,83 @@ endgenerate
 generate
 if (IFP != 0) begin : g_dfp
 	(* ramstyle = "no_rw_check" *) reg [87:0] dtag  [0:63];
-	(* ramstyle = "no_rw_check" *) reg [31:0] ddat0 [0:255];
-	(* ramstyle = "no_rw_check" *) reg [31:0] ddat1 [0:255];
-	(* ramstyle = "no_rw_check" *) reg [31:0] ddat2 [0:255];
-	(* ramstyle = "no_rw_check" *) reg [31:0] ddat3 [0:255];
-	reg  [87:0] dtag_q;
-	reg  [31:0] ddat_q0, ddat_q1, ddat_q2, ddat_q3;
-	reg   [5:0] g_set;
+	// MegaMac M8 round 4 (2026-12-05, dfp-mis): each way's copy in two halves, the EVEN
+	// longwords of a line (0, 2) and the ODD ones (1, 3), both indexed {set, word[1]}: an
+	// access that spans two longwords of one line reads one from each half in the same
+	// clock, so the path answers a longword at 1/2/3 mod 4 and a word at 3 mod 4 as well
+	// (mis_extract, what C_LOOK2 does a clock later on the slow path). Mac OS keeps its
+	// stack at 2 mod 4, and every such pop went through the slot and the FSM: six clocks
+	// instead of two (pipe4.s window 17). dfp-cross: a LINE CROSSING (word 3 + word 0 of
+	// the next line, inside the page) is served too - a second copy of the tags (dtag2)
+	// reads the next set in the same clock, the even half reads that set's word 0, and
+	// both lines must hit (in any ways); before, the bus unit split such a read into two
+	// words through the FSM, ten clocks, one pop in four on a 2-mod-4 stack. ram_style:
+	// Vivado would make a 128 x 32 array distributed RAM.
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat0e [0:127];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat0o [0:127];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat1e [0:127];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat1o [0:127];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat2e [0:127];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat2o [0:127];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat3e [0:127];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat3o [0:127];
+	(* ramstyle = "no_rw_check" *) reg [87:0] dtag2 [0:63];   // (dfp-cross) the same tags, read at the next set
+	reg  [87:0] dtag_q, dtag2_q;
+	reg  [31:0] dq0e, dq0o, dq1e, dq1o, dq2e, dq2o, dq3e, dq3o;
+	reg   [5:0] g_set, g_set2;
 	reg   [1:0] g_size, g_off;
-	reg         g_col;
-	wire  [5:0] l_set = dfp_addr[9:4];
+	reg         g_col, g_col2;
+	reg         g_odd;     // (dfp-mis) the access starts in an odd longword of its line
+	reg         g_two;     // ... and spans two longwords
+	reg         g_x;       // ... the second of which is word 0 of the next line (dfp-cross)
+	wire  [5:0] l_set  = dfp_addr[9:4];
+	wire  [5:0] l_set2 = l_set + 6'd1;
+	wire  [1:0] l_wd   = dfp_addr[3:2];
+	wire        l_two  = ((dfp_size == `AP040_SZ_L) && (dfp_addr[1:0] != 2'b00)) ||
+	                     ((dfp_size == `AP040_SZ_W) && (dfp_addr[1:0] == 2'b11));
+	wire        l_x    = l_two && (l_wd == 2'd3);
+	// longwords k and k + 1 of the set: the even half holds the even one of the pair at
+	// {set, k[1] | k[0]} (k = 0 -> 0, k = 1 -> 2, k = 2 -> 2), the odd half the odd one at
+	// {set, k[1]}; a crossing pairs word 3 with word 0 of the next set
+	wire  [6:0] l_ie  = l_x ? {l_set2, 1'b0} : {l_set, l_wd[1] | l_wd[0]};
+	wire  [6:0] l_io  = {l_set, l_wd[1]};
 	// a write of the data bank's set l_set in this edge
 	wire w_tag = ce & tag_we & !tag_widx[6];
 	wire w_inv = inv_wren & !inv_idx[6];
 	wire w_dat = ce & (|cd_we) & !cd_widx[8];
 	always @(posedge clk) begin
-		if (w_tag) dtag[tag_widx[5:0]] <= tag_wdat[87:0];
-		if (ce & cd_we[0] & !cd_widx[8]) ddat0[cd_widx[7:0]] <= cd_wdat;
-		if (ce & cd_we[1] & !cd_widx[8]) ddat1[cd_widx[7:0]] <= cd_wdat;
-		if (ce & cd_we[2] & !cd_widx[8]) ddat2[cd_widx[7:0]] <= cd_wdat;
-		if (ce & cd_we[3] & !cd_widx[8]) ddat3[cd_widx[7:0]] <= cd_wdat;
+		if (w_tag) begin dtag[tag_widx[5:0]] <= tag_wdat[87:0]; dtag2[tag_widx[5:0]] <= tag_wdat[87:0]; end
+		if (ce & cd_we[0] & !cd_widx[8]) begin if (cd_widx[0]) ddat0o[cd_widx[7:1]] <= cd_wdat; else ddat0e[cd_widx[7:1]] <= cd_wdat; end
+		if (ce & cd_we[1] & !cd_widx[8]) begin if (cd_widx[0]) ddat1o[cd_widx[7:1]] <= cd_wdat; else ddat1e[cd_widx[7:1]] <= cd_wdat; end
+		if (ce & cd_we[2] & !cd_widx[8]) begin if (cd_widx[0]) ddat2o[cd_widx[7:1]] <= cd_wdat; else ddat2e[cd_widx[7:1]] <= cd_wdat; end
+		if (ce & cd_we[3] & !cd_widx[8]) begin if (cd_widx[0]) ddat3o[cd_widx[7:1]] <= cd_wdat; else ddat3e[cd_widx[7:1]] <= cd_wdat; end
+		// (mis-one) the misaligned store's second longword, the other half (a store is the data bank's)
+		if (ce & cd_we2[0]) begin if (cd_widx[0]) ddat0e[cd_wi2[6:0]] <= cd_wdat2; else ddat0o[cd_wi2[6:0]] <= cd_wdat2; end
+		if (ce & cd_we2[1]) begin if (cd_widx[0]) ddat1e[cd_wi2[6:0]] <= cd_wdat2; else ddat1o[cd_wi2[6:0]] <= cd_wdat2; end
+		if (ce & cd_we2[2]) begin if (cd_widx[0]) ddat2e[cd_wi2[6:0]] <= cd_wdat2; else ddat2o[cd_wi2[6:0]] <= cd_wdat2; end
+		if (ce & cd_we2[3]) begin if (cd_widx[0]) ddat3e[cd_wi2[6:0]] <= cd_wdat2; else ddat3o[cd_wi2[6:0]] <= cd_wdat2; end
 		if (ce & dfp_en) begin
 			dtag_q  <= dtag[l_set];
-			ddat_q0 <= ddat0[dfp_addr[9:2]];
-			ddat_q1 <= ddat1[dfp_addr[9:2]];
-			ddat_q2 <= ddat2[dfp_addr[9:2]];
-			ddat_q3 <= ddat3[dfp_addr[9:2]];
+			dtag2_q <= dtag2[l_set2];
+			dq0e <= ddat0e[l_ie]; dq0o <= ddat0o[l_io];
+			dq1e <= ddat1e[l_ie]; dq1o <= ddat1o[l_io];
+			dq2e <= ddat2e[l_ie]; dq2o <= ddat2o[l_io];
+			dq3e <= ddat3e[l_ie]; dq3o <= ddat3o[l_io];
 			g_set   <= l_set;
+			g_set2  <= l_set2;
 			g_size  <= dfp_size;
 			g_off   <= dfp_addr[1:0];
+			g_odd   <= l_wd[0];
+			g_two   <= l_two;
+			g_x     <= l_x;
 			g_col   <= (w_tag && tag_widx[5:0] == l_set) ||
 			           (w_inv && inv_idx[5:0] == l_set) ||
 			           (w_dat && cd_widx[7:2] == l_set) ||
 			           (vs_we && sweep_cnt[5:0] == l_set);   // MegaMac (blit-sweep)
+			g_col2  <= (w_tag && tag_widx[5:0] == l_set2) ||
+			           (w_inv && inv_idx[5:0] == l_set2) ||
+			           (w_dat && cd_widx[7:2] == l_set2) ||
+			           (vs_we && sweep_cnt[5:0] == l_set2);
 		end
 	end
 	// the valid bits are the main lookup's (vb): the same writes
@@ -1727,13 +1783,36 @@ if (IFP != 0) begin : g_dfp
 	wire e1 = dvv[1] && (dtag_q[43:22] == dfp_ptag);
 	wire e2 = dvv[2] && (dtag_q[65:44] == dfp_ptag);
 	wire e3 = dvv[3] && (dtag_q[87:66] == dfp_ptag);
+	// (dfp-cross) the next line, in the same page: its tag is the first's, plus one when
+	// the set wrapped (address bit 10 is in the tag); the same masks and collisions for its set
+	wire [21:0] ptag2 = dfp_ptag + {21'd0, (g_set == 6'd63)};
+	wire [3:0] dmask_now2  = (fill_d && r_row[5:0] == g_set2) ? (4'd1 << r_way) : 4'd0;
+	wire [3:0] dmask_prev2 = (dm_v && dm_set == g_set2) ? (4'd1 << dm_way) : 4'd0;
+	wire       d_busy_now2 = (w_inv && inv_idx[5:0] == g_set2) ||
+	                         (w_tag && tag_widx[5:0] == g_set2) ||
+	                         (w_dat && cd_widx[7:2] == g_set2) ||
+	                         (vs_we && sweep_cnt[5:0] == g_set2);
+	wire [3:0] dvv2 = vb[{1'b0, g_set2}] & ~dmask_now2 & ~dmask_prev2;
+	wire f0 = dvv2[0] && (dtag2_q[21:0]  == ptag2);
+	wire f1 = dvv2[1] && (dtag2_q[43:22] == ptag2);
+	wire f2 = dvv2[2] && (dtag2_q[65:44] == ptag2);
+	wire f3 = dvv2[3] && (dtag2_q[87:66] == ptag2);
+	wire hit2 = (f0 | f1 | f2 | f3) && !g_col2 && !d_busy_now2;
 	// (findings/storebuf/plan.md) not while a store still owes an
 	// invalidate: its second line's (winv) or one a snoop displaced
 	// (store_inv_lost).  The data bank may hold the line the store changed.
 	assign dfp_thit  = (e0 | e1 | e2 | e3) && !g_col && !d_busy_now &&
 	                   !store_inv_lost && !winv_pend && (cst != C_WINV) &&
-	                   !(vinv_req && !vinv_done);   // MegaMac (blit-sweep): a VRAM line may be stale until the sweep
-	assign dfp_rdata = lw_extract(e0 ? ddat_q0 : e1 ? ddat_q1 : e2 ? ddat_q2 : ddat_q3, g_size, g_off);
+	                   !(vinv_req && !vinv_done) &&   // MegaMac (blit-sweep): a VRAM line may be stale until the sweep
+	                   (!g_x || hit2);                // (dfp-cross) a line crossing: the next line must hit too
+	// (dfp-mis) the hit way's longword the access starts in (dw0) and the next one (dw1;
+	// dfp-cross: word 0 of the next line, from ITS hit way, in the even half)
+	wire [31:0] dw0 = e0 ? (g_odd ? dq0o : dq0e) : e1 ? (g_odd ? dq1o : dq1e) :
+	                  e2 ? (g_odd ? dq2o : dq2e) : (g_odd ? dq3o : dq3e);
+	wire [31:0] dw1 = g_x ? (f0 ? dq0e : f1 ? dq1e : f2 ? dq2e : dq3e) :
+	                  e0 ? (g_odd ? dq0e : dq0o) : e1 ? (g_odd ? dq1e : dq1o) :
+	                  e2 ? (g_odd ? dq2e : dq2o) : (g_odd ? dq3e : dq3o);
+	assign dfp_rdata = g_two ? mis_extract(dw0, dw1, g_size, g_off) : lw_extract(dw0, g_size, g_off);
 end else begin : g_nodfp
 	assign dfp_thit  = 1'b0;
 	assign dfp_rdata = 32'd0;

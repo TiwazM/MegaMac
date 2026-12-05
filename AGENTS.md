@@ -442,6 +442,21 @@ verbatim so upstream merges stay easy:
   Bench traps: tb_move16 writes its parameters at byte $800 (keep code out of $800-$80F); two vvp side by
   side overrun a 20-min `timeout`, which kills vvp before it flushes. `CORE/tools/runprobe.sh` = counters
   around pcprof rounds. History "2026-12-05 (midday)".
+- **M8 round 4 (2026-12-05 afternoon): the store chain and the misaligned stack.** **st-chain**
+  (`ap040_pipe_bcu.v`): the FIFO's next store, and the next piece of a split transfer, go out in the ACK
+  clock of the one before (`sb_more`/`sp_more`; the MMU's lookup pipe and the cache's C_IDLE take the
+  back-to-back request): a store hit 4 -> 2 clocks, the C call 50 -> 43. **dfp-mis/dfp-cross**
+  (`ap040_cache.v` g_dfp, compat `dfp_ok_q`): the fast data path's copies in EVEN/ODD-longword halves
+  ({set, word[1]}) read the two longwords an access spans in one clock, a second tag copy (`dtag2`)
+  reads the next set for a line crossing (both lines must hit; a page crossing is refused): a 2-mod-4
+  pop costs an aligned one's two clocks (four pops with a crossing 37 -> 13). **mis-one**: the MAIN
+  arrays in the same halves (`cd_pair`, `data_q*`/`data_h*`, `cd_we2`): a misaligned hit answers in
+  C_LOOK, a misaligned store merges both longwords in its first C_PASS clock; C_LOOK2/C_MERGE2 are gone.
+  The C call on a 2-mod-4 stack 128 -> 53 (aligned 43), the bit reader 91 -> 51. Left: line-crossing
+  stores (two word pieces, chained), a read and a store a clock on the aligned side, write-allocate on
+  a copyback store miss (pushes into a line never read back drain to the island, 4 clocks each: window
+  14). Run `misalign.s`/`misalign_nc.s`, dmastress, stale, upstream, run.sh after any change to the
+  cache's arrays, the fast path or the bus unit's issue logic. History "2026-12-05 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

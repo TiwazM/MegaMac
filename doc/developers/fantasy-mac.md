@@ -5723,6 +5723,11 @@ write refuses a lookup only when it writes the very index the lookup reads (eith
 whose store has just left the FIFO; tag writes, invalidates and the VRAM sweep stay set-wide. The
 bubble windows: 359,449 / 359,470, r3b's figure and a hair better; the whole 21-window table on
 the final RTL keeps every round-4 gain (windows 1-17 unchanged to the clock) and puts 18-21 at
-359,849 / 359,481 / 515,730 / 1,170,906, 0 to 0.7 % under r3b. Lesson for the next chain: a
+359,849 / 359,481 / 515,730 / 1,170,906, 0 to 0.7 % under r3b. **Build M8-r4b-R6 from M8-r4-R6
+(23:50): WNS +0.374** (r4 +0.038 - the incremental run re-placed the fast path's changed logic
+into a better spot), 95.4k LUTs, 177.5 BRAM tiles; built next to a MegaPPC build in a second
+container, which costs nothing but a few minutes (the VM has 16 CPUs and 31 GB; a build takes two
+cores and 4-5 GB). Saved under `~/megamac-builds/M8-r4b-R6`; the board run waits for Steve's go,
+with Speedometer's CPU figure (expected back at 1.73 or above) as the check. Lesson for the next chain: a
 faster drain moves merges into clocks the fast path was never asked about; the refusal rules want
 re-reading whenever the store pace changes.

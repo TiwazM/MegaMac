@@ -5997,3 +5997,7 @@ drawing against the VRAM and stay at half - the next target after item C is ther
 was its reads (a call per bit, a virtual call per byte, the pops behind every return), as the r5a
 measurement said. Round 5 so far: item A one percent, item B twelve. Item C (the line-crossing store
 whole) and the re-lookup on `sb_ovl` are next for the island; the drawing rows for the Mac.
+
+**Marathon on M8-r5c-R6 (Steve, 2026-12-06 evening): 100 % screen, high detail, 10-16 fps** (2026-11-16:
+~12 fps full screen, a frame ~85 ms of which ~40 the game's own copy loop into the VRAM). The island's
+rounds move it little: the frame copy is its own loop against the VRAM port, not CopyBits.

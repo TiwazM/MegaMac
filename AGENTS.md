@@ -496,6 +496,20 @@ verbatim so upstream merges stay easy:
   (2026-12-06 09:45) = the REF; Speedometer integer average 2.41 -> 2.44 (KWhet 7.12, Dhry 1.68,
   Towers 1.95), FPU 1.07 -> 1.10, CPU 1.73 and the colour rows flat; the unstuff 5:53 -> ~5:50 (noise).**
   History "2026-12-06: M8 round 5".
+- **M8 round 5, item B: two reads in flight + LDX on (rdq2, 2026-12-06; bench-confirmed, battery with
+  LDX on running, not yet built).** EA-fetch keeps a second read in flight (`rq1_*`; the next
+  instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
+  `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
+  youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep
+  answer buffer), the bus unit a two-entry slot with per-entry lookup flags, a RE-LOOKUP of an entry
+  whose verdict was lost (`relk`, the core's `lkm_*` mux) and the RAM verdict per entry (`head_ram`, so
+  fwd2 serves a head with a younger behind). Parameter chain island `RDQ` (default 1) -> compat
+  `AP040_RDQ` -> core/EA-fetch/bus unit. **LDX (CPU040_OPTS bit 7) is ON now: 959** in main.vhd and
+  every island bench (it was off since Megamiga 0.6.0's 311). pipe4c: C call 41.1 -> 34.1, bit reader
+  35.1 -> 28.1, four pops 13.1 -> 9.1, the bubble pass -20 %; nothing worse. Rules: two benches must not
+  compile through `hoist_iverilog13.py` on the same `work/rtl` at once (a private copy under
+  `work/rtl/<name>/` is safe); TRACE=5 prints the queue (`rq:`/`rq2:` lines). History "2026-12-06: M8
+  round 5, item B".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

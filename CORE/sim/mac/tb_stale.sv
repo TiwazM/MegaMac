@@ -65,7 +65,7 @@ module tb_stale;
 	end
 
 	ap040_island #(
-		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(0), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(0),
+		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(0), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(1),   // (M8 round 5 item B, rdq2: LDX on = the board's CPU040_OPTS 959)
 		.COPYBACK(P_COPYBACK), .MISPLIT(P_MISPLIT), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(P_L2), .L2_IDX(P_L2_IDX)
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(bus_ce), .berr(1'b0),

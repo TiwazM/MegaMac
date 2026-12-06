@@ -71,7 +71,15 @@ module ap040_ea_fetch
 	// findings/loadstore/plan.md step 1: a load whose answer has not been
 	// seen yet is dispatched in its lookup clock (late operand); EX waits
 	// for the answer (ld_wait).  0 = as before.
-	parameter LDX = 0
+	parameter LDX = 0,
+	// MegaMac M8 round 5, item B (rdq2, 2026-12-06): TWO reads in flight.  A second read
+	// issues while one is outstanding when its address does not depend on it - the next
+	// instruction's early read in the clock this one dispatches through LDX, a MOVEM's next
+	// register, the second load of a two-load instruction (CMPM).  The answers come back in
+	// order (the bus unit's two-entry slot); q0 is the older read, q1 the younger.  Which
+	// read is the instruction's own: q1 while the older belongs to a departed load (ldx_pend),
+	// else q0 (and q1 too).  0: one read at a time, clock for clock as before.
+	parameter RDQ = 0
 )
 (
 	input             clk,
@@ -323,6 +331,14 @@ reg        ldx_fast_q;     // ... and it was answered in its dispatch clock
 reg        ldx_b;          // its value went to the micro-op's b (a destination load), else a
 reg [31:0] ldx_pc;         // its instruction's PC: an access error restarts it
 reg  [2:0] rd_tag;         // which read it is
+// (RDQ) the younger read, and which of the instruction's reads have been issued but not
+// yet captured (next_rd skips them; a load behind a memory-indirect pointer waits for it)
+reg        rq1_v, rq1_drop;
+reg  [2:0] rq1_tag;
+reg [31:0] rq1_a;
+reg  [1:0] rq1_sz;
+reg  [2:0] rq1_fc;
+reg        iss_smi, iss_dmi, iss_sld, iss_dld;
 reg        done_smi, done_dmi, done_sld, done_dld;
 reg [31:0] s_addr, d_addr; // after memory indirect
 reg [31:0] s_val, d_val;   // loaded operands
@@ -560,7 +576,11 @@ wire        cm_use  = cm_hit && mm_cmi && cm_mode;
 // (LDX: a read still outstanding for a load already in EX is that older
 // instruction's, not this one's -- counting it deferred an interrupt past
 // this boundary, and past the next, whose own read then went out)
-wire        i_rd    = (rd_pend && !rd_drop && !ldx_pend) || done_smi || done_dmi || done_sld || done_dld;
+// (RDQ) the instruction's own outstanding read: q1 while q0 is a departed load's, else q0
+wire        own_v    = ((RDQ != 0) && ldx_pend) ? rq1_v    : rd_pend;
+wire        own_drop = ((RDQ != 0) && ldx_pend) ? rq1_drop : rd_drop;
+wire        i_rd    = (RDQ != 0) ? ((own_v && !own_drop) || done_smi || done_dmi || done_sld || done_dld)
+                                 : ((rd_pend && !rd_drop && !ldx_pend) || done_smi || done_dmi || done_sld || done_dld);
 // (M9.I) A request is PENDING whatever the read state: the 68040 makes it
 // pending the moment the synchronised level is above the mask (M68040UM
 // 7.5.1 p. 7-29, Figure 7-19) and "takes an interrupt exception for a
@@ -579,18 +599,21 @@ wire [31:0] d_addr_now = done_dmi ? d_addr :
                          eac_i.dst_ea;
 
 // next read the instruction needs: {valid, tag, addr, size}
+// (RDQ) a read already issued and not yet captured (ismi .. idld) is skipped; a pointer read
+// in flight returns nothing, since the loads behind it take their address from its answer
 function automatic rdreq_t next_rd(input logic nsmi, input logic dsmi, input logic ndmi, input logic ddmi,
                                    input logic nsld, input logic dsld, input logic ndld, input logic ddld,
                                    input logic [31:0] sea, input logic [31:0] dea,
                                    input logic [31:0] sa, input logic [31:0] da, input logic [1:0] sz,
-                                   input logic [1:0] dsz, input logic dfirst);
+                                   input logic [1:0] dsz, input logic dfirst,
+                                   input logic ismi, input logic idmi, input logic isld, input logic idld);
 	rdreq_t r;
 	r = '0; r.sz = SZ_L;
-	if (nsmi && !dsmi)      begin r.v = 1'b1; r.t = T_SMI; r.a = sea; end
-	else if (ndmi && !ddmi) begin r.v = 1'b1; r.t = T_DMI; r.a = dea; end
-	else if (dfirst && ndld && !ddld) begin r.v = 1'b1; r.t = T_DLD; r.a = da; r.sz = dsz; end
-	else if (nsld && !dsld) begin r.v = 1'b1; r.t = T_SLD; r.a = sa; r.sz = sz; end
-	else if (ndld && !ddld) begin r.v = 1'b1; r.t = T_DLD; r.a = da; r.sz = dsz; end
+	if (nsmi && !dsmi)      begin if (!ismi) begin r.v = 1'b1; r.t = T_SMI; r.a = sea; end end
+	else if (ndmi && !ddmi) begin if (!idmi) begin r.v = 1'b1; r.t = T_DMI; r.a = dea; end end
+	else if (dfirst && ndld && !ddld && !idld) begin r.v = 1'b1; r.t = T_DLD; r.a = da; r.sz = dsz; end
+	else if (nsld && !dsld && !isld) begin r.v = 1'b1; r.t = T_SLD; r.a = sa; r.sz = sz; end
+	else if (ndld && !ddld && !idld) begin r.v = 1'b1; r.t = T_DLD; r.a = da; r.sz = dsz; end
 	return r;
 endfunction
 
@@ -602,7 +625,8 @@ wire rdreq_t nx = next_rd(need_smi, done_smi, need_dmi, done_dmi, needs_ld_src, 
                           is_bf ? SZ_B : i.size,
                           (i.cls == CL_CHK2) ? i.size : !is_bf ? i.size2 :
                           (bf_n == 3'd1) ? SZ_B : (bf_n <= 3'd3) ? SZ_W : SZ_L,
-                          is_bf);   // (a bitfield: the word/long first, then the byte -- WinUAE x_get_bitfield)
+                          is_bf,    // (a bitfield: the word/long first, then the byte -- WinUAE x_get_bitfield)
+                          iss_smi, iss_dmi, iss_sld, iss_dld);
 
 // Store-to-load forwarding.  The memory answers with what it held at the
 // clock edge ending the read's issue clock (a store committing on that edge
@@ -641,12 +665,22 @@ wire        cap_err  = rd_pend && rd_ack && !rd_drop && rd_err && !ldx_pend;
 wire ldx_cls = (i.cls == CL_ALU) || (i.cls == CL_SCC) || (i.cls == CL_SHIFT) || (i.cls == CL_BIT) ||
                (i.cls == CL_CCROP) || (i.cls == CL_MOVE2CCR) || (i.cls == CL_PACK) || (i.cls == CL_UNPK) ||
                (i.cls == CL_MULDIV && !i.imm[0]) || (i.cls == CL_UNLK);
+// (RDQ) the candidate is the instruction's YOUNGEST outstanding read: q1 when there is one -
+// then q0 is either the departed load's read (ldx_pend) or this instruction's first, and
+// either must answer THIS clock (the capture of the first, cap, delivers the other operand;
+// a departed load's end frees EX) - else q0, as before
+wire        cand1    = (RDQ != 0) && rq1_v;
+wire  [2:0] cand_tag = cand1 ? rq1_tag : rd_tag;
+wire        ldx_rdok = cand1 ? (!rq1_drop && rd_pend && rd_ack && !rd_drop && !rd_err)
+                             : (rd_pend && !rd_ack && !rd_drop && !ldx_pend);
+wire        dn_sld_c = done_sld || (cap && rd_tag == T_SLD);
+wire        dn_dld_c = done_dld || (cap && rd_tag == T_DLD);
 wire ldx_go  = (LDX != 0) && ldx_cls && eac_v_use && (ph == P_START || ph == P_OPS) &&
-               rd_pend && !rd_ack && !rd_drop && !ldx_pend && !vdep &&
+               ldx_rdok && !vdep &&
                !need_smi && !need_dmi && i.fcsel == 2'd0 && !two_uop && !is_bf &&
                !aer_lk &&   // TAS (a CL_ALU): a locked read-modify-write stays as it was (t_rmw_wp)
-               ((rd_tag == T_SLD && i.src.kind == EK_MEM && needs_ld_src && !(needs_ld_dst && !done_dld)) ||
-                (rd_tag == T_DLD && i.dst.kind == EK_MEM && needs_ld_dst && !(needs_ld_src && !done_sld)));
+               ((cand_tag == T_SLD && i.src.kind == EK_MEM && needs_ld_src && !(needs_ld_dst && !dn_dld_c)) ||
+                (cand_tag == T_DLD && i.dst.kind == EK_MEM && needs_ld_dst && !(needs_ld_src && !dn_sld_c)));
 wire [31:0] ldx_data = (STFWD == 0) ? rd_data_c :
                        st_merge(st_merge(rd_data_c, rd_a_q, rd_sz_q, wb_st_v, wb_st_addr, wb_st_size, wb_st_data),
                                 rd_a_q, rd_sz_q, ex_st_v, ex_st_addr, ex_st_size, ex_st_data);
@@ -658,15 +692,26 @@ wire        ldx_err_go = ldx_pend && rd_pend && rd_ack && !rd_drop && rd_err && 
 assign      ld_wait  = ldx_pend && !(rd_ack && ldx_fast_q);
 assign      ldx_busy = ldx_pend;
 wire        capx     = cap || ldx_go;
-wire [31:0] rd_datax = ldx_go ? ldx_data : rd_data;
 wire [31:0] s_addr_c = (cap && rd_tag == T_SMI) ? rd_data + eac_i.src_add : s_addr_now;
 wire [31:0] d_addr_c = (cap && rd_tag == T_DMI) ? rd_data + eac_i.dst_add : d_addr_now;
 wire        dn_smi   = done_smi || (cap && rd_tag == T_SMI);
 wire        dn_dmi   = done_dmi || (cap && rd_tag == T_DMI);
-wire        dn_sld   = done_sld || (capx && rd_tag == T_SLD);
-wire        dn_dld   = done_dld || (capx && rd_tag == T_DLD);
-wire [31:0] s_val_c  = (capx && rd_tag == T_SLD) ? rd_datax : s_val;
-wire [31:0] d_val_c  = (capx && rd_tag == T_DLD) ? rd_datax : d_val;
+// (RDQ: the capture of q0 and the LDX dispatch of q1 may fall in one clock - CMPM's two
+// loads - so each contributes under its own tag; with one read they are exclusive, as before)
+wire        dn_sld   = done_sld || (cap && rd_tag == T_SLD) || (ldx_go && cand_tag == T_SLD);
+wire        dn_dld   = done_dld || (cap && rd_tag == T_DLD) || (ldx_go && cand_tag == T_DLD);
+wire [31:0] s_val_c  = (cap && rd_tag == T_SLD) ? rd_data : (ldx_go && cand_tag == T_SLD) ? ldx_data : s_val;
+wire [31:0] d_val_c  = (cap && rd_tag == T_DLD) ? rd_data : (ldx_go && cand_tag == T_DLD) ? ldx_data : d_val;
+// (RDQ) the queue's rules: room for a read this clock; the instruction's own reads still to
+// come after this clock; may it keep TWO of its own in flight (not a bitfield, not locked,
+// not MOVES, not a two-micro-op instruction); where a new read lands (q1 while q0 stays
+// occupied after this clock) and the shift of q1 into q0 at q0's answer
+wire        rq_room  = (RDQ != 0) ? (!rq1_v || rd_ack) : (!rd_pend || rd_ack);
+wire        rq_wait  = (RDQ != 0) ? (ldx_pend ? rq1_v : (rq1_v || (rd_pend && !rd_ack))) : (rd_pend && !rd_ack);
+wire        rq_two_ok = !is_bf && !aer_lk && (i.fcsel == 2'd0) && !two_uop;
+wire        rq_iblk  = (RDQ != 0) ? (!rq_room || (rq_wait && !rq_two_ok)) : rd_pend;
+wire        rq_push1 = (RDQ != 0) && rd_pend && (!rd_ack || rq1_v);
+wire        rq_shift = (RDQ != 0) && rd_ack && rq1_v;
 // Timing (plan M3 OOC, WNS -8.6 ns before this): instructions whose
 // EA-fetch decision -- trap or not, one micro-op or two, the field address
 // -- depends on operand VALUES do not take them straight from EX's result
@@ -1111,6 +1156,10 @@ typedef struct packed {
 function automatic stp_t stepf(
 	input logic [3:0] ph, input logic ev_valid, input logic rstp, input id_t i,
 	input logic older_busy, input logic can_rd, input logic rd_pend, input logic rd_ack, input logic cap,
+	// (RDQ) the instruction's next read may not issue this clock; its reads are still to come
+	// after this clock; the capture blocks an issue (one read at a time: the next read is
+	// chosen from the done flags, which the capture updates only at the edge)
+	input logic iblk, input logic rwait, input logic capb,
 	input logic s_bit, input logic stall,
 	input rdreq_t nx, input logic ops_done, input logic jmp_odd, input logic rts_odd, input logic rtr_odd,
 	input logic trap_u, input logic trap_n, input logic [7:0] trap_vec,
@@ -1139,7 +1188,7 @@ function automatic stp_t stepf(
 				// pointer is read first -- only the source's: a store's dst
 				// is the same EA, and the operand itself is never read.
 				if (i.exc_fmt == 4'd4 && nsmi && !dnsmi) begin
-					if (nx.v && nx.t == T_SMI && !cap && can_rd && !rd_pend) begin
+					if (nx.v && nx.t == T_SMI && !capb && can_rd && !iblk) begin
 						s.issue = 1'b1; s.it = nx.t; s.ia = nx.a; s.isz = nx.sz;
 					end
 				end else begin
@@ -1160,7 +1209,7 @@ function automatic stp_t stepf(
 				// P1) a memory-indirect operand's pointer is read here first;
 				// P_FPU starts once it is in (the gate at the P_FPU entry).
 				// Only the pointer: the operand beats are P_FPU's own.
-				if (nx.v && (nx.t == T_SMI || nx.t == T_DMI) && !cap && can_rd && !rd_pend) begin
+				if (nx.v && (nx.t == T_SMI || nx.t == T_DMI) && !capb && can_rd && !iblk) begin
 					s.issue = 1'b1; s.it = nx.t; s.ia = nx.a; s.isz = nx.sz;
 				end
 			end else if (i.cls == CL_STOP) begin
@@ -1175,10 +1224,10 @@ function automatic stp_t stepf(
 				// NOP synchronises: it waits until every older store is in memory
 				// (M68040UM 7.7 bus synchronisation, p. 7-43)
 			end else begin
-				if (nx.v && !cap && can_rd && !rd_pend) begin
+				if (nx.v && !capb && can_rd && !iblk) begin
 					s.issue = 1'b1; s.it = nx.t; s.ia = nx.a; s.isz = nx.sz;
 				end
-				if (ops_done && !(rd_pend && !rd_ack)) begin
+				if (ops_done && !rwait) begin
 					if (jmp_odd) begin
 						// JMP: the frame PC is where gencpu's PC had reached (reference S_JMP1);
 						// JSR: the fault is on the fetch at the target, no push (S_JSR1)
@@ -1329,8 +1378,9 @@ wire ser_wait = i.serialize && ((HAS_FPU != 0 && i.cls == CL_FPU) ? (older_live 
 wire tr_arm_stop = sr_in[15] || (sr_in[14] && tr_stop_t0);
 wire trapn_arm = ((ph == P_START) || (ph == P_OPS)) && eac_v_use && !rst_pending &&
                  !(i.serialize && older_busy && ph == P_START) && !(i.priv && !s_bit) &&
-                 ops_done && !(rd_pend && !rd_ack);
+                 ops_done && !rq_wait;
 wire stp_t st0_nt = stepf(ph, eac_v_use, rst_pending, i, ser_wait, !bf_rdblk, rd_pend, rd_ack || ldx_go, capx,
+                      rq_iblk, (RDQ != 0) ? (rq_wait && !ldx_go) : (rd_pend && !(rd_ack || ldx_go)), (RDQ != 0) ? 1'b0 : capx,
                       s_bit, stall_in, nx, ops_done, jmp_odd, rts_odd, rtr_odd, trap_u, 1'b0, trap_vec,
                       indexed_mode, two_uop, bf_step, sync_busy, s_addr_c, s_val_c,
                       d_val_c, x_step, vbr_in, x_vec, x_target, r_step, rd_a, rte_fmt_ok, rte_goes,
@@ -1429,12 +1479,18 @@ wire        aerr_dbl = cap_err && (ph == P_EXC || ph == P_RTE || ph == P_RESET);
 reg  [15:0] mm_mask;       // registers still to transfer (loads: still to read)
 reg  [31:0] mm_addr;       // next address
 reg         mm_empty;      // the mask was zero: one empty micro-op retires it
-reg   [4:0] mm_rreg;       // the outstanding read's register
+reg   [4:0] mm_rreg;       // the outstanding read's register (RDQ: q0's)
 reg         mm_rlast;      // ... and it is the last one
+reg   [4:0] mm_rreg1;      // (RDQ) q1's
+reg         mm_rlast1;
 reg         mm_have;       // a loaded value waiting for EX
 reg  [31:0] mm_hdata;
 reg   [4:0] mm_hreg;
 reg         mm_hlast;
+reg         mm_have1;      // (RDQ) a second one behind it (two answers landed while EX stalled)
+reg  [31:0] mm_hdata1;
+reg   [4:0] mm_hreg1;
+reg         mm_hlast1;
 
 wire        mm_ld   = i.imm[0];
 // MOVEP (PRM 4-133): the same sequencer on bytes at every other address;
@@ -1538,6 +1594,7 @@ function automatic mms_t mm_step(input logic ld, input logic [15:0] mask, input 
 	end else if (ld) begin
 		if (have) begin
 			if (!stall) begin r.disp = 1'b1; r.from_buf = 1'b1; r.fin = hlast; end
+			if (cap && (!mp || rlast) && !nodisp) r.to_buf = 1'b1;   // (RDQ) a second answer lands behind the buffered one
 		end else if (cap && (!mp || rlast) && !nodisp) begin   // (MOVEP: only the last byte; MOVE16: none)
 			if (!stall) begin r.disp = 1'b1; r.fin = rlast; end
 			else r.to_buf = 1'b1;
@@ -1553,7 +1610,7 @@ endfunction
 wire mm_sblk = hz(ex_w0_v, ex_w0_r, ra_c, ra_c, ra_c, ra_c) || hz(ex_u0_v, ex_u0_r, ra_c, ra_c, ra_c, ra_c) ||
                hz(ex_u1_v, ex_u1_r, ra_c, ra_c, ra_c, ra_c);
 reg  mm_tail;              // the trailing An-update micro-op is next
-wire mms_t mms = mm_step(mm_lde, mm_mask, mm_empty, rd_pend, cap, mm_have,
+wire mms_t mms = mm_step(mm_lde, mm_mask, mm_empty, (RDQ != 0) ? (rq1_v && !rd_ack) : rd_pend, cap, mm_have,   // (RDQ: pend = no room)
                          stall_in || (mm_16 && m16_st_busy),   // (move16line) the buffer is a line store's until it leaves WB
                          mm_rlast, mm_hlast, mm_one,
                          mm_p, mm_sblk, mm_16, (MM_TAIL != 0) && mm_pre && !mm_ld && !mm_p && !mm_16, mm_tail);
@@ -2375,7 +2432,7 @@ assign fp_req_s    = (HAS_FPU != 0) && (ph == P_START) && !rst_pending &&
                      eac_v_use && !ser_wait && !irq_arm && !tr_take &&
                      !(i.priv && !s_bit) && (i.cls == CL_FPU) &&   // (what exc_go can be for CL_FPU at P_START; not st itself: a loop)
                      !fp_bg && !fp_pcap && !fp_svpend && !fp_svack_q &&
-                     (!need_smi || dn_smi) && (!need_dmi || dn_dmi) && !(rd_pend && !rd_ack) &&
+                     (!need_smi || dn_smi) && (!need_dmi || dn_dmi) && !rq_wait &&
                      !(fp_pend && !fp_pex) && !fp_cnd && !fp_sv && !fp_rs && !fp_mvm && !fp_cr && !fp_mem_src;
 
 //--------------------------------------------------------------- PFLUSH / PTEST
@@ -2505,7 +2562,7 @@ wire   redir_cls = eac_v_use && ((i.cls == CL_BCC && i.cond != 4'h0) || i.cls ==
 //wire   use_early = early_v && early.v && !st.issue && (!rd_pend || rd_ack) &&
 //                   (st.fin || !eac_v_use) && !rst_pending &&
 //                   !redir_cls && !((REDIR_REG != 0) && rdz_v);
-wire   use_early = early_v && early.v && !st.issue && (!rd_pend || rd_ack) &&
+wire   use_early = early_v && early.v && !st.issue && rq_room &&
                    (st.fin || !eac_v_use) && !rst_pending &&
                    ph != P_EXC && ph != P_RTE && ph != P_RESET && ph != P_HALT &&
                    !redir_cls && !((REDIR_REG != 0) && rdz_v);
@@ -2590,8 +2647,9 @@ assign eaf_redir_pc = (REDIR_REG != 0) ? rdz_pc : redir_pc_now;
 always @(posedge clk) begin
 	if (!nreset) begin
 		ph <= P_START; rd_pend <= 1'b0; rd_tag <= 3'd0; rd_drop <= 1'b0;
+		rq1_v <= 1'b0; rq1_drop <= 1'b0; rq1_tag <= 3'd0; rq1_a <= 32'd0; rq1_sz <= 2'd0; rq1_fc <= 3'd0;
 		ldx_pend <= 1'b0; ldx_fast_q <= 1'b0; ldx_b <= 1'b0; ldx_pc <= 32'd0;
-		done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0;
+		done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0; iss_smi <= 1'b0; iss_dmi <= 1'b0; iss_sld <= 1'b0; iss_dld <= 1'b0;
 		s_addr <= 32'd0; d_addr <= 32'd0; s_val <= 32'd0; d_val <= 32'd0;
 		x_vec <= 8'd0; x_fmt <= 4'd0; x_pc <= 32'd0; x_addr <= 32'd0; x_step <= 3'd0; x_k <= 4'd0;
 		x_sr <= 16'd0; x_sp <= 32'd0; x_bank <= R_ISP; x_target <= 32'd0; x_rteodd <= 1'b0;
@@ -2619,6 +2677,7 @@ always @(posedge clk) begin
 		cm_v <= 1'b0; cm_ea <= 32'd0; cm_pc <= 32'd0; r_ea <= 32'd0; r_ssw <= 16'd0;
 		mm_mask <= 16'd0; mm_k_q <= 4'd0; mm_addr <= 32'd0; mm_empty <= 1'b0; mm_rreg <= 5'd0; mm_rlast <= 1'b0; mm_tail <= 1'b0;
 		mm_have <= 1'b0; mm_hdata <= 32'd0; mm_hreg <= 5'd0; mm_hlast <= 1'b0;
+		mm_rreg1 <= 5'd0; mm_rlast1 <= 1'b0; mm_have1 <= 1'b0; mm_hdata1 <= 32'd0; mm_hreg1 <= 5'd0; mm_hlast1 <= 1'b0;
 		mm_bv <= 1'b0; mm_bval <= 32'd0;
 		r_step <= 3'd0; r_sr <= 16'd0; r_pc <= 32'd0; r_fv <= 16'd0;
 		rst_pending <= reset_seq;
@@ -2634,26 +2693,44 @@ always @(posedge clk) begin
 		end
 		// read bookkeeping.  A read still outstanding when a flush arrives
 		// is answered later; rd_drop throws that answer away.
-		if (rd_req) begin rd_pend <= 1'b1; rd_tag <= rd_t; rd_a_q <= rd_addr; rd_sz_q <= rd_size; rd_fc_q <= rd_fc; end
-		else if (rd_ack) begin rd_pend <= 1'b0; rd_drop <= 1'b0; end
+		if (RDQ == 0) begin
+			if (rd_req) begin rd_pend <= 1'b1; rd_tag <= rd_t; rd_a_q <= rd_addr; rd_sz_q <= rd_size; rd_fc_q <= rd_fc; end
+			else if (rd_ack) begin rd_pend <= 1'b0; rd_drop <= 1'b0; end
+		end else begin
+			// (RDQ) the answer is always q0's: q1 moves up (or q0 empties); a new read lands in
+			// q1 while q0 stays occupied, else in q0.  The drops of a flush are set below, after
+			// this, so they win over the clears here.
+			if (rq_shift) begin
+				rd_pend <= 1'b1; rd_drop <= rq1_drop; rd_tag <= rq1_tag; rd_a_q <= rq1_a; rd_sz_q <= rq1_sz; rd_fc_q <= rq1_fc;
+				rq1_v <= 1'b0;
+				mm_rreg <= mm_rreg1; mm_rlast <= mm_rlast1;
+			end else if (rd_ack) begin rd_pend <= 1'b0; rd_drop <= 1'b0; end
+			if (rd_req) begin
+				if (rq_push1) begin rq1_v <= 1'b1; rq1_drop <= 1'b0; rq1_tag <= rd_t; rq1_a <= rd_addr; rq1_sz <= rd_size; rq1_fc <= rd_fc; end
+				else begin rd_pend <= 1'b1; rd_drop <= 1'b0; rd_tag <= rd_t; rd_a_q <= rd_addr; rd_sz_q <= rd_size; rd_fc_q <= rd_fc; end
+			end
+		end
 		// (LDX) a load dispatched before its answer.  The answer ends it: in its
 		// dispatch clock's edge the operand was already right (ldx_fast_q);
 		// later, it is written into EX's micro-op, which waits for it
 		// (ld_wait); an access error takes the micro-op out (ldx_err_go).  A
 		// flush or a store fault abandons EX's micro-op, and rd_drop (below)
 		// the read.
+		// (RDQ) the next load may depart in the clock the previous one's read answers (q1 is
+		// its read, q0 the departed one's): the new dispatch is written first, the end of the
+		// old one has nothing to write then (a late answer holds EX, so no dispatch)
 		if ((flush && !keep_out) || wf_go) ldx_pend <= 1'b0;
-		else if (ldx_pend && rd_ack) begin
+		else if (ldx_go && st.disp && !stall_in) begin
+			ldx_pend   <= 1'b1;
+			ldx_fast_q <= rd_fast_now;
+			ldx_b      <= (cand_tag == T_DLD);
+			ldx_pc     <= i.pc;
+		end else if (ldx_pend && rd_ack) begin
 			ldx_pend <= 1'b0;
 			if (!rd_err && !ldx_fast_q) begin
 				if (ldx_b) eaf_o.b <= ldx_rew;
 				else       eaf_o.a <= ldx_rew;
 			end
-		end else if (ldx_go && st.disp && !stall_in) begin
-			ldx_pend   <= 1'b1;
-			ldx_fast_q <= rd_fast_now;
-			ldx_b      <= (rd_tag == T_DLD);
-			ldx_pc     <= i.pc;
 		end
 		if (wf_go) begin
 			// the faulted store's instruction is done or restarts; everything
@@ -2698,12 +2775,12 @@ always @(posedge clk) begin
 			x7[12] <= (wf_last && wb_stf.m16) ? m16_buf[1] : 32'd0;               // PD1
 			x7[13] <= (wf_last && wb_stf.m16) ? m16_buf[2] : 32'd0;               // PD2
 			x7[14] <= (wf_last && wb_stf.m16) ? m16_buf[3] : 32'd0;               // PD3
-			bf_step <= 1'b0; mm_have <= 1'b0; mm_empty <= 1'b0; mm_tail <= 1'b0;
-			done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0;
+			bf_step <= 1'b0; mm_have <= 1'b0; mm_have1 <= 1'b0; mm_empty <= 1'b0; mm_tail <= 1'b0;
+			done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0; iss_smi <= 1'b0; iss_dmi <= 1'b0; iss_sld <= 1'b0; iss_dld <= 1'b0;
 			// (Megamiga 2026-10-18) an early read going out in this very clock
 			// belongs to an abandoned instruction too
 //			if (rd_pend && !rd_ack) rd_drop <= 1'b1;
-			if ((rd_pend && !rd_ack) || rd_req) rd_drop <= 1'b1;
+			if ((RDQ == 0) && ((rd_pend && !rd_ack) || rd_req)) rd_drop <= 1'b1;   // (RDQ: rq_dropall, below)
 			// (MegaMac 2026-10-26) the RELEASED FP operation does not stop for a
 			// fault behind it: its `done` and its exception are taken here as
 			// in the normal path below, see there
@@ -2713,10 +2790,10 @@ always @(posedge clk) begin
 				fp_bg <= 1'b0; fp_pend <= 1'b1; fp_pvec <= fp_exc_vec; fp_pcap <= 1'b1;
 			end
 		end else if (flush) begin
-			ph <= P_START; bf_step <= 1'b0; mm_have <= 1'b0; mm_empty <= 1'b0; mm_tail <= 1'b0;
+			ph <= P_START; bf_step <= 1'b0; mm_have <= 1'b0; mm_have1 <= 1'b0; mm_empty <= 1'b0; mm_tail <= 1'b0;
 			fp_req_r <= 1'b0; fp_unq <= 1'b0; fp_usq <= 1'b0;
-			done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0;
-			if (rd_pend && !rd_ack) rd_drop <= 1'b1;
+			done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0; iss_smi <= 1'b0; iss_dmi <= 1'b0; iss_sld <= 1'b0; iss_dld <= 1'b0;
+			if ((RDQ == 0) && rd_pend && !rd_ack) rd_drop <= 1'b1;   // (RDQ: rq_dropall, below)
 			// (MegaMac 2026-10-26) a RELEASED FP operation's `done` in a flush
 			// clock: an interrupt's entry redirects EX, and this branch used to
 			// skip the clause below that clears fp_bg, so a 28-clock FDIV whose
@@ -2732,10 +2809,10 @@ always @(posedge clk) begin
 		end else begin
 			if (cap) begin
 				case (rd_tag)
-					T_SMI: begin s_addr <= rd_data + eac_i.src_add; done_smi <= 1'b1; end
-					T_DMI: begin d_addr <= rd_data + eac_i.dst_add; done_dmi <= 1'b1; end
-					T_SLD: begin s_val <= rd_data; done_sld <= 1'b1; end
-					T_DLD: begin d_val <= rd_data; done_dld <= 1'b1; end
+					T_SMI: begin s_addr <= rd_data + eac_i.src_add; done_smi <= 1'b1; iss_smi <= 1'b0; end
+					T_DMI: begin d_addr <= rd_data + eac_i.dst_add; done_dmi <= 1'b1; iss_dmi <= 1'b0; end
+					T_SLD: begin s_val <= rd_data; done_sld <= 1'b1; iss_sld <= 1'b0; end
+					T_DLD: begin d_val <= rd_data; done_dld <= 1'b1; iss_dld <= 1'b0; end
 					T_SEQ0: begin
 						if (ph == P_RESET) x_sp <= rd_data; else r_sr <= rd_data[15:0];
 						r_step <= r_step + 3'd1;
@@ -2782,7 +2859,7 @@ always @(posedge clk) begin
 							// written - two clocks off every FP instruction behind another
 							if ((!fp_bg || (fp_last && !fp_sv && !fp_rs)) && !fp_pcap && !fp_svpend && !fp_svack_q &&
 							    (!need_smi || dn_smi) && (!need_dmi || dn_dmi) &&
-							    !(rd_pend && !rd_ack)) begin
+							    !rq_wait) begin
 								ph <= P_FPU;
 								fp_sent <= 1'b0; fp_acc <= 1'b0; fp_dn <= 1'b0; fp_k <= 2'd0; fp_unq <= 1'b0; fp_usq <= 1'b0;
 								fp_ae <= 1'b0;
@@ -3215,7 +3292,7 @@ always @(posedge clk) begin
 				x7[6]  <= rd_a_q;                                        // WB3A
 				x7[7]  <= bus_wdata;                                     // WB3D
 				for (xk = 8; xk <= 14; xk = xk + 1) x7[xk] <= 32'd0;
-				mm_have <= 1'b0;
+				mm_have <= 1'b0; mm_have1 <= 1'b0;
 			end
 			if (st.exc_go) begin
 				ph     <= P_EXC;
@@ -3240,14 +3317,16 @@ always @(posedge clk) begin
 					mm_tag <= !mm_tag;
 					mm_ea[!mm_tag] <= cm_use ? cm_ea : mm_ld ? s_addr_c : d_addr_c;
 				end
-				mm_have  <= 1'b0;
+				mm_have  <= 1'b0; mm_have1 <= 1'b0;
 				m16_smask <= 4'h1; m16_have <= 4'h0;             // (move16line) one line store
 				mm_bv <= 1'b0;
 				m16_saddr <= d_addr_c & ~32'd15;
 			end
 			if (ph == P_MOVEM) begin
 				if (mms.issue) begin
-					mm_rreg  <= mm_sreg; mm_rlast <= mm_one; mm_rk <= mm_k[1:0];
+					if (rq_push1) begin mm_rreg1 <= mm_sreg; mm_rlast1 <= mm_one; end   // (RDQ) the read lands in q1
+					else begin mm_rreg <= mm_sreg; mm_rlast <= mm_one; end
+					mm_rk <= mm_k[1:0];
 					mm_mask  <= mm_mask & ~(16'd1 << mm_k);
 					mm_k_q   <= lsb16(mm_mask & ~(16'd1 << mm_k));
 					mm_addr  <= mm_addr + mm_sz;
@@ -3266,11 +3345,20 @@ always @(posedge clk) begin
 					mm_k_q   <= lsb16(mm_mask & ~(16'd1 << mm_k));
 					mm_addr  <= mm_pre ? mm_addr - mm_sz : mm_addr + mm_sz;
 				end
+				// (RDQ) a two-deep buffer: the second answer goes behind the first; the dispatch
+				// from the buffer pops the first (both in one clock: the new one takes its place)
+				if (mms.from_buf && !mms.to_buf) begin
+					if (mm_have1) begin mm_hdata <= mm_hdata1; mm_hreg <= mm_hreg1; mm_hlast <= mm_hlast1; mm_have1 <= 1'b0; end
+					else mm_have <= 1'b0;
+				end
 				if (mms.to_buf) begin
-					mm_have <= 1'b1; mm_hdata <= mm_p ? mp_val : rd_data; mm_hreg <= mm_rreg; mm_hlast <= mm_rlast;
+					if (mm_have && !mms.from_buf) begin
+						mm_have1 <= 1'b1; mm_hdata1 <= mm_p ? mp_val : rd_data; mm_hreg1 <= mm_rreg; mm_hlast1 <= mm_rlast;
+					end else begin
+						mm_have <= 1'b1; mm_hdata <= mm_p ? mp_val : rd_data; mm_hreg <= mm_rreg; mm_hlast <= mm_rlast;
+					end
 				end
 				if (mm_p && cap) mp_acc <= {mp_acc[15:0], rd_data[7:0]};
-				if (mms.from_buf) mm_have <= 1'b0;
 				if (mm_bnow && !mms.fin) begin mm_bv <= 1'b1; mm_bval <= mm_lval; end
 				if (mms.fin) begin mm_empty <= 1'b0; mm_tail <= 1'b0; end
 				if (mms.tail) mm_tail <= 1'b1;
@@ -3317,7 +3405,7 @@ always @(posedge clk) begin
 			if (ph != P_RTE && eac_v_use && cm_hit && (st.fin || st.exc_go || st0.mm_go)) cm_v <= 1'b0;
 			if (st.fin) begin
 				ph <= P_START; bf_step <= 1'b0;
-				done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0;
+				done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0; iss_smi <= 1'b0; iss_dmi <= 1'b0; iss_sld <= 1'b0; iss_dld <= 1'b0;
 			end
 		end
 		// This stage's OWN redirect (RTS/RTD/RTR, a memory-indirect JMP/JSR,
@@ -3333,9 +3421,35 @@ always @(posedge clk) begin
 		// instruction's operand (exec's Enqueue in Kickstart 3.1.4 with the
 		// M14 instruction read path; t_earlydrop_pipe.s).
 		if (eaf_redir_v && !flush && !wf_go) begin
-			if ((rd_pend && !rd_ack) || rd_req) rd_drop <= 1'b1;
-			done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0;
+			if ((RDQ == 0) && ((rd_pend && !rd_ack) || rd_req)) rd_drop <= 1'b1;   // (RDQ: rq_dropall, below)
+			done_smi <= 1'b0; done_dmi <= 1'b0; done_sld <= 1'b0; done_dld <= 1'b0; iss_smi <= 1'b0; iss_dmi <= 1'b0; iss_sld <= 1'b0; iss_dld <= 1'b0;
 		end
+		// (RDQ) a flush, a store fault, this stage's own redirect or a read's access error: every
+		// read still in flight after this clock is a flushed instruction's (the one answering now
+		// leaves anyway), the one issued this very clock too.  Last in the block: it wins over
+		// the queue's own clears above.
+		if ((RDQ != 0) && (wf_go || flush || eaf_redir_v || aerr_go || ldx_err_go)) begin
+			if (rq_shift || (rd_pend && !rd_ack)) rd_drop <= 1'b1;
+			if (rq1_v && rd_pend && !rd_ack) rq1_drop <= 1'b1;
+			if (rd_req) begin if (rq_push1) rq1_drop <= 1'b1; else rd_drop <= 1'b1; end
+		end
+		// (RDQ) the issued-not-captured flags: set with the request (after the clears of a
+		// finishing instruction, whose successor's early read this may be), cleared at the capture
+		if ((RDQ != 0) && rd_req) case (rd_t)
+			T_SMI: iss_smi <= 1'b1;
+			T_DMI: iss_dmi <= 1'b1;
+			T_SLD: iss_sld <= 1'b1;
+			T_DLD: iss_dld <= 1'b1;
+			default: ;
+		endcase
+`ifndef SYNTHESIS
+		if ((RDQ != 0) && nreset && ce && rd_req && !rq_room)
+			$display("ERROR: ap040_ea_fetch: a read issued without room (q0 %b q1 %b ack %b) at %0t", rd_pend, rq1_v, rd_ack, $time);
+		if ((RDQ != 0) && nreset && ce && rd_ack && !rd_pend)
+			$display("ERROR: ap040_ea_fetch: an answer with nothing outstanding at %0t", $time);
+		if ((RDQ != 0) && nreset && ce && ldx_go && st.disp && !stall_in && ldx_pend && rd_ack && !ldx_fast_q)
+			$display("ERROR: ap040_ea_fetch: a load departs in the clock the previous one's LATE answer lands at %0t", $time);
+`endif
 		// (findings/storebuf/plan.md) a POSTED store bus-errored: nothing can
 		// report or restart it, so the core stops, as on a double fault
 		// (PLAN D13: posted-store errors are fatal) -- visibly, not silently

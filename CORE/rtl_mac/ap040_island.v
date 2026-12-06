@@ -85,6 +85,10 @@ module ap040_island
 	// store in the PASS clock of one that merged, the bus unit issues on the accept. On by default
 	// in this, MegaMac's island (mac_bus.v and every bench get it); 0 = the two-clock chain.
 	parameter ST_ACC      = 1,
+	// MegaMac M8 round 5, item B (rdq2, 2026-12-06): two reads in flight - the next read issues
+	// while one is outstanding (the next instruction's early read in an LDX dispatch clock, a
+	// MOVEM's next register, CMPM's second load), answered in order. 0 = one read at a time.
+	parameter RDQ         = 1,
 	// 1: writes are acknowledged when queued (see above); 0: when done
 	parameter WRITE_BUF   = 0,
 	// 1: Fast RAM accesses and line fills through the fp_* port (see above)
@@ -763,7 +767,8 @@ ap040_pipe_tg68k_compat #(
 	.AP040_MISPLIT(MISPLIT),
 	.AP040_COPYBACK(COPYBACK),
 	.AP040_MACBUS(MACBUS),
-	.AP040_ST_ACC(ST_ACC)
+	.AP040_ST_ACC(ST_ACC),
+	.AP040_RDQ(RDQ)
 ) core (
 	.clk(clk_cpu),
 	.nreset(c_nreset),

@@ -5838,6 +5838,91 @@ nothing, as pipe4c predicted (the stream pays only in bursts longer than the FIF
 / 0.79 / 1.36 / 1.51 (average 0.96; r4b 1.34 / 1.50), Graf 0.55, Disk 3.03, PR 1.18. Nothing lost.
 **The unstuff on M8-r5a-R6: about 5:50** (r4b 5:53, r4 6:10, r3b 8:06; the hard disk, Expander at
 4096 KB) - one percent, inside the run-to-run noise: StuffIt's decoder streams few stores in a row,
-its clocks are the reads of the call frames (item B) and the line-crossing stores (item C). The build was incremental in Vivado's high-reuse mode (93 % of the cells, 82 %
+its clocks are the reads of the call frames (item B) and the line-crossing stores (item C).
+
+### 2026-12-06: M8 round 5, item B - two reads in flight (rdq2) and LDX on
+
+**The read path before.** Every operand read cost two clocks at best: EA-fetch issues it (`rd_req`),
+the data read path answers the clock after (`dfp_hit`), the bus unit registers the acknowledge the
+clock after that, and only in that ack clock may the next read go - a MOVEM pops a register every two
+clocks, a run of loads goes one per two clocks, CMPM's second load went out one clock after the
+first's ack (stepf's `!rd_pend`), three clocks behind the first. The cache's hit is deliberately kept
+off EA-fetch's stall chain (the LDX design note: "the cache's hit/miss is NOT on this stage's stall
+chain", timing), so a combinational acknowledge was out.
+
+**rdq2: TWO reads in flight, answered in order.** EA-fetch keeps a second entry (`rq1_*`: the younger
+read; `rd_pend`/`rd_tag`/`rd_a_q` stay the older, q0): a read may issue while one is outstanding when
+its address does not depend on it - the next instruction's early read in the clock this one
+dispatches through LDX, a MOVEM's next register (`mm_step` pend = "no room"), the second load of a
+two-load instruction (CMPM, CHK2; not a bitfield, a locked RMW, MOVES or a two-micro-op instruction:
+`rq_two_ok`). `next_rd` skips the reads already issued (`iss_smi/dmi/sld/dld`, set with the request,
+cleared at the capture) and returns nothing while a memory-indirect pointer read is in flight (the
+loads behind it take their address from its answer); stepf's `!rd_pend` became `iblk` (no room, or a
+second own read not allowed), `rd_pend && !rd_ack` became `rwait` (own reads still to come after this
+clock), the `!cap` guards fell (the issued flags make the next read right in the capture clock). The
+instruction's OWN read is q1 while q0 belongs to a departed load (`ldx_pend`), else q0 (`own_v`,
+`i_rd` for the interrupt boundary). The LDX candidate is the youngest own read: q1 when q0 answers
+this clock (the departed load's end, or the capture of this instruction's first read - CMPM's SLD
+captured and its DLD dispatched late in ONE clock: `dn_sld/dn_dld`, `s_val_c/d_val_c` take the capture
+under q0's tag and the LDX under the candidate's), else q0 as before; the new LDX dispatch is written
+before the old one's end in the register block (a late answer holds EX, so they never collide, a
+simulation check says so). A flush, store fault, this stage's redirect or a read error drops every
+read still in flight after that clock and the one issued in it (`rq_dropall`, last in the block). MOVEM
+keeps the register of each in-flight read (`mm_rreg1`) and a TWO-deep answer buffer (two answers can
+land in consecutive stalled clocks; `mm_step` buffers a second answer behind a buffered one).
+
+The bus unit's slot has two entries (`dq2_*`), the head goes on the port, the younger moves up at the
+head's answer or port issue; never a slot answer while a port read is in progress (`rd_busy`). The data
+read path's verdict is taken only for the entry it was looked up for (`flk`, the lookup was launched
+last clock for it) and only while it is the head; a younger entry's verdict is dropped and the entry
+marked `nlk` - **re-lookup**: when such an entry is the head with the port quiet, the bus unit asks the
+core to look it up again (`relk`, in place of a new request's lookup, which then gets its own
+re-lookup later; the core's `lkm_*` mux feeds the fast path, the FIFO compare and the issue-clock store
+checks). Without it window 7 (the C call at 2 mod 4) went 54 -> 69 clocks: after one pop was refused
+(its lookup overlapped the pushes still in the FIFO) every pop behind it, issued blind, lost its
+verdict and went out on the port as a split misaligned read, six to eight clocks each. The RAM verdict
+is kept per entry too (`lk_ram`/`head_ram`, the core's `d_rd_fwd2` takes the head's), so WB's store may
+answer the head (fwd2) while a younger read sits behind it - the core's one held verdict (`slot_ram`) is
+the last lookup's, the younger's then; without this LDX on lost 3.4 clocks on the push/push/pop/pop
+windows (the first pop's fast answer refused for the push still in WB, and WB's own answer then
+blocked by the younger).
+
+**LDX was off on the board** (CPU040_OPTS 831, bit 7 clear since Megamiga 0.6.0's 311 "store-path
+speed-ups + copyback"; the TC64 set had it on). Without it a load's successor can issue its early read
+only in the load's capture clock, so the queue alone helped MOVEM and the two-load instructions, not a
+run of loads. With LDX the load dispatches in the clock after its issue with the answer the path gives
+(or EX waits for the late one), and the next instruction's early read goes out in that clock - one load
+a clock. Every island bench now instantiates the island with LDX on (`tb_move16.sv` TB_LDX 1, tb_dmastress,
+tb_stale, tb_funimp_isl/isl2, tb_dmacoh, tb_vinv); the board's word is **959** (`main.vhd`).
+
+**Numbers (tb_move16 pipe4c, CPU clocks a turn; r5a = item A on the board):**
+
+| window | r5a | rdq2, LDX off | rdq2 + LDX on |
+|---|---|---|---|
+| 1 the six-register C call | 41.1 | 36.1 | **34.1** |
+| 2 the one-bit reader | 35.1 | 35.1 | **28.1** |
+| 3 link / push / pop / unlk | 12.7 | 12.7 | 12.7 |
+| 4 push / push / pop / pop | 12.7 | 12.7 | 12.7 |
+| 5 four aligned pushes | 19.0 | 19.0 | 19.0 |
+| 6 four pops | 13.1 | 13.1 | **9.1** |
+| 7 the C call at 2 mod 4 | 54.1 | 54.1 (69.1 before the re-lookup) | 54.1 |
+| 8 push/push/pop/pop at 2 mod 4 | 15.1 | 15.1 | 15.1 |
+| pipe4b: the bubble pass (clocks) | 359447 | 347686 | **287523** |
+
+The bubble pass (Speedometer's CPU figure) is 20 % shorter: CMPM's two loads go out in consecutive
+clocks and the second is dispatched late in the first's capture clock. Window 7's pops still go on the
+port: a head refused for a FIFO overlap waits for the port as before (a re-lookup on `sb_ovl` instead
+is the next candidate there; the pushes themselves are item C's line-crossing stores).
+
+**Proof.** The whole battery on rdq2 with LDX off (misalign, misalign_nc, fwd, dmastress 6/6, stale
+p1-p5 + race, upstream 86/86, run.sh 16/16, pfstress 6/6, funimp_isl 16/16, rand_isl), misalign, both
+stress sets and the upstream suite again after the per-entry RAM verdict; the battery with LDX on runs.
+The EA-fetch has three simulation checks (a read issued without room, an answer with nothing
+outstanding, a late LDX answer meeting a new dispatch), the bus unit one (a third request with the slot
+full). Traps met: two benches compiled at once through `hoist_iverilog13.py` on the same `work/rtl`
+copy insert the same hoisted declaration twice (compile sequentially, or from a private copy under
+`work/rtl/<name>/`); the TRACE=5 printer has two new lines (`rq:` the queue, `rq2:` the instruction and
+its next read).
+ The build was incremental in Vivado's high-reuse mode (93 % of the cells, 82 %
 of the nets on r4b's placement; the new accept chain fitted into what was left, hence +0.020): the
 next island build starts from r4b or a re-rolled r5a with margin, not from this checkpoint.

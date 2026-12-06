@@ -27,6 +27,7 @@ module tb_move16;
 	parameter        N      = 256;
 	parameter        PASSES = 3;
 	parameter        LF_LAT = 24;          // VRAM block fetch: bus clocks to the first word
+	parameter        TB_LDX = 1;           // (M8 round 5 item B) the island with LDX on = the board's OPTS 959; 0 = 831
 	parameter        TRACE  = 0;           // 1: every fast-port event of pass 2's first iterations
 
 	// clocks: 113.5 MHz (SDRAM), 28.375 MHz (bus) = 1/4 of it, 42.037 MHz (CPU), all from 0
@@ -47,7 +48,7 @@ module tb_move16;
 	ap040_island #(
 		// MegaMac 2026-12-05: RAS and BTB on = the board's CPU040_OPTS 831 since M8 round 2 (the
 		// bench ran pipe.s with them off and reported the pre-round-2 clocks)
-		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(1), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(0), .BTB(1),
+		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(1), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(TB_LDX), .BTB(1),   // (rdq2: TB_LDX = 1 tries the late-operand dispatch, CPU040_OPTS bit 7)
 		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(14)
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(1'b1), .berr(1'b0),
@@ -350,6 +351,17 @@ module tb_move16;
 		$display("         fwd2: look %b exe_v %b st_v %b stf.lk %b fw2_ok %b d_rd_fwd2 %b ex_st_ans %b dfp_ram %b dfp_ln %b | wb st %h sz %0d fc %0d | dq %h sz %0d fc %0d lk %b ln %b",
 		         `GB.g_dfp.dfp_look, `CORE.exe_valid, `CORE.exe_o.st_v, `CORE.exe_o.stf.lk, `GB.fw2_ok, `GB.d_rd_fwd2, `GB.ex_st_ans, dut.core.dfp_ram, `GB.g_dfp.dfp_ln,
 		         `CORE.exe_o.st_addr, `CORE.exe_o.st_size, `CORE.exe_o.st_fc, `BCU.dq_a, `BCU.dq_s, `BCU.dq_f, `BCU.dq_l, `BCU.dq_ln);
+		// (M8 round 5 item B, rdq2) EA-fetch's read queue: the two entries, the issue rules, the next read
+		$display("         rq: ph %0d eacv %b q0 %b%b t%0d q1 %b%b t%0d | room %b wait %b two %b iblk %b | nx %b t%0d | iss %b%b%b%b done %b%b%b%b | st.issue %b early %b | cap %b ldx_go %b ldx_pend %b | bcu dq %b%b nlk %b%b flk %b%b relk %b",
+		         `EAF.ph, `EAF.eac_v_use, `EAF.rd_pend, `EAF.rd_drop, `EAF.rd_tag, `EAF.rq1_v, `EAF.rq1_drop, `EAF.rq1_tag,
+		         `EAF.rq_room, `EAF.rq_wait, `EAF.rq_two_ok, `EAF.rq_iblk, `EAF.nx.v, `EAF.nx.t,
+		         `EAF.iss_smi, `EAF.iss_dmi, `EAF.iss_sld, `EAF.iss_dld, `EAF.done_smi, `EAF.done_dmi, `EAF.done_sld, `EAF.done_dld,
+		         `EAF.st.issue, `EAF.use_early, `EAF.cap, `EAF.ldx_go, `EAF.ldx_pend,
+		         `BCU.dq_v, `BCU.dq2_v, `BCU.dq_nlk, `BCU.dq2_nlk, `BCU.dq_flk, `BCU.dq2_flk, `BCU.relk);
+		$display("         rq2: i.pc %h cls %0d need s%b d%b smi %b dmi %b | nx %b t%0d a %h | early_v %b early.v %b t%0d a %h | rd_t %0d rd_addr %h | eac pc %h | ops_done %b",
+		         `EAF.i.pc, `EAF.i.cls, `EAF.needs_ld_src, `EAF.needs_ld_dst, `EAF.need_smi, `EAF.need_dmi,
+		         `EAF.nx.v, `EAF.nx.t, `EAF.nx.a, `EAF.early_v, `EAF.early.v, `EAF.early.t, `EAF.early.a, `EAF.rd_t, `EAF.rd_addr,
+		         `CORE.eac_o.i.pc, `EAF.ops_done);
 	end
 
 	// TRACE = 6 (walk-l2): one line per walker read answered (the L2 or the queue), with the PC

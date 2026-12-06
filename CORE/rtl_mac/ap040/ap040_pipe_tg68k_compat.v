@@ -72,6 +72,8 @@ module ap040_pipe_tg68k_compat
 	// MegaMac M8 round 5 (st-acc): the data cache takes a store a clock (ap040_cache.v ST_ACC)
 	// and the bus unit issues on the cache's accept (ap040_pipe_bcu.v ACC). 0: as before.
 	parameter AP040_ST_ACC       = 0,
+	// MegaMac M8 round 5 item B (rdq2): two reads in flight (ap040_ea_fetch.v RDQ, the bus unit's slot)
+	parameter AP040_RDQ          = 0,
 	// findings/btb/plan.md: IF's branch target buffer.  0: none.
 	parameter AP040_BTB          = 0,
 	// findings/loadstore/plan.md step 1: late-operand load dispatch.  0: none.
@@ -473,7 +475,8 @@ ap040_pipe_core #(
 	.PRECISE(AP040_PRECISE),
 	.MISPLIT(AP040_MISPLIT),
 	.SB_MMU(AP040_SB_MMU),
-	.ST_ACC(AP040_ST_ACC)
+	.ST_ACC(AP040_ST_ACC),
+	.RDQ(AP040_RDQ)
 ) core (
 	.clk(clk),
 	.nreset(nreset),

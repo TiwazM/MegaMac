@@ -85,7 +85,14 @@ module ap040_pipe_bcu
 	// store updates the line (a misaligned store cleared its row).  The
 	// 68040 splits a misaligned operand into several accesses too (M68040UM
 	// 7.x).  0: only a page-crossing transfer with translation on is split.
-	parameter MISPLIT = 0
+	parameter MISPLIT = 0,
+	// MegaMac M8 round 5, item B (rdq2, 2026-12-06): a two-entry read slot - EA-fetch keeps two
+	// reads in flight, the answers go back in order.  The data read path's verdict (fast,
+	// forwarded) is taken only for a read that is ALONE in the slot (then it is the one looked
+	// up last clock); the younger one waits behind the older and goes on the port after it
+	// (a lookup is not repeated).  Never a slot answer while a port read is in progress.
+	// 0: one entry, as before.
+	parameter RDQ = 0
 )
 (
 	input             clk,
@@ -178,6 +185,19 @@ module ap040_pipe_bcu
 	// late-operand dispatch: data path only, never a stall condition)
 	output            rd_fast_now,
 	output     [31:0] rd_data_c,
+	// (RDQ) RE-LOOKUP: the head's lookup verdict could not be used (it arrived while an older
+	// read was in front of it or on the port, or its request met a re-lookup), so the core is
+	// asked to look it up again - this clock, at relk_a/relk_s/relk_fc, in place of a new
+	// request's lookup (which then gets its own re-lookup later); the verdict comes next clock
+	output            relk,
+	output     [31:0] relk_a,
+	output      [1:0] relk_s,
+	output      [2:0] relk_fc,
+	// (RDQ) the lookup's RAM verdict (the core's dfp_ram, valid in the verdict clock) is kept
+	// per entry, so WB's store may answer the head (fwd2) while a younger read sits behind it
+	// - the core's one held verdict is the last lookup's, the younger's then
+	input             lk_ram,
+	output            head_ram,
 
 	// instruction fetch (IF)
 	input             f_req,
@@ -248,6 +268,18 @@ reg  [2:0] dq_f;
 reg        dq_l;
 reg        dq_ln;          // (move16line) a line read
 assign dq_l_o = dq_ln;
+// (RDQ) the younger read behind it
+reg        dq2_v;
+reg [31:0] dq2_a;
+reg  [1:0] dq2_s;
+reg  [2:0] dq2_f;
+reg        dq2_l;
+reg        dq2_ln;
+// (RDQ) per entry: its lookup verdict arrives this clock (flk); it needs a lookup (nlk);
+// its location is RAM (ram, known once a verdict has come: ramv)
+reg        dq_flk, dq_nlk, dq2_flk, dq2_nlk;
+reg        dq_ram, dq_ramv, dq2_ram, dq2_ramv;
+assign head_ram = dq_flk ? lk_ram : (dq_ram && dq_ramv);
 
 //--------------------------------------------------------------- the port
 localparam [1:0] K_ST = 2'd0, K_RD = 2'd1, K_IF = 2'd2;
@@ -310,8 +342,20 @@ wire go_st   = go_fifo || go_sync;
 // A read goes from the slot, never in the clock it is requested: EA-fetch
 // may be sending the older instruction's store to EX in that same clock
 // (an early read), and older_st sees it only once it is there.
-wire go_rd   = idle && !sp_on && (sb_cnt == 0) && !st_v && !older_st && dq_v && !rd_fast && !rd_fwd && !rd_fwd2;
-assign rd_fast_now = (rd_fast || rd_fwd || rd_fwd2) && dq_v;
+// (RDQ) the slot answers the head from its OWN verdict (flk: the lookup was the head's), or
+// from WB's store (fwd2: the core's held RAM verdict is the head's only while nothing was
+// looked up after it), never while a port read is in progress; a head whose verdict was
+// lost is looked up again as soon as the port is quiet
+wire rd_busy = (RDQ != 0) && (kind == K_RD) && (mem_req || sp_on);
+wire dq_ans  = (RDQ != 0) ? (dq_v && !rd_busy && ((dq_flk && (rd_fast || rd_fwd)) || rd_fwd2))   // (rd_fwd2: the core gates it with head_ram)
+                          : ((rd_fast || rd_fwd || rd_fwd2) && dq_v);
+assign relk    = (RDQ != 0) && dq_v && !rd_busy && dq_nlk;
+assign relk_a  = dq_a;
+assign relk_s  = dq_s;
+assign relk_fc = dq_f;
+wire go_rd   = idle && !sp_on && (sb_cnt == 0) && !st_v && !older_st && dq_v && !dq_ans && !((RDQ != 0) && dq_nlk);
+assign rd_fast_now = dq_ans;
+wire lkable  = !rd_lk && !rd_line;   // (a locked or line read is never looked up)
 assign rd_data_c   = rd_fwd2 ? fw2_data : rd_fwd ? fw_data : rd_fast_data;   // (fwd2: WB's store is the youngest)
 // (MIX) nor while WB holds a store it posts: it is older than any fetch,
 // and a refetch after self-modifying code (WB's wb_smc, in that very
@@ -503,6 +547,9 @@ always @(posedge clk) begin
 		sb_rp <= '0; sb_wp <= '0; sb_cnt <= '0;
 		sb_ip <= '0; st_out <= '0; spw_ack <= 1'b0;
 		dq_v <= 1'b0; dq_a <= 32'd0; dq_s <= SZ_L; dq_f <= 3'd5; dq_l <= 1'b0; mem_lock <= 1'b0;
+		dq2_v <= 1'b0; dq2_a <= 32'd0; dq2_s <= SZ_L; dq2_f <= 3'd5; dq2_l <= 1'b0; dq2_ln <= 1'b0;
+		dq_flk <= 1'b0; dq_nlk <= 1'b0; dq2_flk <= 1'b0; dq2_nlk <= 1'b0;
+		dq_ram <= 1'b0; dq_ramv <= 1'b0; dq2_ram <= 1'b0; dq2_ramv <= 1'b0;
 		rd_ack <= 1'b0; rd_data <= 32'd0; rd_err <= 1'b0; rd_atc <= 1'b0; f_atc <= 1'b0; rd_ma <= 1'b0;
 		f_ack <= 1'b0; f_data <= 32'd0; f_err <= 1'b0;
 		st_err <= 1'b0;
@@ -534,13 +581,44 @@ always @(posedge clk) begin
 			sb_cnt <= sb_cnt + (((POST && st_v) || (MIX && sp_v)) ? 1'b1 : 1'b0)
 			                 - ((done && kind == K_ST && sp_fin && k_fifo) ? 1'b1 : 1'b0);
 		// a data read request waits in the slot
-		if (rd_req) begin dq_v <= 1'b1; dq_a <= rd_addr; dq_s <= rd_size; dq_f <= rd_fc; dq_l <= rd_lk; dq_ln <= rd_line; end
 		// ... unless the data read path answers it (M14 step 3)
-		if ((rd_fast || rd_fwd || rd_fwd2) && dq_v) begin
-			dq_v <= 1'b0;
+		// (RDQ) the head leaves at its answer or when it goes on the port (go_rd, below): the
+		// younger moves up; a new request lands behind an occupied head, else in the head
+		// (RDQ) the lookup flags: the younger's verdict is dropped (it is looked up again as the
+		// head); the head's is lost while a port read runs; a re-lookup's verdict comes next clock
+		if (RDQ != 0) begin
+			if (dq_flk)  begin dq_flk <= 1'b0; if (rd_busy) dq_nlk <= 1'b1; dq_ram <= lk_ram; dq_ramv <= 1'b1; end
+			if (dq2_flk) begin dq2_flk <= 1'b0; dq2_nlk <= 1'b1; dq2_ram <= lk_ram; dq2_ramv <= 1'b1; end
+			if (relk)    begin dq_nlk <= 1'b0; dq_flk <= 1'b1; end
+		end
+		if (dq_ans || go_rd) begin
+			if (dq2_v) begin
+				dq_v <= 1'b1; dq_a <= dq2_a; dq_s <= dq2_s; dq_f <= dq2_f; dq_l <= dq2_l; dq_ln <= dq2_ln; dq2_v <= 1'b0;
+				dq_nlk <= dq2_nlk || dq2_flk; dq_flk <= 1'b0;   // (a verdict arriving in the shift clock is dropped ...)
+				dq_ram <= dq2_flk ? lk_ram : dq2_ram; dq_ramv <= dq2_ramv || dq2_flk;   // (... its RAM verdict is kept)
+			end else dq_v <= 1'b0;
+		end
+		if (rd_req) begin
+			if ((RDQ != 0) && dq_v && !((dq_ans || go_rd) && !dq2_v)) begin
+				dq2_v <= 1'b1; dq2_a <= rd_addr; dq2_s <= rd_size; dq2_f <= rd_fc; dq2_l <= rd_lk; dq2_ln <= rd_line;
+				dq2_flk <= lkable && !relk; dq2_nlk <= lkable && relk;   // (its lookup, unless a re-lookup took the clock)
+				dq2_ramv <= 1'b0;
+			end else begin
+				dq_v <= 1'b1; dq_a <= rd_addr; dq_s <= rd_size; dq_f <= rd_fc; dq_l <= rd_lk; dq_ln <= rd_line;
+				dq_flk <= lkable && !relk; dq_nlk <= lkable && relk;
+				dq_ramv <= 1'b0;
+			end
+		end
+		if (dq_ans) begin
 			rd_ack <= 1'b1; rd_data <= rd_data_c;
 			rd_err <= 1'b0; rd_atc <= 1'b0; rd_ma <= 1'b0;
 		end
+`ifndef SYNTHESIS
+		if ((RDQ != 0) && nreset && ce && rd_req && dq_v && dq2_v && !(dq_ans || go_rd))
+			$display("ERROR: ap040_pipe_bcu: a third read request with the slot full at %0t", $time);
+		if ((RDQ == 0) && nreset && ce && rd_req && dq_v && !dq_ans)
+			$display("ERROR: ap040_pipe_bcu: a read request with the slot occupied at %0t", $time);
+`endif
 		// (st-acc) the accept: the pointer and the count move, the port drops unless the next
 		// store goes out below (go_acc's g_st then raises it again); a piece's request drops
 		// for its ack
@@ -608,7 +686,7 @@ always @(posedge clk) begin
 				sp_on <= 1'b1; sp_w <= wsplit(dq_a, dq_s); sp_i <= 2'd0; sp_s <= dq_s; sp_a <= dq_a; sp_acc <= 24'd0;
 				mem_size <= wsplit(dq_a, dq_s) ? SZ_W : SZ_B;
 			end else mem_size <= dq_s;
-			dq_v <= 1'b0;
+			// (the slot's pop, with RDQ's shift, is above with the request)
 		end else if (go_if) begin
 			mem_req <= 1'b1; kind <= K_IF; mem_write <= 1'b0; mem_instr <= 1'b1; mem_lock <= 1'b0; mem_line <= 1'b0;
 			mem_addr <= f_addr; mem_size <= f_long ? SZ_L : SZ_W; mem_fc <= f_fc;

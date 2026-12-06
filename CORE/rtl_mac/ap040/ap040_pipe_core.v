@@ -68,6 +68,7 @@ module ap040_pipe_core
 	parameter         STORE_BUF          = 0,
 	// MegaMac M8 round 5 (st-acc): the bus unit issues the FIFO's next store on mem_acc, the
 	// clock the cache takes the one before (ap040_pipe_bcu.v ACC). 0: on the ack, as before.
+	parameter         RDQ                = 0,   // MegaMac M8 round 5 item B (rdq2): two reads in flight (EA-fetch, the bus unit's slot)
 	parameter         ST_ACC             = 0,
 	// (BUS = 1, DFP = 1; findings/catchup/plan.md step 1) store-to-load
 	// forwarding: a read that WB's store or a posted one fully covers is
@@ -659,6 +660,19 @@ end else begin : g_bus
 	// only in the next.  Anything else goes out of the slot as before, with
 	// no clock lost.
 	wire d_rd_fast;
+	// (RDQ) the bus unit's re-lookup of the read at the head of its slot takes the lookup
+	// clock in place of a new request's (lkm_*: what is looked up this clock)
+	wire        relk;
+	wire [31:0] relk_a;
+	wire  [1:0] relk_s;
+	wire  [2:0] relk_fc;
+	wire        head_ram;   // (RDQ) the slot head's location is RAM (the bus unit keeps the verdict per entry)
+	wire        lkm_v    = d_rd_req || relk;
+	wire [31:0] lkm_a    = relk ? relk_a  : d_rd_addr;
+	wire  [1:0] lkm_s    = relk ? relk_s  : d_rd_size;
+	wire  [2:0] lkm_fc   = relk ? relk_fc : d_rd_fc;
+	wire        lkm_line = !relk && d_rd_line;
+	wire        lkm_lk   = !relk && d_rd_lk;
 	// (STORE_BUF, findings/storebuf/plan.md stage 2) a POSTED store on the
 	// port or waiting in the FIFO blocks only a read that overlaps it: the
 	// BCU compares the lookup against the FIFO when it is launched
@@ -682,8 +696,8 @@ end else begin : g_bus
 	wire [31:0] slot_a;
 	wire  [1:0] slot_s;
 	wire        slot_l;   // MegaMac (move16line): the slot read is a line read
-	wire ex_st_iss = fw_st_v && lwol(fw_st_addr, fw_st_size, fw_st_line, d_rd_addr, d_rd_size, d_rd_line);
-	wire wb_st_iss = exe_valid && exe_o.st_v && lwol(exe_o.st_addr, exe_o.st_size, exe_o.st_line, d_rd_addr, d_rd_size, d_rd_line);
+	wire ex_st_iss = fw_st_v && lwol(fw_st_addr, fw_st_size, fw_st_line, lkm_a, lkm_s, lkm_line);
+	wire wb_st_iss = exe_valid && exe_o.st_v && lwol(exe_o.st_addr, exe_o.st_size, exe_o.st_line, lkm_a, lkm_s, lkm_line);
 	wire ex_st_ans = fw_st_v && lwol(fw_st_addr, fw_st_size, fw_st_line, slot_a, slot_s, slot_l);
 	wire st_quiet_i = (PRECISE != 0) ? (!ex_st_iss && !wb_st_iss) : st_quiet;
 	wire st_quiet_a = (PRECISE != 0) ? !ex_st_ans : st_quiet;
@@ -692,9 +706,9 @@ end else begin : g_bus
 		always @(posedge clk)
 			if (!nreset) begin dfp_look <= 1'b0; dfp_q1 <= 1'b0; dfp_fq1 <= 1'b0; dfp_ln <= 1'b0; end
 			else if (ce) begin
-				dfp_look <= d_rd_req; dfp_q1 <= st_quiet_i;
+				dfp_look <= lkm_v; dfp_q1 <= st_quiet_i;
 				dfp_fq1 <= ((PRECISE != 0) ? !ex_st_iss : !older_store) || ex_push;
-				dfp_ln  <= d_rd_line;   // MegaMac (move16line): a line read is never answered by the path
+				dfp_ln  <= lkm_line;   // MegaMac (move16line): a line read is never answered by the path
 			end
 		// (FWD) forwarded: no store in EX in the answer clock (one entering
 		// EX in the issue clock is seen only now), and none in the issue
@@ -714,16 +728,16 @@ end else begin : g_bus
 		always @(posedge clk)
 			if (!nreset) slot_ram <= 1'b0;
 			else if (ce && dfp_look) slot_ram <= dfp_ram;
-		assign d_rd_fwd2 = (FWD != 0) && (dfp_look ? dfp_ram : slot_ram) &&
+		assign d_rd_fwd2 = (FWD != 0) && ((RDQ != 0) ? head_ram : (dfp_look ? dfp_ram : slot_ram)) &&
 		                   ((PRECISE != 0) ? !ex_st_ans : !older_store) && fw2_ok;
 		assign d_rd_fast = dfp_look && dfp_q1 && st_quiet_a && dfp_hit && !((STORE_BUF != 0) && sb_ovl) && !d_rd_fwd && !d_rd_fwd2 && !dfp_ln;
 		// a locked RMW's read never takes the fast path: it goes out of the
 		// BCU with mem_lock, where the MMU checks write protection on it
 		// (nor a line read: the path holds one longword of a line)
-		assign dfp_req  = d_rd_req && ce && !d_rd_lk && !d_rd_line;
-		assign dfp_addr = d_rd_addr;
-		assign dfp_size = d_rd_size;
-		assign dfp_fc   = d_rd_fc;
+		assign dfp_req  = lkm_v && ce && !lkm_lk && !lkm_line;
+		assign dfp_addr = lkm_a;
+		assign dfp_size = lkm_s;
+		assign dfp_fc   = lkm_fc;
 	end else begin : g_nodfp
 		assign d_rd_fast = 1'b0;
 		assign d_rd_fwd  = 1'b0;
@@ -806,7 +820,7 @@ end else begin : g_bus
 		wire unused_ifp = ifp_hit | ifp_try | (|ifp_data);
 	end
 	ap040_pipe_bcu #(.POST(STORE_POST), .DONE_REG(STDONE_REG), .MIX((STORE_POST == 0 && STORE_BUF != 0) ? 1 : 0),
-	                 .FWD((DFP != 0) ? FWD : 0), .MISPLIT(MISPLIT), .ACC(((STORE_POST != 0) || (STORE_BUF != 0)) ? ST_ACC : 0)) u_bcu
+	                 .FWD((DFP != 0) ? FWD : 0), .MISPLIT(MISPLIT), .ACC(((STORE_POST != 0) || (STORE_BUF != 0)) ? ST_ACC : 0), .RDQ(RDQ)) u_bcu
 	(
 		.clk(clk), .nreset(nreset), .ce(ce),
 		.st_v(STORE_POST ? (ce && retire && exe_o.st_v) : (exe_valid && exe_o.st_v && !wb_post)),
@@ -815,15 +829,16 @@ end else begin : g_bus
 		.st_addr(exe_o.st_addr), .st_size(exe_o.st_size),
 		.st_data(exe_o.st_data), .st_fc(exe_o.st_fc), .st_rb(exe_o.st_rb), .mem_rb(),
 		.st_line(exe_o.st_line), .st_dline(m16_line_w[95:0]), .wbs_line(exe_o.st_line),   // MegaMac (move16line)
-		.lk_line(d_rd_line), .rd_line(d_rd_line), .rd_dline(d_rd_dline), .dq_l_o(slot_l),
+		.lk_line(lkm_line), .rd_line(d_rd_line), .rd_dline(d_rd_dline), .dq_l_o(slot_l),
 		.mem_line(mem_line), .mem_wline(mem_wline), .mem_rline(mem_rline),
 		.sb_full(sb_full), .sb_busy(sb_busy), .st_done(st_done), .st_ferr(st_ferr), .st_fatc(st_fatc), .st_fma(st_fma),
 		// (LDX) while EX holds a load dispatched before its answer, EX's store
 		// is that load's own -- younger than the read in the slot, which would
 		// otherwise wait for it for ever (MOVE.L abs,-(SP) on a slow read)
 		.older_st((older_store && !(ldx_busy && !d_rd_ack)) || (exe_valid && exe_o.st_v)),   // (registered state only: timing)
-		.lk_v(ce && d_rd_req), .lk_addr(d_rd_addr), .lk_size(d_rd_size), .sb_ovl(sb_ovl), .k_fifo_o(sb_kfifo),
-		.lk_fc(d_rd_fc), .exs_v(ex_push), .exs_addr(eaf_o.daddr), .exs_data(eaf_o.next_pc), .exs_fc(eaf_o.st_fc),
+		.lk_v(ce && lkm_v), .lk_addr(lkm_a), .lk_size(lkm_s), .sb_ovl(sb_ovl), .k_fifo_o(sb_kfifo),
+		.relk(relk), .relk_a(relk_a), .relk_s(relk_s), .relk_fc(relk_fc), .lk_ram(dfp_ram), .head_ram(head_ram),   // (RDQ)
+		.lk_fc(lkm_fc), .exs_v(ex_push), .exs_addr(eaf_o.daddr), .exs_data(eaf_o.next_pc), .exs_fc(eaf_o.st_fc),
 		.wbs_v(exe_valid && exe_o.st_v), .wbs_ok(!exe_o.stf.lk),
 		.wbs_addr(exe_o.st_addr), .wbs_size(exe_o.st_size), .wbs_data(exe_o.st_data), .wbs_fc(exe_o.st_fc),
 		.fw_ok(fw_ok), .fw_data(fw_data), .rd_fwd(d_rd_fwd), .dq_a_o(slot_a), .dq_s_o(slot_s), .st_sync_ok(pg_rec),
@@ -940,7 +955,7 @@ ap040_ea_calc #(.HAS_FPU(HAS_FPU)) u_eac
 
 
 ap040_ea_fetch #(.STFWD(BUS ? 0 : 1), .CAS2_DC_ORDER_020(CAS2_DC_ORDER_020), .HAS_FPU(HAS_FPU), .REDIR_REG(REDIR_REG),
-                 .MM_TAIL(BUS ? 1 : 0), .LDX(LDX)) u_eaf
+                 .MM_TAIL(BUS ? 1 : 0), .LDX(LDX), .RDQ(BUS ? RDQ : 0)) u_eaf
 (
 	.clk(clk), .nreset(nreset), .ce(ce), .stall_in(ex_stall), .flush(flush),
 	.keep_out(ex_redir_q && ex_stall),

@@ -5992,3 +5992,8 @@ compare early (pipe4b -20 %, the board +41 %: the bench's RAM answers in fewer c
 SDRAM path, so a read removed from the critical chain is worth more on the board). Every integer row is
 above the Quadra 800 now, Int. Matrix 2.3x; Steve: "ooohhh". The 1/2/4-bit and Graf rows are the ROM's
 drawing against the VRAM and stay at half - the next target after item C is there, not in the island.
+
+**The unstuff on M8-r5c-R6: 5:09** (r5a ~5:50, r4b 5:53, r3b 8:06, r2 8:20): -12 % - the decoder's time
+was its reads (a call per bit, a virtual call per byte, the pops behind every return), as the r5a
+measurement said. Round 5 so far: item A one percent, item B twelve. Item C (the line-crossing store
+whole) and the re-lookup on `sb_ovl` are next for the island; the drawing rows for the Mac.

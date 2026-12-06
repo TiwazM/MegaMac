@@ -6001,3 +6001,41 @@ whole) and the re-lookup on `sb_ovl` are next for the island; the drawing rows f
 **Marathon on M8-r5c-R6 (Steve, 2026-12-06 evening): 100 % screen, high detail, 10-16 fps** (2026-11-16:
 ~12 fps full screen, a frame ~85 ms of which ~40 the game's own copy loop into the VRAM). The island's
 rounds move it little: the frame copy is its own loop against the VRAM port, not CopyBits.
+
+### 2026-12-06 (evening): M8 round 5, item C - the line-crossing store in the stream (xst)
+
+**What it cost.** A longword store that crosses a 16-byte line (every fourth push on a 2-mod-4 stack:
+two of the C frame's nine) was a SPLIT entry to the bus unit: under st-acc it waited until nothing was
+outstanding (`nx_split && (st_out != 0 || acc_st)`), then ran its two word pieces level-held through
+`sp_on` with the request dropped for a clock after each accept, and only then did the stream restart.
+The TRACE=5 run of window 7 (the C call at 2 mod 4; `TRACE_PASS` counts from 0, so pass 6 - the first
+run at 7 traced window 8 for ten minutes) shows the nine stores take 14 clocks against the aligned nine,
+but the stall spreads: the stream behind the split entry stands, the pops behind the stores wait, and
+the turn is 54.1 clocks against the aligned call's 34.1.
+
+**xst** (`ap040_pipe_bcu.v`, parameter `XST` = 1, effective with ACC): a FIFO entry's piece count is
+recorded at its push (`sb_np`: 0 whole, 1 two words for a longword at 2 mod 4, 1 two bytes for an odd
+word crossing a line, 3 four bytes for a page crossing - the old `crosses`/`misal`/`wsplit` rules, in
+`npm1`). The stream presents a split entry's pieces back to back as ordinary stream stores (`nx_h` the
+piece, `mem_h`/`mem_hl` the piece on the port and whether it is the entry's last, `sb_ih` the next piece
+while the port is down): piece k of a two-word split is the word at a + 2k with the matching half of
+the data, of a byte split the byte at a + k - aligned, so the data cache takes each like any store, one a
+clock. `st_out` counts PIECES (the acks), the new `st_pres` counts entries presented whole (`st_unis`
+uses it), the entry pops on its last piece's ack (`sb_ah`, `last_ack`), `sb_cnt` and `st_pres` move
+then; a store WB hands over straight from its port (`nx_wb`) is never a split one (its pieces take
+clocks; it waits for the array). A posted store's fault was fatal before (`st_err`) and is fatal now, so
+no exception-frame work; WB's level-held stores and the reads keep the old `sp_on` split. Two simulation
+checks (a split store from WB's port; non-consecutive pieces).
+
+| window (pipe4c, clocks a turn) | r5c | xst |
+|---|---|---|
+| 1 the six-register C call | 34.1 | 34.1 |
+| 2 the one-bit reader | 28.1 | 28.1 |
+| 3 / 4 link-push-pop-unlk, push-push-pop-pop | 12.7 | 12.7 |
+| 5 four aligned pushes (misses) | 19.0 | 19.0 |
+| 6 four pops | 9.1 | 9.1 |
+| **7 the C call at 2 mod 4** | **54.1** | **35.1** |
+| 8 push/push/pop/pop at 2 mod 4 | 15.1 | 15.1 |
+
+The C call on the Mac's stack (every stack is at 2 mod 4 during the unstuff) now costs one clock more
+than the aligned one. misalign and misalign_nc pass on the first run; the battery follows.

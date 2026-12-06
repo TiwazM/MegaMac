@@ -5829,4 +5829,13 @@ dmastress 6/6, stale p1-p5 + race, upstream 86/86, run.sh 16/16, pfstress 6/6, f
 physopt log's last paths are the bus unit's `st_out`/`sp_s`/`mem_req` and the cache's `c_acc`,
 so the accept chain is on the critical path), 95.2k LUTs, 177.5 BRAM tiles. **Boots on the board
 (2026-12-06 09:45, HDMI capture: the Finder with the restored windows, the QDAccel INIT in
-place) = the REF.** Speedometer and the unstuff follow.
+place) = the REF.** **Speedometer 4.02 on it (Steve's run, 09:50, against r4b):** CPU 1.73 (=),
+integer average **2.41 -> 2.44** - KWhet 6.89 -> 7.12, Dhrystone 1.65 -> 1.68, Towers 1.91 ->
+1.95, Puzzle 1.89 -> 1.91, Queens 1.50 -> 1.51, Int. Matrix 2.50 -> 2.51; Quicksort 1.97, Bubble
+Sort 1.73, Sieve 2.23 flat, Permute 1.77 -> 1.76 - the call-heavy rows gained 1-3 %, the rest
+nothing, as pipe4c predicted (the stream pays only in bursts longer than the FIFO). FPU average
+1.07 -> 1.10 (FFT 0.94, KWhet 1.20 -> 1.26, Matrix 1.10), Math 25.54 -> 26.59. Colour 0.61 / 0.55
+/ 0.79 / 1.36 / 1.51 (average 0.96; r4b 1.34 / 1.50), Graf 0.55, Disk 3.03, PR 1.18. Nothing lost.
+The unstuff follows. The build was incremental in Vivado's high-reuse mode (93 % of the cells, 82 %
+of the nets on r4b's placement; the new accept chain fitted into what was left, hence +0.020): the
+next island build starts from r4b or a re-rolled r5a with margin, not from this checkpoint.

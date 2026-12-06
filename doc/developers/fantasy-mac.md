@@ -6053,3 +6053,10 @@ bigger half) and 53,446 flip-flops, 50 minutes, no re-roll. Saved with `fw/`; no
 
 **On the board (2026-12-06 19:13, Steve's go): M8-r5d-R6 boots to the Finder** (HDMI capture at 19:14,
 the desktop with its windows) = the REF. Item C is on the board; the unstuff and Speedometer follow.
+
+**Speedometer on M8-r5d-R6 (2026-12-06 ~19:20; r5c in brackets):** CPU 2.45 (2.44), Graf 0.58, Disk 3.11,
+Math 30.35 (29.29), PR 1.34 (1.32). Integer: KWhet 7.94 (7.69), Dhrystone 2.01 (1.92), Towers 2.22
+(2.18), Quicksort 2.11 (2.10), Bubble Sort 1.86 (1.87), Queens 1.71 (1.68), Puzzle 2.43 (2.41), **Permute
+2.00 (1.88)**, Int. Matrix 3.06 (3.06), Sieve 2.25 (2.25), **average 2.76 (2.70)**; Quadra 800 1.88. FPU
+average 1.13 (1.14), colour average 1.00 (0.99). The gains sit where the C calls are (Permute +6 %,
+Dhrystone +5 %, KWhet +3 %); the loops without a frame are flat, as pipe4 said.

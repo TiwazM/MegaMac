@@ -6067,3 +6067,68 @@ remains of its 5 minutes is spread over the reads (the pops at 2 mod 4 still tak
 overlap refuses the fast answer - the re-lookup on `sb_ovl`), the misses of the table-driven code and
 the plain instruction count. Round 5 on the board: A one percent, B twelve, C two; 5:53 -> 5:02 in all
 (-14 %), Speedometer integer 2.41 -> 2.76. **Round 5 is complete; M8-r5d-R6 = the REF.**
+
+### 2026-12-06 (night): the pops - fwd-byte and write-allocate (walloc)
+
+**Why a pop at 2 mod 4 went to the port.** The TRACE=5 run of pipe4c window 8 (push/push/pop/pop at 2 mod
+4: pushes at eff6 and eff2, pops of the same) on r5d: the first pop is forwarded from WB's store (2
+clocks), the second is refused with `hit 1 ovl 1 fw_ok 0` - the FIFO holds its push (sb_ovl, byte-exact),
+but the forwarding search found the YOUNGER push at eff2 first: `f_ovl` compared LONGWORD INDICES (a1[11:2]
+against the other's first and last index), and a longword at eff2 (bytes f2-f5) and one at eff6 (f6-f9)
+both touch longword eff4 without a byte in common. The search stops at the first overlapping store
+(`fw_done`), it did not cover, no forward; the pop waited for the FIFO to drain and went to the port: 6
+clocks instead of 2. **fwd-byte** (`ap040_pipe_bcu.v`): `b_ovl` = the byte intervals of the page offset
+meet (the FIFO's `sb_lo/sb_hi` and the lookup's `lk_lo/lk_hi`, which `lk_hit` had already), for the FIFO,
+WB's and EX's store; exact in a page, conservative across pages like the index test. pipe4 on r5d + fwd-byte:
+window 3 (the CRC call with a byte push) 43.7 -> 31.7, window 13 (push/push/pop/pop at 2 mod 4) 15.1 ->
+**17.8** - worse, and the trace said why: with both pops forwarded nothing ever READ the stack line, the
+line was never filled, and every push MISSED and drained to the island (`look_hit 0 dr_active 1`, ~6
+clocks a store, the FIFO full at 4). The store path had no write-allocate: window 14's four aligned
+pushes (19.0 clocks, "the drain, not the handshake, is that window's pace") were the same thing.
+
+**walloc** (`ap040_cache.v`, parameter `WALLOC`; compat `AP040_WALLOC`, island `WALLOC` = 1): a posted
+store that misses a line of a copyback page (`wal_start`: the first C_PASS clock, `st_chk && st_posted &&
+r_cb && !r_line && !st_merge && !st_snooped && fill_ok && !dr_active`) fetches the line over the fill
+channel as a read miss does (`fill_req`, C_FILLC), merges its bytes into the arriving line (`wal_merge` on
+`fill_data`, big-endian lanes, a store never crosses its line since xst), writes it into the victim way
+(C_FILLW) and validates it DIRTY (C_TAGW: `db[row][way] <= r_wal && validated`) - the 68040's copyback
+rule. A dirty victim is pushed first (C_PUSH with `P_WAL`, back through the one-clock C_WALGO, 4'd12,
+to the fill). The store was acknowledged at its acceptance (posted) and gets no second answer. The
+drain stays the fallback: write-through pages, line stores, a snooped window, a dirty victim while a
+table walk owns the master, a fill the snoop spoiled (C_TAGW does not validate: the store's bytes are
+nowhere else, so it drains then), a fill error, a push error. Next stores wait in the stream while the
+fill runs (~29 CPU clocks from the bench's RAM; the decoupled drain let the FSM go free at once).
+
+**Two things it broke, one mine.** (1) Every tb_move16 program copies its code to $9D00 with stores and
+jumps there: those stores used to miss and drain, now they allocate and the code sits dirty in the data
+cache while the instruction fetch reads RAM - the program ran stale memory. A 68040 program flushes
+after writing code (the Mac ROM's FlushCodeCache is a CPUSHA; move16.s and gen_stale.py did it), so
+the eight pipe*.s programs got `cpusha bc` after their copy loop. (2) misalign.s then FAILED with
+corrupted data: during the allocated store's fill the cache's tag port A still read `a_row` = the row
+of the NEXT store on the slave port (the stream had moved on), so C_TAGW's row merge (`tags_next`,
+`val_next`, `rq + 1`) was computed from a foreign row and written into the allocating store's row -
+the read path never had this because a read is level-held until its answer. `tag_ridx` follows `r_row`
+through C_WALGO/C_FILLC/C_FILLW/C_TAGW while `r_wal`; `r_bank` is cleared at `wal_start` too.
+
+| pipe4c window (clocks a turn) | r5d | fwd-byte | fwd-byte + walloc |
+|---|---|---|---|
+| 1 the six-register C call | 34.1 | 34.1 | 34.1 |
+| 2 the one-bit reader | 28.1 | 28.1 | 28.1 |
+| 3 link / push / pop / unlk | 12.7 | 12.7 | **8.1** |
+| 4 push / push / pop / pop | 12.7 | 12.7 | **8.1** |
+| 5 four aligned pushes (misses) | 19.0 | 19.0 | **7.1** |
+| 6 four pops | 9.1 | 9.1 | 9.1 |
+| 7 the C call at 2 mod 4 | 35.1 | 35.1 | 35.1 |
+| 8 push/push/pop/pop at 2 mod 4 | 15.1 | 17.8 | **8.1** |
+
+misalign passes on the fixed pair. pipe4's 21 windows, r5c -> the pair: 3 the CRC call 49.7 -> 31.6, 8/9
+link-push-pop-unlk and push/push/pop/pop 12.7 -> 8.1, 10 the C call at 2 mod 4 54.2 -> 35.1 (xst), 11 the
+bit reader at 2 mod 4 45.1 -> 40.1, 13 push/push/pop/pop at 2 mod 4 15.1 -> 8.1, **14 four aligned pushes
+19.0 -> 7.1, 16 four pushes at 2 mod 4 23.7 -> 7.1** (the lines stay now), 20 the bubble pass with a CPUSHA a
+turn 449.6 -> 406.4, **21 Speedometer's real-size CPU test 1003.7 -> 1115.5 (+11 %)**: its turn refills 2048
+words with a `move.w (a0)+,(a1)+` loop - eight word stores a line that no read follows for a while - and a
+streaming store now pays the line fill (~29 CPU clocks from the bench's RAM, a dirty victim's push on
+top) where the drain took ~5 clocks a store and let the FSM go. The 68040 pays the same (copyback
+allocates on a write miss; a sequence that writes whole lines is what MOVE16 and the push buffer are
+for). The board decides whether the CPU figure (2.45) keeps it; a fill-less allocation for a line that
+gets written whole is the mitigation if not. pipe4b 280.8 both.

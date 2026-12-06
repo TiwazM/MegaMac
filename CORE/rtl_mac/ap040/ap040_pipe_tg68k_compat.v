@@ -72,6 +72,7 @@ module ap040_pipe_tg68k_compat
 	// MegaMac M8 round 5 (st-acc): the data cache takes a store a clock (ap040_cache.v ST_ACC)
 	// and the bus unit issues on the cache's accept (ap040_pipe_bcu.v ACC). 0: as before.
 	parameter AP040_ST_ACC       = 0,
+	parameter AP040_WALLOC       = 0,   // MegaMac M8 round 5 (walloc): the data cache allocates on a copyback store miss
 	// MegaMac M8 round 5 item B (rdq2): two reads in flight (ap040_ea_fetch.v RDQ, the bus unit's slot)
 	parameter AP040_RDQ          = 0,
 	// findings/btb/plan.md: IF's branch target buffer.  0: none.
@@ -894,7 +895,8 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		.FILL_CHANNEL(AP040_FILL_CHANNEL),
 		.IFP(IFP_ON ? 1 : 0),
 		.COPYBACK(AP040_COPYBACK),
-		.ST_ACC(AP040_ST_ACC)
+		.ST_ACC(AP040_ST_ACC),
+		.WALLOC(AP040_WALLOC)
 	) cache (
 		.clk(clk),
 		.nreset(nreset),

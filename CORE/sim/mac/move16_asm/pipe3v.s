@@ -79,6 +79,7 @@ start:	move.l	#$80008000,d0
 	move.l	#191,d1
 .cp:	move.l	(a0)+,(a1)+
 	dbra	d1,.cp
+	cpusha	bc			; (walloc, 2026-12-06) the copied code to memory: the data cache allocates on a store miss now
 	; the virtual call's object at $21000 -> vtable at $21100, slot $c -> sub (in RAM)
 	move.l	#$21100,$21000
 	move.l	#$209D00+(sub-code),$2110C

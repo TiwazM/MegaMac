@@ -68,6 +68,7 @@ start:	move.l	#$80008000,d0
 	move.l	#511,d1
 .cp:	move.l	(a0)+,(a1)+
 	dbra	d1,.cp
+	cpusha	bc			; (walloc, 2026-12-06) the copied code to memory: the data cache allocates on a store miss now
 	; objects: $21000 = the reader/CRC object (+$c bits, +$10 count, +$42 divisor 7, +$46 1,
 	; +$52 counter, +4..+$404 the CRC table, +$404 the crc); $21800 = the virtual object,
 	; its vtable at $21900, slot $c -> sub (in RAM); $23000 = 2048 longwords of 1 (the scan)

@@ -56,7 +56,18 @@ module ap040_cache
 	// copyback line lets the NEXT store be accepted in its own C_PASS clock: a store a clock.
 	// 0 = a requester that holds a store level-wise until the ack (it must never see the
 	// PASS-accept: the same store would be taken twice); c_acc is still driven.
-	parameter ST_ACC = 0
+	parameter ST_ACC = 0,
+	// MegaMac M8 round 5 (walloc, 2026-12-06; with COPYBACK and the fill channel): WRITE-ALLOCATE.
+	// A posted store that misses a line of a copyback page fetches the line over the fill
+	// channel (as a read miss does), merges its bytes into the line as it arrives and marks the
+	// way dirty - the 68040's copyback rule - instead of draining to the island, which cost ~5
+	// clocks a store and left every push of a never-read line a miss (pipe4 window 14: four
+	// pushes a turn, 19 clocks; a stack line that forwarding serves to the pops was never
+	// filled by a read either, so with fwd-byte every push missed). A dirty victim is pushed
+	// first (C_PUSH, P_WAL). The drain stays for: write-through pages, line stores, a snooped
+	// window, a dirty victim while a table walk owns the master, a fill the snoop spoiled
+	// (C_TAGW does not validate: the store drains then), a fill error. 0: every miss drains.
+	parameter WALLOC = 0
 )
 (
 	input             clk,
@@ -393,6 +404,7 @@ localparam C_WLOOK = 4'd11;  // (COPYBACK) the walker's set: is its line dirty h
 // gone with mis-one (M8 round 4): both words come with the lookup
 localparam C_LRD   = 4'd14;  // (move16line) a line read hit: longwords 1..3 are being read
 localparam C_MERGEL = 4'd15; // (move16line) a line store hit: longwords 1..3 merge
+localparam C_WALGO  = 4'd12; // (walloc) after the victim's push: start the store's line fill
 
 // (COPYBACK) Dirty bits, one per data-bank line.  A row clear spares the
 // dirty ways (vb_keep): a dirty line is only ever dropped after it has been
@@ -407,6 +419,7 @@ reg   [3:0] db [0:63];
 localparam P_IDLE  = 2'd0;   // back to C_IDLE (the held request is re-examined)
 localparam P_LOOK  = 2'd1;   // back to C_LOOK (a miss whose victim was dirty)
 localparam P_SWEEP = 2'd2;   // back to C_SWEEP (CINV/CPUSH, the same row)
+localparam P_WAL   = 2'd3;   // (walloc) on to the store's line fill (C_WALGO)
 reg   [5:0] p_set;
 reg   [3:0] p_mask;
 reg   [1:0] p_way;
@@ -461,6 +474,7 @@ reg         ack_r;
 reg  [31:0] rdata_r;
 reg         r_line;              // (move16line) the request is a line transfer
 reg         r_noalloc;           // ... a line read: the fill is answered, not allocated
+reg         r_wal;               // (walloc) the fill in flight allocates a store's line: merge r_wdata, dirty, no answer
 reg  [95:0] r_wline;             // ... a line store's longwords 1..3
 reg  [95:0] rline_r;             // ... a line read's answer, longwords 1..3 (c_rline)
 reg         lrd_snooped;         // ... a snoop hit the row while the hit's line was read out
@@ -623,6 +637,26 @@ function [31:0] mis_merge_hi;                   // ... and into lw1
 		endcase
 	end
 endfunction
+// (walloc) the store's bytes (right-aligned in wd, big-endian lanes) into the fetched line at
+// byte offset off (a store never crosses its line: the bus unit splits those)
+function [127:0] wal_merge;
+	input [127:0] ln;
+	input [31:0] wd;
+	input [1:0] size;
+	input [3:0] off;
+	integer i;
+	reg [7:0] b;
+	reg [4:0] pos;
+	begin
+		wal_merge = ln;
+		for (i = 0; i < 4; i = i + 1) begin
+			b = (size == `AP040_SZ_L) ? wd[31 - 8 * i -: 8] : (size == `AP040_SZ_W) ? wd[15 - 8 * i -: 8] : wd[7:0];
+			pos = {1'b0, off} + i[4:0];
+			if ((i < ((size == `AP040_SZ_L) ? 4 : (size == `AP040_SZ_W) ? 2 : 1)) && (pos < 5'd16))
+				wal_merge[127 - 8 * pos -: 8] = b;
+		end
+	end
+endfunction
 
 // Update-path store (X3.2).  st_chk marks the first C_PASS cycle, where
 // the tag row read on the store's address has settled and the merge is
@@ -687,7 +721,7 @@ always @(posedge clk) begin
 		st_snooped <= 0;
 	end
 	else begin
-		if (ce && cst == C_LOOK && !look_hit) fill_snooped <= 0;
+		if (ce && ((cst == C_LOOK && !look_hit) || wal_start)) fill_snooped <= 0;   // (walloc: its window opens here)
 		if ((cst == C_FILL || cst == C_TAGW ||
 		     cst == C_FILLC || cst == C_FILLW) && snoop_fill_row)
 			fill_snooped <= 1;
@@ -850,7 +884,11 @@ assign wr_accept_upd = ((cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_r
 
 // a push reads its set's tags (the way's address) through port A
 assign tag_ridx  = ((cst == C_PUSH) || (cst == C_WLOOK)) ? {1'b0, p_set} :
-                   ((cst == C_SWEEP) && sweep_vram) ? sweep_cnt : a_row;   // MegaMac (blit-sweep)
+                   ((cst == C_SWEEP) && sweep_vram) ? sweep_cnt :         // MegaMac (blit-sweep)
+                   // (walloc) the slave port shows the NEXT store while the allocated store's
+                   // line is filled: C_TAGW's row merge (tags_next, val_next, rq) reads ITS row
+                   (r_wal && ((cst == C_FILLC) || (cst == C_FILLW) || (cst == C_TAGW) || (cst == C_WALGO))) ? r_row :
+                   a_row;
 wire [87:0] tags_next = (r_way == 2'd0) ? {tag_q[87:22], r_tag} :
                         (r_way == 2'd1) ? {tag_q[87:44], r_tag, tag_q[21:0]} :
                         (r_way == 2'd2) ? {tag_q[87:66], r_tag, tag_q[43:0]} :
@@ -971,6 +1009,13 @@ wire look_dirty = (COPYBACK != 0) && !r_row[6] && db[r_row[5:0]][hit_way];
 // (COPYBACK) a miss's round-robin victim is dirty: it is pushed before the fill (a line
 // read allocates nothing: no victim)
 wire look_victim_dirty = (COPYBACK != 0) && !r_noalloc && !r_row[6] && db[r_row[5:0]][rq];
+// (walloc) the first C_PASS clock of a posted copyback store that MISSES: allocate instead of
+// draining - with the channel, no drain in flight (the fill must not overtake a store it may
+// read; the read path's rule), the window not snooped, and the victim (rq) clean or pushable
+wire wal_vdirty = (COPYBACK != 0) && db[r_row[5:0]][rq];
+wire wal_start  = (WALLOC != 0) && (COPYBACK != 0) && (FILL_CHANNEL != 0) && (cst == C_PASS) && st_chk &&
+                  st_posted && r_cb && !r_line && !st_merge && !st_snooped && fill_ok && !dr_active &&
+                  !(wal_vdirty && walk_busy);
 
 // dirty bits: set by a copyback store's merge, cleared when the way is
 // pushed (or its push fails) and when a fill replaces the line
@@ -984,7 +1029,7 @@ always @(posedge clk) begin
 			db[p_set] <= db[p_set] & ~p_mask;
 		else if ((cst == C_PUSH) && push_out && m_ack && (p_wb == 2'd3))
 			db[p_set][p_way] <= 1'b0;
-		if ((cst == C_TAGW) && !r_row[6]) db[r_row[5:0]][r_way] <= 1'b0;
+		if ((cst == C_TAGW) && !r_row[6]) db[r_row[5:0]][r_way] <= r_wal && !fill_snooped && !snoop_fill_row;   // (walloc: dirty when validated)
 	end
 end
 wire   st_mergel = (cst == C_MERGEL);                                   // (move16line)
@@ -1046,6 +1091,7 @@ always @(posedge clk) begin
 		fill_hold <= 0; ack_r <= 0; rdata_r <= 0;
 		fill_hold2 <= 0; r_mis <= 0; r_hway <= 0;
 		r_line <= 0; r_noalloc <= 0; r_wline <= 0; rline_r <= 0; lrd_snooped <= 0; dr_line <= 0; dr_wline <= 0;
+		r_wal <= 0;
 	end
 	else if (ce) begin
 		ack_r <= 0;
@@ -1288,6 +1334,26 @@ always @(posedge clk) begin
 					r_beat    <= 2'd1;
 					cst <= r_line ? C_MERGEL : C_IDLE;   // (move16line: the line's other three longwords)
 				end
+				else if (wal_start) begin
+					// (walloc) fetch the line, merge the store on arrival, dirty: a dirty
+					// victim is pushed first (its push clears db; the fill overwrites it)
+					r_cb <= 0; r_wal <= 1; r_noalloc <= 0; r_way <= rq; r_beat <= 0; r_issued <= 0; r_bank <= 1'b0;
+					st_posted <= 0; st_flow <= 0; st_lat <= 0;
+					if (wal_vdirty) begin
+						p_set  <= r_row[5:0];
+						p_mask <= 4'd1 << rq;
+						p_way  <= rq;
+						p_ph   <= 1'b0;
+						p_rb   <= 3'd0;
+						p_req  <= 1'b0;
+						p_ret  <= P_WAL;
+						cst    <= C_PUSH;
+					end
+					else begin
+						fill_req <= 1;
+						cst <= C_FILLC;
+					end
+				end
 				else if (st_posted) begin
 					r_cb <= 0;
 					// A1-3a: the posted store is handed to the drain in
@@ -1465,7 +1531,7 @@ always @(posedge clk) begin
 					p_req    <= 1'b0;
 					post_err <= 1'b1;
 					p_mask   <= 4'd0;
-					cst <= (p_ret == P_LOOK) ? C_LOOK : (p_ret == P_SWEEP) ? C_SWEEP : C_IDLE;
+					cst <= (p_ret == P_LOOK) ? C_LOOK : (p_ret == P_SWEEP) ? C_SWEEP : (p_ret == P_WAL) ? C_WALGO : C_IDLE;
 				end
 				else if (p_req && m_ack) begin
 					p_req <= 1'b0;
@@ -1473,7 +1539,7 @@ always @(posedge clk) begin
 						// the way is clean (db): the next dirty way, or back
 						if ((p_mask & ~(4'd1 << p_way)) == 4'd0) begin
 							p_mask <= 4'd0;
-							cst <= (p_ret == P_LOOK) ? C_LOOK : (p_ret == P_SWEEP) ? C_SWEEP : C_IDLE;
+							cst <= (p_ret == P_LOOK) ? C_LOOK : (p_ret == P_SWEEP) ? C_SWEEP : (p_ret == P_WAL) ? C_WALGO : C_IDLE;
 						end
 						else begin
 							p_mask <= p_mask & ~(4'd1 << p_way);
@@ -1556,7 +1622,14 @@ always @(posedge clk) begin
 				// anyway so the abandoned request is released on the
 				// one path that already knows how (err_hold, the row
 				// invalidate is idempotent).
-				if (fill_err) begin
+				if (fill_err && r_wal) begin
+					// (walloc) nothing written yet, nothing to answer: the store drains instead
+					fill_req <= 0; r_wal <= 0;
+					dr_active <= 1; dr_addr <= r_addr; dr_wdata <= r_wdata; dr_size <= r_size; dr_fc <= r_fc;
+					dr_line <= 1'b0; dr_wline <= r_wline;
+					cst <= C_IDLE;
+				end
+				else if (fill_err) begin
 					fill_req <= 0;
 					err_hold <= 1;
 					cst <= C_FERR;
@@ -1572,9 +1645,24 @@ always @(posedge clk) begin
 				end
 				else if (fill_ack) begin
 					fill_req <= 0;
-					fill_line <= fill_data;
+					fill_line <= r_wal ? wal_merge(fill_data, r_wdata, r_size, r_addr[3:0]) : fill_data;   // (walloc: the store's bytes in)
 					r_beat <= 0;
 					cst <= C_FILLW;
+				end
+			end
+
+			C_WALGO: begin
+				// (walloc) the victim is pushed (or the push failed: the core halts on post_err
+				// anyway): the store's line fill, if the channel still serves, else the drain
+				if (fill_ok && !post_err) begin
+					fill_req <= 1;
+					cst <= C_FILLC;
+				end
+				else begin
+					r_wal <= 0;
+					dr_active <= 1; dr_addr <= r_addr; dr_wdata <= r_wdata; dr_size <= r_size; dr_fc <= r_fc;
+					dr_line <= 1'b0; dr_wline <= r_wline;
+					cst <= C_IDLE;
 				end
 			end
 
@@ -1660,7 +1748,17 @@ always @(posedge clk) begin
 				// its valid bit, and the advanced round robin
 				rdata_r <= r_mis ? mis_extract(fill_hold, fill_hold2, r_size, r_off)
 				                 : lw_extract(fill_hold, r_size, r_off);
-				ack_r <= 1;
+				if (r_wal) begin
+					// (walloc) the store was acknowledged at its acceptance; a fill the snoop
+					// spoiled is not validated (tag_we) and holds the store's bytes nowhere
+					// else: drain it then
+					r_wal <= 0;
+					if (fill_snooped || snoop_fill_row) begin
+						dr_active <= 1; dr_addr <= r_addr; dr_wdata <= r_wdata; dr_size <= r_size; dr_fc <= r_fc;
+						dr_line <= 1'b0; dr_wline <= r_wline;
+					end
+				end
+				else ack_r <= 1;
 				cst <= C_IDLE;
 			end
 

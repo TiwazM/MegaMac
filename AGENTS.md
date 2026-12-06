@@ -514,7 +514,23 @@ verbatim so upstream merges stay easy:
   level-held pieces. A posted store's fault is fatal either way; WB's synchronous stores and reads keep
   the `sp_on` split. pipe4: the C call at 2 mod 4 54.2 -> 35.2 (aligned 34.2), the CRC call 49.7 -> 43.7,
   the bit reader at 2 mod 4 45.1 -> 40.1, the rest identical. Battery clean. Trap:
-  tb_move16's TRACE_PASS counts windows from 0. History "2026-12-06 (evening)". EA-fetch keeps a second read in flight (`rq1_*`; the next
+  tb_move16's TRACE_PASS counts windows from 0. History "2026-12-06 (evening)".
+- **The pops: fwd-byte + walloc (2026-12-06 night; battery clean, build M8-r5e-R6 fresh running):**
+  (1) **fwd-byte** `ap040_pipe_bcu.v`: the forwarding search's overlap test is byte-exact (`b_ovl` on the
+  FIFO's `sb_lo/sb_hi`, WB's and EX's store) - the longword-index `f_ovl` aliased on a 2-mod-4 stack (the
+  younger neighbour push stopped the search, the covering push behind it was never seen, the pop went to
+  the port: 6 clocks instead of 2). (2) **walloc** `ap040_cache.v` (`WALLOC`, compat `AP040_WALLOC`, island
+  `WALLOC` = 1): WRITE-ALLOCATE - a posted store missing a copyback line fetches the line over the fill
+  channel (`wal_start` in C_PASS, C_FILLC, `wal_merge` on arrival, C_FILLW, C_TAGW validates it DIRTY; a
+  dirty victim pushed first, C_PUSH `P_WAL` -> C_WALGO); the drain stays the fallback (write-through,
+  line stores, snooped window/fill, errors). Before, every store miss drained (~5 clocks a store) and a
+  line no read touched never got in: the four pushes 19.0 -> 7.1, push/pop frames 12.7 -> 8.1, the CRC
+  call 49.7 -> 31.6; Speedometer's real-size CPU test (a streaming word refill) +11 % - watch the board's
+  CPU figure. RULES: a program that writes code and runs it must `cpusha bc` first (the pipe*.s programs
+  do now; a 68040 needs it too); during a walloc fill tag port A reads `r_row`, not the slave port's row
+  (the stream has moved on - the first version corrupted tag rows, misalign.s caught it). pfstress's
+  worst coherency wait 94 -> 214 bus clocks (a fill in progress delays the DMA handshake). History
+  "2026-12-06 (night)". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

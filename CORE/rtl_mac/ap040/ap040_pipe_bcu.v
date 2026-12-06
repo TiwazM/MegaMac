@@ -503,6 +503,16 @@ function automatic logic f_ovl_ln(input logic [31:0] a1, input logic [31:0] a2, 
 	return (e1[11:2] < a1[11:2]) || (e2[11:2] < a2[11:2]) ||
 	       ((a1[11:2] <= e2[11:2]) && (a2[11:2] <= e1[11:2]));
 endfunction
+// MegaMac M8 round 5 (fwd-byte, 2026-12-06): f_ovl's longword-index test ALIASED on a 2-mod-4
+// stack - the pop of a longword at eff6 "met" the younger push at eff2 (both touch longword
+// eff4, no byte in common), the search stopped at it (fw_done) and the covering push at eff6
+// behind it was never looked at: the pop went to the port after the FIFO drained (~6 clocks).
+// b_ovl: do the byte intervals of the page offset meet (the FIFO's sb_lo/sb_hi and the
+// lookup's lk_lo/lk_hi exist for lk_hit already; an interval that wrapped the page counts as
+// meeting everything, as there). Exact for one page, conservative across pages like f_ovl.
+function automatic logic b_ovl(input logic [11:0] lo1, input logic [11:0] hi1, input logic [11:0] lo2, input logic [11:0] hi2);
+	return (hi1 < lo1) || (hi2 < lo2) || ((lo1 <= hi2) && (lo2 <= hi1));
+endfunction
 // f_cov: does [a2, a2+n2) lie inside [a1, a1+n1) -- exact: the same page,
 // neither crossing it, and the byte range inside
 function automatic logic f_cov(input logic [31:0] a1, input logic [1:0] s1, input logic [31:0] a2, input logic [1:0] s2);
@@ -531,7 +541,7 @@ always @* begin
 	// (move16line) a line read takes nothing from a store: it waits for the port
 	if (lk_line) fw_done = 1'b1;
 	// EX's push is the youngest
-	if (!fw_done && exs_v && f_ovl(exs_addr, SZ_L, lk_addr, lk_size)) begin
+	if (!fw_done && exs_v && b_ovl(exs_addr[11:0], exs_addr[11:0] + 12'd3, lk_lo, lk_hi)) begin   // (fwd-byte)
 		fw_done = 1'b1;
 		if (exs_fc == lk_fc && f_cov(exs_addr, SZ_L, lk_addr, lk_size)) begin
 			fw_hit = 1'b1; fw_d = f_ext(exs_data, exs_addr, SZ_L, lk_addr, lk_size);
@@ -540,7 +550,7 @@ always @* begin
 	// then WB's store (move16line: a line store there or in the FIFO forwards nothing -
 	// the read that meets it waits for it to reach memory)
 	if (!fw_done && wbs_v && wbs_line && f_ovl_ln(wbs_addr, lk_addr, lk_size)) fw_done = 1'b1;
-	if (!fw_done && wbs_v && f_ovl(wbs_addr, wbs_size, lk_addr, lk_size)) begin
+	if (!fw_done && wbs_v && b_ovl(wbs_addr[11:0], lw_last(wbs_addr, wbs_size, 1'b0), lk_lo, lk_hi)) begin   // (fwd-byte)
 		fw_done = 1'b1;
 		if (wbs_ok && wbs_fc == lk_fc && f_cov(wbs_addr, wbs_size, lk_addr, lk_size)) begin
 			fw_hit = 1'b1; fw_d = f_ext(wbs_data, wbs_addr, wbs_size, lk_addr, lk_size);
@@ -550,7 +560,7 @@ always @* begin
 	for (qq = 1; qq <= SB_N; qq = qq + 1) begin
 		fw_i = sb_wp - qq[PW-1:0];
 		if (!fw_done && sb_vld[fw_i] && sb_ln[fw_i] && f_ovl_ln(sb_a[fw_i], lk_addr, lk_size)) fw_done = 1'b1;
-		if (!fw_done && sb_vld[fw_i] && f_ovl(sb_a[fw_i], sb_s[fw_i], lk_addr, lk_size)) begin
+		if (!fw_done && sb_vld[fw_i] && b_ovl(sb_lo[fw_i], sb_hi[fw_i], lk_lo, lk_hi)) begin   // (fwd-byte)
 			fw_done = 1'b1;
 			if (sb_f[fw_i] == lk_fc && f_cov(sb_a[fw_i], sb_s[fw_i], lk_addr, lk_size)) begin
 				fw_hit = 1'b1; fw_d = f_ext(sb_d[fw_i], sb_a[fw_i], sb_s[fw_i], lk_addr, lk_size);

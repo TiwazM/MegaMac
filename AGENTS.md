@@ -506,7 +506,7 @@ verbatim so upstream merges stay easy:
   Speedometer CPU 1.73 -> 2.44, integer average 2.44 -> 2.70 (every row above the Quadra 800), FPU 1.14,
   colour 0.99; the unstuff 5:50 -> 5:09.**
 - **M8 round 5, item C: the line-crossing store in the stream (xst, 2026-12-06 evening, 7ee05c4;
-  bench-confirmed, build M8-r5d-R6 fresh running):** `ap040_pipe_bcu.v` parameter `XST` (with ACC): a
+  M8-r5d-R6 fresh at +0.182 / 82.7k LUTs, boots on the board 2026-12-06 19:13 = the REF):** `ap040_pipe_bcu.v` parameter `XST` (with ACC): a
   FIFO entry that must be split (a longword crossing a 16-byte line at 2 mod 4 -> two words; an odd
   word crossing a line or a page crossing -> bytes; `sb_np` recorded at the push) is presented as its
   pieces back to back as ordinary stream stores and pops on its last piece's ack (`st_out` counts

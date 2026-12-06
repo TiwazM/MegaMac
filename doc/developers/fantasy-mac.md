@@ -6050,3 +6050,6 @@ interrupt settings, no mismatch), stale p1-p5 + the race. Build M8-r5d-R6, fresh
 **Build M8-r5d-R6, fresh, item C on r5c's sources (2026-12-06 19:11):** met timing at **+0.182 ns** (WHS
 +0.036; cpu_clk +0.269), **82,662 LUTs** (r5c 82,847: xst is -185 - the old split's wait logic was the
 bigger half) and 53,446 flip-flops, 50 minutes, no re-roll. Saved with `fw/`; not loaded yet.
+
+**On the board (2026-12-06 19:13, Steve's go): M8-r5d-R6 boots to the Finder** (HDMI capture at 19:14,
+the desktop with its windows) = the REF. Item C is on the board; the unstuff and Speedometer follow.

@@ -6132,3 +6132,10 @@ top) where the drain took ~5 clocks a store and let the FSM go. The 68040 pays t
 allocates on a write miss; a sequence that writes whole lines is what MOVE16 and the push buffer are
 for). The board decides whether the CPU figure (2.45) keeps it; a fill-less allocation for a line that
 gets written whole is the mitigation if not. pipe4b 280.8 both.
+
+**Build M8-r5e-R6, fresh, fwd-byte + walloc on r5d's sources (2026-12-07 00:55):** met timing at **+0.182 ns**
+(WHS +0.040; cpu_clk **+0.461**, the best cpu_clk slack of the M8 builds - the WNS is an inter-clock
+path as in r5d), **83,428 LUTs** (r5d 82,662: walloc's merge, the one-write-port muxes and the fill-state
+additions are +766) and 53,423 flip-flops, 50 minutes, no re-roll. The first attempt died in synthesis on
+`wal_merge`'s loop-variable part-selects (Synth 8-524; iverilog takes them) - rewritten with constant
+selects, `elab_check.tcl` first from now on. Saved with `fw/`; not loaded yet.

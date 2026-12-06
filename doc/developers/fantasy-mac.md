@@ -6060,3 +6060,10 @@ Math 30.35 (29.29), PR 1.34 (1.32). Integer: KWhet 7.94 (7.69), Dhrystone 2.01 (
 2.00 (1.88)**, Int. Matrix 3.06 (3.06), Sieve 2.25 (2.25), **average 2.76 (2.70)**; Quadra 800 1.88. FPU
 average 1.13 (1.14), colour average 1.00 (0.99). The gains sit where the C calls are (Permute +6 %,
 Dhrystone +5 %, KWhet +3 %); the loops without a frame are flat, as pipe4 said.
+
+**The unstuff on M8-r5d-R6: 5:02** (r5c 5:09, r5a 5:50, r4b 5:53, r3b 8:06, r2 8:20) - two percent for item
+C, against the bench's 35 % on the bare C call at 2 mod 4. The decoder's calls are cheap already; what
+remains of its 5 minutes is spread over the reads (the pops at 2 mod 4 still take the port when a FIFO
+overlap refuses the fast answer - the re-lookup on `sb_ovl`), the misses of the table-driven code and
+the plain instruction count. Round 5 on the board: A one percent, B twelve, C two; 5:53 -> 5:02 in all
+(-14 %), Speedometer integer 2.41 -> 2.76. **Round 5 is complete; M8-r5d-R6 = the REF.**

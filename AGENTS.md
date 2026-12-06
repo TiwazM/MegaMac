@@ -504,7 +504,17 @@ verbatim so upstream merges stay easy:
   a structure, incremental only for small changes; two builds run side by side from a second checkout,
   `git worktree` + the QNICE submodule copied in). **r5c on the board 2026-12-06 16:34 = the REF: boots;
   Speedometer CPU 1.73 -> 2.44, integer average 2.44 -> 2.70 (every row above the Quadra 800), FPU 1.14,
-  colour 0.99; the unstuff 5:50 -> 5:09.** EA-fetch keeps a second read in flight (`rq1_*`; the next
+  colour 0.99; the unstuff 5:50 -> 5:09.**
+- **M8 round 5, item C: the line-crossing store in the stream (xst, 2026-12-06 evening, 7ee05c4;
+  bench-confirmed, build M8-r5d-R6 fresh running):** `ap040_pipe_bcu.v` parameter `XST` (with ACC): a
+  FIFO entry that must be split (a longword crossing a 16-byte line at 2 mod 4 -> two words; an odd
+  word crossing a line or a page crossing -> bytes; `sb_np` recorded at the push) is presented as its
+  pieces back to back as ordinary stream stores and pops on its last piece's ack (`st_out` counts
+  pieces, `st_pres` entries, `sb_ah`/`last_ack`); before it waited for every outstanding ack and ran
+  level-held pieces. A posted store's fault is fatal either way; WB's synchronous stores and reads keep
+  the `sp_on` split. pipe4: the C call at 2 mod 4 54.2 -> 35.2 (aligned 34.2), the CRC call 49.7 -> 43.7,
+  the bit reader at 2 mod 4 45.1 -> 40.1, the rest identical. Battery clean (stale pending). Trap:
+  tb_move16's TRACE_PASS counts windows from 0. History "2026-12-06 (evening)". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

@@ -6046,3 +6046,7 @@ their pace); pipe4b's bubble pass 280.8 both (no crossing in it).
 **Proof.** misalign, misalign_nc, fwd, dmastress 6/6 (both stacks, DMA + interrupts), upstream 86/86
 (the programs with LDX on), run.sh 16/16, pfstress 6/6, funimp_isl 16/16, rand_isl (four seeds, three
 interrupt settings, no mismatch), stale p1-p5 + the race. Build M8-r5d-R6, fresh, from these sources.
+
+**Build M8-r5d-R6, fresh, item C on r5c's sources (2026-12-06 19:11):** met timing at **+0.182 ns** (WHS
++0.036; cpu_clk +0.269), **82,662 LUTs** (r5c 82,847: xst is -185 - the old split's wait logic was the
+bigger half) and 53,446 flip-flops, 50 minutes, no re-roll. Saved with `fw/`; not loaded yet.

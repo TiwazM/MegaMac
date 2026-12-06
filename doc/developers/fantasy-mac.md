@@ -5979,3 +5979,16 @@ the write queue `q_mem` still dissolves ("invalid write to RAM": the 56-bit conc
 the desktop with its windows, Speedometer 4.02 opening) = the REF for firmware patches and for small
 incremental builds; an island structure gets a fresh placement. Item B (two reads in flight, LDX on) and
 vramfp-lutram are on the board together; Speedometer and the unstuff follow.
+
+**Speedometer on M8-r5c-R6 (2026-12-06, ~16:45; Quadra 800 record in brackets):** **CPU 1.73 -> 2.44**
+(1.31), Graf 0.57 (1.22), Disk 3.10 (1.90), Math 26.59 -> 29.29 (19.78), PR 1.18 -> 1.32 (1.51). Integer:
+KWhet 7.12 -> 7.69, Dhrystone 1.68 -> 1.92, Towers 1.95 -> 2.18, Quicksort 1.97 -> 2.10, Bubble Sort
+1.73 -> 1.87, Queens 1.51 -> 1.68, Puzzle 1.91 -> 2.41, Permute 1.76 -> 1.88, Int. Matrix 2.51 -> 3.06,
+Sieve 2.23 -> 2.25, **average 2.44 -> 2.70** (1.88). FPU: FFT 0.94 -> 0.96, KWhet 1.26 -> 1.31, Matrix 1.10
+-> 1.14, average 1.10 -> 1.14 (0.98). Colour: B&W 0.61 -> 0.63, 2 bit 0.55 -> 0.56, 4 bit 0.79 -> 0.81,
+8 bit 1.36 -> 1.39, 16 bit 1.51 -> 1.54, average 0.96 -> 0.99. The CPU figure (the 2048-word bubble sort)
+is the bench's prediction come true: a read a clock through EA-fetch's queue with LDX dispatching the
+compare early (pipe4b -20 %, the board +41 %: the bench's RAM answers in fewer clocks than the board's
+SDRAM path, so a read removed from the critical chain is worth more on the board). Every integer row is
+above the Quadra 800 now, Int. Matrix 2.3x; Steve: "ooohhh". The 1/2/4-bit and Graf rows are the ROM's
+drawing against the VRAM and stay at half - the next target after item C is there, not in the island.

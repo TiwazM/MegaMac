@@ -502,7 +502,9 @@ verbatim so upstream merges stay easy:
   scattered into r4b's gaps; the fresh placements closed: M8-r5b-R6 +0.154 / 96.1k LUTs in 40 min,
   M8-r5c-R6 = item B + vramfp-lutram +0.348 / 82.8k LUTs; rule: a FRESH placement when the island grows
   a structure, incremental only for small changes; two builds run side by side from a second checkout,
-  `git worktree` + the QNICE submodule copied in).** EA-fetch keeps a second read in flight (`rq1_*`; the next
+  `git worktree` + the QNICE submodule copied in). **r5c on the board 2026-12-06 16:34 = the REF: boots;
+  Speedometer CPU 1.73 -> 2.44, integer average 2.44 -> 2.70 (every row above the Quadra 800), FPU 1.14,
+  colour 0.99.** EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

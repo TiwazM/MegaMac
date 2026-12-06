@@ -644,16 +644,18 @@ function [127:0] wal_merge;
 	input [31:0] wd;
 	input [1:0] size;
 	input [3:0] off;
-	integer i;
-	reg [7:0] b;
-	reg [4:0] pos;
+	integer k;
+	reg [4:0] n, j;
 	begin
+		// (every part-select has a constant base: Vivado elaborates all iterations, Synth 8-524)
 		wal_merge = ln;
-		for (i = 0; i < 4; i = i + 1) begin
-			b = (size == `AP040_SZ_L) ? wd[31 - 8 * i -: 8] : (size == `AP040_SZ_W) ? wd[15 - 8 * i -: 8] : wd[7:0];
-			pos = {1'b0, off} + i[4:0];
-			if ((i < ((size == `AP040_SZ_L) ? 4 : (size == `AP040_SZ_W) ? 2 : 1)) && (pos < 5'd16))
-				wal_merge[127 - 8 * pos -: 8] = b;
+		n = (size == `AP040_SZ_L) ? 5'd4 : (size == `AP040_SZ_W) ? 5'd2 : 5'd1;
+		for (k = 0; k < 16; k = k + 1) begin
+			j = k[4:0] - {1'b0, off};
+			if ((k[4:0] >= {1'b0, off}) && (j < n))
+				wal_merge[127 - 8 * k -: 8] =
+					(n == 5'd4) ? ((j == 5'd0) ? wd[31:24] : (j == 5'd1) ? wd[23:16] : (j == 5'd2) ? wd[15:8] : wd[7:0]) :
+					(n == 5'd2) ? ((j == 5'd0) ? wd[15:8] : wd[7:0]) : wd[7:0];
 		end
 	end
 endfunction

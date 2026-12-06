@@ -529,8 +529,10 @@ verbatim so upstream merges stay easy:
   CPU figure. RULES: a program that writes code and runs it must `cpusha bc` first (the pipe*.s programs
   do now; a 68040 needs it too); during a walloc fill tag port A reads `r_row`, not the slave port's row
   (the stream has moved on - the first version corrupted tag rows, misalign.s caught it). pfstress's
-  worst coherency wait 94 -> 214 bus clocks (a fill in progress delays the DMA handshake). History
-  "2026-12-06 (night)". EA-fetch keeps a second read in flight (`rq1_*`; the next
+  worst coherency wait 94 -> 214 bus clocks (a fill in progress delays the DMA handshake). The first
+  build FAILED in synthesis (Synth 8-524: `wal_merge`'s part-selects with a loop-variable base - iverilog
+  takes them, Vivado elaborates every iteration): run `elab_check.tcl` (minutes) before a build after
+  any new Verilog. History "2026-12-06 (night)". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

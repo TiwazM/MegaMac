@@ -499,7 +499,10 @@ verbatim so upstream merges stay easy:
 - **M8 round 5, item B: two reads in flight + LDX on (rdq2, 2026-12-06, ab859be; the whole battery with
   LDX on clean, upstream 86/86 and the programs with `DEFS=-DLDX=1` 63/63; the first build - incremental
   from r4b - did not close: placed at -5.5 ns with 78 % of the worst paths in ROUTING, the new cells
-  scattered into r4b's gaps, so a fresh placement M8-r5b-R6 was started).** EA-fetch keeps a second read in flight (`rq1_*`; the next
+  scattered into r4b's gaps; the fresh placements closed: M8-r5b-R6 +0.154 / 96.1k LUTs in 40 min,
+  M8-r5c-R6 = item B + vramfp-lutram +0.348 / 82.8k LUTs; rule: a FRESH placement when the island grows
+  a structure, incremental only for small changes; two builds run side by side from a second checkout,
+  `git worktree` + the QNICE submodule copied in).** EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

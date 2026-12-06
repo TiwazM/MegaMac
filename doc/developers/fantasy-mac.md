@@ -5926,3 +5926,36 @@ its next read).
  The build was incremental in Vivado's high-reuse mode (93 % of the cells, 82 %
 of the nets on r4b's placement; the new accept chain fitted into what was left, hence +0.020): the
 next island build starts from r4b or a re-rolled r5a with margin, not from this checkpoint.
+
+### 2026-12-06 (afternoon): item B's first build, and the VRAM fast path's 14,000 LUTs
+
+**The incremental build did not close.** M8-r5b-R6 from the M8-r4b-R6 reference (NO_REF_SYNTH, high-reuse
+mode: 87 % of the cells and 75 % of the nets kept) placed at WNS -5.5 ns and the router reported
+"congestion is preventing the router from routing all nets", -3.7 ns in its fourth global iteration
+after two hours; killed. The placed checkpoint (kept in `~/megamac-builds/M8-r5b-incr-killed/`, with
+`cong.tcl` = `report_design_analysis -congestion`, `report_utilization -hierarchical` and the worst
+paths, run as `BUILD_CMD='vivado -mode batch -source /builds/.../cong.tcl' CORE/docker-build.sh` beside
+a running build) says what it was: the worst cpu_clk paths (EX's `sr_v` into EA-fetch's `eaf_o.c` and
+into the bus unit's `fw_data`, the ATC block RAM into `mem_addr` - item B's lookup mux, `lkm_*`) carry
+28.5 ns of which **22 ns is routing** and 5-8 ns logic, and neither placement has a congestion window
+above level 5. So the incremental flow had scattered item B's 13 % new cells into the gaps of r4b's
+fixed placement; not a logic depth, not a design congestion. A fresh placement was started instead
+(Steve: "try a fresh one"), and the per-module comparison of the two placements turned up the real fat:
+
+**`mac_vramfp` grew by 1,775 LUTs although item B never touched it** (12,070 -> 13,845; the island
+SHRANK by 218), and `vramfp_hist.tcl` (the LUTs of the module by the net they drive, both checkpoints)
+showed why it could: the four byte arrays of the read cache, `ce_lo/ce_hi/co_lo/co_hi`, are 3,300-3,600
+LUTs EACH - 14,600 of the module's LUTs, 10 % of the FPGA - and the swing (co_hi +567, ce_hi +390,
+ce_lo -271) is synthesis mapping the same mux trees differently. Synthesis says so since 2026-10-27:
+`Synth 8-4767 Trying to implement RAM 'ce_lo_reg' in registers ... RAM has multiple writes via different
+ports in same process` - the arrays carry `ram_style distributed` but were written from two places (the
+queued write's cache update and the fill word), so Vivado dissolved them into 4,096 flip-flops with
+128:1 byte read muxes and 128-way write decodes. **vramfp-lutram:** the process computes one write port
+(`v_cwe/v_cwa/v_cwd`: the queued write's lanes, or the fill word's two lanes; an assertion that both
+never come in one clock - the island issues nothing while a read is open and the CPU's port waits) and
+each array has ONE write statement. Expected: ~100 LUT RAMs in place of ~14,600 LUTs and 4,096 flops, the
+biggest single relief the island's placement can get. `tb_vramfp` and run.sh (16/16) are the proof, and an
+out-of-context synthesis of the module (`~/megamac-builds/ooc/vramfp_ooc.tcl`, 2022.2) the measure: **410
+LUTs (170 of them distributed RAM: each array `RAM64M x 6`) and 289 flip-flops** in place of 13,845 LUTs
+and 4,451 flip-flops - the module is 3 % of its former self. The build figures follow. (Also seen in the log: QNICE's `bus_uart` ring buffer dissolves the same way - small,
+the framework's, left alone.)

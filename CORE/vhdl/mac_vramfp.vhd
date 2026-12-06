@@ -157,7 +157,13 @@ architecture synthesis of mac_vramfp is
    signal acc_rd_r   : std_logic := '0';
 
    -- the read cache: 16 lines x 16 words, the even and the odd words of a line apart (a
-   -- longword touches one of each), each as two byte lanes: four LUT RAMs of 128 bytes
+   -- longword touches one of each), each as two byte lanes: four LUT RAMs of 128 bytes.
+   -- vramfp-lutram (2026-12-06): each array is written from ONE place in the process
+   -- (v_cwe/v_cwa/v_cwd below, set by the queued write's cache update or by a fill word,
+   -- never both in one clock), or Vivado dissolves it into registers - the first version
+   -- wrote the arrays from both sites and synthesis made 4,096 flip-flops and ~14,000 LUTs
+   -- of them (Synth 8-4767 "multiple writes via different ports in same process"), a tenth
+   -- of the FPGA, in place of ~100 LUT RAMs.
    type t_bytes is array (0 to 127) of std_logic_vector(7 downto 0);
    signal ce_lo, ce_hi, co_lo, co_hi : t_bytes := (others => (others => '0'));
    attribute ram_style of ce_lo : signal is "distributed";
@@ -228,8 +234,14 @@ begin
       variable v_ci   : natural range 0 to 127;            -- the cache index of a write / a fill word
       variable v_cnt  : unsigned(4 downto 0);
       variable v_push : boolean;                           -- queue the write on the data lines
+      variable v_cwe  : std_logic_vector(3 downto 0);      -- the cache's one write port: lanes ce_lo/ce_hi/co_lo/co_hi
+      variable v_cwa  : natural range 0 to 127;            -- ... its index
+      variable v_cwd  : std_logic_vector(31 downto 0);     -- ... its data (a byte a lane)
    begin
       if rising_edge(clk_i) then
+         v_cwe    := "0000";
+         v_cwa    := 0;
+         v_cwd    := (others => '0');
          wr_r     <= '0';
          acc_wr_r <= '0';
          acc_rd_r <= '0';
@@ -266,11 +278,9 @@ begin
             q_wp     <= q_wp + 1;
             acc_wr_r <= '1';
             if w_hit = '1' then
-               v_ci := w_line * 8 + to_integer(unsigned(fp_addr_i(4 downto 2)));
-               if fp_be_i(3) = '1' then ce_lo(v_ci) <= fp_wdata_i(31 downto 24); end if;
-               if fp_be_i(2) = '1' then ce_hi(v_ci) <= fp_wdata_i(23 downto 16); end if;
-               if fp_be_i(1) = '1' then co_lo(v_ci) <= fp_wdata_i(15 downto 8);  end if;
-               if fp_be_i(0) = '1' then co_hi(v_ci) <= fp_wdata_i(7 downto 0);   end if;
+               v_cwa := w_line * 8 + to_integer(unsigned(fp_addr_i(4 downto 2)));
+               v_cwe := fp_be_i;
+               v_cwd := fp_wdata_i;
             end if;
          end if;
 
@@ -341,12 +351,12 @@ begin
             when R_FILL =>
                v_cnt := f_idx;
                if lf_valid_i = '1' then
-                  v_ci := rd_line * 8 + to_integer(f_idx(3 downto 1));
-                  if f_idx(0) = '0' then
-                     ce_lo(v_ci) <= lf_data_i(7 downto 0);  ce_hi(v_ci) <= lf_data_i(15 downto 8);
-                  else
-                     co_lo(v_ci) <= lf_data_i(7 downto 0);  co_hi(v_ci) <= lf_data_i(15 downto 8);
-                  end if;
+                  -- (no queued write can hit while a read is open: the island issues nothing
+                  -- then and the CPU's port waits, so the port is free for the fill word)
+                  assert v_cwe = "0000" report "mac_vramfp: a cache write and a fill word in one clock" severity failure;
+                  v_cwa := rd_line * 8 + to_integer(f_idx(3 downto 1));
+                  if f_idx(0) = '0' then v_cwe := "1100"; else v_cwe := "0011"; end if;
+                  v_cwd := lf_data_i(7 downto 0) & lf_data_i(15 downto 8) & lf_data_i(7 downto 0) & lf_data_i(15 downto 8);
                   v_cnt := f_idx + 1;
                end if;
                f_idx <= v_cnt;
@@ -372,6 +382,12 @@ begin
                   rstate  <= R_IDLE;
                end if;
          end case;
+
+         -- the cache's one write port (vramfp-lutram)
+         if v_cwe(3) = '1' then ce_lo(v_cwa) <= v_cwd(31 downto 24); end if;
+         if v_cwe(2) = '1' then ce_hi(v_cwa) <= v_cwd(23 downto 16); end if;
+         if v_cwe(1) = '1' then co_lo(v_cwa) <= v_cwd(15 downto 8);  end if;
+         if v_cwe(0) = '1' then co_hi(v_cwa) <= v_cwd(7 downto 0);   end if;
 
          -- another writer: the CPU's 16-bit port, the blitter
          if (c_sel_i = '1' and c_we_i = '1' and fast = '0') or inval_i = '1' then

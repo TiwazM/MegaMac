@@ -496,8 +496,10 @@ verbatim so upstream merges stay easy:
   (2026-12-06 09:45) = the REF; Speedometer integer average 2.41 -> 2.44 (KWhet 7.12, Dhry 1.68,
   Towers 1.95), FPU 1.07 -> 1.10, CPU 1.73 and the colour rows flat; the unstuff 5:53 -> ~5:50 (noise).**
   History "2026-12-06: M8 round 5".
-- **M8 round 5, item B: two reads in flight + LDX on (rdq2, 2026-12-06; bench-confirmed, battery with
-  LDX on running, not yet built).** EA-fetch keeps a second read in flight (`rq1_*`; the next
+- **M8 round 5, item B: two reads in flight + LDX on (rdq2, 2026-12-06, ab859be; the whole battery with
+  LDX on clean, upstream 86/86 and the programs with `DEFS=-DLDX=1` 63/63; the first build - incremental
+  from r4b - did not close: placed at -5.5 ns with 78 % of the worst paths in ROUTING, the new cells
+  scattered into r4b's gaps, so a fresh placement M8-r5b-R6 was started).** EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep
@@ -509,7 +511,12 @@ verbatim so upstream merges stay easy:
   35.1 -> 28.1, four pops 13.1 -> 9.1, the bubble pass -20 %; nothing worse. Rules: two benches must not
   compile through `hoist_iverilog13.py` on the same `work/rtl` at once (a private copy under
   `work/rtl/<name>/` is safe); TRACE=5 prints the queue (`rq:`/`rq2:` lines). History "2026-12-06: M8
-  round 5, item B".
+  round 5, item B". **vramfp-lutram (2026-12-06 afternoon):** the comparison of the two placements
+  found `mac_vramfp` at 12-14k LUTs: its read cache's four byte arrays were written from two sites in
+  one process, so Vivado dissolved them into 4,096 flops + 128:1 muxes (Synth 8-4767, since
+  2026-10-27). Now one write port (`v_cwe/v_cwa/v_cwd`), LUT RAM as intended, ~14k LUTs less; rule:
+  grep every build log for `Synth 8-4767` (QNICE's uart ring buffer is the one expected hit). History
+  "2026-12-06 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

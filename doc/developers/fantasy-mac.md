@@ -6038,4 +6038,11 @@ checks (a split store from WB's port; non-consecutive pieces).
 | 8 push/push/pop/pop at 2 mod 4 | 15.1 | 15.1 |
 
 The C call on the Mac's stack (every stack is at 2 mod 4 during the unstuff) now costs one clock more
-than the aligned one. misalign and misalign_nc pass on the first run; the battery follows.
+than the aligned one. pipe4's 21 windows, r5c -> xst: 3 the CRC call with a byte push 49.7 -> 43.7,
+10 the C call at 2 mod 4 54.2 -> 35.2, 11 the bit reader at 2 mod 4 45.1 -> 40.1, every other window
+identical (16, four pushes at 2 mod 4, stays 23.8: those pushes miss and drain, the crossing is not
+their pace); pipe4b's bubble pass 280.8 both (no crossing in it).
+
+**Proof.** misalign, misalign_nc, fwd, dmastress 6/6 (both stacks, DMA + interrupts), upstream 86/86
+(the programs with LDX on), run.sh 16/16, pfstress 6/6, funimp_isl 16/16, rand_isl (four seeds, three
+interrupt settings, no mismatch); the stale set runs. Build M8-r5d-R6, fresh, from these sources.

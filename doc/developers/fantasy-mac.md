@@ -5959,3 +5959,10 @@ out-of-context synthesis of the module (`~/megamac-builds/ooc/vramfp_ooc.tcl`, 2
 LUTs (170 of them distributed RAM: each array `RAM64M x 6`) and 289 flip-flops** in place of 13,845 LUTs
 and 4,451 flip-flops - the module is 3 % of its former self. The build figures follow. (Also seen in the log: QNICE's `bus_uart` ring buffer dissolves the same way - small,
 the framework's, left alone.)
+
+**Build M8-r5b-R6, fresh (2026-12-06 16:14):** met timing at **+0.154 ns** (WHS +0.036), 96,143 LUTs
+(r4b 95,427: item B is +700 LUTs net, with the vramfp swing inside), 177.5 BRAM tiles, in 40 minutes
+without a re-roll - the fresh placement was the cure; the incremental high-reuse flow is the wrong tool
+for a change of 13 % new cells in the island's band (a rule: incremental for small island changes and
+firmware-free re-rolls, fresh when the island grows a structure). Saved with `fw/`; not loaded yet.
+M8-r5c-R6 (item B + vramfp-lutram, the second checkout `~/megamac-wt2`) builds in parallel.

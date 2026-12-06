@@ -5974,3 +5974,8 @@ M8-r5c-R6 (item B + vramfp-lutram, the second checkout `~/megamac-wt2`) builds i
 the write queue `q_mem` still dissolves ("invalid write to RAM": the 56-bit concatenation written under
 `v_push`; ~900 flops, the next small diet) and the framework's uart ring buffer as always. Saved with
 `fw/`; not loaded yet. The design is at 62 % of the LUTs for the first time since M6.
+
+**On the board (2026-12-06 16:34, Steve's go): M8-r5c-R6 boots to the Finder** (HDMI capture at 16:36:
+the desktop with its windows, Speedometer 4.02 opening) = the REF for firmware patches and for small
+incremental builds; an island structure gets a fresh placement. Item B (two reads in flight, LDX on) and
+vramfp-lutram are on the board together; Speedometer and the unstuff follow.

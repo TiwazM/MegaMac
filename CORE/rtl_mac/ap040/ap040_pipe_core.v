@@ -66,6 +66,9 @@ module ap040_pipe_core
 	// 2 the same hardware with posting never chosen (the A/B reference: it
 	// must be clock-identical to 0).  0 synchronous stores only, as before.
 	parameter         STORE_BUF          = 0,
+	// MegaMac M8 round 5 (st-acc): the bus unit issues the FIFO's next store on mem_acc, the
+	// clock the cache takes the one before (ap040_pipe_bcu.v ACC). 0: on the ack, as before.
+	parameter         ST_ACC             = 0,
 	// (BUS = 1, DFP = 1; findings/catchup/plan.md step 1) store-to-load
 	// forwarding: a read that WB's store or a posted one fully covers is
 	// answered from it the clock after the lookup, when the wrapper says the
@@ -128,6 +131,8 @@ module ap040_pipe_core
 	output  [2:0] mem_fc,
 	output        mem_lock,      // (audit finding 4) a locked RMW's read, for the MMU's W check
 	input         mem_ack,
+	input         mem_acc,       // (st-acc) the store on the port is taken this clock (BUS, ST_ACC)
+	output        mem_stream,    // (st-acc) the store on the port is the stream's (it moves on at mem_acc)
 	input  [31:0] mem_rdata,
 	input         mem_flt,
 	input         mem_atc,       // (with mem_flt) an MMU fault, not a bus error (M7; 0 until then)
@@ -633,6 +638,7 @@ generate if (BUS == 0) begin : g_l1
 	assign mem_req = 1'b0; assign mem_write = 1'b0; assign mem_instr = 1'b0; assign mem_size = 2'd0;
 	assign mem_addr = 32'd0; assign mem_wdata = 32'd0; assign mem_fc = 3'd0; assign bus_st_err = 1'b0;
 	assign mem_lock = 1'b0; assign mem_line = 1'b0; assign mem_wline = 96'd0;
+	assign mem_stream = 1'b0;
 	assign pg_rec = 1'b0;
 	assign d_rd_err = 1'b0; assign d_rd_atc = 1'b0; assign d_rd_ma = 1'b0;
 	assign f_err = 1'b0; assign f_atc = 1'b0;
@@ -800,7 +806,7 @@ end else begin : g_bus
 		wire unused_ifp = ifp_hit | ifp_try | (|ifp_data);
 	end
 	ap040_pipe_bcu #(.POST(STORE_POST), .DONE_REG(STDONE_REG), .MIX((STORE_POST == 0 && STORE_BUF != 0) ? 1 : 0),
-	                 .FWD((DFP != 0) ? FWD : 0), .MISPLIT(MISPLIT)) u_bcu
+	                 .FWD((DFP != 0) ? FWD : 0), .MISPLIT(MISPLIT), .ACC(((STORE_POST != 0) || (STORE_BUF != 0)) ? ST_ACC : 0)) u_bcu
 	(
 		.clk(clk), .nreset(nreset), .ce(ce),
 		.st_v(STORE_POST ? (ce && retire && exe_o.st_v) : (exe_valid && exe_o.st_v && !wb_post)),
@@ -831,7 +837,7 @@ end else begin : g_bus
 		.st_err(bus_st_err),
 		.mem_req(mem_req), .mem_write(mem_write), .mem_instr(mem_instr), .mem_size(mem_size),
 		.mem_addr(mem_addr), .mem_wdata(mem_wdata), .mem_fc(mem_fc), .mem_lock(mem_lock),
-		.mem_ack(mem_ack), .mem_rdata(mem_rdata), .mem_flt(mem_flt), .mem_atc(mem_atc),
+		.mem_ack(mem_ack), .mem_acc(mem_acc), .mem_stream(mem_stream), .mem_rdata(mem_rdata), .mem_flt(mem_flt), .mem_atc(mem_atc),
 		.rd_atc(d_rd_atc), .rd_ma(d_rd_ma), .f_atc(b_f_atc),
 		.tc_e(tc[15]), .tc_p(tc[14])
 	);

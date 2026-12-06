@@ -50,7 +50,13 @@ module ap040_cache
 	// before any access that bypasses the cache touches its set, and by
 	// every CINV/CPUSH of the data cache.  Needs POST_STORES = 1.  0: the
 	// cache is write-through, exactly as before.
-	parameter COPYBACK = 0
+	parameter COPYBACK = 0,
+	// MegaMac M8 round 5 (st-acc, 2026-12-06): 1 = the requester moves on to its next store in
+	// the clock after c_acc (the bus unit's issue pointer), so a store that merges into a
+	// copyback line lets the NEXT store be accepted in its own C_PASS clock: a store a clock.
+	// 0 = a requester that holds a store level-wise until the ack (it must never see the
+	// PASS-accept: the same store would be taken twice); c_acc is still driven.
+	parameter ST_ACC = 0
 )
 (
 	input             clk,
@@ -118,6 +124,8 @@ module ap040_cache
 	output            wk_wait,
 	output            sweep_busy,   // (COPYBACK) a CINV/CPUSH sweep: no walk may start
 	output            c_ack,
+	output            c_acc,       // (st-acc) the store on the port is taken this clock
+	input             c_stream,    // (st-acc) the store on the port moves on at c_acc (never a level-held one)
 	output     [31:0] c_rdata,
 
 	// master side (to the bus adapter)
@@ -644,6 +652,13 @@ wire       snoop_st_row_pass = s_stb && (s_addr[9:4] == r_row[5:0]);
 // Cache-inhibited stores (IO, serialized pages) stay synchronous, so an
 // IO write still completes before the next instruction.
 reg        st_posted;
+reg        st_lat;     // (st-acc) a store is latched in r_*: the pass uses them, the port may have moved on
+// (st-acc) the merge of the clock before: bypassed into the next store's read of the same longword
+// (the next store's data read and this merge's write meet at one edge of the arrays)
+reg        mw_v, mw2_v;
+reg  [1:0] mw_way;
+reg  [7:0] mw_a, mw2_a;   // {set, word}
+reg [31:0] mw_d, mw2_d;
 reg        r_cb;       // (COPYBACK) the update-path store is to a copyback page
 reg [31:0] r_wdata;
 reg  [2:0] r_fc;
@@ -683,7 +698,7 @@ always @(posedge clk) begin
 		// cycle; the set wins over the clear, as for look_snooped
 		if (ce && wr_accept_upd) st_snooped <= 0;
 		if ((wr_accept_upd && snoop_st_row_acc) ||
-		    (st_chk && (cst == C_PASS) && snoop_st_row_pass))
+		    (st_chk && (cst == C_PASS) && snoop_st_row_pass && !pa_ok))   // (st-acc: judged live by snoop_st_row_now)
 			st_snooped <= 1;
 	end
 end
@@ -742,26 +757,29 @@ reg  [6:0] ci_inv_row;
 wire        push_out = (cst == C_PUSH) && p_ph && p_req;
 wire [31:0] pbuf_w   = (p_wb == 2'd0) ? pbuf0 : (p_wb == 2'd1) ? pbuf1 :
                        (p_wb == 2'd2) ? pbuf2 : pbuf3;
+// (st-acc) a store in C_PASS drives the master from its latched copy whether posted or not
+// (st_lat): the requester may already show its next store
+wire   st_held = st_posted | st_lat;
 assign m_req   = dr_active   ? 1'b1 :
                  push_out    ? 1'b1 :
                  fill_active ? 1'b1 :
-                 (pass_active ? ((c_req & ~st_posted) | (st_posted & ~(st_chk & r_cb))) : 1'b0);
+                 (pass_active ? ((st_lat & ~st_posted) | (c_req & ~st_posted & ~st_lat) | (st_posted & ~(st_chk & r_cb))) : 1'b0);
 assign m_write = dr_active   ? 1'b1 :
                  push_out    ? 1'b1 :
-                 fill_active ? 1'b0 : (st_posted ? 1'b1 : c_write);
-assign m_instr = (dr_active | st_posted | push_out) ? 1'b0 : c_instr;
+                 fill_active ? 1'b0 : (st_held ? 1'b1 : c_write);
+assign m_instr = (dr_active | st_held | push_out) ? 1'b0 : c_instr;
 assign m_size  = dr_active   ? dr_size :
                  push_out    ? `AP040_SZ_L :
-                 fill_active ? `AP040_SZ_L : (st_posted ? r_size : c_size);
+                 fill_active ? `AP040_SZ_L : (st_held ? r_size : c_size);
 assign m_addr  = dr_active   ? dr_addr :
                  push_out    ? {p_tag, p_set, p_wb, 2'b00} :
                  fill_active ? {r_addr[31:4], r_beat, 2'b00}
-                             : (st_posted ? r_addr : c_addr);
-assign m_wdata = dr_active ? dr_wdata : push_out ? pbuf_w : (st_posted ? r_wdata : c_wdata);
-assign m_fc    = dr_active ? dr_fc    : push_out ? 3'd5   : (st_posted ? r_fc    : c_fc);
+                             : (st_held ? r_addr : c_addr);
+assign m_wdata = dr_active ? dr_wdata : push_out ? pbuf_w : (st_held ? r_wdata : c_wdata);
+assign m_fc    = dr_active ? dr_fc    : push_out ? 3'd5   : (st_held ? r_fc    : c_fc);
 // (move16line) a line store on the master: the drain's, the posted one's, or the held request's
-assign m_line  = dr_active ? dr_line  : push_out ? 1'b0 : fill_active ? 1'b0 : (st_posted ? r_line : (pass_active & c_line & c_write));
-assign m_wline = dr_active ? dr_wline : (st_posted ? r_wline : c_wline);
+assign m_line  = dr_active ? dr_line  : push_out ? 1'b0 : fill_active ? 1'b0 : (st_held ? r_line : (pass_active & c_line & c_write));
+assign m_wline = dr_active ? dr_wline : (st_held ? r_wline : c_wline);
 
 // A posted store was acknowledged from ack_r at acceptance; the memory
 // acknowledge that ends its drain must NOT reach the core, which by then
@@ -807,11 +825,28 @@ assign      sweep_push = (COPYBACK != 0) && (cst == C_SWEEP) && !sweep_all && !s
 
 assign rd_accept = (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
                    c_req && !ack_r && !c_write && !bypass && !ci_inv_pend;
+// (st-acc) C_IDLE reaches its request branch: nothing of higher priority this clock
+wire        idle_go = (cst == C_IDLE) && !(wk_push && !dr_active) &&
+                      !(cinv_req && !cinv_done && !((COPYBACK != 0) && walk_busy)) &&
+                      !(vinv_req && !vinv_done) && !need_push;
+// ... and takes the store on the port, by either write path (the branch's own terms)
+wire        wr_take = idle_go && c_req && !ack_r && !err_hold && c_write && !store_inv_lost && !dr_active;
+// (st-acc) the PASS-accept: this is the first C_PASS clock of a store that MERGES into a copyback
+// line (no drain, the FSM is free next clock), it is not a line store (C_MERGEL follows one), its
+// window was not snooped (a row invalidate is being recorded), and the port shows the NEXT store
+// (the requester moved on at c_acc), on the update path, with nothing pending that C_IDLE would
+// serve first. The tag row and the data pair are read for every store shown in a PASS clock
+// (pa_rd, speculative: the current store's merge has its data_q* in this clock already).
+wire        pa_rd = (ST_ACC != 0) && (cst == C_PASS) && st_chk && c_req && c_write && !c_instr && c_stream;
+wire        pa_ok = pa_rd && st_posted && r_cb && st_merge && !r_line && !st_snooped &&
+                    !err_hold && !store_inv_lost && st_upd_ok && !wk_push &&
+                    !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done);
+assign      c_acc = wr_take || pa_ok;
 // the FSM's acceptance of an update-path store, term for term: it must
 // name exactly the cycle the C_IDLE write branch takes that path
-assign wr_accept_upd = (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
-                       c_req && !ack_r && !err_hold && !store_inv_lost &&
-                       !dr_active && st_upd_ok;
+assign wr_accept_upd = ((cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
+                        c_req && !ack_r && !err_hold && !store_inv_lost &&
+                        !dr_active && st_upd_ok) || pa_ok;
 
 // a push reads its set's tags (the way's address) through port A
 assign tag_ridx  = ((cst == C_PUSH) || (cst == C_WLOOK)) ? {1'b0, p_set} :
@@ -878,6 +913,14 @@ wire [31:0] data_hit = (hit_way == 2'd0) ? data_q0 :
 wire [31:0] data_hit_h = (hit_way == 2'd0) ? data_h0 :   // (mis-one) the next longword of the hit way
                          (hit_way == 2'd1) ? data_h1 :
                          (hit_way == 2'd2) ? data_h2 : data_h3;
+// (st-acc) a merge in the clock before this store's accept wrote the array at the edge its data
+// was read: the kept merge data stands in for the pair's longwords it wrote (the same way)
+wire  [7:0] st_lo = {r_row[5:0], r_addr[3:2]};
+wire  [7:0] st_hi = {r_row[5:0], r_addr[3:2] + 2'd1};
+wire [31:0] data_hit_b  = (mw_v  && mw_way == hit_way && mw_a  == st_lo) ? mw_d  :
+                          (mw2_v && mw_way == hit_way && mw2_a == st_lo) ? mw2_d : data_hit;
+wire [31:0] data_hit_hb = (mw_v  && mw_way == hit_way && mw_a  == st_hi) ? mw_d  :
+                          (mw2_v && mw_way == hit_way && mw2_a == st_hi) ? mw2_d : data_hit_h;
 
 // The merge lands in the first C_PASS cycle of an update-path store: the
 // tag row and the four ways' words were read with the acceptance (the
@@ -913,8 +956,8 @@ wire [31:0] data_hway = (r_hway == 2'd0) ? data_q0 : (r_hway == 2'd1) ? data_q1 
 // (move16line) a line read hit: longword r_beat + 1 of the hit way goes out in C_LOOK (the
 // hit's clock, r_beat = 0) and the two C_LRD clocks after it
 wire   line_rd   = r_line && (((cst == C_LOOK) && look_take) || ((cst == C_LRD) && (r_beat != 2'd3)));
-assign cd_rd_en  = rd_accept | wr_accept_upd | push_rd | line_rd;
-assign cd_pair   = rd_accept | wr_accept_upd;   // (mis-one) a lookup reads the pair
+assign cd_rd_en  = rd_accept | wr_accept_upd | pa_rd | push_rd | line_rd;
+assign cd_pair   = rd_accept | wr_accept_upd | pa_rd;   // (mis-one) a lookup reads the pair
 assign cd_ridx   = push_rd ? {1'b0, p_set, p_rb[1:0]} :
                    line_rd ? {r_bank, r_row[5:0], r_beat + 2'd1} :
                              {c_instr, a_set, c_addr[3:2]};
@@ -954,14 +997,14 @@ assign cd_we     = ((cst == C_FILL) && r_issued && m_ack && !r_noalloc) ? (4'd1 
 assign cd_widx   = st_merge  ? {1'b0, r_row[5:0], r_addr[3:2]} :
                    st_mergel ? {1'b0, r_row[5:0], r_beat} :
                                {r_bank, r_row[5:0], r_beat};
-assign cd_wdat   = st_merge         ? (r_mis ? mis_merge_lo(data_hit, r_wdata, r_size, r_off)
-                                             : lw_merge(data_hit, r_wdata, r_size, r_off)) :
+assign cd_wdat   = st_merge         ? (r_mis ? mis_merge_lo(data_hit_b, r_wdata, r_size, r_off)
+                                             : lw_merge(data_hit_b, r_wdata, r_size, r_off)) :
                    st_mergel        ? wline_beat :
                    (cst == C_FILLW) ? fill_beat :
                                       m_rdata;
 // (mis-one) a misaligned store's bytes in the next longword, written in the same clock
 assign cd_we2    = (st_merge && r_mis) ? (4'd1 << hit_way) : 4'd0;
-assign cd_wdat2  = mis_merge_hi(data_hit_h, r_wdata, r_size, r_off);
+assign cd_wdat2  = mis_merge_hi(data_hit_hb, r_wdata, r_size, r_off);
 
 
 
@@ -982,6 +1025,7 @@ always @(posedge clk) begin
 		st_chk <= 0;
 		st_flow <= 0;
 		st_posted <= 0;
+		st_lat <= 0; mw_v <= 0; mw2_v <= 0; mw_way <= 0; mw_a <= 0; mw2_a <= 0; mw_d <= 0; mw2_d <= 0;
 		r_cb <= 0;
 		p_set <= 0; p_mask <= 0; p_way <= 0; p_ph <= 0; p_rb <= 0; p_wb <= 0;
 		p_req <= 0; p_tag <= 0; p_ret <= P_IDLE;
@@ -1008,6 +1052,10 @@ always @(posedge clk) begin
 		cinv_done <= 0;
 		vinv_done <= 0;
 		post_err <= 0;
+		// (st-acc) this clock's merge, for the next store's bypass
+		mw_v  <= st_merge;           mw_way <= hit_way;
+		mw_a  <= {r_row[5:0], r_addr[3:2]};           mw_d  <= cd_wdat;
+		mw2_v <= st_merge && r_mis;  mw2_a <= {r_row[5:0], r_addr[3:2] + 2'd1}; mw2_d <= cd_wdat2;
 		if (!wk_pend) wk_chk <= 1'b0;
 		if (ci_inv) ci_inv_pend <= 0;
 
@@ -1131,6 +1179,7 @@ always @(posedge clk) begin
 							r_cb <= (COPYBACK != 0) && c_cb && st_post_ok;
 							st_chk <= 1;
 							st_flow <= 1;
+							st_lat <= 1;
 							winv_pend <= 0;
 							if (st_post_ok) begin
 								// acknowledged next cycle; the drain
@@ -1155,6 +1204,7 @@ always @(posedge clk) begin
 						r_wdata <= c_wdata;
 						r_line <= c_line; r_wline <= c_wline;   // (move16line)
 						r_fc <= c_fc;
+						st_lat <= 1;
 						if (st_post_ok) begin
 							st_posted <= 1;
 							ack_r <= 1;
@@ -1233,6 +1283,7 @@ always @(posedge clk) begin
 					// it merged and the line is dirty; memory is not written
 					st_posted <= 0;
 					st_flow   <= 0;
+					st_lat    <= 0;
 					r_cb      <= 0;
 					r_beat    <= 2'd1;
 					cst <= r_line ? C_MERGEL : C_IDLE;   // (move16line: the line's other three longwords)
@@ -1253,6 +1304,7 @@ always @(posedge clk) begin
 					dr_wline  <= r_wline;
 					st_posted <= 0;
 					st_flow   <= 0;
+					st_lat    <= 0;
 					r_beat    <= 2'd1;
 					cst <= (winv_pend && (s_stb || store_inv_lost)) ? C_WINV :
 					       (r_line && st_merge) ? C_MERGEL : C_IDLE;
@@ -1274,14 +1326,38 @@ always @(posedge clk) begin
 					if (st_posted) post_err <= 1;
 					st_posted <= 0;
 					st_flow <= 0;
+					st_lat <= 0;
 					cst <= (winv_pend && (s_stb || store_inv_lost))
 					       ? C_WINV : C_IDLE;
 				end
 				else if (m_ack) begin
 					st_posted <= 0;
 					st_flow <= 0;
+					st_lat <= 0;
 					cst <= (winv_pend && (s_stb || store_inv_lost))
 					       ? C_WINV : C_IDLE;
+				end
+				// (st-acc) the next store, taken in this clock: the update-path acceptance of C_IDLE,
+				// written after the branches above so its latches win over the merged store's exit
+				if (pa_ok) begin
+					r_row <= a_row;
+					r_tag <= a_tag;
+					r_addr <= c_addr;
+					r_size <= c_size;
+					r_off <= c_addr[1:0];
+					r_mis <= in_line_mis;
+					r_wdata <= c_wdata;
+					r_line <= c_line; r_wline <= c_wline;
+					r_fc <= c_fc;
+					r_cb <= (COPYBACK != 0) && c_cb && st_post_ok;
+					st_chk <= 1;
+					st_flow <= 1;
+					st_lat <= 1;
+					winv_pend <= 0;
+					st_posted <= 1;
+					ack_r <= 1;
+					r_beat <= 2'd0;
+					cst <= C_PASS;
 				end
 			end
 

@@ -263,6 +263,20 @@ module tb_dmastress;
 		$display("  interrupts: %0d raised, %0d taken by the handler", n_irq, {rep_hi, rep_lo});
 		if ({rep_hi, rep_lo} < n_irq / 2) begin errors = errors + 1; $display("FAIL: most interrupts were lost"); end
 	end
+	// (M8 round 5, st-acc) the store stream clock by clock from TRACE_T (ps) for TRACE_N CPU clocks:
+	// WB's hand-over, the bus unit's port and pointers, the cache's acceptance and merge
+	parameter TRACE_T = 0;
+	parameter TRACE_N = 0;
+	integer trn = 0;
+	always @(posedge clk_cpu) if (TRACE_N != 0 && $time >= TRACE_T && trn < TRACE_N) begin trn = trn + 1;
+		$display("  %0t pc %h | wb st_v %b @%h %h | mem req %b wr %b @%h %h acc %b ack %b flt %b | sb cnt %0d ip %0d rp %0d wp %0d out %0d sp_on %b spw %b | dc cst %0d c_req %b acc %b pa_ok %b merge %b lat %b posted %b dr %b | dq %b",
+		         $time, dbg_pc, dut.core.core.g_bus.u_bcu.st_v, dut.core.core.g_bus.u_bcu.st_addr, dut.core.core.g_bus.u_bcu.st_data,
+		         dut.core.core.mem_req, dut.core.core.mem_write, dut.core.core.mem_addr, dut.core.core.mem_wdata, dut.core.core.mem_acc, dut.core.core.mem_ack, dut.core.core.mem_flt,
+		         dut.core.core.g_bus.u_bcu.sb_cnt, dut.core.core.g_bus.u_bcu.sb_ip, dut.core.core.g_bus.u_bcu.sb_rp, dut.core.core.g_bus.u_bcu.sb_wp, dut.core.core.g_bus.u_bcu.st_out,
+		         dut.core.core.g_bus.u_bcu.sp_on, dut.core.core.g_bus.u_bcu.spw_ack,
+		         dut.core.g_cache.cache.cst, dut.core.g_cache.cache.c_req, dut.core.g_cache.cache.c_acc, dut.core.g_cache.cache.pa_ok, dut.core.g_cache.cache.st_merge,
+		         dut.core.g_cache.cache.st_lat, dut.core.g_cache.cache.st_posted, dut.core.g_cache.cache.dr_active, dut.core.core.g_bus.u_bcu.dq_v);
+	end
 	reg started = 0;
 	always @(posedge clk_cpu) if (dbg_pc[31:20] == 12'h408) started <= 1;
 	always @(posedge clk_cpu) if (started && !(dbg_pc[31:20] == 12'h408 || dbg_pc < 32'h00040000)) begin

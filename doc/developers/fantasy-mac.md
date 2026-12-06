@@ -5741,3 +5741,84 @@ seconds, noise; the decoder is CPU-bound, as the profile said, and the partition
 default. Lesson for the next chain: a
 faster drain moves merges into clocks the fast path was never asked about; the refusal rules want
 re-reading whenever the store pace changes.
+
+### 2026-12-06: M8 round 5 - a store a clock (st-acc)
+
+The design, written before the code. Today a store hit costs two clocks because the bus unit
+issues the FIFO's next store on the ACK, and the ack comes a clock after the accept. One a clock
+needs the bus unit to know about the accept in the accept clock: **`c_acc`**, a new combinational
+output of the data cache ("the store on the port is taken"), threaded through the compat and the
+core to the bus unit as `mem_acc`, where it ends in registers only (the issue pointer and the
+`mem_*` registers) - never at the core's exception mux, the path that made `c_ack` registered.
+On `mem_acc` the bus unit presents the next FIFO entry at once (the issue pointer `sb_ip`
+advances; the pop, `sb_rp` and `sb_vld`, stays on the ack, so the forwarding lookup and the
+overlap test keep a store until the cache has merged it - a pop at the accept would open a
+one-clock window in which a read of the same longword saw neither the FIFO entry nor the merged
+copy). The cache accepts a store in the PASS clock of the store before it when that one MERGES
+into a copyback line (`pa_ok`: st_merge, r_cb, not a line store, no snooped window, the new
+store on the update path, nothing pending) - the FSM stays in C_PASS with the new store's
+latches; a store that misses hands itself to the drain and the next one waits in C_IDLE as
+before; write-through and non-posted stores keep the old pace (and the pass uses the LATCHED
+request, `st_lat`, since the bus unit moves on). The next store's data read at the accept edge
+and the current store's merge write at the same edge can meet on one longword: the merge's
+data is kept for a clock (`mw_*`) and bypassed into the next merge. The snoop window flag is per
+store (set at the new store's accept, the current store's PASS-clock snoop is judged live). The
+MMU keys `pass_hold` to the logical request (`pass_la`): a new address gets its fresh lookup
+instead of the previous request's held translation. Split transfers keep the ack-driven pieces,
+with the request dropped for a clock after an accept so the cache cannot take a piece twice. The
+whole thing sits behind a cache parameter `ST_ACC` (MegaMac 1; a requester that holds a store
+level-wise until the ack must not see the PASS-accept).
+
+**Built and measured (01:40).** `ap040_cache.v` (c_acc, pa_rd/pa_ok, st_lat, the mw_* bypass,
+parameter ST_ACC), `ap040_mmu.v` (pass_la), `ap040_pipe_tg68k_compat.v` / `ap040_island.v` /
+`ap040_pipe_core.v` (the wire and the switch, the island's default 1), `ap040_pipe_bcu.v` (ACC:
+sb_ip, st_out, spw_ack, go_acc; and nx_wb - WB posts a store a clock and the stream issues one a
+clock one step behind, so the entry wanted at an accept is the one being written in that very
+clock: it is presented straight from WB's hand-over). `move16_asm/pipe4c.s` = the store-heavy
+windows (1, 2, 8, 9, 14, 15, 1 and 9 at 2 mod 4). TRACE=5 of the C call: the nine stores of the
+call (the argument push, bsr, link, six movem registers) are accepted and acknowledged in ten
+consecutive clocks, `dc 1/1 c6` every clock - a store a clock, as designed. The windows: four
+aligned pushes 19.0 -> 12.7 (the misses still drain, but the next store no longer waits for the
+idle clock), the C call 43.1 -> 41.1 only, the bit reader 35.1 unchanged, link/push/pop/unlk and
+push/push/pop/pop 12.7 unchanged, the C call at 2 mod 4 53.2 -> 48.1, push/push/pop/pop at 2 mod
+4 17.1 -> 16.1. The call gains little because WB hands the stores over one a clock anyway (nine
+clocks for nine stores either way) and the old drain overlapped with that; what the stream saved
+is the tail. **The call's 41 clocks are now 20 clocks of reads at two each** (the two loads, six
+pops, unlk, rts) **and 10 of stores** - item B is the whole remaining prize on the aligned side.
+
+**Item B, the read a clock, sized:** `ap040_ea_fetch.v` keeps ONE read outstanding (`rd_pend`;
+a new request only with `!rd_pend || rd_ack`), the fast path answers in the clock after the
+request and the bus unit registers `rd_ack`, so EA-fetch sees the answer two clocks after the
+request and issues the next one in that clock: two a read, pipelined by nothing. One a clock needs
+either a combinational fast answer (the copy's RAM output through the extract mux into the core's
+operand path in one clock - the kind of path that made c_ack registered) or two reads in flight
+with tags through EA-fetch's step function, the movem sequencer, the bus unit's slot and the
+forwarding tests (a second read issued before the first is known to hit, replayed on a miss).
+The second is the right one and a design item of its own, not tonight's.
+
+The first `misalign.s` run on the stream hung (33 minutes without a verdict): a taken store's ack
+arrives a clock after its accept, by which time the port is down (no next store) or shows a later
+one, and the bus unit's `done` wanted `mem_req` - the last store of every burst was never seen as
+done, `st_out` never returned to 0, and the next read waited for ever (the C-call window had not
+shown it because its reads came behind a burst whose last ack landed while the port still showed
+a store). `done` now also takes an ack while a taken store is outstanding (`st_pend`).
+
+**Then the real lesson (02:30).** The interrupt stress still failed - the exception frame's words
+lost - and the trace of the bus unit around the first interrupt showed why: the compat never sets
+the core's `STORE_POST`, so the island's bus unit runs in the MIX mode (posted stores through
+`sp_v`, synchronous ones held on `st_v`), where my ACC switch was OFF (`ACC = STORE_POST ? ST_ACC
+: 0`). The bus unit still ran round 4's chain and held every store on the port through its PASS
+clock - and the cache, with ST_ACC on, took the SAME store a second time in that clock (the
+"nine stores in ten clocks" trace was that double acceptance), and the second acknowledge popped
+the NEXT store unaccepted. Hence a lost word, and the "measurement" was an artifact. Fixed
+structurally: the bus unit tells the cache which requests are the stream's (`mem_stream` ->
+`c_stream`: a FIFO store presented by the ACC issue, never a level-held synchronous store, a
+split piece or another requester) and the PASS-accept needs it; the stream is enabled for the
+MIX mode (`ACC` from STORE_BUF too, `nx_wb` from `sp_v`). TRACE=5 of the C call on the real stream:
+the nine stores accepted and acknowledged one a clock, clocks 61-69, the FIFO never above three.
+pipe4c: the C call 43.1 -> 41.1, the bit reader 35.1, link/push/pop/unlk 12.7, push/push/pop/pop
+12.7 (two stores never form a stream), four aligned pushes 19.0 (misses drain), four pops 13.1,
+the C call at 2 mod 4 53.2 -> 54.1 (its two line-crossing stores now wait for the stream to be
+acknowledged before their pieces go, item C), push/push/pop/pop at 2 mod 4 17.1 -> 15.1. The
+stream pays in bursts longer than the FIFO; the call's clocks are its reads. misalign, the
+interrupt stress and the full stress pass on it; the battery runs.

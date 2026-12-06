@@ -475,6 +475,22 @@ verbatim so upstream merges stay easy:
   average 2.41 (r4 2.35, r3b 1.92; Permute 1.77, Towers 1.91), FPU 1.07, colour 1.34/1.50 - round 4
   final on the board with the unstuff at 5:53 (r3b 8:06).** Two Vivado builds in parallel are
   fine (16 CPUs / 31 GB in the VM, ~2 cores and 5 GB a build). History "2026-12-05 (afternoon)".
+- **M8 round 5, item A: a store a clock (st-acc, 2026-12-06 night; bench-confirmed, not yet built).**
+  The data cache says in the accept clock that it took a store (`c_acc` -> compat -> core -> bus
+  unit `mem_acc`) and accepts the NEXT store in the PASS clock of one that merged into a copyback
+  line (`pa_ok`); the bus unit presents the FIFO's next store at the accept (issue pointer `sb_ip`,
+  `st_out` acks pending, the pop stays on the ack), WB's hand-over store straight from its port when
+  the array has nothing newer (`nx_wb`), and tells the cache which requests are the stream's
+  (`mem_stream`/`c_stream`: never a level-held store - the first version took a level-held store twice
+  and lost the exception frame). The MMU keys `pass_hold` to the logical request (`pass_la`). Switch:
+  island `ST_ACC` (default 1), compat `AP040_ST_ACC`, cache `ST_ACC`, bus unit `ACC`. **FACT: the
+  island's bus unit runs in the MIX mode** (the compat never sets the core's `STORE_POST`; posted
+  stores come through `sp_v`, synchronous ones are held on `st_v`). TRACE=5: nine stores a clock each.
+  pipe4c.s (the store windows): C call 43.1 -> 41.1, four pops at 2 mod 4 17.1 -> 15.1, the rest flat -
+  the stream pays in bursts longer than the FIFO; a read a clock (item B) and the line-crossing store
+  whole (item C) are the next two. Traps met on the way: a taken store's ack with the port down
+  (`st_pend` in `done`), the pointer advanced twice for a WB-presented store. `tb_dmastress` has
+  TRACE_T/TRACE_N (the stream clock by clock). History "2026-12-06: M8 round 5".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

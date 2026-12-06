@@ -63,6 +63,14 @@ module ap040_pipe_bcu
 	// translation off); a bus error on one is fatal (st_err).  0: the FIFO
 	// is never used and everything is as before, clock for clock.
 	parameter MIX = 0,
+	// MegaMac M8 round 5 (st-acc, 2026-12-06; with POST): the memory side says in the SAME clock
+	// that it took the store on the port (mem_acc, the data cache's c_acc), and the FIFO's next
+	// store is presented at the next edge - the issue pointer sb_ip runs ahead of the pop (sb_rp,
+	// on the ack), st_out counts the stores taken and not yet acknowledged. A store a clock on
+	// hits. A split store (pieces) waits until nothing is outstanding and runs the old way, with
+	// the request dropped for the clock after each piece's accept (the cache would take a piece
+	// still on the port twice). 0: the two-clock chain of round 4 (the next store on the ack).
+	parameter ACC = 0,
 	// findings/catchup/plan.md step 1: store-to-load forwarding.  1: at the
 	// data read path's lookup, the read is compared with WB's store and the
 	// FIFO's, youngest first; if the youngest one it overlaps covers it
@@ -196,6 +204,8 @@ module ap040_pipe_bcu
 	output reg        mem_lock,   // the read in progress is a locked RMW's read
 	output reg        mem_rb,     // the store in progress is a locked write-back (debug)
 	input             mem_ack,
+	input             mem_acc,     // (ACC) the store on the port is taken this clock
+	output            mem_stream,  // (ACC) the store on the port is the stream's: the requester moves on at mem_acc
 	input      [31:0] mem_rdata,
 	input      [95:0] mem_rline,  // (move16line) a line read's longwords 1..3
 	input             mem_flt,
@@ -223,6 +233,9 @@ reg        sb_ln [0:SB_N-1];    // (move16line) a line store, longwords 1..3 in 
 reg [95:0] sb_dx [0:SB_N-1];
 reg [PW-1:0] sb_rp, sb_wp;
 reg [PW:0]   sb_cnt;
+reg [PW-1:0] sb_ip;          // (ACC) the next entry to present
+reg [PW:0]   st_out;         // (ACC) stores taken by the memory side, ack pending
+reg          spw_ack;        // (ACC) a split piece was taken: the request is down, its ack is awaited
 
 assign sb_full = (POST || MIX) ? (sb_cnt == SB_N[PW:0]) : 1'b0;
 assign sb_busy = (sb_cnt != 0) || (mem_req && mem_write);
@@ -265,9 +278,33 @@ wire idle    = !mem_req;         // (a new request never starts in the ack clock
 // two clocks instead of four (MMU, accept, ack, idle): pipe4.s four pushes 19 -> 11 clocks.
 // A read or a fetch still waits for the low clock (idle), as does a store after a fault
 // or a split transfer (the contract in the header holds for everything but this chain).
-wire sb_more = (POST || MIX) && done && (kind == K_ST) && k_fifo && !sp_on && !mem_flt && (sb_cnt >= 3'd2);
-wire [PW-1:0] sb_ix = sb_more ? sb_rp + 1'b1 : sb_rp;
-wire go_fifo = (POST || MIX) && ((idle && !sp_on && (sb_cnt != 0)) || sb_more);
+wire sb_more = (ACC == 0) && (POST || MIX) && done && (kind == K_ST) && k_fifo && !sp_on && !mem_flt && (sb_cnt >= 3'd2);
+// (st-acc) the stream on the accept: acc_st = the whole store on the port is taken this clock,
+// acc_sp = a split piece is; the entry to present next is sb_ip, or the one after it in the
+// accept clock; a split entry goes out only with nothing outstanding (its pieces run the old way)
+wire acc_st = (ACC != 0) && mem_req && mem_write && (kind == K_ST) && k_fifo && !sp_on && mem_acc;
+wire acc_sp = (ACC != 0) && mem_req && mem_write && (kind == K_ST) && k_fifo &&  sp_on && mem_acc;
+// only such a store may be taken by the cache in the PASS clock of the one before it: a
+// level-held store (MIX's synchronous ones, a split piece, any requester without ACC) would be
+// taken twice - the first st-acc run lost the exception frame's words that way
+assign mem_stream = (ACC != 0) && mem_req && mem_write && (kind == K_ST) && k_fifo && !sp_on;
+wire [PW:0]   st_unis = sb_cnt - st_out;                                  // entries not yet presented
+wire [PW-1:0] sb_nx   = sb_ip + 1'b1;
+wire [PW-1:0] sb_ixa  = acc_st ? sb_nx : sb_ip;
+// WB posts a store a clock and the stream issues one a clock, one step behind: the next entry is
+// being written into the array in the very clock it is wanted. So the store WB hands over THIS
+// clock (st_v) is presented straight from its port when the array has nothing else to offer
+// (nx_wb); it is in the array from the next clock, as every forwarding test expects
+wire          nx_wb    = ((POST && st_v) || (MIX && sp_v)) && (acc_st ? (st_unis == 1) : (st_unis == 0));
+wire          nx_avail = (acc_st ? (st_unis >= 2) : (st_unis != 0)) || nx_wb;
+wire [31:0]   nx_a = nx_wb ? st_addr : sb_a[sb_ixa];
+wire  [1:0]   nx_s = nx_wb ? st_size : sb_s[sb_ixa];
+wire          nx_l = nx_wb ? st_line : sb_ln[sb_ixa];
+wire          nx_split = !nx_l && (crosses(tc_e, tc_p, nx_a, nx_s) || misal(nx_a, nx_s, 1'b1));
+wire          go_acc   = (ACC != 0) && (POST || MIX) && !sp_on && !spw_ack && nx_avail && (idle || acc_st) &&
+                         !(nx_split && ((st_out != 0) || acc_st));
+wire [PW-1:0] sb_ix = (ACC != 0) ? sb_ixa : (sb_more ? sb_rp + 1'b1 : sb_rp);
+wire go_fifo = (ACC != 0) ? go_acc : ((POST || MIX) && ((idle && !sp_on && (sb_cnt != 0)) || sb_more));
 wire go_sync = !POST && idle && !sp_on && st_v && !((DONE_REG != 0) && st_done_q) && (sb_cnt == 0);
 wire go_st   = go_fifo || go_sync;
 // A read goes from the slot, never in the clock it is requested: EA-fetch
@@ -279,10 +316,16 @@ assign rd_data_c   = rd_fwd2 ? fw2_data : rd_fwd ? fw_data : rd_fast_data;   // 
 // (MIX) nor while WB holds a store it posts: it is older than any fetch,
 // and a refetch after self-modifying code (WB's wb_smc, in that very
 // clock) must not read the code before the store lands (smc.s)
-wire go_if   = idle && !sp_on && !go_st && !go_rd && f_req && !(MIX && sp_wait);
+wire go_if   = idle && !sp_on && !go_st && !go_rd && f_req && !(MIX && sp_wait) &&
+               !((ACC != 0) && ((st_out != 0) || spw_ack));   // (st-acc) a store's ack still to come: it would be taken as the fetch's
 assign f_gnt = go_if;
 
-wire done    = mem_req && (mem_ack || mem_flt);
+// (st-acc) the ack of a taken store arrives a clock after its accept, when the port is down (no next
+// store) or shows a later store (st_pend: the count of acks still to come); a split piece's with the
+// request dropped (spw_ack). The first misalign.s run on the stream hung on exactly that: the last
+// store's ack, with the port down, was never seen as done and st_out never returned to 0.
+wire st_pend = (ACC != 0) && (st_out != 0);
+wire done    = (mem_req || spw_ack || st_pend) && (mem_ack || mem_flt);
 
 //--------------------------------------------------------------- page-crossing split
 // (sp_on .. sp_acc: declared with the port logic above)
@@ -321,7 +364,7 @@ wire       sp_fin = !sp_on || mem_flt || (sp_i == sp_nm1);   // the transfer end
 // it, as the FIFO's next store does (sp_more; a fault ends the transfer: sp_fin): a line-crossing
 // longword on a 2-mod-4 stack is two word pieces at two clocks each instead of four
 wire       sp_more = done && !sp_fin;
-wire       go_sp  = (idle && sp_on) || sp_more;              // the next byte (first priority)
+wire       go_sp  = (idle && sp_on && !spw_ack) || sp_more;  // the next byte (first priority; st-acc: not the taken one again)
 wire [1:0] sp_n   = sp_more ? sp_i + 2'd1 : sp_i;            // ... its index
 wire [31:0] sp_rd = sp_w ? {sp_acc[15:0], mem_rdata[15:0]} :
                    (sp_s == SZ_L) ? {sp_acc, mem_rdata[7:0]} : {16'd0, sp_acc[7:0], mem_rdata[7:0]};
@@ -458,6 +501,7 @@ always @(posedge clk) begin
 		mem_line <= 1'b0; mem_wline <= 96'd0; rd_dline <= 96'd0; dq_ln <= 1'b0;
 		kind <= K_ST; k_fifo <= 1'b0;
 		sb_rp <= '0; sb_wp <= '0; sb_cnt <= '0;
+		sb_ip <= '0; st_out <= '0; spw_ack <= 1'b0;
 		dq_v <= 1'b0; dq_a <= 32'd0; dq_s <= SZ_L; dq_f <= 3'd5; dq_l <= 1'b0; mem_lock <= 1'b0;
 		rd_ack <= 1'b0; rd_data <= 32'd0; rd_err <= 1'b0; rd_atc <= 1'b0; f_atc <= 1'b0; rd_ma <= 1'b0;
 		f_ack <= 1'b0; f_data <= 32'd0; f_err <= 1'b0;
@@ -497,15 +541,28 @@ always @(posedge clk) begin
 			rd_ack <= 1'b1; rd_data <= rd_data_c;
 			rd_err <= 1'b0; rd_atc <= 1'b0; rd_ma <= 1'b0;
 		end
+		// (st-acc) the accept: the pointer and the count move, the port drops unless the next
+		// store goes out below (go_acc's g_st then raises it again); a piece's request drops
+		// for its ack
+		if (acc_st) begin sb_ip <= sb_nx; mem_req <= 1'b0; end
+		if (acc_sp) begin mem_req <= 1'b0; spw_ack <= 1'b1; end
+		if ((ACC != 0) && (POST || MIX))
+			st_out <= st_out + ((acc_st || (go_acc && nx_split)) ? 1'b1 : 1'b0)
+			                 - ((done && kind == K_ST && sp_fin && k_fifo) ? 1'b1 : 1'b0);
+		if (go_acc && nx_split) sb_ip <= sb_ixa + 1'b1;   // a split entry is issued whole (its pieces follow the old way)
+		// (a store presented from WB's hand-over, nx_wb, IS entry sb_ip resp. sb_nx: the pointer moves
+		// at its accept like any other - a second advance here skipped an entry, the first st-acc bug)
 		// completion
 		if (done && !sp_fin) begin
 			// a byte of a split transfer: on to the next
 			mem_req <= 1'b0;
+			spw_ack <= 1'b0;
 			sp_i <= sp_i + 2'd1;
 			sp_acc <= sp_w ? {8'd0, mem_rdata[15:0]} : {sp_acc[15:0], mem_rdata[7:0]};
 		end else if (done) begin
-			mem_req <= 1'b0;
+			if (!((ACC != 0) && (kind == K_ST) && k_fifo && !sp_on)) mem_req <= 1'b0;   // (st-acc: the port shows a later store)
 			sp_on <= 1'b0;
+			spw_ack <= 1'b0;
 			case (kind)
 				K_ST: begin
 					if (k_fifo) begin
@@ -530,11 +587,12 @@ always @(posedge clk) begin
 		end else if (go_st) begin : g_st
 			// the store WB holds (stable until st_done), or the FIFO's oldest
 			logic [31:0] a, d; logic [1:0] z; logic ln;
-			a = go_fifo ? sb_a[sb_ix] : st_addr; d = go_fifo ? sb_d[sb_ix] : st_data; z = go_fifo ? sb_s[sb_ix] : st_size;
-			ln = go_fifo ? sb_ln[sb_ix] : st_line;   // (st-chain: sb_ix = the next entry in the ack clock)
+			// (st-acc: a FIFO store from the array, or WB's own hand-over of this clock, nx_wb)
+			a = (go_fifo && !nx_wb) ? sb_a[sb_ix] : st_addr; d = (go_fifo && !nx_wb) ? sb_d[sb_ix] : st_data; z = (go_fifo && !nx_wb) ? sb_s[sb_ix] : st_size;
+			ln = (go_fifo && !nx_wb) ? sb_ln[sb_ix] : st_line;   // (st-chain: sb_ix = the next entry in the ack clock)
 			mem_req <= 1'b1; kind <= K_ST; k_fifo <= go_fifo; mem_write <= 1'b1; mem_instr <= 1'b0; mem_lock <= 1'b0;
-			mem_fc <= go_fifo ? sb_f[sb_ix] : st_fc; mem_rb <= go_fifo ? sb_b[sb_ix] : st_rb;
-			mem_line <= ln; mem_wline <= go_fifo ? sb_dx[sb_ix] : st_dline;   // (move16line: a line never splits)
+			mem_fc <= (go_fifo && !nx_wb) ? sb_f[sb_ix] : st_fc; mem_rb <= (go_fifo && !nx_wb) ? sb_b[sb_ix] : st_rb;
+			mem_line <= ln; mem_wline <= (go_fifo && !nx_wb) ? sb_dx[sb_ix] : st_dline;   // (move16line: a line never splits)
 			if (!ln && (crosses(tc_e, tc_p, a, z) || misal(a, z, 1'b1))) begin
 				sp_on <= 1'b1; sp_w <= wsplit(a, z); sp_i <= 2'd0; sp_s <= z; sp_a <= a; sp_d <= d;
 				mem_addr <= a;

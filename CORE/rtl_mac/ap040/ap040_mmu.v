@@ -468,29 +468,41 @@ wire pass_ok = c_req && !c_flt && !need_walk && !ttr_fault && !atc_fault &&
 reg        pass_hold;
 reg [31:0] pass_pa;
 reg        postok_q;
+// MegaMac M8 round 5 (st-acc, 2026-12-06): the hold is keyed to the LOGICAL request it was taken
+// for (pass_la / pass_w / pass_sz). The bus unit now presents the next store the clock after the
+// cache took the last one, before that one's ack: a new request under a hold must get its own
+// fresh lookup, not the previous request's translation (the hold's purpose, a MOVEC to TC or a
+// TTR under a long-held request, is kept for an unchanged request).
+reg [31:0] pass_la;
+reg        pass_w;
+reg  [1:0] pass_sz;
+wire       pass_same = (c_addr == pass_la) && (c_write == pass_w) && (c_size == pass_sz);
+wire       pass_held = pass_hold && pass_same;
 wire       postok_now = c_write && !c_lock &&
                         (ttr_hit ? (!ttr_w && !ttr_cm[1]) : (tc_e && atc_hit && !h_cm[1]));
 always @(posedge clk) begin
 	if (!nreset) begin
 		pass_hold <= 1'b0;
 		postok_q  <= 1'b0;
+		pass_la <= 32'd0; pass_w <= 1'b0; pass_sz <= 2'd0;
 	end else if (ce) begin
-		if (pass_hold) begin
+		if (pass_held) begin
 			if (m_ack || !c_req) pass_hold <= 1'b0;
 		end else if (pass_ok && !m_ack) begin
 			pass_hold <= 1'b1;
 			pass_pa   <= pa_out;
+			pass_la   <= c_addr; pass_w <= c_write; pass_sz <= c_size;
 			postok_q  <= postok_now;
-		end
+		end else pass_hold <= 1'b0;
 	end
 end
-assign m_postok = pass_hold && postok_q;
+assign m_postok = pass_held && postok_q;
 
-assign m_req   = pass_hold ? c_req : pass_ok;
+assign m_req   = pass_held ? c_req : pass_ok;
 assign m_write = c_write;
 assign m_instr = c_instr;
 assign m_size  = c_size;
-assign m_addr  = pass_hold ? pass_pa : pa_out;
+assign m_addr  = pass_held ? pass_pa : pa_out;
 assign m_wdata = c_wdata;
 assign m_line  = c_line;       // (move16line)
 assign m_wline = c_wline;

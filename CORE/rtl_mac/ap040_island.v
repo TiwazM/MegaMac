@@ -81,6 +81,10 @@ module ap040_island
 	parameter MISPLIT     = 0,      // 2 = reads only (a bisection setting; the FP hang of 2026-10-26 was ap040_ea_fetch's, not the split's)
 	// copyback for the Zorro RAM pages the MMU (or a TTR) marks CM = 01; needs POST_STORES
 	parameter COPYBACK    = 0,
+	// MegaMac M8 round 5 (st-acc, 2026-12-06): a store a clock - the data cache takes the next
+	// store in the PASS clock of one that merged, the bus unit issues on the accept. On by default
+	// in this, MegaMac's island (mac_bus.v and every bench get it); 0 = the two-clock chain.
+	parameter ST_ACC      = 1,
 	// 1: writes are acknowledged when queued (see above); 0: when done
 	parameter WRITE_BUF   = 0,
 	// 1: Fast RAM accesses and line fills through the fp_* port (see above)
@@ -758,7 +762,8 @@ ap040_pipe_tg68k_compat #(
 	.AP040_BTB(BTB),
 	.AP040_MISPLIT(MISPLIT),
 	.AP040_COPYBACK(COPYBACK),
-	.AP040_MACBUS(MACBUS)
+	.AP040_MACBUS(MACBUS),
+	.AP040_ST_ACC(ST_ACC)
 ) core (
 	.clk(clk_cpu),
 	.nreset(c_nreset),

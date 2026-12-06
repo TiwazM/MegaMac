@@ -69,6 +69,9 @@ module ap040_pipe_tg68k_compat
 	// back when the line is evicted or pushed.  0: write-through as before.
 	// Needs AP040_POST_STORES = 1 and the internal caches.
 	parameter AP040_COPYBACK     = 0,
+	// MegaMac M8 round 5 (st-acc): the data cache takes a store a clock (ap040_cache.v ST_ACC)
+	// and the bus unit issues on the cache's accept (ap040_pipe_bcu.v ACC). 0: as before.
+	parameter AP040_ST_ACC       = 0,
 	// findings/btb/plan.md: IF's branch target buffer.  0: none.
 	parameter AP040_BTB          = 0,
 	// findings/loadstore/plan.md step 1: late-operand load dispatch.  0: none.
@@ -299,6 +302,7 @@ wire        mm_line;                    // MegaMac (move16line)
 wire [95:0] mm_wline, mm_rline;
 wire  [2:0] mm_fc;
 wire        mm_ack, mm_nocache, mm_postok, mm_cb, mm_walk;
+wire        mm_acc, mm_stream;   // (st-acc)
 wire        wk_pend, wk_wait;   // (copyback) the walker waits for a push of its set
 wire        sweep_busy;         // (copyback) a CINV/CPUSH sweep holds new walks off
 // MegaMac (sonic-coh): the DMA agent shares the cache's wk_* port with the walker. The
@@ -468,7 +472,8 @@ ap040_pipe_core #(
 	.BTFN(AP040_BTFN),
 	.PRECISE(AP040_PRECISE),
 	.MISPLIT(AP040_MISPLIT),
-	.SB_MMU(AP040_SB_MMU)
+	.SB_MMU(AP040_SB_MMU),
+	.ST_ACC(AP040_ST_ACC)
 ) core (
 	.clk(clk),
 	.nreset(nreset),
@@ -491,6 +496,8 @@ ap040_pipe_core #(
 	.mem_fc(mem_fc),
 	.mem_lock(mem_lock),
 	.mem_ack(mem_ack),
+	.mem_acc(mm_acc),                // (st-acc) the cache took the store on the port this clock
+	.mem_stream(mm_stream),          // (st-acc) ... and this store is the stream's
 	.mem_rdata(mem_rdata),
 	.mem_flt(mem_flt),
 	.mem_atc(mem_flt_mmu),
@@ -883,7 +890,8 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		.POST_STORES(AP040_POST_STORES),
 		.FILL_CHANNEL(AP040_FILL_CHANNEL),
 		.IFP(IFP_ON ? 1 : 0),
-		.COPYBACK(AP040_COPYBACK)
+		.COPYBACK(AP040_COPYBACK),
+		.ST_ACC(AP040_ST_ACC)
 	) cache (
 		.clk(clk),
 		.nreset(nreset),
@@ -929,6 +937,8 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		.s_stb(snp_stb),
 		.s_addr(snp_addr),
 		.c_ack(mm_ack),
+		.c_acc(mm_acc),                 // (st-acc)
+		.c_stream(mm_stream),
 		.c_rdata(mm_rdata),
 
 		.m_req(b_req),

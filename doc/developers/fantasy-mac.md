@@ -6045,4 +6045,4 @@ their pace); pipe4b's bubble pass 280.8 both (no crossing in it).
 
 **Proof.** misalign, misalign_nc, fwd, dmastress 6/6 (both stacks, DMA + interrupts), upstream 86/86
 (the programs with LDX on), run.sh 16/16, pfstress 6/6, funimp_isl 16/16, rand_isl (four seeds, three
-interrupt settings, no mismatch); the stale set runs. Build M8-r5d-R6, fresh, from these sources.
+interrupt settings, no mismatch), stale p1-p5 + the race. Build M8-r5d-R6, fresh, from these sources.

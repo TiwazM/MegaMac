@@ -513,7 +513,7 @@ verbatim so upstream merges stay easy:
   pieces, `st_pres` entries, `sb_ah`/`last_ack`); before it waited for every outstanding ack and ran
   level-held pieces. A posted store's fault is fatal either way; WB's synchronous stores and reads keep
   the `sp_on` split. pipe4: the C call at 2 mod 4 54.2 -> 35.2 (aligned 34.2), the CRC call 49.7 -> 43.7,
-  the bit reader at 2 mod 4 45.1 -> 40.1, the rest identical. Battery clean (stale pending). Trap:
+  the bit reader at 2 mod 4 45.1 -> 40.1, the rest identical. Battery clean. Trap:
   tb_move16's TRACE_PASS counts windows from 0. History "2026-12-06 (evening)". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the

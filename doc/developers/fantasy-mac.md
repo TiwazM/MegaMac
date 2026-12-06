@@ -5966,3 +5966,11 @@ without a re-roll - the fresh placement was the cure; the incremental high-reuse
 for a change of 13 % new cells in the island's band (a rule: incremental for small island changes and
 firmware-free re-rolls, fresh when the island grows a structure). Saved with `fw/`; not loaded yet.
 M8-r5c-R6 (item B + vramfp-lutram, the second checkout `~/megamac-wt2`) builds in parallel.
+
+**Build M8-r5c-R6, fresh, item B + vramfp-lutram (2026-12-06 16:25):** met timing at **+0.348 ns** (WHS
++0.033; cpu_clk +0.367, the hr_rwds output is the WNS), **82,847 LUTs** (r5b 96,143: -13,296; LUT RAM
+2,220) and 53,406 flip-flops (-4,200), 177.5 BRAM tiles, 50 minutes in the second checkout
+`~/megamac-wt2` beside r5b. The read cache's arrays are in the distributed RAM table of the synthesis log,
+the write queue `q_mem` still dissolves ("invalid write to RAM": the 56-bit concatenation written under
+`v_push`; ~900 flops, the next small diet) and the framework's uart ring buffer as always. Saved with
+`fw/`; not loaded yet. The design is at 62 % of the LUTs for the first time since M6.

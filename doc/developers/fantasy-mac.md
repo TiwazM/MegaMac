@@ -5821,4 +5821,10 @@ pipe4c: the C call 43.1 -> 41.1, the bit reader 35.1, link/push/pop/unlk 12.7, p
 the C call at 2 mod 4 53.2 -> 54.1 (its two line-crossing stores now wait for the stream to be
 acknowledged before their pieces go, item C), push/push/pop/pop at 2 mod 4 17.1 -> 15.1. The
 stream pays in bursts longer than the FIFO; the call's clocks are its reads. misalign, the
-interrupt stress and the full stress pass on it; the battery runs.
+interrupt stress and the full stress pass on it; the whole battery passed (misalign_nc, fwd,
+dmastress 6/6, stale p1-p5 + race, upstream 86/86, run.sh 16/16, pfstress 6/6, funimp_isl
+16/16, rand_isl), commit 809d247.
+
+**Build M8-r5a-R6** from M8-r4b-R6 (NO_REF_SYNTH): met timing at +0.020 (r4b +0.374; the
+physopt log's last paths are the bus unit's `st_out`/`sp_s`/`mem_req` and the cache's `c_acc`,
+so the accept chain is on the critical path), 95.2k LUTs, 177.5 BRAM tiles. Not yet on the board.

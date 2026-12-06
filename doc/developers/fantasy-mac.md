@@ -5827,4 +5827,6 @@ dmastress 6/6, stale p1-p5 + race, upstream 86/86, run.sh 16/16, pfstress 6/6, f
 
 **Build M8-r5a-R6** from M8-r4b-R6 (NO_REF_SYNTH): met timing at +0.020 (r4b +0.374; the
 physopt log's last paths are the bus unit's `st_out`/`sp_s`/`mem_req` and the cache's `c_acc`,
-so the accept chain is on the critical path), 95.2k LUTs, 177.5 BRAM tiles. Not yet on the board.
+so the accept chain is on the critical path), 95.2k LUTs, 177.5 BRAM tiles. **Boots on the board
+(2026-12-06 09:45, HDMI capture: the Finder with the restored windows, the QDAccel INIT in
+place) = the REF.** Speedometer and the unstuff follow.

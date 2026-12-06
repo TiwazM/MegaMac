@@ -490,7 +490,9 @@ verbatim so upstream merges stay easy:
   the stream pays in bursts longer than the FIFO; a read a clock (item B) and the line-crossing store
   whole (item C) are the next two. Traps met on the way: a taken store's ack with the port down
   (`st_pend` in `done`), the pointer advanced twice for a WB-presented store. `tb_dmastress` has
-  TRACE_T/TRACE_N (the stream clock by clock). History "2026-12-06: M8 round 5".
+  TRACE_T/TRACE_N (the stream clock by clock). Build M8-r5a-R6 from M8-r4b-R6 at +0.020 (the
+  accept chain is on the critical path), 95.2k LUTs; **boots on the board (2026-12-06 09:45) = the
+  REF.** History "2026-12-06: M8 round 5".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

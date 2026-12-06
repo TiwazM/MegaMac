@@ -43,6 +43,7 @@ SRC="$R/ap040_pipe_pkg.sv $(ls $W/rtl/*.v)"
 python3 hoist_iverilog13.py iverilog -g2012 -I $R -o $W/hoist.vvp tb_fdiv_irq.sv $SRC > /dev/null
 pass=0; fail=0
 what=${1:-all}
+DEFS=${DEFS:-}            # extra -D flags, e.g. DEFS=-DLDX=1 (the programs leg with LDX on; M8 item B, 2026-12-06)
 
 if [ $what = all ] || [ $what = benches ]; then
 	echo "== the benches with inline programs"
@@ -50,7 +51,7 @@ if [ $what = all ] || [ $what = benches ]; then
 		n=$(basename $f .v)
 		case $n in *prog*|*compat*|*l1_wbuf*|*reset*) continue;; esac     # (reset: a bench-side compile error with our ports)
 		extra=""; grep -q "tb_fpu_stub" $f && extra="$U/tb_fpu_stub.v"
-		if iverilog -g2012 -I $R -I $U -o $W/up/$n.vvp $f $extra $SRC > $W/up/$n.clog 2>&1 &&
+		if iverilog -g2012 $DEFS -I $R -I $U -o $W/up/$n.vvp $f $extra $SRC > $W/up/$n.clog 2>&1 &&
 		   timeout 120 vvp $W/up/$n.vvp 2>&1 | grep -q "ALL TESTS PASSED"; then pass=$((pass+1))
 		else echo "  FAIL $n"; fail=$((fail+1)); fi
 	done
@@ -58,9 +59,9 @@ fi
 
 if [ $what = all ] || [ $what = programs ]; then
 	echo "== the assembled programs (three legs)"
-	( cd $U && iverilog -g2012 -I $R -o $W/up/prog_lc.vvp tb_ap040_pipe_prog.v $SRC > $W/up/prog_lc.clog 2>&1 )
-	( cd $U && iverilog -g2012 -DFPU_STUB -I $R -o $W/up/prog_stub.vvp tb_ap040_pipe_prog.v tb_fpu_stub.v $SRC > $W/up/prog_stub.clog 2>&1 )
-	( cd $U && iverilog -g2012 -DFPU_REAL -I $R -o $W/up/prog_fpr.vvp tb_ap040_pipe_prog.v $SRC > $W/up/prog_fpr.clog 2>&1 )
+	( cd $U && iverilog -g2012 $DEFS -I $R -o $W/up/prog_lc.vvp tb_ap040_pipe_prog.v $SRC > $W/up/prog_lc.clog 2>&1 )
+	( cd $U && iverilog -g2012 $DEFS -DFPU_STUB -I $R -o $W/up/prog_stub.vvp tb_ap040_pipe_prog.v tb_fpu_stub.v $SRC > $W/up/prog_stub.clog 2>&1 )
+	( cd $U && iverilog -g2012 $DEFS -DFPU_REAL -I $R -o $W/up/prog_fpr.vvp tb_ap040_pipe_prog.v $SRC > $W/up/prog_fpr.clog 2>&1 )
 	for s in $U/pipe_asm/*.s; do
 		n=$(basename $s .s)
 		[ -f $U/pipe_asm/$n.exp ] || continue

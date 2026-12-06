@@ -494,7 +494,8 @@ verbatim so upstream merges stay easy:
   accept chain is on the critical path - an incremental build with 93 % of r4b's cells in place, so
   the next island build starts from r4b or a re-rolled r5a), 95.2k LUTs; **boots on the board
   (2026-12-06 09:45) = the REF; Speedometer integer average 2.41 -> 2.44 (KWhet 7.12, Dhry 1.68,
-  Towers 1.95), FPU 1.07 -> 1.10, CPU 1.73 and the colour rows flat.** History "2026-12-06: M8 round 5".
+  Towers 1.95), FPU 1.07 -> 1.10, CPU 1.73 and the colour rows flat; the unstuff 5:53 -> ~5:50 (noise).**
+  History "2026-12-06: M8 round 5".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

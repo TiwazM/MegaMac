@@ -5836,6 +5836,8 @@ Sort 1.73, Sieve 2.23 flat, Permute 1.77 -> 1.76 - the call-heavy rows gained 1-
 nothing, as pipe4c predicted (the stream pays only in bursts longer than the FIFO). FPU average
 1.07 -> 1.10 (FFT 0.94, KWhet 1.20 -> 1.26, Matrix 1.10), Math 25.54 -> 26.59. Colour 0.61 / 0.55
 / 0.79 / 1.36 / 1.51 (average 0.96; r4b 1.34 / 1.50), Graf 0.55, Disk 3.03, PR 1.18. Nothing lost.
-The unstuff follows. The build was incremental in Vivado's high-reuse mode (93 % of the cells, 82 %
+**The unstuff on M8-r5a-R6: about 5:50** (r4b 5:53, r4 6:10, r3b 8:06; the hard disk, Expander at
+4096 KB) - one percent, inside the run-to-run noise: StuffIt's decoder streams few stores in a row,
+its clocks are the reads of the call frames (item B) and the line-crossing stores (item C). The build was incremental in Vivado's high-reuse mode (93 % of the cells, 82 %
 of the nets on r4b's placement; the new accept chain fitted into what was left, hence +0.020): the
 next island build starts from r4b or a re-rolled r5a with margin, not from this checkpoint.

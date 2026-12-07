@@ -6302,3 +6302,8 @@ keys did meanwhile; the modifier register's Shift bit is the Shift the Mac has b
 can enter the FIFO in one clock. Bench `tb_keyboard.vhd` (in run.sh): 20 cases - letters, ":", ";", "@",
 Shift+":" with the shift key released or pressed while the key is down, the register. Needs a core
 build (a VHDL change): goes into the next one with if-room.
+
+**The SONIC under walloc (2026-12-07 evening, M8-r5h-R6): a 110 MB FTP get with Fetch 4.0.3 at ~360 KB/s,
+no error** - nine minutes of received frames, their DMA and the coherency handshakes, Fetch's disk
+writes alongside, through the CPUSHA sweeps that now push every store-allocated line: the model's
+eight-frame ring absorbs the 55 us waits. The watch item of the walloc battery is closed on the board.

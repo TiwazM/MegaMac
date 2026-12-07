@@ -537,7 +537,12 @@ verbatim so upstream merges stay easy:
   **Second touch (WALLOC = 2, the island's default, 2026-12-07):** a drained copyback store miss records
   its line (`wm_a[0:3]`), only a store missing a recorded line allocates: the frames keep every gain,
   the sieve (pipe4c window 9, the Byte sieve) is one percent off the drain where first touch was +40 %.
-  tb_move16 `TB_WALLOC`. History "2026-12-07". EA-fetch keeps a second read in flight (`rq1_*`; the next
+  tb_move16 `TB_WALLOC`. **lrd-dirty (2026-12-07, 234fd2f):** a MOVE16 source read that HIT a DIRTY line
+  re-fetched memory's older line when a DMA write to a neighbour line snooped the row during the four
+  beats (move16line's C_LRD rule; on the board since 2026-10-30; pfstress `nopush +dma+irq` seed 0
+  caught it under second touch) - a dirty way keeps its copy now. Battery clean; build M8-r5g-R6 fresh
+  at +0.165 / 83.3k LUTs. Watch: the DMA coherency wait reaches ~55 us during a CPUSHA sweep (every
+  allocated line is dirty now). History "2026-12-07". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

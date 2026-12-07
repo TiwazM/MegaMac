@@ -6208,3 +6208,11 @@ the timing into the one-clock window (the age-gated experiment passed by shiftin
 (cpu_clk +0.165, WHS +0.036), **83,315 LUTs**, 53,527 flip-flops, 50 minutes, no re-roll; `elab_check`
 first. Saved with `fw/`; not loaded (the battery on these sources runs). M8-r5f-R6 (second touch without
 lrd-dirty) stays unloaded.
+
+**Battery on second touch + lrd-dirty, all clean:** misalign, misalign_nc, fwd, dmastress 6/6, pfstress 6/6
+(the failing case passes; seeds 1 and 2 passed even without the fix - the one-clock window), stale
+p1-p5 + race, run.sh 16/16, funimp 16/16, rand, upstream 86/86. Watch item: pfstress's worst DMA
+coherency wait is 1,384-1,545 bus clocks (~55 us) in the CPUSHA variants (r5d: 79-214) - the handshake
+is served from C_IDLE only, and a CPUSHA sweep now pushes every store-allocated line before it gets
+there (r5d's drains left those lines clean). The SONIC model buffers eight frames, the board's flood
+test is the check; serving the handshake between the sweep's rows is the fix if it bites.

@@ -6258,3 +6258,21 @@ brackets, the Quadra 840AV record on the right of his screen):** CPU 2.45 (2.45;
 7 % (the bench said 1 %: the board's fills cost more than the bench's RAM) and kept every other row.
 Against the 40 MHz Quadra 840AV the integer rows are 23 % ahead, the FPU 3 % behind, the drawing rows
 (the ROM into the VRAM) at two thirds.
+
+**The band (2026-12-07 evening, for the 45 MHz question):** `report_timing -slack_lesser_than 1.6` on
+r5h's routed checkpoint (`~/megamac-builds/M8-r5h-R6/tim/band.tcl`, the clustering in the session
+log): 329 cpu_clk paths within 1.6 ns of the 23.79 ns period, and **290 of them start at ONE register, the
+data ATC's block RAM of the fast path (`mmu/g_dfp.datc_reg_0`)**: its read-out in the answer clock feeds
+the translation and cache verdict, the verdict the pipe's stall chain, and the chain reaches - at 33-44
+levels, 22-23 ns - the bus unit's issue (`mem_addr` 64 paths, +0.227; `mem_fc/size/kind/req/line`), the
+instruction fetch's registers (`f_fa` 32 paths +0.171, `fpc` +0.435, `m_end/m_tg/m_f` +0.925, `infl*`,
+`q`, `qm`, `qerr`), the IFP's address and the instruction ATC's port. The remaining 33 paths are
+`exe_o -> fw_data` (+0.517, 30 levels): fwd2's cover and extraction from WB's store in the answer clock,
+still `f_cov`'s 12-bit compares (fwd-mask changed the lookup-clock search only). Histogram (0.2 ns
+bins from 0): 6, 20, 40, 60, 41, 92, 33, 37. So 45 MHz (22.2 ns, -1.6 ns) is not a constraint and not
+one path but one MECHANISM with two sinks: (a) the verdict's reach into the instruction fetch - IF could
+take the stall of the previous clock (it runs ahead through its queue; a registered stall costs a clock
+only when the queue is empty), which retires ~200 of the paths; (b) the verdict's issue of the next
+request in the same clock (the read-a-clock chain, 44 levels) - a speculative issue with a cancel, or
+the verdict a clock earlier; plus (c) fwd2 on masks. A round of its own ("M8 round 6: the clock"),
+with the island benches as the proof, after the functional rounds.

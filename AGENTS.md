@@ -556,7 +556,15 @@ verbatim so upstream merges stay easy:
   MEGA65 keys by their LABELS with the Mac's Shift synthesised (":" = Shift+";", Shift+":" = "[", "@" =
   Shift+2, "*" = Shift+8, "+" = Shift+"=", Shift+2 = '"', ...; `sh_sent`/`sh_key`/`kcode`) - until then
   by position (":" typed ";"); MegaPPC's `megappc_keys.vhd` had the labels since 2026-12-06, this never.
-  Bench `tb_keyboard` (run.sh). History "2026-12-07 (evening): the keys by their labels". EA-fetch keeps a second read in flight (`rq1_*`; the next
+  Bench `tb_keyboard` (run.sh). History "2026-12-07 (evening): the keys by their labels".
+- **if-room + fwd2 on masks (2026-12-07 night; battery clean, build M8-r5i-R6 fresh at +0.265, cpu_clk
+  +0.335, 84.7k LUTs - with the keyboard):** `ap040_inst_fetch.v` `IF_ROOMQ`: the fetch request judges the
+  queue's room from the registered count, not this clock's `consume_nf` (ID's stall carried the data
+  verdict into `f_fa`/`fpc`/`m_*`); clock-identical on pipe.s/pipe4/pipe4c. `fw2_ok` through `cov_m`. The
+  fetch paths are off the ten worst; what remains for 45 MHz is the data ATC's RAM -> the bus unit's
+  issue (`mem_addr`). `IF_SOON` (core/compat/island, 1): 0 hung tb_dmastress - left on. RULE: the DMA
+  stress is run through `run_dmastress.sh` (it runs dmastress2/4.hex; the bare dmastress.hex "hangs"
+  on every build). History "2026-12-07 (night)". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

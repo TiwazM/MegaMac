@@ -73,6 +73,7 @@ module ap040_pipe_tg68k_compat
 	// and the bus unit issues on the cache's accept (ap040_pipe_bcu.v ACC). 0: as before.
 	parameter AP040_ST_ACC       = 0,
 	parameter AP040_WALLOC       = 0,   // MegaMac M8 round 5 (walloc): the data cache allocates on a copyback store miss
+	parameter AP040_IF_SOON      = 1,   // MegaMac M8 (if-room): 0 = the fetch request ignores the redirect-soon hold
 	// MegaMac M8 round 5 item B (rdq2): two reads in flight (ap040_ea_fetch.v RDQ, the bus unit's slot)
 	parameter AP040_RDQ          = 0,
 	// findings/btb/plan.md: IF's branch target buffer.  0: none.
@@ -462,7 +463,7 @@ ap040_pipe_core #(
 	.L1_AW(2),
 	.RESET_FROM_VECTORS(1),
 	.BUS(1),
-	.HAS_FPU(AP040_HAS_FPU), .REDIR_REG(AP040_REDIR_REG),
+	.HAS_FPU(AP040_HAS_FPU), .REDIR_REG(AP040_REDIR_REG), .IF_SOON(AP040_IF_SOON),
 	.IRQ(1),
 	.CINV(1),
 	.IFP(IFP_ON ? 1 : 0),

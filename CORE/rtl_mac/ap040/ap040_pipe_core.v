@@ -41,6 +41,11 @@ module ap040_pipe_core
 	// memory-indirect JMP/JSR and a wrongly guessed Bcc/DBcc, in exchange for
 	// taking the memory acknowledge off the path into IF's prefetch queue)
 	parameter         REDIR_REG          = 1,
+	// MegaMac M8 (if-room, 2026-12-07): 0 = IF's fetch request ignores EA-fetch's "redirect soon"
+	// (eaf_redir_soon: the gap clock before a held redirect). That hold carries the data answer
+	// into the fetch request (an RTS's return address decides it: rts_ok) - r5h's worst paths. A
+	// fetch started in the gap clock is dropped by the redirect (fdrop) as any fetch in flight.
+	parameter         IF_SOON            = 1,
 	// 1: the interrupt inputs are live (the wrapper); 0: tied off (the L1
 	// benches leave ipl unconnected)
 	parameter         IRQ                = 0,
@@ -913,7 +918,7 @@ ap040_inst_fetch #(
 	// CINV/CPUSH of the instruction cache, the self-modifying-code refetch,
 	// PFLUSH and a MOVEC to the MMU's registers (pg_clear)
 	.btb_clear(pg_clear || wb_smc || (cinv_req && cinv_ic)),
-	.consume(id_consume), .consume_nf(id_consume_nf), .fetch_hold(pmmu_busy || eaf_redir_soon),
+	.consume(id_consume), .consume_nf(id_consume_nf), .fetch_hold(pmmu_busy || ((IF_SOON != 0) && eaf_redir_soon)),
 	.f_req(f_req), .f_addr(f_addr), .f_long(f_long), .f_gnt(f_gnt), .f_ack(f_ack), .f_data(f_data),
 	.f_err(f_err), .f_atc(f_atc),
 	.q_e0(q_e0), .q_e1(q_e1), .pf_addr(iff_addr), .pf_long(iff_long), .pf_atc(iff_atc),

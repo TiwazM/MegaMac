@@ -623,8 +623,10 @@ end
 
 // (fwd2) WB's store now against the slot's read now: a plain store (not a line, not
 // locked), the same function code, the read's bytes inside it
+// (fwd-mask: the cover by index and masks here too - this was the next path, exe_o -> fw_data)
 assign fw2_ok   = (FWD != 0) && dq_v && !dq_ln && !dq_l && wbs_v && wbs_ok && !wbs_line &&
-                  (wbs_fc == dq_f) && f_cov(wbs_addr, wbs_size, dq_a, dq_s);
+                  (wbs_fc == dq_f) && (wbs_addr[31:12] == dq_a[31:12]) &&
+                  cov_m(wbs_i0, wbs_i1, wbs_m0, wbs_m1, dq_a[11:2], bm0(dq_a[1:0], dq_s, 1'b0), bm1(dq_a[1:0], dq_s, 1'b0));
 assign fw2_data = f_ext(wbs_data, wbs_addr, wbs_size, dq_a, dq_s);
 
 integer k;

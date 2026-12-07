@@ -89,6 +89,11 @@ module ap040_island
 	// a miss (fetch, merge, dirty) instead of draining the store to the island. 0 = drain, 1 = every
 	// miss, 2 = the second touch of a line (2026-12-07: 1 cost Speedometer's Sieve a third).
 	parameter WALLOC      = 2,
+	// MegaMac M8 (if-room, 2026-12-07): 0 = the fetch request ignores EA-fetch's redirect-soon hold
+	// (the data answer reached IF's registers through it). Tried and withdrawn the same evening:
+	// tb_dmastress "2 +dma+irq" hung at $BA1C with an interrupt pending (a fetch started in the gap
+	// clock is not as harmless as fdrop makes it look); pipe.s gained nothing from it either. 1.
+	parameter IF_SOON     = 1,
 	// MegaMac M8 round 5, item B (rdq2, 2026-12-06): two reads in flight - the next read issues
 	// while one is outstanding (the next instruction's early read in an LDX dispatch clock, a
 	// MOVEM's next register, CMPM's second load), answered in order. 0 = one read at a time.
@@ -773,6 +778,7 @@ ap040_pipe_tg68k_compat #(
 	.AP040_MACBUS(MACBUS),
 	.AP040_ST_ACC(ST_ACC),
 	.AP040_WALLOC(WALLOC),
+	.AP040_IF_SOON(IF_SOON),
 	.AP040_RDQ(RDQ)
 ) core (
 	.clk(clk_cpu),

@@ -40,7 +40,15 @@ module ap040_inst_fetch
 	// followed by a fetch at the branch's target; the fetch's words after the
 	// branch are dropped and the branch's last word is marked for ID, which
 	// confirms or recovers.  0: no prediction, exactly as before.
-	parameter         BTB            = 0
+	parameter         BTB            = 0,
+	// MegaMac M8 (if-room, 2026-12-07): the fetch request judges the queue's room from the
+	// registered count alone, not from the words ID takes THIS clock (consume_nf, which comes
+	// through ID's stall from the data cache's verdict of the clock: r5h's ten worst paths ran
+	// from the data ATC's RAM into f_fa/fpc/m_* through it). The words being taken count as
+	// still there, so a fetch waits a clock when the queue is within two words of full; the
+	// queue runs ahead by six words, so ID sees no bubble. The pop and the append (nq, ncnt)
+	// keep this clock's consume. 0: as before.
+	parameter         IF_ROOMQ       = 1
 )
 (
 	input             clk,
@@ -164,6 +172,7 @@ wire  [1:0] want      = (LONG_ANY != 0 || !fa[1]) ? 2'd2 : 2'd1;
 wire        got       = infl && f_ack;                      // an answer this clock
 wire        use_ans   = got && !fdrop && !redirect_valid;  // ... that goes into the queue
 wire  [2:0] after_c   = redirect_valid ? 3'd0 : (qcnt - {1'b0, consume_nf});
+wire  [2:0] room_c    = (IF_ROOMQ != 0) ? (redirect_valid ? 3'd0 : qcnt) : after_c;   // (if-room)
 wire  [2:0] pend      = (!redirect_valid && infl && !fdrop) ? {1'b0, infl_n} : 3'd0;
 assign q_lo  = qpc;
 assign q_hi  = m_v ? m_end : fpc;
@@ -186,7 +195,7 @@ wire       bhit = (BTB != 0) && !redirect_valid && !m_v && bv[bix] &&
 // is outstanding (or it answers now)
 wire        want_req  = (running || redirect_valid) && !hold && !(redirect_valid && redirect_hold) &&
                         !(pstop && !redirect_valid) && !fetch_hold &&
-                        (!infl || f_ack) && (after_c + pend + 3'd2 <= QN);
+                        (!infl || f_ack) && (room_c + pend + 3'd2 <= QN);   // (if-room)
 assign f_req  = ce && want_req;
 assign f_addr = fa;
 assign f_long = (want == 2'd2);

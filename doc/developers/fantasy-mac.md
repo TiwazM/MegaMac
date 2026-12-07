@@ -6335,3 +6335,11 @@ an offscreen buffer copied to the screen; a Quadra 840AV does ~6-8 fps at 320x20
 is 1.14 of a Quadra 605 (the 840AV 1.18), the integer side 2.76, so the copy to the VRAM and the
 rasteriser's memory pattern (strided byte stores: the walloc second touch drains them) are where the
 frames are. A future measurement: the PC profile (pcprof.py) over a Quake minute.
+
+**Build M8-r5i-R6, fresh, if-room + fwd2 on masks + the keyboard by labels (2026-12-07 night):** met timing
+at **+0.265 ns** (cpu_clk **+0.335**, WHS +0.036), 84,726 LUTs (+1,300: the keyboard's second table and
+its 80 kept codes, the FIFO's two-entry push), 54,113 flip-flops, no re-roll. **The fetch paths are gone
+from the ten worst:** nine of the ten run from the data ATC's RAM to the bus unit's `mem_addr` (the
+issue, sink b of the band), the tenth is the forwarding search again at its new length. The band's
+sink (a) is retired as the analysis said; what is left for 45 MHz is the issue path, the hard one.
+Saved with `fw/`; not loaded; the battery runs.

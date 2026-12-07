@@ -6276,3 +6276,7 @@ only when the queue is empty), which retires ~200 of the paths; (b) the verdict'
 request in the same clock (the read-a-clock chain, 44 levels) - a speculative issue with a cancel, or
 the verdict a clock earlier; plus (c) fwd2 on masks. A round of its own ("M8 round 6: the clock"),
 with the island benches as the proof, after the functional rounds.
+
+**The unstuff on M8-r5h-R6: 4:58** (r5e 4:59, r5d 5:02, r4b 5:53, r3b 8:06) - second touch and lrd-dirty
+change nothing there (its frames allocate on the second push as on the first, its tables are read
+back), fwd-mask is clock-identical by design. Round 5's board line: 5:53 -> 4:58, -16 %.

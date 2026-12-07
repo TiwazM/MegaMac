@@ -6247,3 +6247,14 @@ The forwarding path is OFF the list: r5h's ten worst cpu_clk paths all start at 
 (36 levels, 8 of them CARRY4). The slack moved only +0.006 against r5g because that path is as long as the
 old one was; it is the next candidate (the verdict's gating of IF could take a registered copy). Saved
 with `fw/`; not loaded.
+
+**Speedometer on the second-touch build (2026-12-07 evening, Steve: "the last core" = M8-r5h-R6; r5e in
+brackets, the Quadra 840AV record on the right of his screen):** CPU 2.45 (2.45; 840AV 1.58), Graf 0.57
+(0.81), Disk 3.13 (1.69), Math 30.36 (24.03), PR 1.33 (1.34). Integer: KWhet 8.09 (8.10), Dhrystone 2.13
+(1.76), Towers 2.27 (1.63), Quicksort 2.11 (1.60), Bubble 1.86 (1.62), Queens 1.71 (1.58), Puzzle 2.43
+(1.64), Permute 2.06 (1.55), Int. Matrix 3.06 (1.61), **Sieve 2.09 (r5e 1.45, r5d 2.25; 840AV 1.47)**,
+**average 2.78 (r5e 2.72; 840AV 2.26)**. FPU 0.98 / 1.31 / 1.14, average 1.14 (840AV 1.18); colour 0.63 /
+0.56 / 0.82 / 1.40 / 1.57, average 1.00 (840AV 1.47). Second touch gave the Sieve its drain back within
+7 % (the bench said 1 %: the board's fills cost more than the bench's RAM) and kept every other row.
+Against the 40 MHz Quadra 840AV the integer rows are 23 % ahead, the FPU 3 % behind, the drawing rows
+(the ROM into the VRAM) at two thirds.

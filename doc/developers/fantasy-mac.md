@@ -6347,3 +6347,9 @@ Saved with `fw/`; not loaded; the battery runs.
 **On the board (2026-12-07 night, Steve loaded M8-r5i-R6): boots, "keys are fine"** - the labels type what
 they say, the synthesised Shift included. M8-r5i-R6 = the REF (if-room, fwd2 on masks, the keyboard by
 labels on top of r5h); Speedometer and the unstuff expected to match r5h.
+
+**Speedometer on M8-r5i-R6 (2026-12-07 23:37; r5h in brackets): CPU 2.41 (2.45), Graf 0.58, Disk 3.20, Math
+30.25, PR 1.34; KWhet 8.26 (8.09), Dhrystone 2.12 (2.13), Towers 2.23 (2.27), Quicksort 2.12, Bubble 1.86,
+Queens 1.71, Puzzle 2.42, Permute 2.03 (2.06), Int. Matrix 3.06, Sieve 2.09, average 2.79 (2.78); FPU
+1.13; colour 0.62 / 0.56 / 0.83 / 1.43 / 1.63 (16 bit 1.57), average 1.01.** r5h within noise, as the
+clock-identical benches said. **Steve: the drawing round first, the clock after.**

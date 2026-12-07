@@ -6203,3 +6203,8 @@ hit when the way is dirty, `st_merge` keeps merging); the line read did not. Fix
 clean line. Not walloc's bug - it has been on the board since move16line (2026-10-30), a BlockMove of
 freshly written data during SONIC or SCSI DMA could copy a stale line; second-touch allocation shifted
 the timing into the one-clock window (the age-gated experiment passed by shifting it out again).
+
+**Build M8-r5g-R6, fresh, second-touch walloc + lrd-dirty (2026-12-07 ~15:30):** met timing at **+0.165 ns**
+(cpu_clk +0.165, WHS +0.036), **83,315 LUTs**, 53,527 flip-flops, 50 minutes, no re-roll; `elab_check`
+first. Saved with `fw/`; not loaded (the battery on these sources runs). M8-r5f-R6 (second touch without
+lrd-dirty) stays unloaded.

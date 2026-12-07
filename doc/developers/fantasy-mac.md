@@ -6307,3 +6307,31 @@ build (a VHDL change): goes into the next one with if-room.
 no error** - nine minutes of received frames, their DMA and the coherency handshakes, Fetch's disk
 writes alongside, through the CPUSHA sweeps that now push every store-allocated line: the model's
 eight-frame ring absorbs the 55 us waits. The watch item of the walloc battery is closed on the board.
+
+### 2026-12-07 (night): if-room and fwd2 on masks - the first two steps toward the clock
+
+Steve: "we could try these two". **if-room** (`ap040_inst_fetch.v` `IF_ROOMQ`): the fetch request judged
+the queue's room with the words ID takes THIS clock (`after_c = qcnt - consume_nf`; `consume` is ID's
+and comes through its stall from the data cache's verdict of the clock) - r5h's worst paths ended in
+`f_fa`, `fpc`, `m_*` through it. Now the request uses the registered count alone (`room_c`): the words
+being taken count as still there, so a fetch waits a clock when the queue is within two words of full;
+the queue runs six words ahead, and pipe.s, pipe4 and pipe4c are clock-identical in every window
+(pipe.s 7.8 / 8.1 / 21.1 / 13.1 / 2.5 / 10.1 / 2.6 / 6.1 / 10.1 / 10.1 / 161.0 / 133.4). The pop and the
+append keep this clock's consume. **fwd2 on masks** (`ap040_pipe_bcu.v`): `fw2_ok`'s cover of the slot's
+read by WB's store through `cov_m` (r5h's second path group, `exe_o -> fw_data`). **IF_SOON** (core,
+compat, island): the fetch request's other data-side input is EA-fetch's `eaf_redir_soon` (an RTS's
+popped return address decides `rts_ok`, which decides the redirect); the knob to drop it from
+`fetch_hold` is there, OFF: with it the DMA + interrupt stress hung at $BA1C with an interrupt pending,
+and pipe.s gained nothing. A false alarm on the way: the bare `dmastress.hex` run by hand "hangs the
+same way" on every build - the script runs `dmastress2.hex`/`dmastress4.hex`; the stress is run through
+`run_dmastress.sh` only.
+
+**Quake on M8-r5h-R6 (Steve, 2026-12-07 evening): 3.9 fps**, and "it does not always take every keypress":
+at 256 ms a frame a tap shorter than a frame is pressed and released between two of the game's GetKeys
+polls, which is where Mac games read their keys - not the keyboard path (the matrix sweep is 1.1 ms,
+the FIFO 64 transitions, the ADB side two transitions per ~22 ms with the mouse moving). The frame
+rate is the data point: MacQuake is C with floating point per vertex and a software rasteriser into
+an offscreen buffer copied to the screen; a Quadra 840AV does ~6-8 fps at 320x200. Our FPU average
+is 1.14 of a Quadra 605 (the 840AV 1.18), the integer side 2.76, so the copy to the VRAM and the
+rasteriser's memory pattern (strided byte stores: the walloc second touch drains them) are where the
+frames are. A future measurement: the PC profile (pcprof.py) over a Quake minute.

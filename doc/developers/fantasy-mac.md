@@ -6248,7 +6248,7 @@ The forwarding path is OFF the list: r5h's ten worst cpu_clk paths all start at 
 old one was; it is the next candidate (the verdict's gating of IF could take a registered copy). Saved
 with `fw/`; not loaded.
 
-**Speedometer on the second-touch build (2026-12-07 evening, Steve: "the last core" = M8-r5h-R6; r5e in
+**Speedometer on the second-touch build (2026-12-07 evening, on M8-r5h-R6 - Steve loaded it himself and confirmed; r5e in
 brackets, the Quadra 840AV record on the right of his screen):** CPU 2.45 (2.45; 840AV 1.58), Graf 0.57
 (0.81), Disk 3.13 (1.69), Math 30.36 (24.03), PR 1.33 (1.34). Integer: KWhet 8.09 (8.10), Dhrystone 2.13
 (1.76), Towers 2.27 (1.63), Quicksort 2.11 (1.60), Bubble 1.86 (1.62), Queens 1.71 (1.58), Puzzle 2.43

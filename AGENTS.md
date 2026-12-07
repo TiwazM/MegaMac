@@ -548,7 +548,10 @@ verbatim so upstream merges stay easy:
   `bm1`, `ovl_m`, `cov_m`; the FIFO keeps index, index+1, index-1 and the masks per entry) - no adder and
   no magnitude compare on the lookup address: fwd-byte's seven carry chains sat on r5f's worst path
   (decode -> EA-fetch's address -> the search -> `fw_data`, 23.4 of 23.8 ns). History "2026-12-07
-  (afternoon)". EA-fetch keeps a second read in flight (`rq1_*`; the next
+  (afternoon)". **M8-r5h-R6 on the board 2026-12-07 evening (Steve loaded it) = the REF: boots;
+  Speedometer Sieve 1.45 -> 2.09, integer average 2.78 (Quadra 840AV 2.26), the rest flat; the unstuff
+  and the SONIC flood still to run.** The band (history "the band"): 290 of 329 near-period paths start at
+  the data ATC's fast-path RAM (the verdict into IF and the issue) - 45 MHz = "round 6: the clock". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

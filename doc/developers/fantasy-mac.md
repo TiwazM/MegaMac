@@ -6152,3 +6152,8 @@ strided stores; the fix is **second-touch allocation**: a drained store miss rec
 buffer of recent store-miss lines, and only a store that misses a line in that buffer allocates - the
 second push into a frame line allocates (the frame lines stay, as before), a stride that touches a line
 once drains as it always did.
+
+**The unstuff on M8-r5e-R6: 4:59** (r5d 5:02, r5c 5:09, r4b 5:53, r3b 8:06) - one percent for fwd-byte +
+first-touch walloc together: the decoder's frames were cached already, and whatever its table writes lost
+to the fills, its pops gained back. Second-touch allocation (next) keeps the frames and gives the
+strided stores their drain back.

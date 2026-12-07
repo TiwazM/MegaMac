@@ -6157,3 +6157,49 @@ once drains as it always did.
 first-touch walloc together: the decoder's frames were cached already, and whatever its table writes lost
 to the fills, its pops gained back. Second-touch allocation (next) keeps the frames and gives the
 strided stores their drain back.
+
+### 2026-12-07: second-touch write-allocate (walloc 2) and the sieve window
+
+`ap040_cache.v` WALLOC = 2 (the island's default now; tb_move16 `TB_WALLOC`): a drained copyback store
+miss records its line in `wm_a[0:3]` (a four-entry round robin), and `wal_start` needs `wm_hit` - only a
+store missing a line that a drained store missed recently allocates. pipe4c got window 9, the Byte sieve
+(8191 flags at $30000 set sequentially, then every prime's multiples cleared at its stride, one pass -
+ten ran past the bench's wall), the pattern that cost Speedometer's Sieve row a third on r5e:
+
+| pipe4c window (CPU clocks, the sieve raw) | drain (r5d) | first touch (r5e) | second touch |
+|---|---|---|---|
+| 3 link / push / pop / unlk | 12,986 | 8,272 | 8,267 |
+| 4 push / push / pop / pop | 12,995 | 8,275 | 8,271 |
+| 5 four aligned pushes | 19,466 | 7,253 | 7,253 |
+| 8 push/push/pop/pop at 2 mod 4 | 18,254 | 8,266 | 8,266 |
+| **9 the sieve, one pass** | **269,168** | **377,476 (+40 %)** | **272,255 (+1 %)** |
+| 1, 2, 6, 7 (the C calls, the pops) | | unchanged | unchanged |
+
+The bench reproduces the board (Sieve 2.25 -> 1.45 is -36 %), and the second touch keeps every stack
+gain with the sieve at one percent of the drain. pipe4's 21 windows: every first-touch gain kept (3 the CRC
+call 31.7, 8/9/13 8.1, 14/16 7.1, 20 404.7) and **window 21, Speedometer's real-size CPU test, 1115.5 ->
+1000.4** (r5c 1003.7: its streaming refill drains again, its pass keeps what the frames gained). misalign
+and a DMA stress case pass; the battery runs.
+
+**Build M8-r5f-R6, fresh, second-touch walloc on r5e's sources (2026-12-07 ~02:50):** met timing at
+**+0.057 ns** (cpu_clk +0.057 - the placement lottery: the same island logic placed at +0.461 in r5e; WHS
++0.036), **83,226 LUTs** (r5e 83,428: the recent-miss buffer costs nothing, the gate removed a little),
+53,526 flip-flops, 50 minutes, no re-roll. Saved with `fw/`; not loaded; the battery runs.
+
+**pfstress `nopush +dma+irq` FAILED on second touch - and the hole is older (lrd-dirty, 2026-12-07).** The
+battery on WALLOC = 2 passed everything but that case (check 2, the BlockMove copy's checksum); first
+touch and the drain pass it, DMA alone and interrupts alone pass it. The report (`fail5` names the first
+differing longword: marker = turn << 10 | index) pointed at line $14A70 of buffer B, copied from $10A70
+of A, both in cache row 39, and a row-39 probe of the whole failing turn (the bench's probe block with
+the row and the window changed, `work/tb_dmastress_p39b.sv`) showed it: A's line was merged dirty in way
+2 at 32.217 ms; the MOVE16 source read of it at 33.696 ms took 12 clocks instead of a hit's 6 and
+returned 486E5680, not 71863FAB, and 4 clocks into that read a DMA write to ANOTHER line of row 39 had
+snooped the row. move16line's C_LRD rule: "a snoop hit the row meanwhile: the line as read may predate
+it - take it from memory instead (no allocation)" - right for a clean line in a write-through world,
+wrong for a DIRTY one under copyback: its copy is the newest there is (a DMA write to the line itself
+pushes and invalidates it through the coherency handshake before it lands; the snoop was to a
+neighbour), and memory's copy is older. The normal read path already knew (`look_take` takes a snooped
+hit when the way is dirty, `st_merge` keeps merging); the line read did not. Fix: C_LRD re-fetches only a
+clean line. Not walloc's bug - it has been on the board since move16line (2026-10-30), a BlockMove of
+freshly written data during SONIC or SCSI DMA could copy a stale line; second-touch allocation shifted
+the timing into the one-clock window (the age-gated experiment passed by shifting it out again).

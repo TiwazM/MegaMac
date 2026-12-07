@@ -86,8 +86,9 @@ module ap040_island
 	// in this, MegaMac's island (mac_bus.v and every bench get it); 0 = the two-clock chain.
 	parameter ST_ACC      = 1,
 	// MegaMac M8 round 5 (walloc, 2026-12-06): the data cache allocates a copyback store's line on
-	// a miss (fetch, merge, dirty) instead of draining the store to the island. 0 = drain.
-	parameter WALLOC      = 1,
+	// a miss (fetch, merge, dirty) instead of draining the store to the island. 0 = drain, 1 = every
+	// miss, 2 = the second touch of a line (2026-12-07: 1 cost Speedometer's Sieve a third).
+	parameter WALLOC      = 2,
 	// MegaMac M8 round 5, item B (rdq2, 2026-12-06): two reads in flight - the next read issues
 	// while one is outstanding (the next instruction's early read in an LDX dispatch clock, a
 	// MOVEM's next register, CMPM's second load), answered in order. 0 = one read at a time.

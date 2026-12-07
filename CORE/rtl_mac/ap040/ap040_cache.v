@@ -67,6 +67,12 @@ module ap040_cache
 	// first (C_PUSH, P_WAL). The drain stays for: write-through pages, line stores, a snooped
 	// window, a dirty victim while a table walk owns the master, a fill the snoop spoiled
 	// (C_TAGW does not validate: the store drains then), a fill error. 0: every miss drains.
+	// 2 (2026-12-07, SECOND TOUCH): only a store that misses a line a drained store missed recently
+	// allocates (wm_*: the last four such lines). On the board, 1 cost Speedometer's Sieve a third
+	// (2.25 -> 1.45): its marking loop stores one byte per line at large strides over 8 KB, and every
+	// such store fetched a line and evicted a dirty one where the drain took ~5 clocks. The second
+	// push into a frame line allocates (the frames stay cached as with 1); a stride that touches a
+	// line once drains as it always did.
 	parameter WALLOC = 0
 )
 (
@@ -1015,9 +1021,20 @@ wire look_victim_dirty = (COPYBACK != 0) && !r_noalloc && !r_row[6] && db[r_row[
 // draining - with the channel, no drain in flight (the fill must not overtake a store it may
 // read; the read path's rule), the window not snooped, and the victim (rq) clean or pushable
 wire wal_vdirty = (COPYBACK != 0) && db[r_row[5:0]][rq];
-wire wal_start  = (WALLOC != 0) && (COPYBACK != 0) && (FILL_CHANNEL != 0) && (cst == C_PASS) && st_chk &&
-                  st_posted && r_cb && !r_line && !st_merge && !st_snooped && fill_ok && !dr_active &&
-                  !(wal_vdirty && walk_busy);
+// (WALLOC 2) the lines of the last four drained copyback store misses
+reg  [27:0] wm_a [0:3];
+reg   [3:0] wm_v;
+reg   [1:0] wm_p;
+wire        wm_hit = (wm_v[0] && (wm_a[0] == r_addr[31:4])) || (wm_v[1] && (wm_a[1] == r_addr[31:4])) ||
+                     (wm_v[2] && (wm_a[2] == r_addr[31:4])) || (wm_v[3] && (wm_a[3] == r_addr[31:4]));
+wire wal_miss   = (COPYBACK != 0) && (cst == C_PASS) && st_chk && st_posted && r_cb && !r_line && !st_merge;
+wire wal_start  = (WALLOC != 0) && (COPYBACK != 0) && (FILL_CHANNEL != 0) && wal_miss && !st_snooped &&
+                  fill_ok && !dr_active && !(wal_vdirty && walk_busy) && ((WALLOC == 1) || wm_hit);
+always @(posedge clk)
+	if (!nreset) begin wm_v <= 4'd0; wm_p <= 2'd0; end
+	else if (ce && (WALLOC == 2) && wal_miss && !wal_start) begin   // a copyback store miss that drains: its line
+		wm_a[wm_p] <= r_addr[31:4]; wm_v[wm_p] <= 1'b1; wm_p <= wm_p + 2'd1;
+	end
 
 // dirty bits: set by a copyback store's merge, cleared when the way is
 // pushed (or its push fails) and when a fill replaces the line
@@ -1725,9 +1742,15 @@ always @(posedge clk) begin
 				endcase
 				if (snoop_fill_row) lrd_snooped <= 1;
 				if (r_beat != 2'd3) r_beat <= r_beat + 2'd1;
-				else if (lrd_snooped || snoop_fill_row) begin
+				else if ((lrd_snooped || snoop_fill_row) && !((COPYBACK != 0) && !r_row[6] && db[r_row[5:0]][r_hway])) begin
 					// a snoop (a DMA write) hit the row meanwhile: the line as read may
-					// predate it - take it from memory instead (no allocation)
+					// predate it - take it from memory instead (no allocation).
+					// MegaMac 2026-12-07 (lrd-dirty): NOT when the hit way is DIRTY - its copy is the
+					// newest there is (a DMA write to the line itself pushes and invalidates it through
+					// the coherency handshake first; the snoop was to another line of the row), and
+					// memory's copy predates it: pfstress nopush +dma+irq copied a stale line into
+					// buffer B that way (found with second-touch walloc, which shifted the timing into
+					// the window; the hole is move16line's, on the board since 2026-10-30)
 					r_beat <= 0; r_issued <= 0;
 					if (FILL_CHANNEL != 0 && fill_ok) begin fill_req <= 1; cst <= C_FILLC; end
 					else cst <= C_FILL;

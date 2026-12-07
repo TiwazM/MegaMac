@@ -67,7 +67,7 @@ start:	move.l	#$80008000,d0
 	; the test code to RAM at $9D00
 	lea	code(pc),a0
 	lea	$9D00,a1
-	move.l	#511,d1
+	move.l	#767,d1			; (3 KB: the sieve window grew the code past 2 KB)
 .cp:	move.l	(a0)+,(a1)+
 	dbra	d1,.cp
 	cpusha	bc			; (walloc, 2026-12-06) the copied code to memory: the data cache allocates on a store miss now
@@ -118,6 +118,9 @@ start:	move.l	#$80008000,d0
 	jsr	$9D00+(sect9-code)	; push/push/pop/pop at 2 mod 4
 	move.w	#0,$50F3DFF0
 	addq.l	#2,a7
+	move.w	#1,$50F3DFF0
+	jsr	$9D00+(sect16-code)	; 9: the Byte sieve (Speedometer's Sieve row)
+	move.w	#0,$50F3DFF0
 	move.w	#$600D,$50F3DFF2
 stop:	bra	stop
 
@@ -140,6 +143,7 @@ code:	bsr.w	sect1
 	bsr.w	sect9
 	bsr.w	sect14
 	bsr.w	sect15
+	bsr.w	sect16
 	rts
 	; 1: the six-register C function
 sect1:	move.l	#1024,d7
@@ -300,6 +304,33 @@ sect15:	move.l	#1024,d7
 	move.l	(a7)+,d3
 	subq.l	#1,d7
 	bne.b	.l15
+	rts
+	; 16 (window 9, 2026-12-07): the Byte sieve, Speedometer's Sieve row - 8191 flags at $30000 (8 KB,
+	; twice the data cache) set sequentially, then the multiples of every prime cleared at its stride;
+	; one pass. The row fell 2.25 -> 1.45 on the board with first-touch write-allocate.
+sect16:	moveq	#0,d7			; one pass (ten run the bench past its wall)
+.i16:	lea	$30000,a0
+	move.w	#8190,d0
+.s16:	st	(a0)+
+	dbra	d0,.s16
+	moveq	#0,d2			; i
+	lea	$30000,a0
+.l16:	tst.b	(a0,d2.w)
+	beq.b	.n16
+	move.w	d2,d3
+	add.w	d2,d3
+	addq.w	#3,d3			; prime = 2i + 3
+	move.w	d2,d4
+	add.w	d3,d4			; k = i + prime
+.m16:	cmp.w	#8190,d4
+	bhi.b	.n16
+	clr.b	(a0,d4.w)
+	add.w	d3,d4
+	bra.b	.m16
+.n16:	addq.w	#1,d2
+	cmp.w	#8190,d2
+	bls.b	.l16
+	dbra	d7,.i16
 	rts
 	; 18/19: Speedometer 4's Performance Test "CPU" = CPUTest at $01F281D2 (2026-12-05, read out of
 	; RAM): a bubble sort of 2048 words at -$5a66(a5) - cmpm.w (a1)+,(a2)+ / bls / swap / dbra, 93 %

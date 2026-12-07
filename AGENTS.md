@@ -532,7 +532,12 @@ verbatim so upstream merges stay easy:
   worst coherency wait 94 -> 214 bus clocks (a fill in progress delays the DMA handshake). The first
   build FAILED in synthesis (Synth 8-524: `wal_merge`'s part-selects with a loop-variable base - iverilog
   takes them, Vivado elaborates every iteration): run `elab_check.tcl` (minutes) before a build after
-  any new Verilog. History "2026-12-06 (night)". EA-fetch keeps a second read in flight (`rq1_*`; the next
+  any new Verilog. History "2026-12-06 (night)". **M8-r5e-R6 on the board 2026-12-07 (Steve loaded it):
+  Speedometer stack rows +2-6 %, CPU 2.45 holds, Sieve 2.25 -> 1.45, the unstuff 5:02 -> 4:59.**
+  **Second touch (WALLOC = 2, the island's default, 2026-12-07):** a drained copyback store miss records
+  its line (`wm_a[0:3]`), only a store missing a recorded line allocates: the frames keep every gain,
+  the sieve (pipe4c window 9, the Byte sieve) is one percent off the drain where first touch was +40 %.
+  tb_move16 `TB_WALLOC`. History "2026-12-07". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

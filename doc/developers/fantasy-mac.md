@@ -6139,3 +6139,16 @@ path as in r5d), **83,428 LUTs** (r5d 82,662: walloc's merge, the one-write-port
 additions are +766) and 53,423 flip-flops, 50 minutes, no re-roll. The first attempt died in synthesis on
 `wal_merge`'s loop-variable part-selects (Synth 8-524; iverilog takes them) - rewritten with constant
 selects, `elab_check.tcl` first from now on. Saved with `fw/`; not loaded yet.
+
+**On the board (2026-12-07, Steve loaded M8-r5e-R6 himself - the session's JTAG call was held by the
+auto-mode check): boots; Speedometer (r5d in brackets): CPU 2.45 (2.45), KWhet 8.09 (7.94), Dhrystone
+2.13 (2.01), Towers 2.27 (2.22), Quicksort 2.12 (2.11), Bubble 1.87, Queens 1.71, Puzzle 2.43, Permute
+2.06 (2.00), Int. Matrix 3.07, **Sieve 1.45 (2.25)**, average 2.72 (2.76); FPU 1.14, colour 0.99.** The
+stack-heavy rows gain 2-6 %, the CPU figure holds (the refill's fills cost what the pass's hits save),
+and the Sieve loses a third: its marking loop stores one byte per line at large strides over an 8 KB
+array that does not fit the 4 KB cache - every such store now fetches the line (~29 clocks) and evicts a
+dirty one (a push) where the drain took ~5. Write-allocate on the FIRST touch is wrong for sparse
+strided stores; the fix is **second-touch allocation**: a drained store miss records its line in a small
+buffer of recent store-miss lines, and only a store that misses a line in that buffer allocates - the
+second push into a frame line allocates (the frame lines stay, as before), a stride that touches a line
+once drains as it always did.

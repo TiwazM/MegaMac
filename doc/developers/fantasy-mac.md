@@ -6280,3 +6280,25 @@ with the island benches as the proof, after the functional rounds.
 **The unstuff on M8-r5h-R6: 4:58** (r5e 4:59, r5d 5:02, r4b 5:53, r3b 8:06) - second touch and lrd-dirty
 change nothing there (its frames allocate on the second push as on the first, its tables are read
 back), fwd-mask is clock-identical by design. Round 5's board line: 5:53 -> 4:58, -16 %.
+
+### 2026-12-07 (evening): the keys by their labels (mac_keyboard.vhd)
+
+Steve, on r5h: ":" types ";", "@" is wrong, "and so on - it's not mapped to the MEGA keyboard; I thought
+we changed that forever ago". We had - in MegaPPC (`megappc_keys.vhd`, 2026-12-06, from z486's
+`pc_keyboard.vhd`), never here: MegaMac's table mapped the MEGA65 keys by their POSITION on a US
+keyboard (the key marked ":" to the Mac's ";" $29, "@" to "[" $21, "*" to "]", ";" to "'"). Now by their
+labels, with the Mac's Shift synthesised: each key has an entry for the shift keys up and one for
+them held (`C_MAP`, `shifted()`): the Apple code and what the Mac's Shift must be while the key is
+down (as the shift keys are / pressed / released). ":" = Shift+";", Shift+":" = "[", ";" = ";", Shift+";"
+= "]", "@" = Shift+2, Shift+"@" = "{", "*" = Shift+8, Shift+"*" = "}", "+" = Shift+"=", Shift+2 = the
+double quote, Shift+6 "&", Shift+7 "'", Shift+8 "(", Shift+9 ")", GBP "\\" and "|", arrow up "^" and
+"~", arrow left "`" and "~", Shift+INST/DEL = Help, Shift+CLR/HOME = End; "-"/"_", "="/"+", ","/"<",
+"."/">", "/"/"?" and the digits with the Mac's own shifted symbols stay as the Mac has them. When a key
+needs the Mac's Shift the other way than the shift keys are, the Mac sees Shift change before the key's
+press and back after its release (`sh_sent` = the Shift the Mac has, `sh_key` = the key holding it;
+the shift keys' own changes wait while a key holds it, and the key's release restores whatever they
+are then); the code a key went down with is kept (`kcode`) so its release matches whatever the shift
+keys did meanwhile; the modifier register's Shift bit is the Shift the Mac has been told. Two entries
+can enter the FIFO in one clock. Bench `tb_keyboard.vhd` (in run.sh): 20 cases - letters, ":", ";", "@",
+Shift+":" with the shift key released or pressed while the key is down, the register. Needs a core
+build (a VHDL change): goes into the next one with if-room.

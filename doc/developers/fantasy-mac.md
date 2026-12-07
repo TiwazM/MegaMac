@@ -6353,3 +6353,29 @@ labels on top of r5h); Speedometer and the unstuff expected to match r5h.
 Queens 1.71, Puzzle 2.42, Permute 2.03 (2.06), Int. Matrix 3.06, Sieve 2.09, average 2.79 (2.78); FPU
 1.13; colour 0.62 / 0.56 / 0.83 / 1.43 / 1.63 (16 bit 1.57), average 1.01.** r5h within noise, as the
 clock-identical benches said. **Steve: the drawing round first, the clock after.**
+
+### 2026-12-07 (late night): the drawing round opens - Quake's profile on M8-r5i-R6
+
+`runprobe.sh` over two 25 s rounds of the timedemo (Steve at the board; `~/megamac-builds/prof/quake-r5i`):
+**fp 1.26-1.36 M fast-port transactions/s, fi 270-290 k line fills/s, wr 0.97-1.1 M SDRAM writes/s, l2
+570-630 k hits/s, vw 550-840 k VRAM writes/s, vr 28-42 k VRAM reads/s; the PCs 95 % in RAM (the game) and
+FLAT: the top 16-byte bucket 1.9-3.7 %, nothing above 4 %.** Read out of RAM and disassembled:
+- the hottest game loop ($02A534E8, 5 %): `move.b (a1),(a3); addq.l #2,a3; move.b (a1)+,-1(a3); cmp.l
+  a1,d2; bne` - the 320-wide frame DOUBLED horizontally into the 640-wide screen, a byte store a pixel
+  twice, then `_BlockMove` of the doubled row to the next screen row (line doubling). 640 x 400 byte
+  stores + 128 KB of BlockMove a frame into the VRAM = the vw counts; at ~3 CPU clocks a VRAM byte store
+  that is ~1 M clocks a frame, a tenth of the 256 ms.
+- the next ($02A08C20, 2-3 %): a span table writer (`swap/ext/or/move.l (a0)+`, two words an iteration
+  into RAM), FPU registers restored at its end - the renderer's setup.
+- $9B724 (2-4 %, the system heap): a two-instruction wait loop (below).
+So Quake is the renderer's CPU work spread over hundreds of routines, memory-bound (290 k fills/s at
+~30 clocks = a fifth of the CPU waiting on lines; 1 M SDRAM writes/s), with the screen path a tenth.
+The island's rounds move it; a VRAM path that takes byte stores at a clock would buy a tenth; the frame
+rate itself is the renderer. For the drawing round proper the ROM's QuickDraw is the subject:
+Speedometer's Graphics and 1-bit tests next.
+The $9B724 "wait loop" is the System's BlockMove patch in RAM: `move16 (a0)+,(a1)+; sub.l d2,d0; move16
+(a0)+,(a1)+; bge` - Quake's line-doubling copy of each 640-byte row into the VRAM, 2-4 % of the samples.
+So the screen update is two loops: byte stores doubled (5 %) and MOVE16 rows (2-4 %), both bounded by
+the VRAM port: 16 bits wide, a word every two bus clocks (~14 MB/s), 256 KB a frame = ~18 ms. At 3.9 fps
+that is 7 %; at the 10 fps a faster renderer would allow it would be 18 %. The VRAM write bandwidth is
+the structural item of the drawing round - for QuickDraw as much as for the games.

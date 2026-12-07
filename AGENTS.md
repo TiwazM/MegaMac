@@ -542,7 +542,13 @@ verbatim so upstream merges stay easy:
   beats (move16line's C_LRD rule; on the board since 2026-10-30; pfstress `nopush +dma+irq` seed 0
   caught it under second touch) - a dirty way keeps its copy now. Battery clean; build M8-r5g-R6 fresh
   at +0.165 / 83.3k LUTs. Watch: the DMA coherency wait reaches ~55 us during a CPUSHA sweep (every
-  allocated line is dirty now). History "2026-12-07". EA-fetch keeps a second read in flight (`rq1_*`; the next
+  allocated line is dirty now). History "2026-12-07".
+- **fwd-mask (2026-12-07 afternoon; bench-identical, build M8-r5h-R6 running):** the forwarding search
+  and the core's `lwol` test overlap and cover by longword-index EQUALITY and 4-bit byte masks (`bm0`/
+  `bm1`, `ovl_m`, `cov_m`; the FIFO keeps index, index+1, index-1 and the masks per entry) - no adder and
+  no magnitude compare on the lookup address: fwd-byte's seven carry chains sat on r5f's worst path
+  (decode -> EA-fetch's address -> the search -> `fw_data`, 23.4 of 23.8 ns). History "2026-12-07
+  (afternoon)". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

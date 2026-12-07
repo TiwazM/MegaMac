@@ -256,8 +256,11 @@ reg  [1:0] sb_s [0:SB_N-1];
 reg  [2:0] sb_f [0:SB_N-1];
 reg        sb_b [0:SB_N-1];
 reg        sb_vld [0:SB_N-1];   // (MIX) the entry holds a store not yet in memory
-reg [11:0] sb_lo [0:SB_N-1];    // ... its first and last byte in the page (addr[11:0]; MegaMac M8 round 2
-reg [11:0] sb_hi [0:SB_N-1];    // ovl-byte: bytes, not longwords - a store to the neighbour byte of a read's
+reg  [9:0] sb_i0 [0:SB_N-1];    // (fwd-mask) its longword index in the page, the one after, the one before,
+reg  [9:0] sb_i1 [0:SB_N-1];    // and its bytes in the first and the next longword (bm0/bm1 below); before:
+reg  [9:0] sb_im [0:SB_N-1];    // the first and last byte in the page (ovl-byte, M8 round 2: bytes, not
+reg  [3:0] sb_m0 [0:SB_N-1];    // longwords - a store to the neighbour byte of a read's
+reg  [3:0] sb_m1 [0:SB_N-1];
                                 // longword no longer costs the fast answer: the byte loops)
 reg        sb_ln [0:SB_N-1];    // (move16line) a line store, longwords 1..3 in sb_dx
 reg [95:0] sb_dx [0:SB_N-1];
@@ -466,19 +469,70 @@ function automatic logic [11:0] lw_last(input logic [31:0] a, input logic [1:0] 
 	e = a + (ln ? 32'd15 : (sz == SZ_L) ? 32'd3 : (sz == SZ_W) ? 32'd1 : 32'd0);
 	return e[11:0];
 endfunction
-wire [11:0] lk_lo = lk_addr[11:0];
-wire [11:0] lk_hi = lw_last(lk_addr, lk_size, lk_line);
+// MegaMac M8 round 5 (fwd-mask, 2026-12-07): the overlap and cover tests without arithmetic on the
+// lookup side. An access is its longword index in the page (addr[11:2]), the index after it and
+// before it (registered per FIFO entry at the push, computed from WB's and EX's registers live),
+// and its BYTES in its first longword (bm0, bit 3 = the byte at 0 mod 4) and in the next (bm1, 0
+// when it does not cross a longword). Two accesses meet when an index pair is equal and the masks
+// there share a bit; one covers the other when the masks there contain the other's. A line
+// (16 bytes, aligned) is four indices: its line number is index[9:2]. The lookup address does no
+// add and no magnitude compare: fwd-byte's 12-bit interval compares (seven carry chains) sat on
+// the island's critical path, decode -> EA-fetch's address -> this search -> fw_data.
+function automatic logic [3:0] bm0(input logic [1:0] off, input logic [1:0] sz, input logic ln);
+	if (ln) return 4'b1111;
+	case (sz)
+		SZ_L:    return 4'b1111 >> off;
+		SZ_W:    return 4'b1100 >> off;
+		default: return 4'b1000 >> off;
+	endcase
+endfunction
+function automatic logic [3:0] bm1(input logic [1:0] off, input logic [1:0] sz, input logic ln);
+	if (ln) return 4'b0000;
+	case (sz)
+		SZ_L:    return (off == 2'd0) ? 4'b0000 : (off == 2'd1) ? 4'b1000 : (off == 2'd2) ? 4'b1100 : 4'b1110;
+		SZ_W:    return (off == 2'd3) ? 4'b1000 : 4'b0000;
+		default: return 4'b0000;
+	endcase
+endfunction
+// do access a (la: a line; ia, ia1 = ia + 1, iam = ia - 1; ma0/ma1) and access r (lr; ir; mr0/mr1) meet
+function automatic logic ovl_m(input logic la, input logic [9:0] ia, input logic [9:0] ia1, input logic [9:0] iam,
+                               input logic [3:0] ma0, input logic [3:0] ma1,
+                               input logic lr, input logic [9:0] ir, input logic [3:0] mr0, input logic [3:0] mr1);
+	if (la && lr) return ia[9:2] == ir[9:2];
+	if (la) return (ir[9:2] == ia[9:2]) || ((mr1 != 4'd0) && (ir[1:0] == 2'b11) && (ir[9:2] == iam[9:2]));
+	if (lr) return (ia[9:2] == ir[9:2]) || ((ma1 != 4'd0) && (ia1[9:2] == ir[9:2]));
+	return ((ia == ir) && ((ma0 & mr0) != 4'd0)) || ((ia1 == ir) && ((ma1 & mr0) != 4'd0)) ||
+	       ((iam == ir) && ((ma0 & mr1) != 4'd0)) || ((ia == ir) && ((ma1 & mr1) != 4'd0));
+endfunction
+// does access a (not a line) hold every byte of access r (not a line); the page is compared outside
+function automatic logic cov_m(input logic [9:0] ia, input logic [9:0] ia1, input logic [3:0] ma0, input logic [3:0] ma1,
+                               input logic [9:0] ir, input logic [3:0] mr0, input logic [3:0] mr1);
+	return ((ia == ir) && ((mr0 & ~ma0) == 4'd0) && ((mr1 & ~ma1) == 4'd0)) ||
+	       ((ia1 == ir) && ((mr0 & ~ma1) == 4'd0) && (mr1 == 4'd0));
+endfunction
+wire [9:0] lk_i0 = lk_addr[11:2];
+wire [3:0] lk_m0 = bm0(lk_addr[1:0], lk_size, lk_line);
+wire [3:0] lk_m1 = bm1(lk_addr[1:0], lk_size, lk_line);
 reg        lk_hit;
 integer    q;
-// (move16line) the byte intervals meet (ovl-byte; longword intervals before); an interval
-// that wrapped the page (hi < lo) meets everything
+// (move16line) the FIFO's stores against the lookup, byte-exact (ovl-byte; fwd-mask: by index and mask)
 always @* begin
 	lk_hit = 1'b0;
 	for (q = 0; q < SB_N; q = q + 1)
-		if (sb_vld[q] && ((sb_hi[q] < sb_lo[q]) || (lk_hi < lk_lo) ||
-		                  ((sb_lo[q] <= lk_hi) && (lk_lo <= sb_hi[q]))))
+		if (sb_vld[q] && ovl_m(sb_ln[q], sb_i0[q], sb_i1[q], sb_im[q], sb_m0[q], sb_m1[q], lk_line, lk_i0, lk_m0, lk_m1))
 			lk_hit = 1'b1;
 end
+// WB's store and EX's push, the same way (the increments on their registered side)
+wire [9:0] exs_i0 = exs_addr[11:2];
+wire [9:0] exs_i1 = exs_i0 + 10'd1;
+wire [9:0] exs_im = exs_i0 - 10'd1;
+wire [3:0] exs_m0 = bm0(exs_addr[1:0], SZ_L, 1'b0);
+wire [3:0] exs_m1 = bm1(exs_addr[1:0], SZ_L, 1'b0);
+wire [9:0] wbs_i0 = wbs_addr[11:2];
+wire [9:0] wbs_i1 = wbs_i0 + 10'd1;
+wire [9:0] wbs_im = wbs_i0 - 10'd1;
+wire [3:0] wbs_m0 = bm0(wbs_addr[1:0], wbs_size, wbs_line);
+wire [3:0] wbs_m1 = bm1(wbs_addr[1:0], wbs_size, wbs_line);
 
 // (FWD) byte ranges: does [a2, a2+n2) meet [a1, a1+n1), does it lie inside
 // it, and the read's value taken out of the store's bytes (right-aligned)
@@ -541,28 +595,26 @@ always @* begin
 	// (move16line) a line read takes nothing from a store: it waits for the port
 	if (lk_line) fw_done = 1'b1;
 	// EX's push is the youngest
-	if (!fw_done && exs_v && b_ovl(exs_addr[11:0], exs_addr[11:0] + 12'd3, lk_lo, lk_hi)) begin   // (fwd-byte)
+	if (!fw_done && exs_v && ovl_m(1'b0, exs_i0, exs_i1, exs_im, exs_m0, exs_m1, lk_line, lk_i0, lk_m0, lk_m1)) begin   // (fwd-mask)
 		fw_done = 1'b1;
-		if (exs_fc == lk_fc && f_cov(exs_addr, SZ_L, lk_addr, lk_size)) begin
+		if (exs_fc == lk_fc && (exs_addr[31:12] == lk_addr[31:12]) && cov_m(exs_i0, exs_i1, exs_m0, exs_m1, lk_i0, lk_m0, lk_m1)) begin
 			fw_hit = 1'b1; fw_d = f_ext(exs_data, exs_addr, SZ_L, lk_addr, lk_size);
 		end
 	end
 	// then WB's store (move16line: a line store there or in the FIFO forwards nothing -
 	// the read that meets it waits for it to reach memory)
-	if (!fw_done && wbs_v && wbs_line && f_ovl_ln(wbs_addr, lk_addr, lk_size)) fw_done = 1'b1;
-	if (!fw_done && wbs_v && b_ovl(wbs_addr[11:0], lw_last(wbs_addr, wbs_size, 1'b0), lk_lo, lk_hi)) begin   // (fwd-byte)
+	if (!fw_done && wbs_v && ovl_m(wbs_line, wbs_i0, wbs_i1, wbs_im, wbs_m0, wbs_m1, lk_line, lk_i0, lk_m0, lk_m1)) begin   // (fwd-mask)
 		fw_done = 1'b1;
-		if (wbs_ok && wbs_fc == lk_fc && f_cov(wbs_addr, wbs_size, lk_addr, lk_size)) begin
+		if (!wbs_line && wbs_ok && wbs_fc == lk_fc && (wbs_addr[31:12] == lk_addr[31:12]) && cov_m(wbs_i0, wbs_i1, wbs_m0, wbs_m1, lk_i0, lk_m0, lk_m1)) begin
 			fw_hit = 1'b1; fw_d = f_ext(wbs_data, wbs_addr, wbs_size, lk_addr, lk_size);
 		end
 	end
 	// then the FIFO, newest entry first
 	for (qq = 1; qq <= SB_N; qq = qq + 1) begin
 		fw_i = sb_wp - qq[PW-1:0];
-		if (!fw_done && sb_vld[fw_i] && sb_ln[fw_i] && f_ovl_ln(sb_a[fw_i], lk_addr, lk_size)) fw_done = 1'b1;
-		if (!fw_done && sb_vld[fw_i] && b_ovl(sb_lo[fw_i], sb_hi[fw_i], lk_lo, lk_hi)) begin   // (fwd-byte)
+		if (!fw_done && sb_vld[fw_i] && ovl_m(sb_ln[fw_i], sb_i0[fw_i], sb_i1[fw_i], sb_im[fw_i], sb_m0[fw_i], sb_m1[fw_i], lk_line, lk_i0, lk_m0, lk_m1)) begin   // (fwd-mask)
 			fw_done = 1'b1;
-			if (sb_f[fw_i] == lk_fc && f_cov(sb_a[fw_i], sb_s[fw_i], lk_addr, lk_size)) begin
+			if (!sb_ln[fw_i] && sb_f[fw_i] == lk_fc && (sb_a[fw_i][31:12] == lk_addr[31:12]) && cov_m(sb_i0[fw_i], sb_i1[fw_i], sb_m0[fw_i], sb_m1[fw_i], lk_i0, lk_m0, lk_m1)) begin
 				fw_hit = 1'b1; fw_d = f_ext(sb_d[fw_i], sb_a[fw_i], sb_s[fw_i], lk_addr, lk_size);
 			end
 		end
@@ -594,7 +646,7 @@ always @(posedge clk) begin
 		st_err <= 1'b0;
 		for (k = 0; k < SB_N; k = k + 1) begin
 			sb_a[k] <= 32'd0; sb_d[k] <= 32'd0; sb_s[k] <= SZ_L; sb_f[k] <= 3'd5; sb_b[k] <= 1'b0;
-			sb_vld[k] <= 1'b0; sb_lo[k] <= 12'd0; sb_hi[k] <= 12'd0;
+			sb_vld[k] <= 1'b0; sb_i0[k] <= 10'd0; sb_i1[k] <= 10'd0; sb_im[k] <= 10'd0; sb_m0[k] <= 4'd0; sb_m1[k] <= 4'd0;
 			sb_ln[k] <= 1'b0; sb_dx[k] <= 96'd0; sb_np[k] <= 2'd0;
 		end
 		sb_ovl <= 1'b0; fw_ok <= 1'b0; fw_data <= 32'd0;
@@ -610,7 +662,9 @@ always @(posedge clk) begin
 		if (lk_v) begin fw_ok <= (FWD != 0) && fw_hit; fw_data <= fw_d; end
 		// a store committed by WB (posted)
 		if ((POST && st_v) || (MIX && sp_v)) begin
-			sb_vld[sb_wp] <= 1'b1; sb_lo[sb_wp] <= st_addr[11:0]; sb_hi[sb_wp] <= lw_last(st_addr, st_size, st_line);
+			sb_vld[sb_wp] <= 1'b1;
+			sb_i0[sb_wp] <= st_addr[11:2]; sb_i1[sb_wp] <= st_addr[11:2] + 10'd1; sb_im[sb_wp] <= st_addr[11:2] - 10'd1;   // (fwd-mask)
+			sb_m0[sb_wp] <= bm0(st_addr[1:0], st_size, st_line); sb_m1[sb_wp] <= bm1(st_addr[1:0], st_size, st_line);
 			sb_a[sb_wp] <= st_addr; sb_d[sb_wp] <= st_data; sb_s[sb_wp] <= st_size; sb_f[sb_wp] <= st_fc;
 			sb_ln[sb_wp] <= st_line; sb_dx[sb_wp] <= st_dline;
 			sb_b[sb_wp] <= st_rb;

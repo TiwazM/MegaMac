@@ -6216,3 +6216,34 @@ coherency wait is 1,384-1,545 bus clocks (~55 us) in the CPUSHA variants (r5d: 7
 is served from C_IDLE only, and a CPUSHA sweep now pushes every store-allocated line before it gets
 there (r5d's drains left those lines clean). The SONIC model buffers eight frames, the board's flood
 test is the check; serving the handshake between the sweep's rows is the fix if it bites.
+
+### 2026-12-07 (afternoon): fwd-mask - the forwarding search without arithmetic on the lookup side
+
+r5f's worst path, 23.4 of the 23.8 ns, 32 logic levels, 73 % routing: decode's register number ->
+EA-fetch's address -> the bus unit's lookup -> the forwarding search -> `fw_data`. Seven of its levels
+were CARRY4 chains: fwd-byte's two 12-bit interval compares per entry (`b_ovl`) and the interval adder
+(`lw_last`) on the lookup address, and the core's `lwol` (EX's and WB's store against the lookup,
+`ex_st_iss`/`wb_st_iss`) had the same. **fwd-mask** (`ap040_pipe_bcu.v`, `ap040_pipe_core.v`): an access is
+its longword index in the page (addr[11:2]), the index after and before it, and its BYTES in its first
+longword and in the next as 4-bit masks (`bm0`/`bm1`; a line is four indices, its line number =
+index[9:2]). Two accesses meet (`ovl_m`) when an index pair is equal and the masks there share a bit;
+one covers the other (`cov_m`) when its masks contain the other's at the matching indices, with the page
+compared by equality. The FIFO keeps index, index+1, index-1 and the two masks per entry (registered at
+the push: `sb_i0/sb_i1/sb_im/sb_m0/sb_m1` replace `sb_lo/sb_hi`); WB's and EX's stores compute theirs from
+their registers (their increments start at the clock edge); the lookup side has equalities and mask ANDs
+only. Exactness and the page-wrap conservatism are those of fwd-byte (a wrapped index pair aliases
+across pages as the intervals did); a line read forwards nothing and a line store forwards nothing, as
+before. `lwol` takes the same functions (the store is side 1 with the increments).
+
+Bench: misalign, misalign_nc and fwd pass; pipe4c and pipe4 are clock-identical to second touch in every
+window (the search answers exactly as before). The battery and a build (M8-r5h-R6) follow: the gain is
+the critical path, measured there.
+
+**Build M8-r5h-R6, fresh, fwd-mask on r5g's sources (2026-12-07 ~17:40):** met timing at **+0.161 ns** (cpu_clk
++0.171, WHS +0.032), 83,423 LUTs (+108: the per-entry index registers), 53,681 flip-flops, no re-roll.
+The forwarding path is OFF the list: r5h's ten worst cpu_clk paths all start at the data ATC's block RAM
+(`g_dfp.datc_reg_0`, the fast path's translation) and end at the instruction fetch's address enable
+(`f_fa_reg` CE) and the bus unit's `mem_addr` - the lookup's verdict reaching the pipe's stall and issue
+(36 levels, 8 of them CARRY4). The slack moved only +0.006 against r5g because that path is as long as the
+old one was; it is the next candidate (the verdict's gating of IF could take a registered copy). Saved
+with `fw/`; not loaded.

@@ -608,15 +608,54 @@ endfunction
 // MegaMac (move16line): the same with a line (16 bytes, aligned) on either side - the
 // longword intervals of the page offset meet (a line covers four longwords, so the
 // end-point equalities above are not enough); a wrapped interval meets everything
+// MegaMac M8 round 5 (fwd-mask, 2026-12-07; the bus unit's functions, for lwol): the overlap test
+// without arithmetic on the lookup side. An access is its longword index in the page (addr[11:2]), the index after it and
+// before it (registered per FIFO entry at the push, computed from WB's and EX's registers live),
+// and its BYTES in its first longword (bm0, bit 3 = the byte at 0 mod 4) and in the next (bm1, 0
+// when it does not cross a longword). Two accesses meet when an index pair is equal and the masks
+// there share a bit; one covers the other when the masks there contain the other's. A line
+// (16 bytes, aligned) is four indices: its line number is index[9:2]. The lookup address does no
+// add and no magnitude compare: fwd-byte's 12-bit interval compares (seven carry chains) sat on
+// the island's critical path, decode -> EA-fetch's address -> this search -> fw_data.
+function automatic logic [3:0] bm0(input logic [1:0] off, input logic [1:0] sz, input logic ln);
+	if (ln) return 4'b1111;
+	case (sz)
+		SZ_L:    return 4'b1111 >> off;
+		SZ_W:    return 4'b1100 >> off;
+		default: return 4'b1000 >> off;
+	endcase
+endfunction
+function automatic logic [3:0] bm1(input logic [1:0] off, input logic [1:0] sz, input logic ln);
+	if (ln) return 4'b0000;
+	case (sz)
+		SZ_L:    return (off == 2'd0) ? 4'b0000 : (off == 2'd1) ? 4'b1000 : (off == 2'd2) ? 4'b1100 : 4'b1110;
+		SZ_W:    return (off == 2'd3) ? 4'b1000 : 4'b0000;
+		default: return 4'b0000;
+	endcase
+endfunction
+// do access a (la: a line; ia, ia1 = ia + 1, iam = ia - 1; ma0/ma1) and access r (lr; ir; mr0/mr1) meet
+function automatic logic ovl_m(input logic la, input logic [9:0] ia, input logic [9:0] ia1, input logic [9:0] iam,
+                               input logic [3:0] ma0, input logic [3:0] ma1,
+                               input logic lr, input logic [9:0] ir, input logic [3:0] mr0, input logic [3:0] mr1);
+	if (la && lr) return ia[9:2] == ir[9:2];
+	if (la) return (ir[9:2] == ia[9:2]) || ((mr1 != 4'd0) && (ir[1:0] == 2'b11) && (ir[9:2] == iam[9:2]));
+	if (lr) return (ia[9:2] == ir[9:2]) || ((ma1 != 4'd0) && (ia1[9:2] == ir[9:2]));
+	return ((ia == ir) && ((ma0 & mr0) != 4'd0)) || ((ia1 == ir) && ((ma1 & mr0) != 4'd0)) ||
+	       ((iam == ir) && ((ma0 & mr1) != 4'd0)) || ((ia == ir) && ((ma1 & mr1) != 4'd0));
+endfunction
+// does access a (not a line) hold every byte of access r (not a line); the page is compared outside
+function automatic logic cov_m(input logic [9:0] ia, input logic [9:0] ia1, input logic [3:0] ma0, input logic [3:0] ma1,
+                               input logic [9:0] ir, input logic [3:0] mr0, input logic [3:0] mr1);
+	return ((ia == ir) && ((mr0 & ~ma0) == 4'd0) && ((mr1 & ~ma1) == 4'd0)) ||
+	       ((ia1 == ir) && ((mr0 & ~ma1) == 4'd0) && (mr1 == 4'd0));
+endfunction
+// (fwd-mask) side 1 = the store (its registers take the increments), side 2 = the lookup
 function automatic logic lwol(input logic [31:0] a1, input logic [1:0] s1, input logic l1,
                               input logic [31:0] a2, input logic [1:0] s2, input logic l2);
-	logic [31:0] e1, e2;
-	if (!l1 && !l2) return lwo(a1, s1, a2, s2);
-	e1 = a1 + (l1 ? 32'd15 : (s1 == SZ_L) ? 32'd3 : (s1 == SZ_W) ? 32'd1 : 32'd0);
-	e2 = a2 + (l2 ? 32'd15 : (s2 == SZ_L) ? 32'd3 : (s2 == SZ_W) ? 32'd1 : 32'd0);
-	// (ovl-byte: byte intervals, as lwo)
-	return (e1[11:0] < a1[11:0]) || (e2[11:0] < a2[11:0]) ||
-	       ((a1[11:0] <= e2[11:0]) && (a2[11:0] <= e1[11:0]));
+	logic [9:0] i1, i1p, i1m;
+	i1 = a1[11:2]; i1p = i1 + 10'd1; i1m = i1 - 10'd1;
+	return ovl_m(l1, i1, i1p, i1m, bm0(a1[1:0], s1, l1), bm1(a1[1:0], s1, l1),
+	             l2, a2[11:2], bm0(a2[1:0], s2, l2), bm1(a2[1:0], s2, l2));
 endfunction
 wire older_store = eaf_valid && (eaf_o.st_v || eaf_o.dk == DK_MEM ||
                                  eaf_o.cls == CL_BSR || eaf_o.cls == CL_JSR);

@@ -550,7 +550,12 @@ verbatim so upstream merges stay easy:
   (decode -> EA-fetch's address -> the search -> `fw_data`, 23.4 of 23.8 ns). History "2026-12-07
   (afternoon)". **M8-r5h-R6 on the board 2026-12-07 evening (Steve loaded it) = the REF: boots;
   Speedometer Sieve 1.45 -> 2.09, integer average 2.78 (Quadra 840AV 2.26), the rest flat; the unstuff 4:58 (r5e 4:59, r4b 5:53); the SONIC flood still to run.** The band (history "the band"): 290 of 329 near-period paths start at
-  the data ATC's fast-path RAM (the verdict into IF and the issue) - 45 MHz = "round 6: the clock". EA-fetch keeps a second read in flight (`rq1_*`; the next
+  the data ATC's fast-path RAM (the verdict into IF and the issue) - 45 MHz = "round 6: the clock".
+- **Keyboard by labels (2026-12-07 evening, 9f33e35; needs a core build):** `mac_keyboard.vhd` maps the
+  MEGA65 keys by their LABELS with the Mac's Shift synthesised (":" = Shift+";", Shift+":" = "[", "@" =
+  Shift+2, "*" = Shift+8, "+" = Shift+"=", Shift+2 = '"', ...; `sh_sent`/`sh_key`/`kcode`) - until then
+  by position (":" typed ";"); MegaPPC's `megappc_keys.vhd` had the labels since 2026-12-06, this never.
+  Bench `tb_keyboard` (run.sh). History "2026-12-07 (evening): the keys by their labels". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

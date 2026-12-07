@@ -564,7 +564,8 @@ verbatim so upstream merges stay easy:
   fetch paths are off the ten worst; what remains for 45 MHz is the data ATC's RAM -> the bus unit's
   issue (`mem_addr`). `IF_SOON` (core/compat/island, 1): 0 hung tb_dmastress - left on. RULE: the DMA
   stress is run through `run_dmastress.sh` (it runs dmastress2/4.hex; the bare dmastress.hex "hangs"
-  on every build). History "2026-12-07 (night)". EA-fetch keeps a second read in flight (`rq1_*`; the next
+  on every build). **M8-r5i-R6 on the board 2026-12-07 night (Steve) = the REF: boots, the keyboard by
+  labels confirmed ("keys are fine").** History "2026-12-07 (night)". EA-fetch keeps a second read in flight (`rq1_*`; the next
   instruction's early read in an LDX dispatch clock, a MOVEM's next register, CMPM's second load;
   `next_rd` skips issued reads, `iblk`/`rwait` replace `!rd_pend` in stepf, the LDX candidate is the
   youngest own read - CMPM's DLD dispatches late in its SLD's capture clock; MOVEM has a two-deep

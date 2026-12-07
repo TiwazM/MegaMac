@@ -6343,3 +6343,7 @@ from the ten worst:** nine of the ten run from the data ATC's RAM to the bus uni
 issue, sink b of the band), the tenth is the forwarding search again at its new length. The band's
 sink (a) is retired as the analysis said; what is left for 45 MHz is the issue path, the hard one.
 Saved with `fw/`; not loaded; the battery runs.
+
+**On the board (2026-12-07 night, Steve loaded M8-r5i-R6): boots, "keys are fine"** - the labels type what
+they say, the synthesised Shift included. M8-r5i-R6 = the REF (if-room, fwd2 on masks, the keyboard by
+labels on top of r5h); Speedometer and the unstuff expected to match r5h.

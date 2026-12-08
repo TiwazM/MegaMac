@@ -6808,3 +6808,22 @@ as a region difference, (h) ROM text then a blitter invert (the menu sequence ve
 23:13 ISO; the integration bench of the chain with the blitter and the arbiter is the next tool if
 (h) passes.
 
+**REPRODUCED (23:30, pf4):** PatCheck's "marquee as a region difference" leaves a piece at step 64 -
+in the free-running phase (the first 40 steps match the ROM piece by piece), 150,110 = the area, the
+position cut off by the window (printed on its own line from the 23:35 ISO on). The controls: the
+same 300 steps with every invert refused to the ROM = clean; the same with ONE CPU read of the area
+between steps = clean too. The tiny inverts (75, through PatchRect), ROM text then a blitter invert
+(40, the menu sequence) and every cursor case are clean. So the corruption needs the blitter's
+pieces (75-160 one-pixel runs a step, each its own XOR fill command) to follow each other with
+nothing but the hook's register writes between them - no CPU writes (the drain was never the
+answer) and no CPU reads (a read between steps is enough to prevent it: a demand fetch through
+rtg_vram's lf path, the FIFO, the combiner and the arbiter, and a line in the L1 that the next
+sweep drops). Read and ruled out tonight: the engine reads its destination block fresh for every
+chunk (E_WR_CHUNK -> E_DRD_REQ), the byte enables cover only the written lanes, the two arbiters are
+combinational, the framework hands the core port straight to hyperram.vhd, whose errata module only
+pads single-word writes, and hyperram_ctrl is one transaction at a time. `CORE/tools/marquee_replay.py`
+replays the case's LCG and lists the steps whose pieces touched a pixel. Next: the integration bench
+(tb_vchain's chain + rtg_blitter + avm_arbit + the HyperRAM model + the quiet/hold logic) replaying
+steps 40-64's pieces as hook commands, with and without a CPU read between steps; and on the board,
+the Finder with hwRop 0 (the control's prediction: clean).
+

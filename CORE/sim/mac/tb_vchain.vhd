@@ -35,6 +35,11 @@ architecture sim of tb_vchain is
    signal fp_wdata, fp_rdata : std_logic_vector(31 downto 0) := (others => '0');
    signal fp_rline : std_logic_vector(127 downto 0);
    signal fp_wr, fp_wfull : std_logic := '0';
+   -- the 16-bit port (the island's bus for what the fast port refuses: a misaligned longword, a word at 3 mod 4)
+   signal c_sel, c_we, c_ready : std_logic := '0';
+   signal c_lds_n, c_uds_n : std_logic := '1';
+   signal c_addr : std_logic_vector(21 downto 1) := (others => '0');
+   signal c_wdata, c_rdata : std_logic_vector(15 downto 0) := (others => '0');
    -- vramfp -> expander -> adapter
    signal v_sel, v_we, v_lds_n, v_uds_n, v_ready, v_strm, v_ready_c : std_logic;
    signal v_addr : std_logic_vector(21 downto 1);
@@ -85,8 +90,8 @@ begin
          fpv_req_i => fp_req, fp_we_i => fp_we, fp_addr_i => fp_addr, fp_be_i => fp_be, fp_wdata_i => fp_wdata,
          fpv_rdata_o => fp_rdata, fpv_rline_o => fp_rline, fpv_ack_o => fp_ack, fp_line_i => fp_line,
          fpv_wr_i => fp_wr, fpv_wfull_o => fp_wfull,
-         c_sel_i => '0', c_we_i => '0', c_addr_i => (others => '0'), c_lds_n_i => '1', c_uds_n_i => '1',
-         c_data_i => (others => '0'), c_data_o => open, c_ready_o => open,
+         c_sel_i => c_sel, c_we_i => c_we, c_addr_i => c_addr, c_lds_n_i => c_lds_n, c_uds_n_i => c_uds_n,
+         c_data_i => c_wdata, c_data_o => c_rdata, c_ready_o => c_ready,
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
          v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => open,
          acc_wr_o => open, acc_rd_o => open, inval_i => '0',
@@ -318,7 +323,31 @@ begin
          end loop;
          report what & ": " & real'image(real((now / 35.2 ns) - n0) / real(lines)) & " bus clocks a line (" & integer'image(lines) & ")";
       end procedure;
+      -- a 16-bit-port access the way mac_bus drives it: the select held until the ready, dropped the clock after
+      procedure slow_wr(a : natural; d : std_logic_vector(15 downto 0)) is
+         variable n : natural := 0;
+      begin
+         c_we <= '1'; c_wdata <= d; c_addr <= std_logic_vector(to_unsigned(a, 22)(21 downto 1)); c_lds_n <= '0'; c_uds_n <= '0';
+         c_sel <= '1';
+         loop wait until rising_edge(clk); n := n + 1; exit when c_ready = '1' or n > 5000; end loop;
+         c_sel <= '0'; c_we <= '0';
+         if n > 5000 then report "FAIL: a 16-bit-port write never completed" severity error; errors <= errors + 1; end if;
+         wait until rising_edge(clk);
+      end procedure;
+      procedure slow_rd(a : natural; d : out std_logic_vector(15 downto 0)) is
+         variable n : natural := 0;
+      begin
+         c_we <= '0'; c_addr <= std_logic_vector(to_unsigned(a, 22)(21 downto 1)); c_lds_n <= '0'; c_uds_n <= '0';
+         c_sel <= '1';
+         loop wait until rising_edge(clk); n := n + 1; exit when c_ready = '1' or n > 5000; end loop;
+         d := c_rdata;
+         c_sel <= '0';
+         if n > 5000 then report "FAIL: a 16-bit-port read never completed" severity error; errors <= errors + 1; end if;
+         wait until rising_edge(clk);
+      end procedure;
       variable n0 : natural;
+      variable base : natural;
+      variable sw : std_logic_vector(15 downto 0);
    begin
       wait for 200 ns; rst <= '0'; wait for 200 ns;
       -- one cold miss, for the raw latency
@@ -364,6 +393,23 @@ begin
          if i >= 8 and fp_rline(127 downto 96) /= std_logic_vector(to_unsigned(4 * i, 32)) then
             report "FAIL: sequential line " & integer'image(i) & " = " & to_hstring(fp_rline(127 downto 96)) severity error; errors <= errors + 1; exit;
          end if;
+      end loop;
+      -- (d) the 16-bit port (2026-12-08, PatCheck's freeze on M9-pf2-R6): a prefetch request held back by
+      -- queued stores into its line, and a slow access waiting for the same drain - the prefetch must
+      -- not be presented in the clock the slow access starts (fast rose mid-access, the expander dropped
+      -- its select, the access never completed: the island's bus watchdog bus-errored the store, halt)
+      for k in 0 to 15 loop
+         base := 16#80000# + k * 256;
+         rd(base, '1'); body_wait(2); wr(base, "1111", x"11111111"); body_wait(2);
+         rd(base + 16, '1'); body_wait(2); wr(base + 16, "1111", x"22222222"); body_wait(2);
+         for i in 0 to (k mod 8) loop wr(base + 48 + 4 * (i mod 4), "1111", x"33333333"); end loop;   -- into the line the detector will predict
+         rd(base + 32, '1');                                                                    -- the delta 16 repeats: the prefetch of +48 requested, held by the stores
+         body_wait(k / 8);
+         slow_wr(base + 48 + 8, x"ABCD");                                                       -- waits for the drain
+         slow_rd(base + 48 + 8, sw);
+         if sw /= x"ABCD" then report "FAIL: 16-bit port read back " & to_hstring(sw) & " (k " & integer'image(k) & ")" severity error; errors <= errors + 1; end if;
+         rd(base + 48, '1');                                                                    -- the prefetched line holds the slow write
+         if fp_rline(63 downto 48) /= x"CDAB" then report "FAIL: the slow write missing from the prefetched line (" & to_hstring(fp_rline(63 downto 48)) & ", k " & integer'image(k) & ")" severity error; errors <= errors + 1; end if;
       end loop;
       -- the data: the vertical RMW rows hold FFFFFFFF, the horizontal ones i
       wait for 5 us;

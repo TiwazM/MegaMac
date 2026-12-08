@@ -107,6 +107,16 @@
 -- same way). A write word with both strobes off is skipped; a read reads both.
 ----------------------------------------------------------------------------------
 
+-- vstress (2026-12-08, evening): the random stress of the whole chain (tb_vstress: fire-and-forget
+-- writes of every size, line and longword reads, stride loops, the 16-bit port, the blitter's busy
+-- level in bursts, the expander at 1 bit) returned WRONG READ DATA in clusters - another line's
+-- bytes, or zeros - that no directed bench had seen: two fetches in flight could share a line
+-- INDEX (32 lines, index = address bits 8..4 xor 13..9), a younger fetch re-tagging the index the
+-- older one still held; the older pop then validated the index for the younger tag with its own
+-- bytes in the arrays (a read hit on them), and the older copy undid the written bytes the younger
+-- fetch's mask protected. Now a fetch, demand or prefetch, is presented only while no fetch in
+-- flight or presented holds either of its line indexes (idx_used); 40,000 random iterations clean,
+-- the directed benches' clocks unchanged.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -270,6 +280,16 @@ architecture synthesis of mac_vramfp is
    function line_of(a : std_logic_vector(21 downto 4)) return natural is
    begin
       return to_integer(unsigned(a(8 downto 4) xor a(13 downto 9)));
+   end function;
+
+   -- the line index is in use by a fetch in flight or presented (vstress, 2026-12-08: a pop validated
+   -- its INDEX although a younger fetch of another tag had re-tagged it meanwhile - a read hit on
+   -- the older fetch's bytes; and the younger fetch's written mask was undone by the older copy)
+   function idx_used(i : natural; d0, d1, pr : t_desc; dn : natural; lf : std_logic) return boolean is
+   begin
+      return (dn > 0 and (d0.line0 = i or (d0.two = '1' and d0.line1 = i)))
+          or (dn > 1 and (d1.line0 = i or (d1.two = '1' and d1.line1 = i)))
+          or (lf = '1' and (pr.line0 = i or (pr.two = '1' and pr.line1 = i)));
    end function;
 
 begin
@@ -564,7 +584,8 @@ begin
                and not (v_dn > 0 and ((v_d0.two = '0' and v_d0.tag = rd_addr(21 downto 4)) or (v_d0.two = '1' and v_d0.tag(21 downto 5) = rd_addr(21 downto 5))))
                and not (v_dn > 1 and ((v_d1.two = '0' and v_d1.tag = rd_addr(21 downto 4)) or (v_d1.two = '1' and v_d1.tag(21 downto 5) = rd_addr(21 downto 5)))) then
                -- the demand read's: once no queued write targets its line (the stream keeps running)
-               if not v_qdem and v_dn < 2 then
+               -- and no fetch in flight holds its line index
+               if not v_qdem and v_dn < 2 and not idx_used(rd_line, v_d0, v_d1, pres, v_dn, lf_req) then
                   v_pres := true; v_new := C_DESC0; v_new.tag := rd_addr(21 downto 4); v_new.pf := '0';
                end if;
             elsif pf_req = '1' then
@@ -573,7 +594,9 @@ begin
                   or (v_dn > 0 and ((v_d0.two = '0' and v_d0.tag = pf_addr) or (v_d0.two = '1' and v_d0.tag(21 downto 5) = pf_addr(21 downto 5))))
                   or (v_dn > 1 and ((v_d1.two = '0' and v_d1.tag = pf_addr) or (v_d1.two = '1' and v_d1.tag(21 downto 5) = pf_addr(21 downto 5)))) then
                   pf_req <= '0';                         -- fetched meanwhile, or in flight
-               elsif not v_qpf and v_dn < 2 then
+               elsif not v_qpf and v_dn < 2
+                  and not idx_used(line_of(pf_addr(21 downto 5) & (pf_addr(4) and not pf_two)), v_d0, v_d1, pres, v_dn, lf_req)
+                  and not (pf_two = '1' and idx_used(line_of(pf_addr(21 downto 5) & '1'), v_d0, v_d1, pres, v_dn, lf_req)) then
                   v_pres := true; v_new := C_DESC0; v_new.tag := pf_addr; v_new.two := pf_two; v_new.pf := '1';
                   pf_req <= '0';
                end if;

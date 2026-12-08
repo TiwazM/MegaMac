@@ -6637,3 +6637,65 @@ half of the 840AV's now (a third before): the rest of that row is the CPU's part
 RAM-side CopyBits (the midday entry), not the VRAM. M9-pf2-R6 = the REF. The SCAN register is in the build
 but untested until the Quake port writes it. Not yet run on it: QDBench/PatCheck at 8 bit (the extension's
 own paths; its 8-bit fill bug is still to be shown again).
+
+### 2026-12-08 (evening): PatCheck halts M9-pf2-R6; the stress bench finds the index collision
+
+**PatCheck froze the Mac** ("we just started", Steve) a few minutes after the Speedometer run.
+The facts from the halted machine (the HDMI capture, the ring, RAM dumps - the Mac is halted, so
+reads are safe): the trace's status says **h=01 = the island's double-fault halt**, the ring, the
+fill counter and the VRAM counters stand still, the last retired PC is **$A88E0** = `or.l d1,d0`
+in the System's RAM fill routine (the one the 1-bit profile named: `and.l (a5),d1` at $A88DE reads
+the VRAM longword, `move.l d0,(a5)+` at $A88E2 writes it back), the cursor is gone (a shielded
+blit), the screen shows PatCheck's dither cases half drawn. **`be=0000`**: the trace's counter of
+the bus bridge's 2^24-clock watchdog errors (`berr_i` = mac_bus's `berr`, the only bus error the
+island can get) is zero, so NO 16-bit-bus access timed out - a hung VRAM access would have shown
+there (a berr on a posted store is `st_fatal` = the halt). The island halts without a bus error on
+`wf_dbl` (a store's MMU fault while stacking a frame or during exception processing), `aerr_dbl`
+(a read's fault during exception processing) or an odd handler address for vector 2/3. The last
+SDRAM address `at=03AF547C` looks like the second longword of an exception frame at SP $3AF5480;
+the RAM there reads all zeros for 2 KB - but the stack lives in copyback lines, so a RAM dump says
+nothing about it. The ring (I/O slice + low-memory writes, 1024 entries = ms 66..75): the VBL's
+six low-memory writes a frame, VIA reads, and every 2-3 ms a routine restoring vectors 0..3 to
+$40810000 / $00028016 / $00028018 (a stub table of `bsr.b $27FC4` at $28016.. = a handler in the
+system heap; PCs $1FD9A = inside the QDAccel hook's entry, $249458, ROM $40809BC6, $38F8AD2 - the
+trace's PC lags, so the writer is the routine those PCs sit in) - the same values each time, so not
+the cause but worth knowing. Nothing in the ring is abnormal; the halt follows ms 75's VBL.
+
+Three theories were tested on the way. (1) The invalidate: `inval_i` is the blitter's busy LEVEL,
+and both VRAM benches tie it to zero - but rtg_vram's lf path ignores it and vramfp's spoiled demand
+fetch still answers from the copy; no hang. (2) The 16-bit port: the island sends what the fast
+port refuses (`e_fit`: a misaligned longword, a word at 3 mod 4 - PatCheck's odd alignments) over
+mac_bus to vramfp's `c_` port, which vramfp serves only while `fast` = 0; a prefetch presented in
+the clock a slow access starts raises `fast` mid-access, the expander's pass-through drops its
+select and the access's ready is lost. Real (tb_vstress counts ~600 such windows in 20,000
+iterations) but it SELF-HEALS: when the fetch ends and `fast` drops, the select returns, rtg_vram
+redoes the access (a second identical write or read) and the ready gets through. tb_vchain's new
+case (d) and tb_vstress show no hang. (3) The halt itself: with `be=0` it is not a hung access at
+all; the stack frame's store faulted or a fault came during exception processing - the island (the
+M8 rounds: dfp-mis, mis-one, xst and walloc all touch misaligned and write-allocating stores, and
+PatCheck has not run on any M8 build; its last board run was 2026-11-16) is as much a suspect as
+the drawing round. **Next on the board: PatCheck on M8-r5i-R6** (the previous REF) decides which
+half; on pf2 again with the include filter `fF9000000FFE00000` (the VRAM window: the ring then
+holds the 16-bit-bus VRAM cycles = the misaligned stores, with PCs and the ms byte) the last
+entries say what the fill was doing.
+
+**The stress bench found a real bug.** `CORE/sim/mac/tb_vstress.vhd` = tb_vchain's instances
+under a random mix of what the island issues (fire-and-forget writes of every size, line and
+longword reads, short stride loops for the detector, the 16-bit port's word accesses issued only
+while no fast read is outstanding - the island's rule), the blitter's busy level in random bursts,
+the expander at a 1-bit screen (G_DEPTH), a word model kept at issue time (the chain must keep
+program order), a timeout on every access. Two seeds x 20,000 iterations: NO hang, but **wrong read
+data in clusters** - a line read answered with another line's bytes, or zeros - which no directed
+bench had produced. The cause: **two fetches in flight could share a line INDEX** (32 lines, index
+= address bits 8..4 xor 13..9): a younger fetch (a demand, or a prefetch) re-tagged the index an
+older fetch still held; the older fetch's pop then validated the index while the tag was the
+younger's and the arrays held the older bytes (a read hit on them), and the older copy also undid
+the written bytes the younger fetch's mask protected. Fixed in `mac_vramfp.vhd`: `idx_used` - a
+fetch is presented only while no fetch in flight or presented holds either of its line indexes
+(the demand waits for the prefetch's pop, a few clocks). Both seeds clean, tb_vramfp and tb_vchain
+unchanged to the clock (18.8 / 13.2 / 39.5). run.sh runs tb_vstress with 4,000 iterations in both
+configurations. Rule: after any change to mac_vramfp or rtg_vram, run tb_vstress with a few seeds
+(`-gG_SEED=n -gG_DEPTH=01|00`, 20,000 iterations ~2 min each). Whether this bug can halt the Mac
+is doubtful (wrong pixels, not pointers), but it disqualifies pf2 for daily use on its own: build
+**M9-pf3-R6** = pf2 + the fix, incremental.
+

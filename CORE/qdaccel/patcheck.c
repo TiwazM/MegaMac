@@ -332,14 +332,17 @@ static void RunRegionNoExt(void)
         if (r.right - r.left < 3) r.right = r.left + 3; if (r.bottom - r.top < 3) r.bottom = r.top + 3;
         RectRgn(rb, &r); k = r; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(rb, ri, rb);
         XorRgn(ra, rb, rd);
-        InvertRgn(rd);
+        if (i < 40) { InvertRgn(rd); Keep(&bg); InvertRgn(rd); InvertRgn(rd); ok = Same(&bg, msg); }   /* the main run's history */
+        else InvertRgn(rd);
         CopyRgn(rb, ra); prev = r;
+        if (i >= 40 && (i & 31) == 31 && ok) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }
+        if (!ok) break;
     }
     InvertRgn(ra);
-    ok = Same(&bg, msg);
+    if (ok) ok = Same(&bg, msg);
     DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
-    q = Cat(line, "marquee as a region difference, 300 steps, NO extension: ");
-    if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER "); q = Cat(q, msg + 13); }
+    q = Cat(line, "marquee as a region difference, the main run's history, NO extension: ");
+    if (ok) q = Cat(q, "as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg + 13); }
     Say(line);
     FillRect(&bg, &qd.white);
 }
@@ -543,17 +546,18 @@ static void RunMarquee(void)
             if (r.right - r.left < 3) r.right = r.left + 3; if (r.bottom - r.top < 3) r.bottom = r.top + 3;
             RectRgn(rb, &r); k = r; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(rb, ri, rb);
             XorRgn(ra, rb, rd);
-            InvertRgn(rd);
+            if (v == 4 && i < 40) { InvertRgn(rd); Keep(&bg); InvertRgn(rd); InvertRgn(rd); ok = Same(&bg, msg); }   /* v 4: the main run's history, the switch off */
+            else InvertRgn(rd);
             CopyRgn(rb, ra); prev = r;
             if (v == 1) { volatile unsigned char *p = ScreenAt(10, 420 + (i % 40)); (void)p[i % 300]; }   /* a CPU read FAR from the area (window 10,420..) between steps */
-            if ((v != 3 && v != 4 && (i & 31) == 31) || (v == 2 && i < 48)) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }   /* v 2: a compare after each of the first 48 steps; v 3/4: none until the end */
+            if ((v != 3 && (i & 31) == 31 && !(v == 4 && i < 40)) || (v == 2 && i < 48)) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }   /* v 2: a compare after each of the first 48 steps; v 3: none until the end */
         }
         InvertRgn(ra);
         if (ok) ok = Same(&bg, msg);
         CTX_L(HWROP) = wasRop;
         DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
         if (v == 4) st->enabled = 1;
-        q = Cat(line, v == 0 ? "  hwRop 0: " : v == 1 ? "  a CPU read far away between steps: " : v == 2 ? "  compared after each of the first 48 steps: " : v == 3 ? "  counted: " : "  the extension's switch off: ");
+        q = Cat(line, v == 0 ? "  hwRop 0: " : v == 1 ? "  a CPU read far away between steps: " : v == 2 ? "  compared after each of the first 48 steps: " : v == 3 ? "  counted: " : "  the main run's history, the switch off: ");
         if (v == 3) {
             q = CatN(q, (long)(CTX_L(BBROP(2)) - c0rop)); q = Cat(q, " XOR fills of "); q = CatN(q, (long)(CTX_L(BBCALLS) - c0calls)); q = Cat(q, " calls, refused ");
             for (w8 = 0; w8 < 8; w8++) { q = CatN(q, (long)(CTX_L(BBWHY(w8)) - c0why[w8])); *q++ = ' '; }

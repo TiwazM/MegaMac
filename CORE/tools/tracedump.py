@@ -22,6 +22,9 @@ def main():
                     help="send these command bytes instead of a dump: r = reset the Mac, a/v/i/m = "
                          "trace filter all / video board $F9 / I/O slice $50 / RAM, e/E = the SONIC's DMA "
                          "accesses into the ring on/off (sonic-dmatrace); e.g. -c vr")
+    ap.add_argument('-d', '--delay', type=float, default=0.3,
+                    help="seconds between the characters of -c (the firmware takes one a main-loop pass; "
+                         "digits sent back to back were dropped, 2026-12-08)")
     a = ap.parse_args()
 
     fd = os.open(a.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -40,6 +43,7 @@ def main():
     if a.cmd:
         for ch in a.cmd:
             os.write(fd, ch.encode('ascii'))
+            time.sleep(a.delay)
             time.sleep(0.05)
         os.close(fd)
         print('sent: ' + a.cmd)

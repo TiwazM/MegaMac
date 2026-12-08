@@ -6786,4 +6786,12 @@ HyperRAM holds the word: **G_DRAIN=false (the old condition) fails at iteration 
 write at 228 has not landed"), G_DRAIN=true passes 6,000 iterations.** PatCheck's case (d) mimics
 the cursor (a 16x16 "cursor" and then its background written by the CPU under the corner, the
 frame at once) for the board. Build M9-pf4-R6 = pf3 + blit-drain, incremental.
+**On the board (23:00, pf3, version 11):** PatCheck's marquee cases (d) (a cursor-sized CPU write
+under the corner before each frame) and (e) (the cursor shown and the frames' corner under the real
+mouse, so ShieldCursor's restore happens inside the hook) BOTH pass - "the area is as it was". A
+restore streams through the FIFO without a gap; the old quiet window fails only when the write
+flow has a bubble with data still upstream, which tb_vstress makes with reads interleaved into the
+writes and a Finder drag makes with the moving cursor (the VBL cursor task's saves and draws at
+interrupt time between frames) - nothing an application can stage. So the proof is pf4 with a real
+drag at 256 colours; if pieces remain there, instrument the extension's blit log at a leftover.
 

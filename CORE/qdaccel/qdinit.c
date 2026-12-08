@@ -49,6 +49,7 @@ CTX_AT(bbPatFill, 836); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
 CTX_AT(txBlits, 2428); CTX_AT(rcCopies, 2464);     /* PatCheck reads rcCopies by offset */
+CTX_AT(textMin, 1596); CTX_AT(textMax, 2492);      /* PatCheck sets both for its menu-hilite case */
 
 /* boot diagnostics (2026-11-01): three 16-bit writes into blitter registers no blit is using
    (SRC hi/lo, BG hi) - the trace ring's filter on the blitter window records them with the PC */

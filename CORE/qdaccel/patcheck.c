@@ -31,12 +31,14 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static Str255 report[30];
+static Str255 report[31];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
 #define HWROP    2408        /* version 5: the core has the raster operations; the _BitBlt calls done with Or / Xor / Bic */
 #define BBROP(op) (2412 + 4 * (op))
+#define TEXTMIN  1596        /* version 3: the shortest string the glyph cache takes */
+#define TEXTMAX  2492        /* version 11: the longest (0 = no cap) */
 static GrafPort oldPort;     /* an old-style GrafPort on the screen (OpenPort: portBits = screenBits, global coordinates) */
 static Point worg;           /* the window's origin on the screen */
 static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintRect, 2 EraseRect, 3 InvertRect */
@@ -44,7 +46,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 30) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 31) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -463,6 +465,26 @@ static void RunMarquee(void)
     q = Cat(line, "marquee as a region difference, 300 steps: ");
     if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg); }
     Say(line);
+    /* (h) the menu hilite (2026-12-08 night, pf4: "QuickTime Settings" hilites to a solid black bar,
+       "Sound" correctly - with version 11 strings over textMax go to the ROM): text drawn by the ROM's
+       CPU path, then the item's rect inverted on the blitter at once; against the ROM doing both */
+    if (st->version >= 11) {
+        long wasMax = CTX_L(TEXTMAX), wasMin = CTX_L(TEXTMIN);
+        ok = 1; msg[0] = 0; n = 0;
+        TextFont(0); TextSize(12);
+        for (i = 0; i < 40 && ok; i++) {
+            SetRect(&r, 160 + (i % 5), 130 + 14 * (i % 12) + (i / 12), 160 + (i % 5) + 180, 130 + 14 * (i % 12) + (i / 12) + 13);
+            st->enabled = 0; EraseRect(&r); MoveTo(r.left + 4, r.top + 10); DrawString("\pQuickTime Settings"); InvertRect(&r); Keep(&r); InvertRect(&r); EraseRect(&r);
+            st->enabled = 1; CTX_L(TEXTMAX) = 1; CTX_L(TEXTMIN) = 255;   /* every string to the ROM */
+            MoveTo(r.left + 4, r.top + 10); DrawString("\pQuickTime Settings"); InvertRect(&r);
+            ok = Same(&r, msg); n++;
+            InvertRect(&r);
+        }
+        CTX_L(TEXTMAX) = wasMax; CTX_L(TEXTMIN) = wasMin;
+        q = Cat(line, "ROM text, then an invert on the blitter: ");
+        if (ok) { q = CatN(q, n); q = Cat(q, " ok"); } else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
+        Say(line);
+    }
     st->enabled = 0; FillRect(&bg, &qd.white); st->enabled = 1;
 }
 

@@ -6488,3 +6488,41 @@ these numbers: an 8-word fetch where one line is wanted (-8 drain clocks), the f
 the loop (a vertical row from 42 to the fetch engine's ~22), 16-word fetches with the next block
 prefetched for sequential reads (24 -> ~15 a line). The model's HyperRAM side is a model: its first
 confirmation is `tb_vramfp`'s unchanged results and the board's QDBench.
+
+### 2026-12-08: the VRAM read prefetcher, round 1 (bench-confirmed, not yet built)
+
+`mac_vramfp.vhd`'s read side rebuilt on tb_vchain's numbers: **the cache is 32 lines of 16 bytes** (the
+island's line; the same four 128-byte LUT RAMs, index = line x 4 + the longword), **a fill fetches 8
+words** through `rtg_vram`'s new half fetch (`lf_half_i`/`lf_a4_i`: an 8-word burst at a 16-byte
+address; its read-ahead line stays invalid) unless the pattern is sequential, and **a stride detector
+prefetches**: the clock after a demand read is taken, its LONGWORD address is compared with the last
+read's (a 1-bit row of 104 bytes is six and a half lines, so a line-address delta alternates - the
+first version used lines and missed exactly the 832-wide 1-bit screen); when the delta repeats, the
+line at the next delta is fetched ahead of the read that will want it. A delta inside a line is a
+sequential walk and targets the next line; a sequential target that is cached or in the fill running
+now is one line too near, so the prediction goes one further (that is what makes the fetches back to
+back: 19.8 -> 15 clocks a line); a sequential fetch takes the whole 32-byte block when its target is
+the line the walk enters it by. **One fill at a time** (states F_IDLE/F_WAIT/F_FILL/F_DONE; the
+demand read's miss first, a prefetch when the engine is idle; F_DONE is the clock the validation
+settles before the next decision - without it a demand miss re-fetched the line the fill had just
+validated). **Coherence rules:** a fill starts only with the write queue drained and the port idle (as
+the demand fill always did; the write stream keeps running while a demand miss WAITS for the drain -
+the first version held it and deadlocked tb_vramfp's read-behind-strobes case); a write pushed into
+the line being fetched spoils the fill (`v_spoil`, the START clock included: a write pushed as the
+fetch starts would land behind the fetch's read); a write pushed into another cached line in the clock
+a fill word takes the cache's one write port drops that line instead of updating it (the horizontal
+RMW loop does this on most writes while the next line fills: harmless, the island's L1 holds the
+line); the blitter's inval_i and the CPU's 16-bit port drop every line and spoil, as before. A demand
+read whose line is being prefetched waits for that fill and hits; one whose line is not waits for the
+engine and fetches. **tb_vchain, bus clocks: a cold line read 36 -> 28; vertical RMW 42 -> 25 a row at
+every stride (104, 640, 1024); vertical reads 38 -> 21; horizontal RMW 10.6 -> 6.8 a longword; sequential
+line reads 24 -> 15; stores unchanged.** The engine's cycle is the bound now: lf_req -> the adapter's
+read 1 -> the FIFO's far side 2 -> the HyperRAM 2.5 -> its first word 7 -> the first lf_valid 12 (the
+return crossing) -> lf_done 19 for 8 words, + the start and F_DONE = ~22-25 a fetch, of which the drain
+is 8: **round 2 = two fetches in flight** (rtg_vram issuing the next lf read while the previous one's
+words arrive, a two-deep fill descriptor queue in vramfp; the write combiner serialises reads, so the
+arbiter and the HyperRAM see one at a time anyway), for ~12 a vertical row and ~9 a sequential line.
+Three new tb_vchain cases exercise the spoil (a write into the line being prefetched, read back), the
+drop (a write into a cached line during a fill), and the block fetches' data. run.sh: 18/18. Expected
+on the board: Speedometer's 1-bit test (the ROM's per-row loops) and the 8-bit ROM paths the extension
+refuses; the counters `vr` (reads taken) will not change, the time per read will.

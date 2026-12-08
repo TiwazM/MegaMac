@@ -64,6 +64,11 @@ entity rtg_vram is
       -- the clock lf_done_o is high (the client drops it then).
       lf_req_i              : in  std_logic := '0';
       lf_addr_i             : in  std_logic_vector(21 downto 5) := (others => '0');
+      -- MegaMac 2026-12-08 (the drawing round's prefetcher): a HALF fetch - lf_half_i set = the
+      -- 8 words of the 16-byte line lf_addr_i & lf_a4_i (one HyperRAM burst of 8); the words go
+      -- out as before, the read-ahead line that received them is left invalid (half a block)
+      lf_half_i             : in  std_logic := '0';
+      lf_a4_i               : in  std_logic := '0';
       lf_data_o             : out std_logic_vector(15 downto 0);
       lf_valid_o            : out std_logic;
       lf_done_o             : out std_logic;
@@ -108,6 +113,7 @@ architecture synthesis of rtg_vram is
    signal f_want    : unsigned(3 downto 0) := (others => '0');   -- the word the CPU waits for
    signal f_given   : std_logic := '0';                          -- the CPU has it
    signal f_spoil   : std_logic := '0';                          -- inval_i during the fill
+   signal f_end     : unsigned(3 downto 0) := (others => '1');   -- the fill's last word index (15, or 7 for a half fetch's low half)
 
    signal hit0      : std_logic;
    signal hit1      : std_logic;
@@ -207,22 +213,33 @@ begin
                      f_want           <= unsigned(addr_i(4 downto 1));
                      f_given          <= '0';
                      f_spoil          <= '0';
+                     f_end            <= (others => '1');
                      f_lf             <= '0';
                      state            <= S_READ;
                   end if;
                elsif lf_req_i = '1' and lf_done = '0' then   -- a line fetch (MegaMac vcache)
-                  avm_addr_r       <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
+                  if lf_half_i = '1' then                      -- (prefetcher: 8 words of one 16-byte line)
+                     avm_addr_r    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
+                                      unsigned(std_logic_vector'(lf_addr_i & lf_a4_i & "000")));
+                     avm_burst_r   <= x"08";
+                     f_idx         <= lf_a4_i & "000";
+                     f_end         <= lf_a4_i & "111";
+                     f_spoil       <= '1';                     -- half a block: the read-ahead line stays invalid
+                  else
+                     avm_addr_r    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
                                       unsigned(std_logic_vector'(lf_addr_i & "0000")));
-                  avm_burst_r      <= x"10";
+                     avm_burst_r   <= x"10";
+                     f_idx         <= (others => '0');
+                     f_end         <= (others => '1');
+                     f_spoil       <= '0';
+                  end if;
                   avm_read         <= '1';
                   watchdog         <= (others => '0');
                   valid(victim)    <= '0';
                   tags(victim)     <= lf_addr_i;
                   f_line           <= victim;
                   victim           <= 1 - victim;
-                  f_idx            <= (others => '0');
                   f_given          <= '1';                   -- no ready for the port
-                  f_spoil          <= '0';
                   f_lf             <= '1';
                   state            <= S_READ;
                end if;
@@ -258,7 +275,7 @@ begin
                      v_rdy   := '1';
                      f_given <= '1';
                   end if;
-                  if f_idx = 15 then                         -- block complete
+                  if f_idx = f_end then                      -- block (or half block) complete
                      avm_read      <= '0';
                      valid(f_line) <= not (f_spoil or inval_i);
                      if f_lf = '1' then lf_done <= '1'; end if;

@@ -42,7 +42,7 @@ architecture sim of tb_vchain is
    signal x_sel, x_we, x_lds_n, x_uds_n, x_ready, x_strm, x_ready_c : std_logic;
    signal x_addr : std_logic_vector(21 downto 1);
    signal x_wdata, x_rdata : std_logic_vector(15 downto 0);
-   signal lf_req, lf_valid, lf_done : std_logic;
+   signal lf_req, lf_valid, lf_done, lf_half, lf_a4 : std_logic;
    signal lf_addr : std_logic_vector(21 downto 5);
    signal lf_data : std_logic_vector(15 downto 0);
    signal depth : std_logic_vector(1 downto 0) := "00";
@@ -90,7 +90,7 @@ begin
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
          v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => open,
          acc_wr_o => open, acc_rd_o => open, inval_i => '0',
-         lf_req_o => lf_req, lf_addr_o => lf_addr, lf_data_i => lf_data, lf_valid_i => lf_valid, lf_done_i => lf_done);
+         lf_req_o => lf_req, lf_addr_o => lf_addr, lf_half_o => lf_half, lf_a4_o => lf_a4, lf_data_i => lf_data, lf_valid_i => lf_valid, lf_done_i => lf_done);
 
    vexp : entity work.mac_vexp
       generic map (G_SHADOW => to_unsigned(16#1000#, 22))
@@ -106,7 +106,7 @@ begin
       port map (clk_i => clk, rst_i => rst,
          sel_i => x_sel, we_i => x_we, addr_i => x_addr, lds_n_i => x_lds_n, uds_n_i => x_uds_n,
          data_i => x_wdata, data_o => x_rdata, ready_o => x_ready, inval_i => '0', strm_i => x_strm, ready_c_o => x_ready_c,
-         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
+         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_half_i => lf_half, lf_a4_i => lf_a4, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
          avm_write_o => a_write, avm_read_o => a_read, avm_address_o => a_addr, avm_writedata_o => a_wdata,
          avm_byteenable_o => a_be, avm_burstcount_o => a_burst, avm_readdata_i => a_rdata,
          avm_readdatavalid_i => a_rdv, avm_waitrequest_i => a_wait);
@@ -323,6 +323,29 @@ begin
       seq_rd(16#50000#, 128, "sequential line reads");
       seq_wr(16#60000#, 512, false, "sequential longword stores");
       seq_wr(16#70000#, 512, true, "sequential byte stores");
+      -- coherence under the prefetcher: (a) a vertical pattern established, then a write into the
+      -- line the detector is about to fetch, pushed right behind the read that triggers the fetch:
+      -- the next read of that line must see the write (the fill is spoiled, the line refetched)
+      for r in 0 to 2 loop rd(16#60000# + 32 * r, '1'); body_wait(2); end loop;    -- reads at 0, 32, 64: the delta 32 repeats at the third
+      wr(16#60000# + 32 * 3, "1111", x"CAFEBABE");                                -- the write into line 96, the predicted one, while its fetch runs
+      body_wait(4);
+      rd(16#60000# + 32 * 3, '1');
+      if fp_rline(127 downto 96) /= x"CAFEBABE" then report "FAIL: a write into the line being prefetched was lost (" & to_hstring(fp_rline(127 downto 96)) & ")" severity error; errors <= errors + 1; end if;
+      -- (b) a write into another cached line in the clocks a fill's words arrive: the line is
+      -- updated or dropped, never stale - read it back after the fill
+      for r in 4 to 6 loop rd(16#60000# + 32 * r, '1'); body_wait(2); end loop;    -- the pattern again (reads 128, 160, 192 -> the fetch of 224 starts)
+      body_wait(6);                                                               -- into the fill's words
+      wr(16#60000# + 32 * 6 + 8, "1111", x"0BADF00D");                            -- line 192 is cached (read a moment ago)
+      rd(16#60000# + 32 * 7, '1');
+      rd(16#60000# + 32 * 6, '1');
+      if fp_rline(63 downto 32) /= x"0BADF00D" then report "FAIL: a write into a cached line during a fill was lost (" & to_hstring(fp_rline(63 downto 32)) & ")" severity error; errors <= errors + 1; end if;
+      -- (c) the sequential block fetches return the right data: the longword-store region read back line by line
+      for i in 0 to 63 loop
+         rd(16#60000# + 16 * i, '1');
+         if i >= 8 and fp_rline(127 downto 96) /= std_logic_vector(to_unsigned(4 * i, 32)) then
+            report "FAIL: sequential line " & integer'image(i) & " = " & to_hstring(fp_rline(127 downto 96)) severity error; errors <= errors + 1; exit;
+         end if;
+      end loop;
       -- the data: the vertical RMW rows hold FFFFFFFF, the horizontal ones i
       wait for 5 us;
       for r in 0 to 63 loop                                   -- (rows beyond 64 x 1024 overlap the other shapes' regions)

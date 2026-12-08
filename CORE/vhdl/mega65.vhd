@@ -403,6 +403,7 @@ signal vfp_wrdata, vfp_rddata : std_logic_vector(15 downto 0);
 signal vfp_ready, vfp_strm, vfp_ready_c : std_logic;
 signal vfp_acc_wr, vfp_acc_rd : std_logic;              -- the VRAM fast-port requests taken (the trace's counters)
 signal vlf_req, vlf_valid, vlf_done : std_logic;         -- the read cache's line fetch (mac_vramfp -> rtg_vram)
+signal vlf_half, vlf_a4       : std_logic;               -- ... a half fetch (prefetch, 2026-12-08)
 signal vlf_addr               : std_logic_vector(21 downto 5);
 signal vlf_data               : std_logic_vector(15 downto 0);
 signal vx_strm, vx_ready_c    : std_logic;
@@ -1418,6 +1419,8 @@ begin
          inval_i    => main_blt_busy,
          lf_req_o   => vlf_req,
          lf_addr_o  => vlf_addr,
+         lf_half_o  => vlf_half,
+         lf_a4_o    => vlf_a4,
          lf_data_i  => vlf_data,
          lf_valid_i => vlf_valid,
          lf_done_i  => vlf_done
@@ -1472,6 +1475,8 @@ begin
          ready_c_o             => vx_ready_c,
          lf_req_i              => vlf_req,
          lf_addr_i             => vlf_addr,
+         lf_half_i             => vlf_half,
+         lf_a4_i               => vlf_a4,
          lf_data_o             => vlf_data,
          lf_valid_o            => vlf_valid,
          lf_done_o             => vlf_done,

@@ -267,6 +267,18 @@ verbatim so upstream merges stay easy:
   0x4D` = the register exists). For the games (Quake doubled its 320x200 frame with the blitter, 7 ms a
   frame): write 1 (or 3), draw the frame into the top-left quarter (or the packed rows), restore the
   screen's contents and write 0 at the end. Bench `tb_dafb`. History: fantasy-mac.md "2026-12-08".
+- **VRAM read prefetcher, round 1 (2026-12-08; bench-confirmed, not yet built):** `mac_vramfp.vhd` - 32
+  lines of 16 bytes, 8-word fills (`rtg_vram.vhd` half fetch `lf_half_i`/`lf_a4_i`), a stride detector
+  on longword addresses that prefetches the line at the repeated delta (vertical loops at any stride,
+  sequential walks with 32-byte block fetches and one line further when the target is cached or being
+  fetched), one fill at a time with F_DONE's settle clock; coherence: a fill starts with the queue
+  drained and the port idle, a write into the line being fetched spoils the fill, a write into another
+  cached line in a fill word's clock drops the line. Bench `CORE/sim/mac/tb_vchain.vhd` = the WHOLE
+  chain (vramfp, expander, adapter, avm_fifo with `axi_fifo_sim.vhd` for the XPM FIFO, rtg_wcomb,
+  avm_arbit, a HyperRAM model with hyperram_ctrl's timing) under the ROM's loop shapes with data checks;
+  bus clocks: a cold line read 36 -> 28, a vertical RMW row 42 -> 25, a horizontal longword 10.6 -> 6.8,
+  sequential line reads 24 -> 15. Run tb_vramfp AND tb_vchain (run.sh) after any change to the VRAM path.
+  Next: two fetches in flight (round 2). History: fantasy-mac.md "2026-12-08".
 - **Menu lines and the framework's load-status poll (2026-11-15 night, M6-lines-R6):** " ROM: ROM:<Load>"
   and the vanishing disk names: `OPT_MENU_GETKEY` polls each manual CRT/ROM device's CSR STATUS and flips
   the line's loaded flag; the ROM loader's STATUS is OK after `MAC_RELEASE`, the three disk lines shared

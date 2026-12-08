@@ -66,6 +66,8 @@ SURF_PLANEBACK	equ	2
 CL_WORLDMODEL	equ	2692
 M_SURFACES		equ	180
 
+	xref	_r_boxclip
+
 	section	CODE,code
 
 ;------------------------------------------------------------------------------
@@ -81,47 +83,36 @@ M_SURFACES		equ	180
 ; ClipPlane i: the C's test of the node's box against frustum plane i, if
 ; clipflags still has it.  Off the plane's back by its nearest corner: the
 ; node is not drawn.  In front by its farthest: plane i is dropped for the
-; subtree.  d = (x*n0 + y*n1) + z*n2, then -dist + d, as vbcc computes it.
+; subtree.  MegaMac: in integers (r_boxclip, R_RenderWorld): the normal * 2^14,
+; the offsets of the two corners' coordinates in the node, and the distance
+; with a unit of margin to either side.
+BC_SIZE		equ	28				; short normal [3], offs [6], pad; int dist [2]
+BC_DIST		equ	20
+Corner	macro
+	move.w	(a2)+,d0
+	move.w	(a4,d0.w),d1
+	muls.w	(a0),d1
+	move.w	(a2)+,d0
+	move.w	(a4,d0.w),d2
+	muls.w	2(a0),d2
+	add.l	d2,d1
+	move.w	(a2)+,d0
+	move.w	(a4,d0.w),d2
+	muls.w	4(a0),d2
+	add.l	d2,d1
+	endm
 ClipPlane	macro
 	btst	#\1,d3
 	beq	.cp\@
-	move.l	_pfrustum_indexes+\1*4,a2
-	lea	_view_clipplanes+\1*CP_SIZE,a0
-	; the reject corner (indexes 0-2)
-	move.l	(a2),d0
-	fmove.w	N_MINMAXS(a4,d0.l*2),fp1
-	fmul.s	(a0),fp1
-	move.l	4(a2),d0
-	fmove.w	N_MINMAXS(a4,d0.l*2),fp0
-	fmul.s	4(a0),fp0
-	fadd.x	fp0,fp1
-	move.l	8(a2),d0
-	fmove.w	N_MINMAXS(a4,d0.l*2),fp0
-	fmul.s	8(a0),fp0
-	fadd.x	fp0,fp1
-	fmove.s	CP_DIST(a0),fp0
-	fneg.x	fp0
-	fadd.x	fp1,fp0
-	ftst.x	fp0
-	fble	.ret				; d <= 0: entirely off this plane
-	; the accept corner (indexes 3-5)
-	move.l	12(a2),d0
-	fmove.w	N_MINMAXS(a4,d0.l*2),fp1
-	fmul.s	(a0),fp1
-	move.l	16(a2),d0
-	fmove.w	N_MINMAXS(a4,d0.l*2),fp0
-	fmul.s	4(a0),fp0
-	fadd.x	fp0,fp1
-	move.l	20(a2),d0
-	fmove.w	N_MINMAXS(a4,d0.l*2),fp0
-	fmul.s	8(a0),fp0
-	fadd.x	fp0,fp1
-	fmove.s	CP_DIST(a0),fp0
-	fneg.x	fp0
-	fadd.x	fp1,fp0
-	ftst.x	fp0
-	fblt	.cp\@
-	bclr	#\1,d3				; d >= 0: entirely on screen for this plane
+	lea	_r_boxclip+\1*BC_SIZE,a0
+	lea	6(a0),a2
+	Corner					; the reject corner
+	cmp.l	BC_DIST(a0),d1
+	blt	.ret				; entirely off this plane
+	Corner					; the accept corner
+	cmp.l	BC_DIST+4(a0),d1
+	blt	.cp\@
+	bclr	#\1,d3				; entirely on screen for this plane
 .cp\@
 	endm
 

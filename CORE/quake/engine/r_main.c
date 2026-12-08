@@ -765,7 +765,7 @@ void R_DrawBEntitiesOnList (void)
 		
 			// FIXME: stop transforming twice
 				R_RotateBmodel ();
-				r_projstamp++;	// warpQuake: modelorg and the view axes changed
+				R_SetIProj ();	// warpQuake: modelorg and the view axes changed
 
 			// calculate dynamic lighting for bmodel if it's not an
 			// instanced model
@@ -849,7 +849,7 @@ void R_DrawBEntitiesOnList (void)
 				VectorCopy (base_modelorg, modelorg);
 				VectorCopy (oldorigin, modelorg);
 				R_TransformFrustum ();
-				r_projstamp++;
+				R_SetIProj ();
 			}
 
 			break;

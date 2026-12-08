@@ -647,6 +647,27 @@ void R_RecursiveWorldNode (mnode_t *node, int clipflags)
 R_RenderWorld
 ================
 */
+#if WQ_ASM
+// MegaMac: the frustum planes in integers for R_RecursiveWorldNode's box test
+struct { short normal[3], offs[6], pad; int dist[2]; } r_boxclip[4];
+
+static void R_SetBoxClip (void)
+{
+	int		i, j;
+
+	for (i = 0 ; i < 4 ; i++)
+	{
+		for (j = 0 ; j < 3 ; j++)
+			r_boxclip[i].normal[j] = (int)(view_clipplanes[i].normal[j] * 16383.0);
+		for (j = 0 ; j < 6 ; j++)
+			r_boxclip[i].offs[j] = (int)&((mnode_t *)0)->minmaxs[pfrustum_indexes[i][j]];
+		j = (int)(view_clipplanes[i].dist * 16383.0);
+		r_boxclip[i].dist[0] = j - 16384;
+		r_boxclip[i].dist[1] = j + 16384;
+	}
+}
+#endif
+
 void R_RenderWorld (void)
 {
 	int			i;
@@ -657,10 +678,13 @@ void R_RenderWorld (void)
 
 	currententity = &cl_entities[0];
 	VectorCopy (r_origin, modelorg);
-	r_projstamp++;		// warpQuake: projected vertices are per modelorg/view
+	R_SetIProj ();		// a new r_projstamp: projected vertices are per modelorg/view
 	clmodel = currententity->model;
 	r_pcurrentvertbase = clmodel->vertexes;
 
+#if WQ_ASM
+	R_SetBoxClip ();
+#endif
 	R_RecursiveWorldNode (clmodel->nodes, 15);
 
 // if the driver wants the polygons back to front, play the visible ones back

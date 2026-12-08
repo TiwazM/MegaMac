@@ -45,7 +45,8 @@ typedef struct surfcache_s
 	unsigned			height;		// DEBUG only needed for debug
 	float				mipscale;
 	struct texture_s	*texture;	// checked for animating textures
-	byte				data[4];	// width*height elements
+	byte				*pixels;	// MegaMac: rows of rowbytes, apart from this header
+	int					rowbytes;	// 16, 32, 64, 128 or 256
 } surfcache_t;
 
 // !!! if this is changed, it must be changed in asm_draw.h too !!!
@@ -55,6 +56,23 @@ typedef struct sspan_s
 } sspan_t;
 
 extern cvar_t	d_subdiv16;
+extern cvar_t	d_intspans;			// MegaMac: the integer span drawer
+
+// a surface for the integer span drawer: IS_* in d_ispans040.s, made by D_SetISpans
+typedef struct
+{
+	int				su, sv, so, tu, tv, to, zu, zv, zo, su16, tu16, zu16;
+	int				smax, tmax, u0, v0;
+	espan_t			*next;
+	int				k, mask, k2;
+	byte			*block;
+	espan_t			*spans;
+	int				pad[2];			// 96 bytes
+} ispan_t;
+
+qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi);	// false: use the float drawer
+void D_DrawISpans (ispan_t *is);
+void D_DrawSpans16f (espan_t *pspan);
 
 extern float	scale_for_mip;
 

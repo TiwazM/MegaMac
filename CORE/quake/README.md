@@ -35,18 +35,86 @@ each float-to-int cast switches the FPCR twice (two casts for every 8 pixels).
 - **Sound**: double buffers at the chip's own rate (22254.5 Hz, 8-bit stereo), mixed at 11 kHz;
   the mixer works as far ahead as the frame rate needs.
 - **Screen**: MOVE16 into the video memory; doubled modes write every second line and the
-  MegaMac's blitter copies it to the one below while the next frame is drawn.
+  MegaMac's blitter copies it to the one below while the next frame is drawn. A core with the doubled
+  scan-out (the DAFB's register $400, commit 7c4b697) doubles the picture itself on a 640x480,
+  800x600 or 1024x768 screen: the frame is copied once, as it is. `-noscan` in "Quake Options"
+  keeps the old way for a comparison; the bench's first line says `scan-out` or `blitter`. If
+  the game crashes with it on, the Mac's screen stays in its top left quarter until a restart.
 
-## Tests (2026-12-07, QEMU 11 q800 with Mac OS 8.1)
+## Speed round 1 (2026-12-08)
 
-demo1 with `-crc -crcdump 120`: the assembly and the all-C build (`make ASM=0`) differ by at
-most 3 of 64,000 pixels a frame. demo1..3 run to the end. The cycle counts below come from
-tb_move16 with the committed RTL (2026-12-07), clocks of the 42 MHz CPU, caches warm:
+The first version ran demo1 at **5.0 fps on the board** (M8-r5i-R6, 199.6 ms a frame). Where
+the time went came from replaying captured frames on the core's own RTL: QEMU stops demo1
+at `R_RenderView`, the memory goes into a Verilator build of `ap040_island.v` with the SDRAM,
+L2 and VRAM models of `tb_move16.sv`, and every CPU clock is booked on the retired PC (tools
+in `~/megamac-builds/quake-test`: `measure.sh`, `prof.py`, `line.py`, `mem.py`). A frame takes
+12 s; the two frames used (a quiet one and a fight) were 113 and 257 ms, the board's average
+in between. Now they are 94 and 193 ms.
+
+**On the board (M9-pf3-R6, 2026-12-08): 161.5 ms a frame, 6.2 fps**, 24 % more than the first
+version, with the doubled scan-out. The table of that run, in ms: spans, z, sky and water 47.3,
+world BSP + edges 26.8, alias models 19.3, edge sort + span generation 16.2, surface cache 10.9,
+the gun 9.8, setup 5.5, brush models 5.3, sound 3.8, HUD 2.8, particles 2.3, messages 2.3, the
+copy to the screen 2.0. The replay agrees for the spans and the world edges (47 and 27 ms
+between its two frames).
+
+- **The palette**: the ROM's video driver waits for the vertical blank at every change, 11 ms,
+  and Quake changes it in 392 of demo1's 969 frames. On the MegaMac it goes straight into the
+  RAMDAC, through the driver's gamma table.
+- **Dynamic lights**: id relights every surface whose plane a light reaches; `D_DlightReaches`
+  asks whether it reaches the surface (the fight: 46 -> 14 ms of surface building).
+- **Spans in integers** (`d_ispans040.s`): 48 / 61 -> 32 / 37 ms. A 64-bit MULS.L costs 3
+  clocks and a 64/32 DIVU.L 19, an FP operation with a memory operand 8. The surface cache
+  has rows of 16..256 bytes (`d_surf.c`); rows of 256 for all put a floor into a quarter of
+  the 4 KB data cache.
+- **World edges in integers** (`r_iedge040.s`): each vertex once per view, float clipping
+  only for edges that cross the view's sides (the fight: 35 -> 27 ms). The box test of the BSP
+  walk too.
+- **Surfaces in batches** (`D_DrawBatch`), a phase at a time: one after the other ran through
+  4 KB of code each, all of the instruction cache.
+- `surf_t` / `edge_t`: what the edge scan reads is in one cache line (24 -> 19 ms).
+
+Against the first version, every 10th frame of demo1..3: about 1.5 % of the pixels take the
+neighbouring texel, no holes or streaks.
+
+### What the core could do (2026-12-08, r5i's RTL, the same two frames)
+
+| variant | quiet | fight | L1 line fills |
+|---|---|---|---|
+| r5i: 4 KB + 4 KB L1 | 93.8 ms | 192.9 ms | 52k / 104k |
+| 8 KB + 8 KB (128 sets) | 85.3 | 177.5 | 31k / 71k |
+| 16 KB + 16 KB (256 sets) | 82.8 | 169.6 | 26k / 55k |
+
+Same instruction counts and the same picture in all three. 256 sets still index inside a 4 KB
+page. The variants are made by `l1mid.py` / `l1big.py` in `~/megamac-builds/quake-test/rtl/vl`
+(the tags stay [31:10]), for simulation only: the valid, dirty and round-robin bits are flops
+with a mux per set (1,024 now, 4,096 with 256 sets), which is what broke M8-r3's timing, so a
+build needs them in RAM; and the sweep of the VRAM lines after a blit grows with the sets
+(3 us now, 12 us with 256). A 512 KB L2: 2..3 % at best (the same frame a second time, so
+that the L2 is warm: 3.0 % and 2.4 %). The first replay starts with an empty L2 and shows
+nothing (0.5 % faster, 1.9 % slower).
+
+A third of the clocks retire an instruction. The rest: 14 % data lines, 12 % the FPU, 5..6 %
+a dirty line written out before the new one is fetched (a victim buffer would hide it), 4 %
+refilling after branches. Doubling the frame
+took 6.7 ms (the view's 152 rows); copied as it is for the doubled scan-out it takes 1.5..1.7
+(simulation).
+
+The span drawer's pixel loop is 6 instructions at a clock each and takes 15 clocks a pixel: the
+rest waits for texels (and the frame's lines). About half of the quiet frame's waits are 14
+clocks (a line from the L2), the others 35 to more than 63 (the SDRAM, some behind a dirty
+line). An L1 of 16 KB takes it to 11.8 in the quiet frame and leaves the fight at 14.3
+(`tb_px.sv` in `rtl/vl` books the waits of that loop alone).
+
+A bench for this needs the RAM on the 16-bit bus as `tb_dmastress.sv` has it: a misaligned
+store that misses the L1 drains that way, and without it single stores vanish.
+
+`d_mipscale 1.4` in the console trades texture sharpness for 2..12 ms.
+
+## Cycle counts (tb_move16, warm caches, 42 MHz)
 
 | | clocks |
 |---|---|
-| textured pixel (D_DrawSpans16) | 9.3 |
-| the same with a surface cache of 256-byte rows, two index registers (not done yet) | 5.2 |
 | lit surface texel | 4.4 |
 | doubled pixel into the line buffer | 3.1 |
 | FADD.X / FMUL.X, registers | 5.1 / 4.3 |
@@ -54,5 +122,4 @@ tb_move16 with the committed RTL (2026-12-07), clocks of the 42 MHz CPU, caches 
 | FMOVE.S to memory, FMOVE.L FPn to Dn / memory | 10 / 7.4 / 12 |
 | FDIV (integer instructions run alongside) | 29 |
 | MULS.L, also 64-bit | 3 |
-
-Next for speed: the span drawer (256-byte surface rows, integer gradients at the span starts).
+| DIVU.L, DIVS.L, also 64/32 | 19..20 |

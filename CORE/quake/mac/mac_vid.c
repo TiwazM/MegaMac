@@ -5,9 +5,13 @@
  * pixel for pixel, or every pixel doubled in both directions. On the MegaMac the blitter
  * (CORE/vhdl/rtg_blitter.vhd, the registers in blit.h) makes the second line
  * of every doubled pair by itself while the next frame is being drawn; another 68040 Mac
- * writes both lines with the CPU. The colours go to the video driver directly (SetEntries
+ * writes both lines with the CPU. A MegaMac core with the doubled scan-out (mac_dafb.vhd,
+ * register $400, 2026-12-08) shows the screen's top-left quarter with every pixel doubled,
+ * so there the frame is copied once, as it is. The colours go to the video driver directly (SetEntries
  * of the driver, not of the Color Manager, which would rebuild its tables after every
- * damage flash). */
+ * damage flash), and on the MegaMac, while the game runs, straight into the RAMDAC: the
+ * driver waits for the vertical blank, 11 ms on average, and Quake changes the palette in
+ * two frames of five. */
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +41,7 @@ static RgnHandle oldGray;
 static WindowPtr win;
 static int       mode;                      /* index into modes */
 static int       isOpen, hasBlt;
+static int       hasScan, scanOn;           /* the core can double the picture; it does */
 static unsigned char *screenBase, *frameBase;   /* the screen; the picture's first pixel there */
 static long      screenRow;
 static int       screenW, screenH;
@@ -59,9 +64,52 @@ static void DriverEntries(ColorSpec *t)
     PBControlSync((ParmBlkPtr)&pb);
 }
 
+/* the RAMDAC beside the DAFB, a byte an access as the ROM's driver writes it (mac_dafb.vhd:
+   $200 the index, $210 red, green, blue; a longword would count twice) */
+#define DAC_INDEX   (*(volatile unsigned char *)0xF9800203)
+#define DAC_DATA    (*(volatile unsigned char *)0xF9800213)
+static int           direct;                /* the RAMDAC is ours */
+static unsigned char gammaTab[3][256];
+
+static void GetGamma(void)                  /* the driver's table, so that the colours stay the same */
+{
+    struct { short version, type, formulaSize, chanCnt, dataCnt, dataWidth; unsigned char data[1]; } *g = NULL;
+    struct { void *table; } r;
+    CntrlParam pb;
+    int c, i;
+
+    memset(&pb, 0, sizeof pb);
+    r.table = NULL;
+    pb.ioCRefNum = (*gd)->gdRefNum;
+    pb.csCode = 8;                          /* cscGetGamma */
+    *(void **)pb.csParam = &r;
+    if (PBStatusSync((ParmBlkPtr)&pb) == noErr) g = r.table;
+    for (c = 0; c < 3; c++)
+        for (i = 0; i < 256; i++)
+            gammaTab[c][i] = g && g->dataCnt == 256 && g->dataWidth == 8
+                ? g->data[g->formulaSize + (g->chanCnt == 3 ? c * 256 : 0) + i] : i;
+}
+
+static void DirectEntries(unsigned char *p)
+{
+    int i;
+
+    DAC_INDEX = 0;
+    for (i = 0; i < 256; i++) {
+        DAC_DATA = gammaTab[0][*p++];
+        DAC_DATA = gammaTab[1][*p++];
+        DAC_DATA = gammaTab[2][*p++];
+    }
+}
+
 void QG_SetPalette(unsigned char palette[768])
 {
     int i;
+
+    if (isOpen && direct) {
+        DirectEntries(palette);
+        return;
+    }
 
     for (i = 0; i < 256; i++) {
         colors[i].value = i;
@@ -70,6 +118,26 @@ void QG_SetPalette(unsigned char palette[768])
         colors[i].rgb.blue  = palette[3 * i + 2] * 0x101;
     }
     if (isOpen) DriverEntries(colors);
+}
+
+/* ------------------------------------------------------- the doubled scan-out */
+#define SCAN_REG    (*(volatile unsigned short *)0xF9800400)
+
+static void FindScan(void)
+{
+    /* only these screens have a half that the HDMI side shows 2:1; the halves of the others
+       would change the HDMI mode */
+    hasScan = hasBlt && !MacOption("-noscan") && (SCAN_REG >> 8) == 0x4D &&
+              ((screenW == 640 && screenH == 480) || (screenW == 800 && screenH == 600) ||
+               (screenW == 1024 && screenH == 768));
+    /* for tests in QEMU: the same drawing, the picture stays small in the top left corner */
+    if (MacOption("-scantest")) hasScan = 1;
+}
+
+static void SetScan(int on)
+{
+    scanOn = on;
+    if (hasBlt && hasScan) SCAN_REG = on;
 }
 
 /* ------------------------------------------------------------------ the modes */
@@ -102,6 +170,8 @@ static void Place(void)
     long x = (screenW - modes[mode].w * modes[mode].zoom) / 2;
     long y = (screenH - modes[mode].h * modes[mode].zoom) / 2;
 
+    SetScan(hasScan && modes[mode].zoom == 2);
+    if (scanOn) { x /= 2; y /= 2; }         /* the middle of the top left quarter */
     frameBase = screenBase + y * screenRow + x;
     frameBase = (unsigned char *)((unsigned long)frameBase & ~15UL);    /* MOVE16 wants whole lines */
     if (frameBase < screenBase + y * screenRow) frameBase += 16;
@@ -162,14 +232,17 @@ void QG_Init(void)
     /* the MegaMac's blitter sits beside the built-in video of slot 9; its ID register tells
        it from a real Quadra's (and QEMU's) DAFB */
     hasBlt = ((unsigned long)screenBase >> 24) == 0xF9 && BltPresent() && BltHasRop();
+    direct = hasBlt || (((unsigned long)screenBase >> 24) == 0xF9 && MacOption("-directdac"));
+    if (direct) GetGamma();
+    FindScan();
     isOpen = 1;
     ChooseMode();
     DriverEntries(black);
     Blacken();
     Place();
     MacInputOpen();
-    MacLog("screen %dx%d at %p, %ld bytes a row (it was at %d bits), blitter %s\n", screenW, screenH,
-           screenBase, screenRow, oldDepth, hasBlt ? "yes" : "no");
+    MacLog("screen %dx%d at %p, %ld bytes a row (it was at %d bits), blitter %s, doubled scan-out %s\n", screenW, screenH,
+           screenBase, screenRow, oldDepth, hasBlt ? "yes" : "no", hasScan ? "yes" : "no");
 }
 
 void MacVideoClose(void)
@@ -177,6 +250,7 @@ void MacVideoClose(void)
     if (!isOpen) return;
     isOpen = 0;
     if (hasBlt) { BltWait(); BLT_REG(BLT_ROP) = BLT_ROP_COPY; }
+    SetScan(0);
     if (colorsSaved) DriverEntries(oldColors);
     LM_MBarHeight = oldMBar;
     if (oldGray) {
@@ -195,12 +269,12 @@ void MacVideoClose(void)
 void QG_DrawFrameRows(void *pixels, int y, int rows)
 {
     const unsigned char *src = (const unsigned char *)pixels + y * (long)modes[mode].w;
-    unsigned char *dst = frameBase + y * modes[mode].zoom * screenRow;
-    int w = modes[mode].w;
+    int w = modes[mode].w, zoom = scanOn ? 1 : modes[mode].zoom;
+    unsigned char *dst = frameBase + y * zoom * screenRow;
 
     if (!isOpen) return;
     if (hasBlt) BltWait();                  /* the last frame's second lines */
-    if (modes[mode].zoom == 2) {
+    if (zoom == 2) {
         MacBlit2x(src, dst, w, 2 * screenRow, w, rows, !hasBlt);
         if (hasBlt) {
             unsigned long o = (unsigned long)dst - VRAM_BASE;
@@ -218,6 +292,7 @@ void QG_GetVideoSize(int *width, int *height)
     *height = modes[mode].h;
 }
 
+long QG_FreeMem(void)                           { return MaxBlock(); }
 int QG_GetPixelFormat(void)                     { return QG_PIX_CLUT8; }
 void QG_SetBlitMode(int m)                      { }
 void QG_SetBlend(int r, int g, int b, int a)    { }
@@ -227,7 +302,7 @@ const char *QG_VideoInfo(void)
     static char s[64];
 
     sprintf(s, "%dx%d %s%s", modes[mode].w, modes[mode].h, modes[mode].zoom == 2 ? "doubled" : "actual size",
-            hasBlt ? ", blitter" : "");
+            scanOn ? ", scan-out" : hasBlt ? ", blitter" : "");
     return s;
 }
 

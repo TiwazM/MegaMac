@@ -10,8 +10,8 @@ resource 'SIZE' (-1) {
 	backgroundAndForeground, dontGetFrontClicks, ignoreChildDiedEvents, is32BitCompatible,
 	notHighLevelEventAware, onlyLocalHLEvents, notStationeryAware, dontUseTextEditServices,
 	reserved, reserved, reserved,
-	28 * 1024 * 1024,
-	16 * 1024 * 1024
+	36 * 1024 * 1024,
+	22 * 1024 * 1024
 };
 
 resource 'ALRT' (128, purgeable) {

@@ -196,6 +196,101 @@ void D_DrawSurfaces (void)
 	WQP_END (WQP_D_SURFS);
 }
 
+/*
+==============
+D_DrawBatch
+
+MegaMac: the plain textured surfaces, up to BATCH at a time and one phase after
+the other: the cache blocks, the gradients, the pixels, the z-buffer. A surface
+at a time ran through ~4 KB of code, all of the instruction cache, for each one.
+(Every pixel belongs to one span, so the order does not matter; a batch is
+smaller than any number of cells of one size in the cache, d_surf.c.)
+==============
+*/
+#if WQ_ASM
+#define BATCH	12
+
+static struct { surf_t *s; surfcache_t *cache; int mip, drawn; } batch[BATCH];
+static ispan_t	batchis[BATCH] __attribute__ ((aligned (16)));
+static int		batchn;
+
+static void D_DrawBatch (vec3_t world_transformed_modelorg)
+{
+	int			i;
+	surf_t		*s;
+	entity_t	*ent;
+	vec3_t		local_modelorg;
+
+	for (i = 0 ; i < batchn ; i++)
+	{
+		s = batch[i].s;
+		currententity = s->insubmodel ? s->entity : &cl_entities[0];	// animated textures
+		batch[i].mip = D_MipLevelForScale (s->nearzi * scale_for_mip
+				* ((msurface_t *)s->data)->texinfo->mipadjust);
+		batch[i].cache = D_CacheSurface (s->data, batch[i].mip);
+	}
+
+	currententity = ent = &cl_entities[0];
+	for (i = 0 ; i < batchn ; i++)
+	{
+		s = batch[i].s;
+		if ((s->insubmodel ? s->entity : &cl_entities[0]) != ent)
+		{
+			// into this brush model's space, or back to the world's
+			if (ent != &cl_entities[0])
+			{
+				VectorCopy (base_vpn, vpn);
+				VectorCopy (base_vup, vup);
+				VectorCopy (base_vright, vright);
+				VectorCopy (base_modelorg, modelorg);
+			}
+			currententity = ent = s->insubmodel ? s->entity : &cl_entities[0];
+			if (s->insubmodel)
+			{
+				VectorSubtract (r_origin, ent->origin, local_modelorg);
+				TransformVector (local_modelorg, transformed_modelorg);
+				R_RotateBmodel ();
+			}
+			else
+				VectorCopy (world_transformed_modelorg, transformed_modelorg);
+		}
+		d_zistepu = s->d_zistepu;
+		d_zistepv = s->d_zistepv;
+		d_ziorigin = s->d_ziorigin;
+		miplevel = batch[i].mip;
+		cacheblock = (pixel_t *)batch[i].cache->pixels;
+		cachewidth = batch[i].cache->rowbytes;
+		D_CalcGradients (s->data);
+		batch[i].drawn = !D_SetISpans (&batchis[i], s->spans, s->nearzi);
+		if (batch[i].drawn)
+			D_DrawSpans16f (s->spans);
+	}
+	if (ent != &cl_entities[0])
+	{
+		currententity = &cl_entities[0];
+		VectorCopy (world_transformed_modelorg, transformed_modelorg);
+		VectorCopy (base_vpn, vpn);
+		VectorCopy (base_vup, vup);
+		VectorCopy (base_vright, vright);
+		VectorCopy (base_modelorg, modelorg);
+		R_TransformFrustum ();
+	}
+
+	for (i = 0 ; i < batchn ; i++)
+		if (!batch[i].drawn)
+			D_DrawISpans (&batchis[i]);
+	for (i = 0 ; i < batchn ; i++)
+	{
+		s = batch[i].s;
+		d_zistepu = s->d_zistepu;
+		d_zistepv = s->d_zistepv;
+		d_ziorigin = s->d_ziorigin;
+		D_DrawZSpans (s->spans);
+	}
+	batchn = 0;
+}
+#endif
+
 static void D_DrawSurfaces_ (void)
 {
 	surf_t			*s;
@@ -232,6 +327,17 @@ static void D_DrawSurfaces_ (void)
 				continue;
 
 			r_drawnpolycount++;
+
+#if WQ_ASM
+			if (d_intspans.value && d_drawspans == D_DrawSpans16
+					&& !(s->flags & (SURF_DRAWSKY | SURF_DRAWBACKGROUND | SURF_DRAWTURB)))
+			{
+				batch[batchn++].s = s;
+				if (batchn == BATCH)
+					D_DrawBatch (world_transformed_modelorg);
+				continue;
+			}
+#endif
 
 			d_zistepu = s->d_zistepu;
 			d_zistepv = s->d_zistepv;
@@ -324,8 +430,8 @@ static void D_DrawSurfaces_ (void)
 			// FIXME: make this passed in to D_CacheSurface
 				pcurrentcache = D_CacheSurface (pface, miplevel);
 
-				cacheblock = (pixel_t *)pcurrentcache->data;
-				cachewidth = pcurrentcache->width;
+				cacheblock = (pixel_t *)pcurrentcache->pixels;
+				cachewidth = pcurrentcache->rowbytes;
 
 				D_CalcGradients (pface);
 
@@ -351,6 +457,10 @@ static void D_DrawSurfaces_ (void)
 				}
 			}
 		}
+#if WQ_ASM
+		if (batchn)
+			D_DrawBatch (world_transformed_modelorg);
+#endif
 	}
 }
 

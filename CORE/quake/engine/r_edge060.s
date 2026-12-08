@@ -37,20 +37,20 @@
 ; edge_t (r_shared.h)
 E_U		equ	0
 E_USTEP		equ	4
-E_PREV		equ	8
-E_NEXT		equ	12
-E_SURF0		equ	16			; unsigned short: surface on the left
-E_SURF1		equ	18			; unsigned short: surface on the right
+E_PREV		equ	16
+E_NEXT		equ	8
+E_SURF0		equ	12			; unsigned short: surface on the left
+E_SURF1		equ	14			; unsigned short: surface on the right
 E_NEXTREMOVE	equ	20
 
 ; surf_t (r_shared.h), 64 bytes
 S_NEXT		equ	0
 S_PREV		equ	4
-S_SPANS		equ	8
-S_KEY		equ	12
-S_LAST_U	equ	16
-S_SPANSTATE	equ	20
-S_INSUBMODEL	equ	40
+S_SPANS		equ	16
+S_KEY		equ	8
+S_LAST_U	equ	20
+S_SPANSTATE	equ	12
+S_INSUBMODEL	equ	14
 SURF_SHIFT	equ	6			; log2 (sizeof (surf_t))
 
 ; espan_t (r_shared.h), 16 bytes
@@ -122,9 +122,9 @@ _R_GenerateSpans
 	; span state drops to 0 (an inverted span counts the other way)
 	lsl.l	#SURF_SHIFT,d0
 	lea	(a5,d0.l),a0
-	subq.l	#1,S_SPANSTATE(a0)
+	subq.w	#1,S_SPANSTATE(a0)
 	bne.s	.trailed
-	tst.l	S_INSUBMODEL(a0)
+	tst.w	S_INSUBMODEL(a0)
 	beq.s	.t_world
 	subq.l	#1,_r_bmodelactive
 .t_world
@@ -155,11 +155,11 @@ _R_GenerateSpans
 	; leading edge: surf = surfaces + surfs[1]
 	lsl.l	#SURF_SHIFT,d0
 	lea	(a5,d0.l),a0
-	tst.l	S_INSUBMODEL(a0)
+	tst.w	S_INSUBMODEL(a0)
 	bne	.bmodel
-	addq.l	#1,S_SPANSTATE(a0)
+	addq.w	#1,S_SPANSTATE(a0)
 	moveq	#1,d0
-	cmp.l	S_SPANSTATE(a0),d0
+	cmp.w	S_SPANSTATE(a0),d0
 	bne.s	.next				; not the start of a span (inverted)
 
 	move.l	S_NEXT(a4),a1			; surf2 = the current top
@@ -207,7 +207,7 @@ _R_GenerateSpans
 	; (two brush models in one leaf) the order is decided by 1/z, in float -
 	; that rare case goes to the C.  So first find the place without
 	; changing anything: the C may still have to do it all.
-	tst.l	S_SPANSTATE(a0)
+	tst.w	S_SPANSTATE(a0)
 	bne	.bm_inside			; not the start of a span: just count it
 	move.l	S_NEXT(a4),a1
 	move.l	S_KEY(a0),d2
@@ -219,15 +219,15 @@ _R_GenerateSpans
 	cmp.l	S_KEY(a1),d2
 	bgt	.bm_search
 	beq	.bm_c
-	move.l	#1,S_SPANSTATE(a0)
+	move.w	#1,S_SPANSTATE(a0)
 	addq.l	#1,_r_bmodelactive
 	bra	.insert
 .bm_newtop
-	move.l	#1,S_SPANSTATE(a0)
+	move.w	#1,S_SPANSTATE(a0)
 	addq.l	#1,_r_bmodelactive
 	bra	.newtop
 .bm_inside
-	addq.l	#1,S_SPANSTATE(a0)
+	addq.w	#1,S_SPANSTATE(a0)
 	bra	.next
 .bm_c
 	move.l	a3,_span_p

@@ -186,7 +186,14 @@ static void Out (FILE *f, char *fmt, ...)
 	va_end (argptr);
 	Con_Printf ("%s", text);
 	if (f)
+	{
+		char	*c;
+
+		for (c = text ; *c ; c++)		// MegaMac: the Macintosh's line ends
+			if (*c == '\n')
+				*c = '\r';
 		fputs (text, f);
+	}
 }
 
 static void Report (const char *logpath)

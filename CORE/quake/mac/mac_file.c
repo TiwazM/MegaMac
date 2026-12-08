@@ -116,3 +116,19 @@ int MacFindData(void)
     macBaseDir[0] = 0;
     return 0;
 }
+
+void MacFlushVolumes(void)
+{
+    HParamBlockRec pb;
+    ParamBlockRec f;
+    int v;
+
+    for (v = 1; v < 32; v++) {
+        memset(&pb, 0, sizeof pb);
+        pb.volumeParam.ioVolIndex = v;
+        if (PBHGetVInfoSync(&pb) != noErr) break;
+        memset(&f, 0, sizeof f);
+        f.ioParam.ioVRefNum = pb.volumeParam.ioVRefNum;
+        PBFlushVolSync(&f);
+    }
+}

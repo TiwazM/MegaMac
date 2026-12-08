@@ -129,11 +129,75 @@ static projvert_t	r_projtemp;
 mvertex_t	*r_projvertbase;
 unsigned	r_projlimit;
 
+#if WQ_ASM
+/*
+================
+R_SetIProj
+
+MegaMac: the view (modelorg, the axes, the frustum) as integers for the edges
+(r_iedge040.s has the scales), with every new r_projstamp.
+================
+*/
+int		(*r_iverts)[3];
+int		r_ip[32];					// IP_* in r_iedge040.s
+
+void R_SetIProj (void)
+{
+	float	*axis[3];
+	double	d;
+	int		i, j;
+
+	r_projstamp++;
+	axis[0] = vright;
+	axis[1] = vup;
+	axis[2] = vpn;
+	for (i = 0 ; i < 3 ; i++)
+	{
+		for (j = 0 ; j < 3 ; j++)
+			r_ip[i*4 + j] = (int)floor (axis[i][j] * 4096.0 + 0.5);
+		// the eye with the same rounded axes, so that it turns and moves with them
+		d = (double)modelorg[0] * r_ip[i*4] + (double)modelorg[1] * r_ip[i*4 + 1]
+				+ (double)modelorg[2] * r_ip[i*4 + 2];
+		r_ip[i*4 + 3] = -(int)(d * 32.0);
+	}
+	for (i = 0 ; i < 4 ; i++)
+	{
+		view_clipplanes[i].reserved[0] = 1 << i;
+		r_ip[12 + i*2] = (int)(DotProduct (view_clipplanes[i].normal, axis[i >> 1]) * 16384.0);
+		r_ip[13 + i*2] = (int)(DotProduct (view_clipplanes[i].normal, vpn) * 16384.0);
+	}
+	r_ip[20] = (int)(xcenter * 1048576.0);
+	r_ip[21] = (int)(ycenter * 1048576.0);
+	r_ip[22] = (int)(xscale * 1048576.0);
+	r_ip[23] = -(int)(yscale * 1048576.0);
+	r_ip[24] = (int)(r_refdef.fvrectx_adj * 1048576.0);
+	r_ip[25] = (int)(r_refdef.fvrectright_adj * 1048576.0);
+	r_ip[26] = (int)(r_refdef.fvrecty_adj * 1048576.0);
+	r_ip[27] = (int)(r_refdef.fvrectbottom_adj * 1048576.0);
+	r_ip[28] = r_projstamp;
+}
+#else
+void R_SetIProj (void)
+{
+	r_projstamp++;
+}
+#endif
+
 void R_AllocProjVerts (void)
 {
 	r_projverts = Hunk_AllocName (cl.worldmodel->numvertexes * sizeof(projvert_t), "projvert");
 	r_projvertbase = cl.worldmodel->vertexes;
 	r_projlimit = cl.worldmodel->numvertexes * sizeof(mvertex_t);
+#if WQ_ASM
+	{
+		int		i, j;
+
+		r_iverts = Hunk_AllocName (cl.worldmodel->numvertexes * 3 * sizeof(int), "iverts");
+		for (i = 0 ; i < cl.worldmodel->numvertexes ; i++)
+			for (j = 0 ; j < 3 ; j++)
+				r_iverts[i][j] = (int)floor (cl.worldmodel->vertexes[i].position[j] * 32 + 0.5);
+	}
+#endif
 	r_projstamp++;
 }
 

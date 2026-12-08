@@ -80,21 +80,23 @@ typedef struct surf_s
 {
 	struct surf_s	*next;			// active surface stack in r_edge.c
 	struct surf_s	*prev;			// used in r_edge.c for active surf stack
-	struct espan_s	*spans;			// pointer to linked list of spans to draw
+	// MegaMac: what the scan looks at for every edge shares the first 16 bytes,
+	// one line of the data cache (it was spread over three)
 	int			key;				// sorting key (BSP order)
-	int			last_u;				// set during tracing
-	int			spanstate;			// 0 = not in span
+	short		spanstate;			// 0 = not in span
 									// 1 = in span
 									// -1 = in inverted span (end before
 									//  start)
+	short		insubmodel;
+	struct espan_s	*spans;			// pointer to linked list of spans to draw
+	int			last_u;				// set during tracing
 	int			flags;				// currentface flags
 	void		*data;				// associated data like msurface_t
 	entity_t	*entity;
 	float		nearzi;				// nearest 1/z on surface, for mipmapping
-	qboolean	insubmodel;
 	float		d_ziorigin, d_zistepu, d_zistepv;
 
-	int			pad[2];				// to 64 bytes
+	int			pad[3];				// to 64 bytes
 } surf_t;
 
 extern	surf_t	*surfaces, *surface_p, *surf_max;
@@ -151,8 +153,9 @@ typedef struct edge_s
 {
 	fixed16_t		u;
 	fixed16_t		u_step;
-	struct edge_s	*prev, *next;
+	struct edge_s	*next;			// MegaMac: the scan's fields in one cache line
 	unsigned short	surfs[2];
+	struct edge_s	*prev;
 	struct edge_s	*nextremove;
 	float			nearzi;
 	medge_t			*owner;

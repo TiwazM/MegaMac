@@ -79,6 +79,7 @@ enum
 	QG_PIX_BGR565PC, QG_PIX_BGR555PC
 };
 int QG_GetPixelFormat(void);
+long QG_FreeMem(void);					// MegaMac: the largest free block
 // The screen modes the engine can use (RTG, 8-bit CLUT or 16-bit RGB, within
 // its size limits), for the video menu: at most max, sorted by depth, width,
 // height.  0 when headless.

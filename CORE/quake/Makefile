@@ -16,6 +16,10 @@ CFLAGS := -std=gnu89 -m68060 $(OPT) -fomit-frame-pointer -fno-strict-aliasing -f
           -fno-math-errno -fno-trapping-math -ffinite-math-only -fno-signed-zeros -fno-builtin-printf \
           -fno-tree-vectorize -w -iquote engine -iquote mac -DWQ_ASM=$(ASM) -DMEGAMAC=1 $(DEFS)
 CSRC   := $(wildcard engine/*.c) $(wildcard mac/*.c)
+# what runs together sits together: the instruction cache has 4 KB
+HOT1   := engine/d_edge engine/d_scan asm2/d_ispans040 asm2/d_spans060 engine/d_surf engine/r_surf asm2/r_surf060
+HOT2   := asm2/r_bsp060 asm2/r_face060 asm2/r_iedge040 asm2/r_edge060 engine/r_edge
+HOT    := $(patsubst %,$(B)/%.o,$(HOT1) $(HOT2))
 OBJ    := $(patsubst %.c,$(B)/%.o,$(CSRC))
 AOBJ   := $(if $(filter 1,$(ASM)),$(patsubst $(B)/asm/%.o,$(B)/asm2/%.o,$(wildcard $(B)/asm/*.o)))
 
@@ -37,7 +41,7 @@ $(B)/asm2/%.o: $(B)/asm/%.o
 
 $(B)/Quake.code.bin: $(OBJ) $(AOBJ)
 	@echo "  LD $@"
-	@$(P)gcc -m68040 -o $@ $(OBJ) $(AOBJ) -lm -Wl,-Map,$(B)/Quake.map
+	@$(P)gcc -m68040 -o $@ $(if $(filter 1,$(ASM)),$(HOT) $(filter-out $(HOT),$(OBJ) $(AOBJ)),$(OBJ)) -lm -Wl,-Map,$(B)/Quake.map
 
 $(B)/Quake.bin: $(B)/Quake.code.bin mac/quake.r
 	$(T)/bin/Rez $(T)/m68k-apple-macos/RIncludes/Retro68APPL.r -I$(T)/m68k-apple-macos/RIncludes \

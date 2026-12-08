@@ -73,7 +73,7 @@ ME_V1			equ	2
 ME_CACHED		equ	4
 FULLY_CLIPPED_CACHED	equ	31		; its bit number; the rest is a frame count
 ; edge_t (r_local.h), 32 bytes
-E_SURFS			equ	16			; unsigned short [2]
+E_SURFS			equ	12			; unsigned short [2]
 E_NEARZI		equ	24
 E_OWNER			equ	28
 E_SIZE			equ	32
@@ -85,17 +85,17 @@ MOD_SURFEDGES	equ	188
 CP_NEXT			equ	16
 CP_SIZE			equ	24
 ; surf_t (r_shared.h), 64 bytes
-SF_SPANS		equ	8
-SF_KEY			equ	12
-SF_SPANSTATE	equ	20
+SF_SPANS		equ	16
+SF_KEY			equ	8
+SF_SPANSTATE	equ	12
 SF_FLAGS		equ	24
 SF_DATA			equ	28
 SF_ENTITY		equ	32
 SF_NEARZI		equ	36
-SF_INSUBMODEL	equ	40
-SF_ZIORIGIN		equ	44
-SF_ZISTEPU		equ	48
-SF_ZISTEPV		equ	52
+SF_INSUBMODEL	equ	14
+SF_ZIORIGIN		equ	40
+SF_ZISTEPU		equ	44
+SF_ZISTEPV		equ	48
 SF_SIZE			equ	64
 ; mplane_t
 PL_DIST			equ	12
@@ -275,8 +275,8 @@ _R_RenderFace
 	move.l	a3,SF_DATA(a0)
 	move.l	_r_nearzi,SF_NEARZI(a0)
 	move.l	MS_FLAGS(a3),SF_FLAGS(a0)
-	move.l	_insubmodel,SF_INSUBMODEL(a0)
-	clr.l	SF_SPANSTATE(a0)
+	clr.w	SF_SPANSTATE(a0)
+	move.w	_insubmodel+2,SF_INSUBMODEL(a0)
 	move.l	_currententity,SF_ENTITY(a0)
 	move.l	_r_currentkey,d0
 	move.l	d0,SF_KEY(a0)

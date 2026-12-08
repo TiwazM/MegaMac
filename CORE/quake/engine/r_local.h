@@ -229,6 +229,7 @@ extern int			r_projstamp;	// bumped whenever modelorg or the view axes change
 extern mvertex_t	*r_projvertbase;	// cl.worldmodel->vertexes ...
 extern unsigned		r_projlimit;		// ... and its size in bytes
 void R_AllocProjVerts (void);
+void R_SetIProj (void);				// MegaMac: r_projstamp++ and the integer view
 
 // warpQuake z coverage (d_zcover.c)
 extern cvar_t	r_zcover;

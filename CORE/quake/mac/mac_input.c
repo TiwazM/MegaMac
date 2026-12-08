@@ -37,6 +37,7 @@ static const unsigned char keys[128] = {
 static volatile struct { unsigned char key, down; } queue[QSIZE];
 static volatile unsigned long qHead, qTail;
 static unsigned char was[16], button;
+static volatile int quitKeys;                    /* Command-Q was down */
 static VBLTask vbl;
 static int isOpen;
 
@@ -60,6 +61,7 @@ static void Scan(void)
         for (b = 0; b < 8; b++)
             if (c >> b & 1) Put(keys[i * 8 + b], now >> b & 1);
     }
+    if ((was[0x37 >> 3] >> (0x37 & 7) & 1) && (was[0x0C >> 3] >> (0x0C & 7) & 1)) quitKeys = 1;
     now = !(LM_MBState & 0x80);
     if (now != button) {
         button = now;
@@ -202,8 +204,9 @@ void MacInputClose(void)
 
 void QG_SendKeyEvents(void)
 {
-    /* Command-Q; the events themselves are never read, so the queue is emptied here */
-    if ((LM_KeyMap[0x37 >> 3] >> (0x37 & 7) & 1) && (LM_KeyMap[0x0C >> 3] >> (0x0C & 7) & 1)) Sys_Quit();
+    /* Command-Q, seen by the vertical blank task like the other keys; the events themselves
+       are never read, so the queue is emptied here */
+    if (quitKeys) Sys_Quit();
     FlushEvents(everyEvent, 0);
 }
 

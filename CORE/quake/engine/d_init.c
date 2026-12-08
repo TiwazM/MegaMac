@@ -51,6 +51,7 @@ void D_Init (void)
 	r_skydirect = 1;
 
 	Cvar_RegisterVariable (&d_subdiv16);
+	Cvar_RegisterVariable (&d_intspans);
 	Cvar_RegisterVariable (&d_mipcap);
 	Cvar_RegisterVariable (&d_mipscale);
 
@@ -133,7 +134,7 @@ void D_SetupFrame (void)
 		screenwidth = vid.rowbytes;
 
 	d_roverwrapped = false;
-	d_initial_rover = sc_rover;
+	d_initial_rover = sc_rover;		// (MegaMac: NULL, the cells have no rover)
 
 	d_minmip = d_mipcap.value;
 	if (d_minmip > 3)

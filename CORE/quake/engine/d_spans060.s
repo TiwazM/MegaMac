@@ -71,7 +71,7 @@ PIX16	equ	0
 	xref	_d_8to16table			; unsigned short[256]: the palette as pixels
 	else
 	xdef	_D_DrawSpans8
-	xdef	_D_DrawSpans16
+	xdef	_D_DrawSpans16f			; MegaMac: the float version; d_scan.c's D_DrawSpans16 picks
 	xdef	_D_DrawZSpans
 	xdef	_D_DrawTurbulent8Span
 	endif
@@ -576,7 +576,7 @@ LastSteps	macro
 	if PIX16
 _D_DrawSpansRGB
 	else
-_D_DrawSpans16
+_D_DrawSpans16f
 	endif
 	movem.l	d2-d7/a2-a6,-(sp)
 	fmovem.x	fp2-fp7,-(sp)

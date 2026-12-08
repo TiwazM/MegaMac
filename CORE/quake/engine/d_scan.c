@@ -449,7 +449,7 @@ Frozen for the same reason as D_DrawSpans8: d_spans060.s repeats vbcc's
 float code for it.
 =============
 */
-void D_DrawSpans16 (espan_t *pspan)
+void D_DrawSpans16f (espan_t *pspan)
 {
 	int				count, spancount;
 	unsigned char	*pbase, *pdest;
@@ -790,3 +790,82 @@ void D_DrawZSpans (espan_t *pspan)
 }
 
 #endif	// !WQ_ASM
+
+/*
+=============
+D_SetISpans
+
+MegaMac: the current surface's gradients as integers for the integer span
+drawer (d_ispans040.s, which explains the scales). Surfaces without a nearest
+1/z and slivers seen edge on are left to the float drawer.
+=============
+*/
+cvar_t	d_intspans = {"d_intspans", "1"};
+int		d_recip[15];				// 2^31 / n
+
+qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
+{
+	union { float f; unsigned u; }	x;
+	double			scale, sscale, adj, zu, zv, zo, su, sv, tu, tv, u0, v0;
+	int				e, i;
+
+	x.f = nearzi;
+	e = (int)(x.u >> 23) - 127;			// nearzi < 2^(e+1); a negative one gives a large e
+	if (e < -60 || e > 60)
+		return false;
+	if (!d_recip[1])
+		for (i = 1 ; i < 16 ; i++)
+			d_recip[i-1] = (i == 1) ? 0x7fffffff : (int)(0x80000000u / i);
+
+	x.u = (unsigned)(29 - e + 127) << 23;
+	scale = x.f;
+	sscale = scale * (1.0 / 256.0);
+	zu = d_zistepu * scale;
+	zv = d_zistepv * scale;
+	// s and t from the cache block's corner, 1/64 texel inside (the drawer's margin)
+	adj = (sadjust + 0x400) * (1.0 / 16777216.0);
+	su = d_sdivzstepu * sscale + zu * adj;
+	sv = d_sdivzstepv * sscale + zv * adj;
+	// the origin is the first span's start: at 0,0 the plane can be far out of range
+	u0 = pspan->u;
+	v0 = pspan->v;
+	zo = d_ziorigin * scale + u0 * zu + v0 * zv;
+	is->so = (int)((d_sdivzorigin + u0 * d_sdivzstepu + v0 * d_sdivzstepv) * sscale + zo * adj);
+	adj = (tadjust + 0x400) * (1.0 / 16777216.0);
+	tu = d_tdivzstepu * sscale + zu * adj;
+	tv = d_tdivzstepv * sscale + zv * adj;
+	is->to = (int)((d_tdivzorigin + u0 * d_tdivzstepu + v0 * d_tdivzstepv) * sscale + zo * adj);
+
+	// a sliver seen edge on: a pixel's step does not fit
+#define TOOBIG(x)	(fabs (x) >= 1073741824.0)
+	if (TOOBIG (zu) || TOOBIG (zv) || TOOBIG (su) || TOOBIG (sv) || TOOBIG (tu) || TOOBIG (tv))
+		return false;
+	is->su = (int)su;
+	is->sv = (int)sv;
+	is->tu = (int)tu;
+	is->tv = (int)tv;
+	is->zu = (int)zu;
+	is->zv = (int)zv;
+	is->zo = (int)zo;
+	is->su16 = is->su << 4;
+	is->tu16 = is->tu << 4;
+	is->zu16 = is->zu << 4;
+	is->smax = bbextents - 0x800;
+	is->tmax = bbextentt - 0x800;
+	is->u0 = pspan->u;
+	is->v0 = pspan->v;
+	for (i = 4 ; (1 << i) < cachewidth ; i++)
+		;
+	is->k = 16 - i;
+	is->mask = (-1 << i) & 0xffff;
+	is->k2 = 16 + i;
+	is->block = (byte *)cacheblock;
+	is->spans = pspan;
+	return true;
+}
+
+// the one-surface path (d_intspans 0, d_subdiv16 changes)
+void D_DrawSpans16 (espan_t *pspan)
+{
+	D_DrawSpans16f (pspan);
+}

@@ -17,6 +17,7 @@ int  MacOption(const char *name);               /* 1 if "name" is among the opti
 void MacPath(const char *in, unsigned char *out);       /* C path with '/' -> a Pascal Mac path */
 int  MacFindData(void);                         /* look for id1:pak0.pak; 0 = nowhere */
 extern char macBaseDir[256];
+void MacFlushVolumes(void);                     /* settings and saved games to the disk */
 
 /* mac_vid.c */
 void MacVideoClose(void);

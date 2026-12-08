@@ -23,11 +23,11 @@ AT (msurface_t, firstedge, 20); AT (msurface_t, numedges, 24); AT (msurface_t, t
 AT (msurface_t, texinfo, 52); SZ (msurface_t, 64);
 AT (client_state_t, worldmodel, 2692);
 AT (model_t, surfaces, 180); AT (model_t, edges, 156); AT (model_t, surfedges, 188);
-AT (edge_t, u_step, 4); AT (edge_t, prev, 8); AT (edge_t, next, 12); AT (edge_t, surfs, 16); AT (edge_t, nextremove, 20);
+AT (edge_t, u_step, 4); AT (edge_t, prev, 16); AT (edge_t, next, 8); AT (edge_t, surfs, 12); AT (edge_t, nextremove, 20);
 AT (edge_t, nearzi, 24); AT (edge_t, owner, 28); SZ (edge_t, 32);
-AT (surf_t, prev, 4); AT (surf_t, spans, 8); AT (surf_t, key, 12); AT (surf_t, last_u, 16); AT (surf_t, spanstate, 20);
-AT (surf_t, flags, 24); AT (surf_t, data, 28); AT (surf_t, entity, 32); AT (surf_t, nearzi, 36); AT (surf_t, insubmodel, 40);
-AT (surf_t, d_ziorigin, 44); AT (surf_t, d_zistepu, 48); AT (surf_t, d_zistepv, 52); SZ (surf_t, 64);
+AT (surf_t, prev, 4); AT (surf_t, spans, 16); AT (surf_t, key, 8); AT (surf_t, last_u, 20); AT (surf_t, spanstate, 12);
+AT (surf_t, flags, 24); AT (surf_t, data, 28); AT (surf_t, entity, 32); AT (surf_t, nearzi, 36); AT (surf_t, insubmodel, 14);
+AT (surf_t, d_ziorigin, 40); AT (surf_t, d_zistepu, 44); AT (surf_t, d_zistepv, 48); SZ (surf_t, 64);
 AT (espan_t, v, 4); AT (espan_t, count, 8); AT (espan_t, pnext, 12);
 AT (medge_t, cachededgeoffset, 4); AT (entity_t, model, 132);
 AT (dlight_t, radius, 12); AT (dlight_t, minlight, 24); SZ (dlight_t, 32);

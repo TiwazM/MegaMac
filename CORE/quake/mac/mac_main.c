@@ -135,6 +135,7 @@ static void Cleanup(void)
     FlushEvents(everyEvent, 0);
     if (logFile) fclose(logFile);
     logFile = NULL;
+    MacFlushVolumes();
 }
 
 void QG_Quit(void)  { Cleanup(); }

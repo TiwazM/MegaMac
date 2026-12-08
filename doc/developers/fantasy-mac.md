@@ -6379,3 +6379,63 @@ So the screen update is two loops: byte stores doubled (5 %) and MOVE16 rows (2-
 the VRAM port: 16 bits wide, a word every two bus clocks (~14 MB/s), 256 KB a frame = ~18 ms. At 3.9 fps
 that is 7 %; at the 10 fps a faster renderer would allow it would be 18 %. The VRAM write bandwidth is
 the structural item of the drawing round - for QuickDraw as much as for the games.
+
+### 2026-12-08: the drawing round's second profile - Speedometer's 1-bit test on M8-r5i-R6
+
+`runprobe.sh` over one 15 s round of Speedometer's 1-bit graphics test (10 loops; 17,664 samples;
+`~/megamac-builds/prof/spd1bit-r5i`): **ROM 67.5 % / RAM 32.5 %; vw 463 k VRAM writes/s, vr 223 k VRAM
+reads/s (the counter deltas of the round), fp 645 k, fi 287 k, wr 358 k, l2 322 k.** The ROM side is
+read from the ROM image (capstone, M68K_040):
+- `$40829FC0` / `$40829FD2` (12.0 %): `or.l d2,(a4); adda.w d7,a4; dbra` and `and.l d2,(a4); adda.w
+  d7,a4; dbra` - QuickDraw's VERTICAL fills at 1 bit: one longword read-modify-write per ROW, the row
+  stride in d7 (the 2-register loop at `$40829F9C` is the masked variant). Every iteration reads a
+  longword that no earlier iteration touched.
+- `$4082FFC0..E8` (6.1 %): the 1-bit row fill subroutine (`move.l d4,(a1)+` across the row, a masked
+  RMW at each edge, `rts`) - horizontal, called per row.
+- `$4082CF96` (1.4 %) and `$4082CE12` (1.4 %, a `bfextu (a4){6:32}` shifted copy): more per-row RMW
+  loops with a stride (`adda.w a3,a5` / `adda.w a0,a5`); `$4082CC32` (1.1 %) the dispatcher that jumps
+  into them per row.
+- `$4082A130` (3.8 %): `move.b -(a2),-(a4); adda.l a3,a4; add.w d7,d5; subx.l d0,d4; dbra` - a
+  byte-wise diagonal copy (the Bresenham-shaped loop with `bfins` variants around it).
+- `$40885030` (2.0 %): `nop; cpusha #3; rts` behind `jsr ([$6f4])` - jCacheFlush, called by whoever
+  asks for a cache flush (BlockMove with a code flag, the extension's `_FlushCodeCache` after an
+  install only); 2 % of the test in CPUSHA BC sweeps.
+The RAM side (not yet read: the Mac rebooted before the dump, and the quota ran out) is 20 % in
+`$90D80..$90E10` (9.1 + 6.9 + 2.9 + 0.8 %) and 4.8 % at `$A890E` - System 7.5's own QuickDraw patches
+in the system heap, most likely the 1-bit `StdLine`/`StdRect` path; `ramdump.py 0x90D60 -n 2` and
+`0xA88E0` when the Finder is up (same addresses after a boot, the heap is laid out deterministically).
+
+**Reading:** at 1 bit the extension helps nothing (its depth gate), and the ROM draws with longword
+RMW loops whose reads are VRAM READS: 223 k a second against 463 k writes - a read per two writes. Each
+read of a vertical loop misses `mac_vramfp`'s 16-line read cache (the line = 32 bytes of ONE row, the
+next iteration is in the next row), and a miss waits for the write queue to drain (the previous
+iteration's RMW write, ~2 bus clocks), then for the 32-byte block fetch through the adapter's line port
+(the tb_move16 model: LF_LAT 24 + 16 word beats ~40 bus clocks) - about 1.4 us at 28.375 MHz. 3.34 M
+reads x ~1.4 us = ~4.7 s of the 15 = ~31 % of the test waiting for VRAM blocks, which is where the RMW
+loops' samples land (the ROM's ~24 % plus the RAM routines' ~25 %, if those are the same kind). The
+horizontal fills are the better case (a block serves eight longwords), still a miss per 32 bytes. The
+writes themselves drain at two bus clocks a queue entry whatever its size: a longword 57 MB/s, a
+MOVE16 20 MB/s (the island's four stores), a BYTE 14 MB/s - the figure Quake's horizontal doubling
+loop and the Quake port's blitter doubling run into.
+
+**The drawing round's items, from the two profiles:**
+1. **A VRAM read prefetcher in `mac_vramfp`** (the structural item for QuickDraw, all depths): on a
+   miss, fetch the next block the pattern predicts - sequential (the block after, for the horizontal
+   loops and copies) or STRIDED (the delta of the last two misses: the vertical loops, where the
+   stride is the row's bytes), into the cache a line ahead; the fetch overlaps the loop's own work and
+   the RMW write. A vertical iteration drops from ~45 bus clocks to its own ~6; the horizontal ones
+   lose their miss per block. Bench: tb_vramfp with the ROM's loop shapes.
+2. **Write merging in the queue:** consecutive byte and word writes to the same longword merge into
+   one entry (Quake's doubling loop, byte-wise text and lines at 1 bit): bytes from 14 to ~57 MB/s.
+3. **The doubled scan-out register** (the Quake side's item 3): a 320x200 (or 320x240) framebuffer shown
+   doubled by ascal - the scaler already shows an exact half size doubled (the native table's half
+   entries); a bit in the DAFB's control slice that halves the framebuffer size/stride handed to ascal
+   does it; the Quake port stops doubling with the blitter (7 ms a frame).
+4. The read miss itself: a 16-byte fetch (8 beats) instead of 32 where only one longword is wanted,
+   and a miss need not wait for queued writes to OTHER blocks (the cache is updated at the push, the
+   adapter's FIFO keeps the order) - after 1 shows what is left.
+Not in this round (the Quake side's items 1 and 2, measured in Verilator on r5i's RTL: 8 + 8 KB L1
+-8..9 % on Quake's frames, 16 + 16 KB -12 %, a dirty-victim buffer up to 5 %): both are island rounds.
+The bigger L1 means `vb`/`db`/`rrb` out of flops into RAM rows (the atc-rows rule: no flop arrays
+indexed by the set) and a longer blit sweep (3 -> 6 us) and CPUSHA; the victim buffer is a cache state
+machine change. They go after the drawing round with the clock round.

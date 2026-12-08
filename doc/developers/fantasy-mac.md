@@ -6718,3 +6718,22 @@ takes one serial character a main-loop pass and dropped the digits of a filter c
 to back (the ring then held an arbitrary selection); `tracedump.py -c` paces them (0.35 s each).
 The INIT's mouse-button escape did not take on pf2 (the icon showed) - Button() at INIT time; open.
 
+**M9-pf3-R6 with the INIT on (2026-12-08, 22:00) = the REF.** PatCheck at 8 bit, extension version 10:
+every line ok, everything on the blitter (gray/ltGray/dkGray/red/RGB 82 fills each, diagonal/cross
+82 copies, the old-port and ROP cases, GWorld copy 15/15). QDBench at 8 bit, ROM / blitter / gain:
+EraseRect 400x300 1257 / 633 / 1.9x, PaintRect 1245 / 636, FillRect gray 1153 / 1117 / 1.0x, dkGray
+1156 / 1118, EraseRect 60x16 307 / 117 / 2.6x, ScrollRect by 1 3597 / 2415 / 1.4x, by 16 3846 / 2375,
+CopyBits 300x200 1225 / 444 / 2.7x, DrawText 1 char 70 / 43 / 1.6x, 5 chars 69 / 52, 10 chars 67 / 62
+/ 1.0x, 43 chars 90 / 135 / 0.6x, Geneva 9 43 chars 92 / 135 / 0.6x, LineTo 100 / 100, old-port
+EraseRect 1222 / 641, 60x16 268 / 125, old-port CopyBits 1267 / 473 / 2.6x, InvertRect 400x300 3115 /
+1028 / 3.0x, 60x16 411 / 93 / 4.4x, PaintRect patXor gray 3125 / 1479 / 2.1x, CopyBits srcOr 2754 /
+742 / 3.7x, GWorld copy 2283 / 1960 / 1.1x. Against the November ROM column (EraseRect 5747, CopyBits
+10345, FillRect gray 6944, DrawText 43 chars 1988) the ROM's own drawing is 4-20x faster on this core
+(the M8 island rounds + the prefetcher: the ROM's per-row VRAM reads were the cost), so the blitter's
+remaining value is the solid fills, copies, inverts and ROP copies (1.9-4.4x); the dithers are at
+parity (the ROM's 8-row RMW loops now prefetched, the blitter's eight strided fills ~1.1 ms either
+way) and text LOSES beyond ~10 characters: the glyph-cache blit ~3 us a glyph against the ROM's ~2.
+Next for the extension (no core build): a text length cap at 8 bit (break-even ~10-15 characters),
+re-measure the 4-bit rows (nibble text was 1.6x in November against a ROM that is now much faster),
+and re-measure Speedometer's colour rows on pf3 (pf2: 8 bit 1.56, 16 bit 1.77).
+

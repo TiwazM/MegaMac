@@ -1,0 +1,343 @@
+----------------------------------------------------------------------------------
+-- MegaMac: the whole VRAM chain under the ROM's drawing loops (the drawing round,
+-- 2026-12-08): mac_vramfp -> mac_vexp -> rtg_vram -> avm_fifo (28.375 -> 100 MHz) ->
+-- rtg_wcomb -> avm_arbit (the blitter's side idle) -> a HyperRAM model on the Avalon
+-- side with the controller's timing (a read command: ~14 clocks to the first word,
+-- a word a clock, 2 clocks of recovery; a write burst: ~10 clocks before the first
+-- word is taken, then a word a clock; one transaction at a time, as hyperram_ctrl).
+-- The island side is driven as the island does it: a line read is a toggled request
+-- (fp_line) answered on fpv_rline, a write a fire-and-forget strobe under fpv_wfull.
+-- Each loop shape reports bus clocks an iteration; ISL = the island's own round trip
+-- (the CDC of a read, ~9 bus clocks) is NOT in the numbers, nor the core's work.
+----------------------------------------------------------------------------------
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity tb_vchain is
+   generic (
+      G_RD_LAT  : natural := 14;     -- HyperRAM clocks from the accepted read to its first word
+      G_WR_LAT  : natural := 10;     -- ... from the accepted write to its first word taken
+      G_BODY    : natural := 3       -- the core's clocks between the answer and the RMW write, and after it
+   );
+end entity;
+
+architecture sim of tb_vchain is
+   constant C_BASE : natural := 16#200000#;   -- the VRAM's HyperRAM word base
+   signal clk  : std_logic := '0';            -- 28.375 MHz
+   signal hclk : std_logic := '0';            -- 100 MHz
+   signal rst  : std_logic := '1';
+   signal done : boolean := false;
+   -- the fast port
+   signal fp_req, fp_ack, fp_we, fp_line : std_logic := '0';
+   signal fp_addr : std_logic_vector(25 downto 2) := (others => '0');
+   signal fp_be   : std_logic_vector(3 downto 0) := "1111";
+   signal fp_wdata, fp_rdata : std_logic_vector(31 downto 0) := (others => '0');
+   signal fp_rline : std_logic_vector(127 downto 0);
+   signal fp_wr, fp_wfull : std_logic := '0';
+   -- vramfp -> expander -> adapter
+   signal v_sel, v_we, v_lds_n, v_uds_n, v_ready, v_strm, v_ready_c : std_logic;
+   signal v_addr : std_logic_vector(21 downto 1);
+   signal v_wdata, v_rdata : std_logic_vector(15 downto 0);
+   signal x_sel, x_we, x_lds_n, x_uds_n, x_ready, x_strm, x_ready_c : std_logic;
+   signal x_addr : std_logic_vector(21 downto 1);
+   signal x_wdata, x_rdata : std_logic_vector(15 downto 0);
+   signal lf_req, lf_valid, lf_done : std_logic;
+   signal lf_addr : std_logic_vector(21 downto 5);
+   signal lf_data : std_logic_vector(15 downto 0);
+   signal depth : std_logic_vector(1 downto 0) := "00";
+   -- Avalon: adapter -> fifo (28 MHz side)
+   signal a_write, a_read, a_rdv, a_wait : std_logic;
+   signal a_addr : std_logic_vector(31 downto 0);
+   signal a_wdata, a_rdata : std_logic_vector(15 downto 0);
+   signal a_be : std_logic_vector(1 downto 0);
+   signal a_burst : std_logic_vector(7 downto 0);
+   -- fifo -> wcomb (100 MHz)
+   signal f_write, f_read, f_rdv, f_wait : std_logic;
+   signal f_addr : std_logic_vector(31 downto 0);
+   signal f_wdata, f_rdata : std_logic_vector(15 downto 0);
+   signal f_be : std_logic_vector(1 downto 0);
+   signal f_burst : std_logic_vector(7 downto 0);
+   -- wcomb -> arbiter
+   signal w_write, w_read, w_rdv, w_wait : std_logic;
+   signal w_addr : std_logic_vector(31 downto 0);
+   signal w_wdata, w_rdata : std_logic_vector(15 downto 0);
+   signal w_be : std_logic_vector(1 downto 0);
+   signal w_burst : std_logic_vector(7 downto 0);
+   signal wc_idle : std_logic;
+   -- arbiter -> HyperRAM model
+   signal h_write, h_read, h_rdv, h_wait : std_logic;
+   signal h_addr : std_logic_vector(31 downto 0);
+   signal h_wdata, h_rdata : std_logic_vector(15 downto 0);
+   signal h_be : std_logic_vector(1 downto 0);
+   signal h_burst : std_logic_vector(7 downto 0);
+   -- the memory (512 KB of VRAM words)
+   type t_mem is array (0 to 262143) of std_logic_vector(15 downto 0);
+   signal mem : t_mem := (others => x"0000");
+   signal errors : natural := 0;
+   signal hr_busy_n : natural := 0;          -- HyperRAM clocks the model was busy (its utilisation)
+begin
+   clk  <= not clk after 17.6 ns;
+   hclk <= not hclk after 5 ns;
+
+   dut : entity work.mac_vramfp
+      port map (clk_i => clk, rst_i => rst,
+         fpv_req_i => fp_req, fp_we_i => fp_we, fp_addr_i => fp_addr, fp_be_i => fp_be, fp_wdata_i => fp_wdata,
+         fpv_rdata_o => fp_rdata, fpv_rline_o => fp_rline, fpv_ack_o => fp_ack, fp_line_i => fp_line,
+         fpv_wr_i => fp_wr, fpv_wfull_o => fp_wfull,
+         c_sel_i => '0', c_we_i => '0', c_addr_i => (others => '0'), c_lds_n_i => '1', c_uds_n_i => '1',
+         c_data_i => (others => '0'), c_data_o => open, c_ready_o => open,
+         v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
+         v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => open,
+         acc_wr_o => open, acc_rd_o => open, inval_i => '0',
+         lf_req_o => lf_req, lf_addr_o => lf_addr, lf_data_i => lf_data, lf_valid_i => lf_valid, lf_done_i => lf_done);
+
+   vexp : entity work.mac_vexp
+      generic map (G_SHADOW => to_unsigned(16#1000#, 22))
+      port map (clk_i => clk, rst_i => rst, depth_i => depth, base_i => (others => '0'), stride_i => std_logic_vector(to_unsigned(64, 14)),
+         size_i => std_logic_vector(to_unsigned(64 * 8, 22)), pitch_i => std_logic_vector(to_unsigned(1024, 14)),
+         c_sel_i => v_sel, c_we_i => v_we, c_addr_i => v_addr, c_lds_n_i => v_lds_n, c_uds_n_i => v_uds_n,
+         c_data_i => v_wdata, c_data_o => v_rdata, c_ready_o => v_ready, c_strm_i => v_strm, c_ready_c_o => v_ready_c,
+         v_sel_o => x_sel, v_we_o => x_we, v_addr_o => x_addr, v_lds_n_o => x_lds_n, v_uds_n_o => x_uds_n,
+         v_data_o => x_wdata, v_data_i => x_rdata, v_ready_i => x_ready, v_strm_o => x_strm, v_ready_c_i => x_ready_c);
+
+   vram : entity work.rtg_vram
+      generic map (G_BASE_WORD => C_BASE)
+      port map (clk_i => clk, rst_i => rst,
+         sel_i => x_sel, we_i => x_we, addr_i => x_addr, lds_n_i => x_lds_n, uds_n_i => x_uds_n,
+         data_i => x_wdata, data_o => x_rdata, ready_o => x_ready, inval_i => '0', strm_i => x_strm, ready_c_o => x_ready_c,
+         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
+         avm_write_o => a_write, avm_read_o => a_read, avm_address_o => a_addr, avm_writedata_o => a_wdata,
+         avm_byteenable_o => a_be, avm_burstcount_o => a_burst, avm_readdata_i => a_rdata,
+         avm_readdatavalid_i => a_rdv, avm_waitrequest_i => a_wait);
+
+   fifo : entity work.avm_fifo
+      generic map (G_WR_DEPTH => 16, G_RD_DEPTH => 32, G_FILL_SIZE => 1, G_ADDRESS_SIZE => 32, G_DATA_SIZE => 16)
+      port map (s_clk_i => clk, s_rst_i => rst, s_avm_waitrequest_o => a_wait, s_avm_write_i => a_write, s_avm_read_i => a_read,
+         s_avm_address_i => a_addr, s_avm_writedata_i => a_wdata, s_avm_byteenable_i => a_be, s_avm_burstcount_i => a_burst,
+         s_avm_readdata_o => a_rdata, s_avm_readdatavalid_o => a_rdv,
+         m_clk_i => hclk, m_rst_i => rst, m_avm_waitrequest_i => f_wait, m_avm_write_o => f_write, m_avm_read_o => f_read,
+         m_avm_address_o => f_addr, m_avm_writedata_o => f_wdata, m_avm_byteenable_o => f_be, m_avm_burstcount_o => f_burst,
+         m_avm_readdata_i => f_rdata, m_avm_readdatavalid_i => f_rdv);
+
+   wcomb : entity work.rtg_wcomb
+      port map (clk_i => hclk, rst_i => rst,
+         s_avm_write_i => f_write, s_avm_read_i => f_read, s_avm_address_i => f_addr, s_avm_burstcount_i => f_burst,
+         s_avm_writedata_i => f_wdata, s_avm_byteenable_i => f_be, s_avm_waitrequest_o => f_wait,
+         s_avm_readdata_o => f_rdata, s_avm_readdatavalid_o => f_rdv,
+         m_avm_write_o => w_write, m_avm_read_o => w_read, m_avm_address_o => w_addr, m_avm_writedata_o => w_wdata,
+         m_avm_byteenable_o => w_be, m_avm_burstcount_o => w_burst, m_avm_readdata_i => w_rdata,
+         m_avm_readdatavalid_i => w_rdv, m_avm_waitrequest_i => w_wait, flush_i => '0', idle_o => wc_idle);
+
+   arb : entity work.avm_arbit
+      generic map (G_PREFER_SWAP => false, G_FREQ_HZ => 100_000_000, G_ADDRESS_SIZE => 32, G_DATA_SIZE => 16)
+      port map (clk_i => hclk, rst_i => rst,
+         s0_avm_write_i => w_write, s0_avm_read_i => w_read, s0_avm_address_i => w_addr, s0_avm_writedata_i => w_wdata,
+         s0_avm_byteenable_i => w_be, s0_avm_burstcount_i => w_burst, s0_avm_readdata_o => w_rdata,
+         s0_avm_readdatavalid_o => w_rdv, s0_avm_waitrequest_o => w_wait,
+         s1_avm_write_i => '0', s1_avm_read_i => '0', s1_avm_address_i => (others => '0'), s1_avm_writedata_i => (others => '0'),
+         s1_avm_byteenable_i => "00", s1_avm_burstcount_i => x"01", s1_avm_readdata_o => open,
+         s1_avm_readdatavalid_o => open, s1_avm_waitrequest_o => open,
+         m_avm_write_o => h_write, m_avm_read_o => h_read, m_avm_address_o => h_addr, m_avm_writedata_o => h_wdata,
+         m_avm_byteenable_o => h_be, m_avm_burstcount_o => h_burst, m_avm_readdata_i => h_rdata,
+         m_avm_readdatavalid_i => h_rdv, m_avm_waitrequest_i => h_wait);
+
+   -- the HyperRAM model: one transaction at a time, the controller's timing
+   p_hr : process (hclk)
+      type t_hs is (H_IDLE, H_RDWAIT, H_RD, H_WRWAIT, H_WR, H_REC);
+      variable st   : t_hs := H_IDLE;
+      variable cnt  : natural := 0;
+      variable left : natural := 0;
+      variable addr : natural := 0;
+      variable w    : std_logic_vector(15 downto 0);
+   begin
+      if rising_edge(hclk) then
+         h_rdv <= '0';
+         h_wait <= '1';
+         case st is
+            when H_IDLE =>
+               h_wait <= '0';
+               if h_wait = '1' then
+                  null;                                    -- (the master saw wait: nothing taken this clock)
+               elsif h_read = '1' then
+                  h_wait <= '1';
+                  addr := (to_integer(unsigned(h_addr)) - C_BASE) mod 262144; left := to_integer(unsigned(h_burst)); cnt := G_RD_LAT; st := H_RDWAIT;
+               elsif h_write = '1' then
+                  h_wait <= '1';
+                  addr := (to_integer(unsigned(h_addr)) - C_BASE) mod 262144; left := to_integer(unsigned(h_burst)); cnt := G_WR_LAT; st := H_WRWAIT;
+                  -- the first word is taken now (waitrequest was low): keep it
+                  w := mem(addr);
+                  if h_be(0) = '1' then w(7 downto 0) := h_wdata(7 downto 0); end if;
+                  if h_be(1) = '1' then w(15 downto 8) := h_wdata(15 downto 8); end if;
+                  mem(addr) <= w; addr := addr + 1; left := left - 1;
+               end if;
+            when H_RDWAIT =>
+               if cnt > 0 then cnt := cnt - 1; else st := H_RD; end if;
+               if st = H_RD then
+                  h_rdata <= mem(addr); h_rdv <= '1'; addr := addr + 1; left := left - 1;
+                  if left = 0 then cnt := 2; st := H_REC; end if;
+               end if;
+            when H_RD =>
+               h_rdata <= mem(addr); h_rdv <= '1'; addr := addr + 1; left := left - 1;
+               if left = 0 then cnt := 2; st := H_REC; end if;
+            when H_WRWAIT =>
+               if cnt > 0 then cnt := cnt - 1; else st := H_WR; end if;
+               if left = 0 then cnt := 2; st := H_REC; end if;
+            when H_WR =>
+               h_wait <= '0';
+               if h_write = '1' and h_wait = '0' then       -- (the handshake as the master sees it)
+                  w := mem(addr);
+                  if h_be(0) = '1' then w(7 downto 0) := h_wdata(7 downto 0); end if;
+                  if h_be(1) = '1' then w(15 downto 8) := h_wdata(15 downto 8); end if;
+                  mem(addr) <= w; addr := addr + 1; left := left - 1;
+                  if left = 0 then h_wait <= '1'; cnt := 2; st := H_REC; end if;
+               end if;
+            when H_REC =>
+               if cnt > 0 then cnt := cnt - 1; else st := H_IDLE; end if;
+         end case;
+         if st /= H_IDLE then hr_busy_n <= hr_busy_n + 1; end if;
+      end if;
+   end process;
+
+   p_test : process
+      variable t, t0 : natural;
+      -- a line read (fp_line) or longword read at byte address a, like the island: toggle, wait for the ack
+      procedure rd(a : natural; line : std_logic) is
+         variable n : natural := 0;
+      begin
+         fp_we <= '0'; fp_line <= line; fp_be <= "1111";
+         fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(a, 22)(21 downto 2));
+         fp_req <= not fp_req;
+         loop
+            wait until rising_edge(clk); n := n + 1;
+            exit when fp_ack = fp_req or n > 5000;
+         end loop;
+         if n > 5000 then report "FAIL: a read was never answered" severity error; errors <= errors + 1; end if;
+      end procedure;
+      -- a fire-and-forget write strobe (one clock), held while the queue is full
+      procedure wr(a : natural; be : std_logic_vector(3 downto 0); d : std_logic_vector(31 downto 0)) is
+      begin
+         while fp_wfull = '1' loop wait until rising_edge(clk); end loop;
+         fp_we <= '1'; fp_line <= '0'; fp_be <= be; fp_wdata <= d;
+         fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(a, 22)(21 downto 2));
+         fp_wr <= '1';
+         wait until rising_edge(clk);
+         fp_wr <= '0';
+      end procedure;
+      procedure body_wait(n : natural) is
+      begin
+         for i in 1 to n loop wait until rising_edge(clk); end loop;
+      end procedure;
+      -- the vertical RMW loop: a line read at each row, the RMW write of its longword, the stride on
+      procedure vert_rmw(a0 : natural; stride : natural; rows : natural; what : string) is
+         variable n0 : natural;
+      begin
+         wait until rising_edge(clk);
+         n0 := now / 35.2 ns;
+         for r in 0 to rows - 1 loop
+            rd(a0 + r * stride, '1');
+            body_wait(G_BODY);
+            wr(a0 + r * stride, "1111", x"FFFFFFFF");
+            body_wait(G_BODY);
+         end loop;
+         -- the last write must land before the next shape
+         wait for 3 us;
+         report what & ": " & real'image(real((now / 35.2 ns) - n0 - 85) / real(rows)) & " bus clocks a row (" & integer'image(rows) & " rows)";
+      end procedure;
+      -- the vertical READ loop (no write: the ROM's compare / copy source)
+      procedure vert_rd(a0 : natural; stride : natural; rows : natural; what : string) is
+         variable n0 : natural;
+      begin
+         wait until rising_edge(clk);
+         n0 := now / 35.2 ns;
+         for r in 0 to rows - 1 loop
+            rd(a0 + r * stride, '1');
+            body_wait(G_BODY);
+         end loop;
+         report what & ": " & real'image(real((now / 35.2 ns) - n0) / real(rows)) & " bus clocks a row (" & integer'image(rows) & " rows)";
+      end procedure;
+      -- the horizontal RMW loop: a line read per 16 bytes (the L1 keeps the line), four longword RMW writes
+      procedure horiz_rmw(a0 : natural; longs : natural; what : string) is
+         variable n0 : natural;
+      begin
+         wait until rising_edge(clk);
+         n0 := now / 35.2 ns;
+         for i in 0 to longs - 1 loop
+            if i mod 4 = 0 then rd(a0 + 4 * i, '1'); body_wait(G_BODY); end if;
+            wr(a0 + 4 * i, "1111", std_logic_vector(to_unsigned(i, 32)));
+            body_wait(G_BODY);
+         end loop;
+         wait for 3 us;
+         report what & ": " & real'image(real((now / 35.2 ns) - n0 - 85) / real(longs)) & " bus clocks a longword (" & integer'image(longs) & ")";
+      end procedure;
+      -- a sequential write stream: longwords, or bytes (Quake's doubling), one strobe a clock when allowed
+      procedure seq_wr(a0 : natural; n : natural; bytes : boolean; what : string) is
+         variable n0 : natural;
+         variable be : std_logic_vector(3 downto 0);
+      begin
+         wait until rising_edge(clk);
+         n0 := now / 35.2 ns;
+         for i in 0 to n - 1 loop
+            if bytes then
+               case i mod 4 is when 0 => be := "1000"; when 1 => be := "0100"; when 2 => be := "0010"; when others => be := "0001"; end case;
+               wr(a0 + i, be, std_logic_vector(to_unsigned(i mod 256, 8)) & std_logic_vector(to_unsigned(i mod 256, 8)) & std_logic_vector(to_unsigned(i mod 256, 8)) & std_logic_vector(to_unsigned(i mod 256, 8)));
+            else
+               wr(a0 + 4 * i, "1111", std_logic_vector(to_unsigned(i, 32)));
+            end if;
+         end loop;
+         while fp_wfull = '1' loop wait until rising_edge(clk); end loop;
+         wait for 3 us;
+         report what & ": " & real'image(real((now / 35.2 ns) - n0 - 85) / real(n)) & " bus clocks a store (" & integer'image(n) & ")";
+      end procedure;
+      -- sequential line reads (a copy's VRAM source)
+      procedure seq_rd(a0 : natural; lines : natural; what : string) is
+         variable n0 : natural;
+      begin
+         wait until rising_edge(clk);
+         n0 := now / 35.2 ns;
+         for i in 0 to lines - 1 loop
+            rd(a0 + 16 * i, '1');
+            body_wait(G_BODY);
+         end loop;
+         report what & ": " & real'image(real((now / 35.2 ns) - n0) / real(lines)) & " bus clocks a line (" & integer'image(lines) & ")";
+      end procedure;
+      variable n0 : natural;
+   begin
+      wait for 200 ns; rst <= '0'; wait for 200 ns;
+      -- one cold miss, for the raw latency
+      wait until rising_edge(clk); n0 := now / 35.2 ns;
+      rd(16#10000#, '1');
+      report "a cold line read: " & integer'image((now / 35.2 ns) - n0) & " bus clocks request to ack";
+      wait until rising_edge(clk); n0 := now / 35.2 ns;
+      rd(16#10010#, '1');
+      report "the other half of its block: " & integer'image((now / 35.2 ns) - n0) & " bus clocks";
+      wait until rising_edge(clk); n0 := now / 35.2 ns;
+      rd(16#10000#, '1');
+      report "a hit: " & integer'image((now / 35.2 ns) - n0) & " bus clocks";
+
+      vert_rmw(16#20000#, 104, 200, "vertical RMW, stride 104 (1-bit 832 wide)");
+      vert_rmw(16#20000#, 640, 200, "vertical RMW, stride 640 (8-bit 640 wide)");
+      vert_rmw(16#20000#, 1024, 200, "vertical RMW, stride 1024");
+      vert_rd(16#30000#, 104, 200, "vertical reads, stride 104");
+      horiz_rmw(16#40000#, 256, "horizontal RMW");
+      seq_rd(16#50000#, 128, "sequential line reads");
+      seq_wr(16#60000#, 512, false, "sequential longword stores");
+      seq_wr(16#70000#, 512, true, "sequential byte stores");
+      -- the data: the vertical RMW rows hold FFFFFFFF, the horizontal ones i
+      wait for 5 us;
+      for r in 0 to 63 loop                                   -- (rows beyond 64 x 1024 overlap the other shapes' regions)
+         if mem((16#20000# + r * 1024) / 2) /= x"FFFF" then report "FAIL: row " & integer'image(r) & " not written" severity error; errors <= errors + 1; exit; end if;
+      end loop;
+      for i in 0 to 255 loop
+         if mem((16#40000# + 4 * i) / 2 + 1) /= std_logic_vector(to_unsigned(i, 8)) & std_logic_vector(to_unsigned(i / 256, 8)) then
+            report "FAIL: horizontal longword " & integer'image(i) & " = " & to_hstring(mem((16#40000# + 4 * i) / 2 + 1)) severity error; errors <= errors + 1; exit; end if;
+      end loop;
+      for i in 0 to 511 loop
+         if mem((16#70000# + i) / 2)(7 + 8 * (i mod 2) downto 8 * (i mod 2)) /= std_logic_vector(to_unsigned(i mod 256, 8)) then
+            report "FAIL: byte " & integer'image(i) severity error; errors <= errors + 1; exit; end if;
+      end loop;
+      wait for 100 ns;
+      if errors = 0 then report "PASS: tb_vchain"; else report "FAILED: tb_vchain" severity failure; end if;
+      done <= true; wait;
+   end process;
+end architecture sim;

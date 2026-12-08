@@ -6462,3 +6462,29 @@ PASS, with a bench fix (the LUT read-back test left the RAMDAC index at 1, so a 
 command byte 1). What it saves Quake: the blitter doubling of 7 ms a frame (the frame's 64 KB
 written once instead of 256 KB through the VRAM port). Not built yet: the drawing round's build
 carries it with the prefetcher.
+
+### 2026-12-08: tb_vchain - the whole VRAM chain under the drawing loops, the baseline
+
+Before the prefetcher, the real cost of a VRAM read: `CORE/sim/mac/tb_vchain.vhd` runs mac_vramfp ->
+mac_vexp -> rtg_vram -> avm_fifo (28.375 -> 100 MHz; `axi_fifo_sim.vhd` stands in for the XPM FIFO, two
+register stages a crossing) -> rtg_wcomb -> avm_arbit (the blitter's side idle) -> a HyperRAM model with
+hyperram_ctrl's timing (a read: ~14 clocks to the first word, a word a clock, 2 of recovery; a write
+burst: 10 before the second word, then a word a clock; one transaction at a time) under the island's own
+handshakes (a line read = the toggle on fp_line, a write = a strobe under fpv_wfull). Bus clocks
+(28.375 MHz), the island's ~9-clock CDC round trip and the core's work NOT included; G_BODY 3 clocks
+between the answer and the RMW write and after it:
+- a cold line read 36 clocks request to ack, a hit 7; of the 36, SIXTEEN are the avm_fifo draining the
+  16-word block one word a bus clock (the HyperRAM side is done with the block in ~30 of its clocks =
+  8.5 bus clocks). The fetch is drain-bound, not HyperRAM-bound.
+- vertical RMW (a line read + a longword write a row, strides 104/640/1024): 42 clocks a row (+ ~15 of
+  the island and the core = ~2.0 us, 2x the 1.4 I guessed from LF_LAT); vertical reads 38.
+- horizontal RMW: 10.6 a longword (a line read per four, the block serving two lines); sequential line
+  reads 24 a line; sequential longword stores 1.95 a store, BYTE stores 1.0 a store - the VRAM side takes
+  a byte strobe a clock (28 MB/s), so Quake's "14 MB/s" doubling loop is the CORE's pace (3.1 clocks a
+  doubled pixel, its own table), not the port's: write merging in the queue (item 2) buys nothing and is
+  dropped.
+The bench is in run.sh (tb_vchain) and checks the data of every shape. The prefetcher's targets from
+these numbers: an 8-word fetch where one line is wanted (-8 drain clocks), the fetch overlapped with
+the loop (a vertical row from 42 to the fetch engine's ~22), 16-word fetches with the next block
+prefetched for sequential reads (24 -> ~15 a line). The model's HyperRAM side is a model: its first
+confirmation is `tb_vramfp`'s unchanged results and the board's QDBench.

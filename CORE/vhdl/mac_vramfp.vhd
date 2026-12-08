@@ -76,6 +76,21 @@
 -- predate the write); a write pushed into another cached line in the clock a fill word takes
 -- the cache's one write port drops that line instead of updating it; the blitter's inval_i
 -- and the CPU's 16-bit port drop every line and spoil the fill, as before.
+-- Round 3 (2026-12-08, midday): MERGE instead of spoil, and the period-2 detector. The fills'
+-- and copies' right edge missed on every row: the row's stores land in the right edge's line
+-- while the prefetch of that line is in flight, and a spoiled fetch left it invalid. Now a
+-- fetch's words go into a 32-byte LINE BUFFER (one per fetch in flight), a write pushed into
+-- a line being fetched (presented or in flight) goes into the cache arrays at once and sets
+-- its bytes in the fetch's WRITTEN MASK, and when the words are all in, the buffer is copied
+-- into the arrays a longword a clock, skipping the written bytes (a pushed write has the one
+-- write port whenever it comes; the copy waits that clock). The line is valid when the copy
+-- ends; the cache's one write port serves pushed writes and copies only, never a fill word,
+-- so a write into another cached line is no longer dropped either. The detector also keeps
+-- the delta two reads back: a delta equal to it (a fill's left and right edge a row - the
+-- deltas alternate) predicts the read one period on, the same edge in the next row. And a
+-- fetch is presented when no QUEUED or streaming write targets its line (not: the queue
+-- drained), so a prefetch goes out during a row's store burst.
+--
 -- Round 2 (2026-12-08, later): TWO fetches in flight - the fetch engine's cycle (~22 bus
 -- clocks for 8 words, 8 of them the FIFO's drain) bounded a vertical row at 25, so the
 -- adapter issues the next fetch's read while the previous one's words arrive (its lf_take
@@ -213,17 +228,24 @@ architecture synthesis of mac_vramfp is
       two   : std_logic;                                   -- a 16-word fetch: the block's two lines
       line0 : natural range 0 to 31;
       line1 : natural range 0 to 31;
-      spoil : std_logic;
+      spoil : std_logic;                                   -- inval_i / the CPU's port while in flight: the lines stay invalid
       pf    : std_logic;                                   -- a prefetch (0: the demand read's)
+      done  : std_logic;                                   -- every word received: waiting for / in its copy
+      buf   : std_logic;                                   -- its line buffer (b0 or b1; the fetches alternate)
+      mask  : std_logic_vector(31 downto 0);               -- the bytes of the block written while in flight (the copy skips them)
    end record;
-   constant C_DESC0  : t_desc := ((others => '0'), '0', 0, 0, '0', '0');
-   signal d0, d1     : t_desc := C_DESC0;
-   signal dn         : natural range 0 to 2 := 0;          -- fetches in flight
+   constant C_DESC0  : t_desc := ((others => '0'), '0', 0, 0, '0', '0', '0', '0', (others => '0'));
+   signal d0, d1     : t_desc := C_DESC0;                  -- d0 the oldest: receiving, or done and copying
+   signal dn         : natural range 0 to 2 := 0;          -- fetches in flight (received ones included until copied)
    signal pres       : t_desc := C_DESC0;                  -- the presented fetch
    signal lf_req     : std_logic := '0';                   -- ... is presented
-   signal f_idx      : unsigned(4 downto 0) := (others => '0');   -- words of the head fetch received
-   signal settle     : std_logic := '0';                   -- the clock after a fill's end: valid settles before the next decision
-   signal dem_wait   : std_logic := '0';                   -- the demand read waits for the drain to be presented
+   signal f_idx      : unsigned(4 downto 0) := (others => '0');   -- words of the receiving fetch received
+   type t_lbuf is array (0 to 15) of std_logic_vector(15 downto 0);
+   signal b0, b1     : t_lbuf := (others => (others => '0'));   -- the line buffers of d0 and d1 (word k of the block)
+   signal c_k        : unsigned(2 downto 0) := (others => '0');   -- the copy's longword of the block
+   signal c_act      : std_logic := '0';                   -- d0's copy runs (it trails the words: a longword once both its words are in)
+   signal bsel       : std_logic := '0';                   -- the buffer the next presented fetch gets
+   signal settle     : std_logic := '0';                   -- the clock after a copy's end: valid settles before the next decision
 
    -- the demand read
    type t_rstate is (R_IDLE, R_HIT);
@@ -239,6 +261,7 @@ architecture synthesis of mac_vramfp is
    -- the prefetcher: the stride detector and its request
    signal last_cur   : unsigned(19 downto 0) := (others => '0');   -- the last demand read's longword address
    signal last_d     : unsigned(19 downto 0) := (others => '0');   -- ... and the delta before it
+   signal last_d2    : unsigned(19 downto 0) := (others => '0');   -- ... and the one before that (period-2 patterns: a fill's two edge reads a row)
    signal have_last  : std_logic := '0';
    signal pf_req     : std_logic := '0';
    signal pf_addr    : std_logic_vector(21 downto 4) := (others => '0');
@@ -301,13 +324,22 @@ begin
       variable v_fl   : natural range 0 to 31;             -- the line a fill word goes to
       variable v_pres : boolean;                           -- a fetch is presented this clock
       variable v_new  : t_desc;                            -- ... it
-      variable v_pop  : boolean;                           -- the head fetch completes this clock
+      variable v_pop  : boolean;                           -- d0's copy completes this clock: it leaves the queue
       variable v_push : boolean;                           -- the presented fetch was taken this clock
       variable v_d0, v_d1 : t_desc;                        -- the queue after this clock
       variable v_dn   : natural range 0 to 2;
-      variable v_sp0, v_sp1, v_spp : std_logic;            -- the spoils, this clock's writes included
       variable v_done_pf : std_logic;
-      variable v_cur, v_d, v_ta : unsigned(19 downto 0);
+      variable v_rx1  : boolean;                           -- the words go to d1 (d0 is done)
+      variable v_wi   : natural range 0 to 15;             -- the word's place in the block
+      variable v_mb   : natural range 0 to 31;             -- a mask bit
+      variable v_cpl  : natural range 0 to 31;             -- the copy's line
+      variable v_ce   : std_logic_vector(3 downto 0);      -- the copy's byte lanes (not written meanwhile)
+      variable v_cend : boolean;                           -- the copy's last longword
+      variable v_cur, v_d, v_ta, v_dd : unsigned(19 downto 0);
+      variable v_hit2 : boolean;
+      variable v_qdem, v_qpf : boolean;                    -- a queued or streaming write targets the demand's / the prefetch's line
+      variable v_qa   : std_logic_vector(21 downto 4);
+      variable v_qi   : unsigned(3 downto 0);
       variable v_cl, v_t : unsigned(17 downto 0);
       variable v_seq, v_up, v_have : boolean;
       variable v_two  : std_logic;
@@ -403,81 +435,136 @@ begin
             end if;
          end if;
 
-         -- the fill engine (round 2): the head fetch's words, then the presentation of the
-         -- next fetch - the demand read's miss first (once no fetch of its line is in flight),
-         -- else a prefetch - when the queue has drained and the stream is idle (what was queued
-         -- before the fetch is in front of its read); the adapter takes the presented fetch
-         -- (lf_take_i) into the two-deep queue of fetches in flight
+         -- the fill engine (rounds 2/3): the receiving fetch's words into its line buffer; the
+         -- pushed write into the queue and the cache (a line being fetched included: its
+         -- bytes go into the fetch's written mask); d0's copy from its buffer into the arrays
+         -- once it is done, a longword a clock, the written bytes skipped, waiting a clock
+         -- when a pushed write has the port; the lines valid when the copy ends
          v_d0 := d0; v_d1 := d1; v_dn := dn;
-         v_sp0 := d0.spoil; v_sp1 := d1.spoil; v_spp := pres.spoil;
+         v_rx1 := d0.done = '1';
          v_cnt := f_idx;
          if dn > 0 and lf_valid_i = '1' then
-            if d0.two = '1' and f_idx(3) = '1' then v_fl := d0.line1; else v_fl := d0.line0; end if;
-            v_cwa := v_fl * 4 + to_integer(f_idx(2 downto 1));
-            if f_idx(0) = '0' then v_cwe := "1100"; else v_cwe := "0011"; end if;
-            v_cwd := lf_data_i(7 downto 0) & lf_data_i(15 downto 8) & lf_data_i(7 downto 0) & lf_data_i(15 downto 8);
+            if v_rx1 then
+               if d1.two = '0' then v_wi := to_integer(unsigned(std_logic_vector'(d1.tag(4) & std_logic_vector(f_idx(2 downto 0))))); else v_wi := to_integer(f_idx(3 downto 0)); end if;
+               if d1.buf = '0' then b0(v_wi) <= lf_data_i; else b1(v_wi) <= lf_data_i; end if;
+            else
+               if d0.two = '0' then v_wi := to_integer(unsigned(std_logic_vector'(d0.tag(4) & std_logic_vector(f_idx(2 downto 0))))); else v_wi := to_integer(f_idx(3 downto 0)); end if;
+               if d0.buf = '0' then b0(v_wi) <= lf_data_i; else b1(v_wi) <= lf_data_i; end if;
+            end if;
             v_cnt := f_idx + 1;
          end if;
          f_idx <= v_cnt;
-         if dn > 0 and lf_done_i = '1' then v_pop := true; end if;
+         if dn > 0 and lf_done_i = '1' then                  -- the receiving fetch has its words
+            f_idx <= (others => '0');
+            if v_rx1 then v_d1.done := '1'; else v_d0.done := '1'; end if;
+            if v_cnt /= 8 and not ((v_rx1 and d1.two = '1') or (not v_rx1 and d0.two = '1')) then
+               if v_rx1 then v_d1.spoil := '1'; else v_d0.spoil := '1'; end if;   -- a short fill: the lines stay invalid
+            elsif v_cnt /= 16 and ((v_rx1 and d1.two = '1') or (not v_rx1 and d0.two = '1')) then
+               if v_rx1 then v_d1.spoil := '1'; else v_d0.spoil := '1'; end if;
+            end if;
+         end if;
          if lf_req = '1' and lf_take_i = '1' then v_push := true; end if;
 
-         -- the write pushed this clock: into the queue, and the cache - a line that holds it
-         -- is updated, unless a fill word has the one write port now (the line is dropped);
-         -- a write into a line being fetched (in flight or presented) spoils that fetch (its
-         -- data would be older than the write)
+         -- the write pushed this clock: into the queue, and the cache (it has the port); a
+         -- write into a line being fetched - presented or in flight - marks its bytes written
          if v_push_w then
             q_mem(to_integer(q_wp(3 downto 0))) <= fp_addr_i(21 downto 2) & fp_be_i & fp_wdata_i;
             q_wp     <= q_wp + 1;
             acc_wr_r <= '1';
-            if w_hit = '1' then
-               if v_cwe = "0000" then
-                  v_cwa := w_line * 4 + to_integer(unsigned(fp_addr_i(3 downto 2)));
-                  v_cwe := fp_be_i;
-                  v_cwd := fp_wdata_i;
-               else
-                  valid(w_line) <= '0';
-               end if;
+            if w_hit = '1' or (dn > 0 and tags(w_line) = fp_addr_i(21 downto 4)) then
+               v_cwa := w_line * 4 + to_integer(unsigned(fp_addr_i(3 downto 2)));
+               v_cwe := fp_be_i;
+               v_cwd := fp_wdata_i;
             end if;
-            if dn > 0 and ((d0.two = '0' and fp_addr_i(21 downto 4) = d0.tag) or (d0.two = '1' and fp_addr_i(21 downto 5) = d0.tag(21 downto 5))) then v_sp0 := '1'; end if;
-            if dn > 1 and ((d1.two = '0' and fp_addr_i(21 downto 4) = d1.tag) or (d1.two = '1' and fp_addr_i(21 downto 5) = d1.tag(21 downto 5))) then v_sp1 := '1'; end if;
-            if lf_req = '1' and ((pres.two = '0' and fp_addr_i(21 downto 4) = pres.tag) or (pres.two = '1' and fp_addr_i(21 downto 5) = pres.tag(21 downto 5))) then v_spp := '1'; end if;
+            for l in 0 to 3 loop
+               if fp_be_i(l) = '1' then
+                  v_mb := to_integer(unsigned(fp_addr_i(4 downto 2))) * 4 + l;
+                  if dn > 0 and ((d0.two = '0' and fp_addr_i(21 downto 4) = d0.tag) or (d0.two = '1' and fp_addr_i(21 downto 5) = d0.tag(21 downto 5))) then v_d0.mask(v_mb) := '1'; end if;
+                  if dn > 1 and ((d1.two = '0' and fp_addr_i(21 downto 4) = d1.tag) or (d1.two = '1' and fp_addr_i(21 downto 5) = d1.tag(21 downto 5))) then v_d1.mask(v_mb) := '1'; end if;
+                  if lf_req = '1' and ((pres.two = '0' and fp_addr_i(21 downto 4) = pres.tag) or (pres.two = '1' and fp_addr_i(21 downto 5) = pres.tag(21 downto 5))) then pres.mask(v_mb) <= '1'; end if;
+               end if;
+            end loop;
          end if;
          if (c_sel_i = '1' and c_we_i = '1' and fast = '0') or inval_i = '1' then
-            v_sp0 := '1'; v_sp1 := '1'; v_spp := '1';
+            v_d0.spoil := '1'; v_d1.spoil := '1'; pres.spoil <= '1';
          end if;
 
-         -- the head fetch's end: its lines are valid when every word came and nothing spoiled
-         -- them; the demand read answers from what came either way (a short fill: invalid after)
+         -- d0's copy: from its buffer into the arrays, the written bytes skipped, trailing the
+         -- words (a longword once both its words are in: at the fetch's end only the last one
+         -- is left); the first longword of the half, or of the block, up to the last; the
+         -- write port is free when no write was pushed this clock
          v_done_pf := '1';
-         if v_pop then
-            if v_sp0 = '0' and ((d0.two = '0' and v_cnt = 8) or (d0.two = '1' and v_cnt = 16)) then
+         v_cend := false;
+         if dn > 0 then
+            if c_act = '0' then
+               c_act <= '1';
+               if d0.two = '1' then c_k <= (others => '0'); else c_k <= unsigned(std_logic_vector'(d0.tag(4) & "00")); end if;
+            elsif v_cwe = "0000" then
+               -- the words in so far (registered): for d0 receiving, f_idx from the fetch's first word
+               if d0.two = '1' then v_wi := to_integer(c_k) * 2 + 1; else v_wi := to_integer(c_k(1 downto 0)) * 2 + 1; end if;
+               if d0.done = '1' or to_integer(f_idx) > v_wi then
+                  if d0.two = '1' and c_k(2) = '1' then v_cpl := d0.line1; else v_cpl := d0.line0; end if;
+                  for l in 0 to 3 loop v_ce(l) := not v_d0.mask(to_integer(c_k) * 4 + l); end loop;
+                  v_cwa := v_cpl * 4 + to_integer(c_k(1 downto 0));
+                  v_cwe := v_ce;
+                  if d0.buf = '0' then
+                     v_cwd := b0(to_integer(c_k) * 2)(7 downto 0) & b0(to_integer(c_k) * 2)(15 downto 8) &
+                              b0(to_integer(c_k) * 2 + 1)(7 downto 0) & b0(to_integer(c_k) * 2 + 1)(15 downto 8);
+                  else
+                     v_cwd := b1(to_integer(c_k) * 2)(7 downto 0) & b1(to_integer(c_k) * 2)(15 downto 8) &
+                              b1(to_integer(c_k) * 2 + 1)(7 downto 0) & b1(to_integer(c_k) * 2 + 1)(15 downto 8);
+                  end if;
+                  c_k <= c_k + 1;
+                  if (d0.two = '1' and c_k = 7) or (d0.two = '0' and c_k(1 downto 0) = "11") then v_cend := true; end if;
+               end if;
+            end if;
+         end if;
+         if v_cend then
+            v_pop := true;
+            c_act <= '0';
+            if v_d0.spoil = '0' then
                valid(d0.line0) <= '1';
                if d0.two = '1' then valid(d0.line1) <= '1'; end if;
             end if;
             v_done_pf := d0.pf;
-            f_idx  <= (others => '0');
             settle <= '1';
-            v_d0 := d1; v_d0.spoil := v_sp1;
+            v_d0 := v_d1;
             v_dn := dn - 1;
-         else
-            v_d0.spoil := v_sp0; v_d1.spoil := v_sp1;
          end if;
          if v_push then
-            v_new := pres; v_new.spoil := v_spp;
+            v_new := pres;
             if v_dn = 0 then v_d0 := v_new; else v_d1 := v_new; end if;
             v_dn := v_dn + 1;
+         end if;
+         if v_cend then c_act <= '0'; end if;              -- (the start above may have set it in the same clock)
+
+         -- a fetch may be presented when no write that is still queued or streaming targets
+         -- its line (round 3: the rule was "the queue drained", which held every prefetch
+         -- behind a row's store burst; what is queued to OTHER lines may follow the fetch's
+         -- read - it does not touch what the fetch reads)
+         v_qdem := false; v_qpf := false;
+         for i in 0 to 15 loop
+            v_qi := to_unsigned(i, 4) - q_rp(3 downto 0);
+            if v_qi < q_cnt then
+               v_qa := q_mem(i)(55 downto 38);
+               if v_qa = rd_addr(21 downto 4) then v_qdem := true; end if;
+               if v_qa = pf_addr or (pf_two = '1' and v_qa(21 downto 5) = pf_addr(21 downto 5)) then v_qpf := true; end if;
+            end if;
+         end loop;
+         if state /= S_IDLE then
+            if addr_r(21 downto 4) = rd_addr(21 downto 4) then v_qdem := true; end if;
+            if addr_r(21 downto 4) = pf_addr or (pf_two = '1' and addr_r(21 downto 5) = pf_addr(21 downto 5)) then v_qpf := true; end if;
          end if;
 
          -- the next fetch to present
          if lf_req = '1' then
-            if v_push then lf_req <= '0'; else pres.spoil <= v_spp; end if;
+            if v_push then lf_req <= '0'; end if;
          elsif settle = '0' then
             if rd_pend = '1' and rstate = R_IDLE and rd_hit = '0' and not v_pop
                and not (v_dn > 0 and ((v_d0.two = '0' and v_d0.tag = rd_addr(21 downto 4)) or (v_d0.two = '1' and v_d0.tag(21 downto 5) = rd_addr(21 downto 5))))
                and not (v_dn > 1 and ((v_d1.two = '0' and v_d1.tag = rd_addr(21 downto 4)) or (v_d1.two = '1' and v_d1.tag(21 downto 5) = rd_addr(21 downto 5)))) then
-               -- the demand read's: wait for the drain (the stream keeps running), then present
-               if q_empty = '1' and state = S_IDLE and v_dn < 2 then
+               -- the demand read's: once no queued write targets its line (the stream keeps running)
+               if not v_qdem and v_dn < 2 then
                   v_pres := true; v_new := C_DESC0; v_new.tag := rd_addr(21 downto 4); v_new.pf := '0';
                end if;
             elsif pf_req = '1' then
@@ -486,7 +573,7 @@ begin
                   or (v_dn > 0 and ((v_d0.two = '0' and v_d0.tag = pf_addr) or (v_d0.two = '1' and v_d0.tag(21 downto 5) = pf_addr(21 downto 5))))
                   or (v_dn > 1 and ((v_d1.two = '0' and v_d1.tag = pf_addr) or (v_d1.two = '1' and v_d1.tag(21 downto 5) = pf_addr(21 downto 5)))) then
                   pf_req <= '0';                         -- fetched meanwhile, or in flight
-               elsif q_empty = '1' and state = S_IDLE and v_dn < 2 then
+               elsif not v_qpf and v_dn < 2 then
                   v_pres := true; v_new := C_DESC0; v_new.tag := pf_addr; v_new.two := pf_two; v_new.pf := '1';
                   pf_req <= '0';
                end if;
@@ -502,6 +589,8 @@ begin
                valid(v_new.line1) <= '0';
                tags(v_new.line1)  <= v_new.tag(21 downto 5) & '1';
             end if;
+            v_new.buf := bsel;
+            bsel   <= not bsel;
             pres   <= v_new;
             lf_req <= '1';
          end if;
@@ -533,14 +622,26 @@ begin
 
          -- the stride detector, the clock after a read was taken: the delta of the LONGWORD
          -- addresses (a 1-bit row of 104 bytes is six and a half lines: the line delta would
-         -- alternate); a delta that repeats predicts the next read, and its line is fetched
+         -- alternate); a delta that repeats predicts the next read at that delta; a delta equal
+         -- to the one two reads back (round 3: a fill's or copy's left and right edge a row -
+         -- the deltas alternate) predicts the read one PERIOD on, the same edge in the next row
+         -- (the other edge is the next read's own prediction, and a whole row of stores lies
+         -- between a read and its prediction instead of a few); the line is fetched
          if rd_new = '1' then
             v_cur := unsigned(rd_addr(21 downto 2));
             v_d   := v_cur - last_cur;
             last_cur  <= v_cur;
             last_d    <= v_d;
+            last_d2   <= last_d;
             have_last <= '1';
-            if have_last = '1' and v_d = last_d and v_d /= 0 then
+            v_hit2 := false;
+            if have_last = '1' and v_d /= 0 and v_d = last_d then
+               v_hit2 := true; v_dd := v_d;
+            elsif have_last = '1' and v_d /= 0 and v_d = last_d2 and last_d /= 0 then
+               v_hit2 := true; v_dd := last_d + v_d;
+            end if;
+            if v_hit2 then
+               v_d   := v_dd;
                v_up  := v_d(19) = '0';
                v_ta  := v_cur + v_d;
                v_cl  := v_cur(19 downto 2);
@@ -581,7 +682,7 @@ begin
          if v_cwe(1) = '1' then co_lo(v_cwa) <= v_cwd(15 downto 8);  end if;
          if v_cwe(0) = '1' then co_hi(v_cwa) <= v_cwd(7 downto 0);   end if;
 
-         -- another writer: the CPU's 16-bit port, the blitter (the spoils are set above)
+         -- another writer: the CPU's 16-bit port, the blitter (the fetches' spoils are set above)
          if (c_sel_i = '1' and c_we_i = '1' and fast = '0') or inval_i = '1' then
             valid   <= (others => '0');
          end if;
@@ -589,7 +690,7 @@ begin
          if rst_i = '1' then
             state <= S_IDLE; req_seen <= '0'; ack <= '0';
             q_wp <= (others => '0'); q_rp <= (others => '0'); rd_pend <= '0';
-            rstate <= R_IDLE; dn <= 0; lf_req <= '0'; valid <= (others => '0'); wfull_r <= '0'; settle <= '0';
+            rstate <= R_IDLE; dn <= 0; lf_req <= '0'; valid <= (others => '0'); wfull_r <= '0'; settle <= '0'; c_act <= '0';
             pf_req <= '0'; have_last <= '0'; rd_new <= '0';
          end if;
       end if;

@@ -6561,3 +6561,55 @@ too many sites for a LUT RAM and Vivado dissolved it into flops with muxes, Synt
 The q_mem write queue has been dissolved into registers since vramfp exists (r5i's log has the same
 warning: 16 x 56 flops - one for a later diet). Saved with fw/ (`patch_firmware.sh save`). Board next:
 Speedometer 1-bit (the ROM's per-row loops), QDBench and PatCheck at 8 bit, the Quake port with SCAN.
+
+### 2026-12-08 (midday): the 1-bit profile's RAM side read - CopyBits' MOVE16 copy and the fill's edges
+
+The two system-heap routines of the Speedometer 1-bit profile, dumped from the running Mac (the Finder
+up since the night's restart):
+- **$90D84..$90DA8 (16 % of the test: 90D96 + 90DA6 + 90D80 + 90D9A + 90E0A):** System 7.5's same-depth
+  CopyBits fast path - a row is three jump-table entries: the masked left longword (`move.l (a4)+,d0;
+  move.l (a5),d2; eor/and/eor; move.l d0,(a5)+`), then **eight MOVE16s an iteration** (or sixteen
+  `move.l (a4)+,(a5)+` for the unaligned case), then the masked right longword, `adda.w d6,a4; adda.w
+  d7,a5`, the next row. So the test's biggest single item is a line copy: source line reads (RAM or
+  VRAM) and line stores into the VRAM, plus two RMW reads a row at the edges.
+- **$A88C0..$A8924 (4.8 %: A890E + A88DC):** the solid fill - a row = the masked left longword (`and.l
+  (a5),d1; or.l d1,d0; move.l d0,(a5)+`: an RMW read), sixteen `move.l d6,(a5)+` an iteration, the
+  masked right longword (`and.l (a5),d0`: a second RMW read), `adda.w a3,a5`; and behind it ($A8994..)
+  the pattern fill, the pattern expanded into a stack buffer and MOVE16'd into the rows, the same two
+  edge reads a row.
+**What the prefetcher does with them:** the copy's source lines are a sequential walk (block fetches
+one line ahead, 24 -> 13 a line when the source is the VRAM; a RAM source is the island's L2's); the
+edge reads are a PERIOD-2 pattern - left edge, right edge, next row's left: the deltas alternate between
+(right - left) and (stride - that), so the round-1/2 detector (one repeated delta) never fires on them,
+and every fill and copy pays two cold VRAM reads a row (~28 clocks each). Hence **round 3: a period-2
+detector** - the delta two reads back is kept too, a delta equal to it predicts the next read at the
+delta in between (`d = last_d2 -> T = cur + last_d`), one register and one comparator more. The ROM's
+own row fill ($4082FFC0: the masked edge at each row's start and end) has the same shape.
+
+### 2026-12-08 (afternoon): the prefetcher, round 3 - merge instead of spoil, the period-2 detector
+
+The RAM-side reading (above) gave the fills' and copies' shape, and a new tb_vchain case for it (`edge_fill`:
+a row = an RMW read at the left edge, w stores, an RMW read at the right edge, the stride on) cost **67 bus
+clocks a row at 8 longwords wide on round 2** where the stores and hits account for ~40. The period-2
+detector alone (`last_d2`; a delta equal to the one two reads back predicts the read one period on - the
+same edge in the next row, so a whole row of stores lies between a read and its prediction) brought 67 ->
+67: the trace showed why - **the row's stores land in the right edge's line while that line's prefetch is in
+flight, the spoil rule left it invalid, and every row's right-edge read missed** (~28 clocks). Round 2's
+"a fetch is presented when the queue has drained" was not the brake (an exact per-line check against the
+queued and streaming writes, `v_qdem`/`v_qpf` over the 16 entries and the stream register, changed nothing
+but stays: it is the right rule), nor the adapter's write-before-fetch priority (`lf_issue` now goes first;
+stays too).
+**The merge:** a fetch's words go into a 32-byte LINE BUFFER (`b0`/`b1`, one per fetch in flight, a `buf`
+bit in the descriptor - the first version left the buffer behind when d1 became d0 and copied the wrong
+block, caught by the data check of the sequential case), a write pushed into a line being fetched goes into
+the cache arrays at once and sets its bytes in the fetch's 32-bit WRITTEN MASK (the presented fetch's too:
+whether its read goes out before or after the write streams, the written bytes are the newer ones either
+way), and the copy from the buffer into the arrays runs a longword a clock TRAILING the words (a longword
+once both its words are in, so the fetch's end leaves one longword to copy), skipping the written bytes; a
+pushed write always has the one write port, the copy waits that clock; the lines are valid at the copy's
+end. Fill words never touch the arrays' port any more, so a write into another cached line is no longer
+dropped. `spoil` is left to inval_i and the CPU's port (and a short fill). **tb_vchain: edge fill 8 wide
+67 -> 39.5 a row; 32 wide 90.5 -> 90.7 (store-bound: 30 stores at 2 clocks are 60 of it); the cold read 28
+-> 29, vertical RMW 18.2 -> 18.7, sequential line reads 13.0 -> 13.2 (the copy's last longword); the rest
+unchanged.** tb_vramfp unchanged. Cost: 2 x 256 flops of buffers, 3 x 32 of masks, the queue-line
+comparators (16 x 18 bits x 2).

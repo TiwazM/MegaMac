@@ -129,6 +129,7 @@ architecture synthesis of rtg_vram is
    signal lf_len0, lf_len1 : unsigned(4 downto 0) := (others => '0');   -- the head's and the next one's word count
    signal lf_cnt    : unsigned(4 downto 0) := (others => '0');   -- the head's words received
    signal lf_take   : std_logic := '0';
+   signal lf_issue  : std_logic;                                 -- a presented fetch's read goes out this clock (before a streamed write)
    signal lf_valid  : std_logic := '0';
    signal lf_done   : std_logic := '0';
    signal lf_data   : std_logic_vector(15 downto 0) := (others => '0');
@@ -136,7 +137,8 @@ architecture synthesis of rtg_vram is
 begin
 
    ready_o          <= ready;
-   strm_wr          <= '1' when (state = S_IDLE or (state = S_LF and avm_read = '0')) and strm_i = '1' and sel_i = '1' and we_i = '1' else '0';
+   lf_issue         <= '1' when state = S_LF and avm_read = '0' and lf_req_i = '1' and lf_n < 2 else '0';
+   strm_wr          <= '1' when (state = S_IDLE or (state = S_LF and avm_read = '0' and lf_issue = '0')) and strm_i = '1' and sel_i = '1' and we_i = '1' else '0';
    strm_take        <= strm_wr and not avm_waitrequest_i;
    ready_c_o        <= '1' when (state = S_WRITE and avm_waitrequest_i = '0') or strm_take = '1' else '0';
    data_o           <= data;
@@ -261,7 +263,7 @@ begin
                -- fetch is outstanding and none is presented
                if avm_read = '1' then
                   if avm_waitrequest_i = '0' then avm_read <= '0'; end if;
-               elsif lf_req_i = '1' and lf_n < 2 and strm_wr = '0' then
+               elsif lf_issue = '1' then                       -- (a streamed write presented now waits a clock)
                   if lf_half_i = '1' then
                      avm_addr_r  <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
                                     unsigned(std_logic_vector'(lf_addr_i & lf_a4_i & "000")));

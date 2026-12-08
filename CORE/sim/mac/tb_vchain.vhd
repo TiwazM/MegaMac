@@ -270,6 +270,23 @@ begin
          wait for 3 us;
          report what & ": " & real'image(real((now / 35.2 ns) - n0 - 85) / real(longs)) & " bus clocks a longword (" & integer'image(longs) & ")";
       end procedure;
+      -- the fill with masked edges (System 7.5's $A88C0, the ROM's $4082FFC0): a row = an RMW read at the
+      -- left edge, w stores, an RMW read at the right edge, the stride on (a period-2 read pattern)
+      procedure edge_fill(a0 : natural; w : natural; stride : natural; rows : natural; what : string) is
+         variable n0 : natural;
+      begin
+         wait until rising_edge(clk);
+         n0 := now / 35.2 ns;
+         for r in 0 to rows - 1 loop
+            rd(a0 + r * stride, '1'); body_wait(G_BODY);
+            wr(a0 + r * stride, "1111", x"F0F0F0F0"); body_wait(1);
+            for i in 1 to w loop wr(a0 + r * stride + 4 * i, "1111", x"FFFFFFFF"); body_wait(1); end loop;
+            rd(a0 + r * stride + 4 * (w + 1), '1'); body_wait(G_BODY);
+            wr(a0 + r * stride + 4 * (w + 1), "1111", x"0F0F0F0F"); body_wait(G_BODY);
+         end loop;
+         wait for 3 us;
+         report what & ": " & real'image(real((now / 35.2 ns) - n0 - 85) / real(rows)) & " bus clocks a row (" & integer'image(rows) & " rows, " & integer'image(w + 2) & " longwords)";
+      end procedure;
       -- a sequential write stream: longwords, or bytes (Quake's doubling), one strobe a clock when allowed
       procedure seq_wr(a0 : natural; n : natural; bytes : boolean; what : string) is
          variable n0 : natural;
@@ -321,6 +338,8 @@ begin
       vert_rd(16#30000#, 104, 200, "vertical reads, stride 104");
       horiz_rmw(16#40000#, 256, "horizontal RMW");
       seq_rd(16#50000#, 128, "sequential line reads");
+      edge_fill(16#58000#, 6, 104, 100, "edge fill 8 longwords wide, stride 104");
+      edge_fill(16#5C000#, 30, 640, 60, "edge fill 32 longwords wide, stride 640");
       seq_wr(16#60000#, 512, false, "sequential longword stores");
       seq_wr(16#70000#, 512, true, "sequential byte stores");
       -- coherence under the prefetcher: (a) a vertical pattern established, then a write into the
@@ -354,6 +373,10 @@ begin
       for i in 0 to 255 loop
          if mem((16#40000# + 4 * i) / 2 + 1) /= std_logic_vector(to_unsigned(i, 8)) & std_logic_vector(to_unsigned(i / 256, 8)) then
             report "FAIL: horizontal longword " & integer'image(i) & " = " & to_hstring(mem((16#40000# + 4 * i) / 2 + 1)) severity error; errors <= errors + 1; exit; end if;
+      end loop;
+      for r in 0 to 99 loop
+         if mem((16#58000# + r * 104) / 2) /= x"F0F0" or mem((16#58000# + r * 104 + 28) / 2 + 1) /= x"0F0F" or mem((16#58000# + r * 104 + 12) / 2) /= x"FFFF" then
+            report "FAIL: edge fill row " & integer'image(r) severity error; errors <= errors + 1; exit; end if;
       end loop;
       for i in 0 to 511 loop
          if mem((16#70000# + i) / 2)(7 + 8 * (i mod 2) downto 8 * (i mod 2)) /= std_logic_vector(to_unsigned(i mod 256, 8)) then

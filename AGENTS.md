@@ -282,9 +282,16 @@ verbatim so upstream merges stay easy:
   queue of word counts; a streamed write may pass between the reads), `mac_vramfp` keeps the presented
   fetch and a two-deep in-flight queue (`d0`/`d1`), the write stream runs during fetches, a write into
   any fetch's line (in flight or presented) spoils that fetch: a vertical RMW row 42 -> 18.2 bus
-  clocks, vertical reads 38 -> 16.2, sequential line reads 24 -> 13. Run tb_vramfp AND tb_vchain
-  (run.sh) after any change to the VRAM path; a bench's memory model must queue a read issued during a
-  burst, as the FIFO does. History: fantasy-mac.md "2026-12-08".
+  clocks, vertical reads 38 -> 16.2, sequential line reads 24 -> 13. **Round 3 (afternoon): MERGE instead
+  of spoil** - a fetch's words go into a line buffer (one per fetch in flight), a write into a line being
+  fetched goes into the cache at once and marks its bytes in the fetch's written mask, the buffer is copied
+  in behind the words skipping them (the fills' and copies' right-edge read no longer misses: tb_vchain's
+  `edge_fill` 67 -> 39.5 a row); the detector also fires on a period-2 pattern (a delta equal to the one
+  two reads back: the two edge reads a row) and predicts one period on; a fetch is presented when no
+  queued or streaming write targets ITS line (`v_qdem`/`v_qpf`), and the adapter issues a presented fetch
+  before a streamed write. Run tb_vramfp AND tb_vchain (run.sh) after any change to the VRAM path; a
+  bench's memory model must queue a read issued during a burst, as the FIFO does. History:
+  fantasy-mac.md "2026-12-08".
 - **Menu lines and the framework's load-status poll (2026-11-15 night, M6-lines-R6):** " ROM: ROM:<Load>"
   and the vanishing disk names: `OPT_MENU_GETKEY` polls each manual CRT/ROM device's CSR STATUS and flips
   the line's loaded flag; the ROM loader's STATUS is OK after `MAC_RELEASE`, the three disk lines shared

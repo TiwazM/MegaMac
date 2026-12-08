@@ -31,7 +31,7 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static Str255 report[31];
+static Str255 report[33];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -46,7 +46,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 31) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 33) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -463,8 +463,48 @@ static void RunMarquee(void)
       DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
     }
     q = Cat(line, "marquee as a region difference, 300 steps: ");
-    if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg); }
+    if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg + 5); }
     Say(line);
+    /* the same run twice more as controls: every invert refused to the ROM (hwRop 0: a CPU run), and
+       the blitter's run with a CPU read of the area between steps (time, and the CPU's reads) */
+    { int v;
+      for (v = 0; v < 2 && st->version >= 5; v++) {
+        unsigned long wasRop = CTX_L(HWROP);
+        RgnHandle ra = NewRgn(), rb = NewRgn(), rd = NewRgn(), ri = NewRgn();
+        Rect prev;
+        ok = 1; msg[0] = 0;
+        st->enabled = 0; FillRect(&bg, &qd.ltGray);
+        SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
+        Keep(&bg); st->enabled = 1;
+        if (v == 0) CTX_L(HWROP) = 0;
+        seed = 777;
+        SetRect(&prev, 200, 150, 260, 190);
+        RectRgn(ra, &prev); k = prev; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(ra, ri, ra);
+        InvertRgn(ra);
+        for (i = 0; i < 300 && ok; i++) {
+            seed = (unsigned short)(seed * 25173 + 13849);
+            r = prev; r.left += (short)(seed % 5) - 2; r.top += (short)((seed >> 7) % 5) - 2;
+            seed = (unsigned short)(seed * 25173 + 13849);
+            r.right += (short)(seed % 5) - 2; r.bottom += (short)((seed >> 7) % 5) - 2;
+            if (r.left < bg.left + 2) r.left = bg.left + 2; if (r.top < bg.top + 2) r.top = bg.top + 2;
+            if (r.right > bg.right - 2) r.right = bg.right - 2; if (r.bottom > bg.bottom - 2) r.bottom = bg.bottom - 2;
+            if (r.right - r.left < 3) r.right = r.left + 3; if (r.bottom - r.top < 3) r.bottom = r.top + 3;
+            RectRgn(rb, &r); k = r; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(rb, ri, rb);
+            XorRgn(ra, rb, rd);
+            InvertRgn(rd);
+            CopyRgn(rb, ra); prev = r;
+            if (v == 1) { volatile unsigned char *p = ScreenAt(bg.left, bg.top + (i % 200)); (void)p[i % 300]; }   /* a CPU read between steps */
+            if ((i & 31) == 31) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }
+        }
+        InvertRgn(ra);
+        if (ok) ok = Same(&bg, msg);
+        CTX_L(HWROP) = wasRop;
+        DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
+        q = Cat(line, v == 0 ? "  the same with every invert to the ROM: " : "  the same with a CPU read between steps: ");
+        if (ok) q = Cat(q, "as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg + 5); }
+        Say(line);
+      }
+    }
     /* (h) the menu hilite (2026-12-08 night, pf4: "QuickTime Settings" hilites to a solid black bar,
        "Sound" correctly - with version 11 strings over textMax go to the ROM): text drawn by the ROM's
        CPU path, then the item's rect inverted on the blitter at once; against the ROM doing both */

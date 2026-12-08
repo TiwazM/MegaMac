@@ -6613,3 +6613,13 @@ dropped. `spoil` is left to inval_i and the CPU's port (and a short fill). **tb_
 -> 29, vertical RMW 18.2 -> 18.7, sequential line reads 13.0 -> 13.2 (the copy's last longword); the rest
 unchanged.** tb_vramfp unchanged. Cost: 2 x 256 flops of buffers, 3 x 32 of masks, the queue-line
 comparators (16 x 18 bits x 2).
+
+**Build M9-pf2-R6 (2026-12-08 afternoon, round 3; incremental IMPLEMENTATION from M9-pf-R6 with a FULL
+synthesis): met timing at +0.125 ns (WHS +0.029), 87,978 LUTs (pf 86,935: +1.0k for the buffers, masks and
+queue comparators), 0 timing loops.** The first attempt reused M9-pf-R6's synthesis checkpoint (REF= gives
+incremental synthesis when Vivado accepts the change) and FAILED synthesis with "100 timing loops"
+(Synth 8-295) - all of them in `mac_asc.vhd`'s DSP multiplier, which nobody touched and which no earlier
+build complained about: an artefact of the incremental synthesis flow, gone with `NO_REF_SYNTH=1` on the
+same sources. Rule: a Synth 8-295 in an untouched module after an incremental synthesis = rerun with
+`NO_REF_SYNTH=1` before looking for a loop. Saved with fw/. This is the build to load: it supersedes
+M9-pf-R6 (never loaded).

@@ -257,8 +257,8 @@ verbatim so upstream merges stay easy:
   The choice is the Mac's own Monitors > Options (kept in PRAM, on the card as pram.bin) - a core menu
   entry for it was built and taken out the same day (the ROM writes the PRAM bytes back from elsewhere;
   two switches for one choice). `CORE/tools/pramdump.py` reads the PRAM over the firmware's `M`.
-- **Doubled scan-out, DAFB register $400 SCAN (2026-12-08, the drawing round; in build M9-pf-R6, not yet
-  board-confirmed):** `mac_dafb.vhd` - a word at `$F9800400`: bit 0 = the scaler is handed HALF the mode's width and
+- **Doubled scan-out, DAFB register $400 SCAN (2026-12-08, the drawing round; in builds M9-pf-R6 and M9-pf2-R6, not
+  yet board-confirmed):** `mac_dafb.vhd` - a word at `$F9800400`: bit 0 = the scaler is handed HALF the mode's width and
   height (320x240 for 640x480, 400x300, 512x384: the framework shows an exact half 2:1; the 832x624 and
   1152x870 halves are scaled), the frame's top-left quarter fills the screen with every pixel doubled; bit
   1 = packed rows (the stride halved too: a 320x240 frame contiguous at 320 bytes a row at 8 bit); the base
@@ -267,7 +267,7 @@ verbatim so upstream merges stay easy:
   0x4D` = the register exists). For the games (Quake doubled its 320x200 frame with the blitter, 7 ms a
   frame): write 1 (or 3), draw the frame into the top-left quarter (or the packed rows), restore the
   screen's contents and write 0 at the end. Bench `tb_dafb`. History: fantasy-mac.md "2026-12-08".
-- **VRAM read prefetcher (2026-12-08; build M9-pf-R6 at +0.229 from r5i, 86.9k LUTs, not yet board-confirmed):** `mac_vramfp.vhd` - 32
+- **VRAM read prefetcher (2026-12-08; build M9-pf2-R6 = rounds 1-3 + SCAN, +0.125 from M9-pf-R6, 88.0k LUTs, not yet board-confirmed; a `REF=` incremental SYNTHESIS gave 100 phantom Synth 8-295 loops in the untouched mac_asc DSP - `NO_REF_SYNTH=1` cleared them):** `mac_vramfp.vhd` - 32
   lines of 16 bytes, 8-word fills (`rtg_vram.vhd` half fetch `lf_half_i`/`lf_a4_i`), a stride detector
   on longword addresses that prefetches the line at the repeated delta (vertical loops at any stride,
   sequential walks with 32-byte block fetches and one line further when the target is cached or being

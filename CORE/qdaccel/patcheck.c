@@ -31,7 +31,7 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static Str255 report[24];
+static Str255 report[28];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -44,7 +44,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 24) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 28) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -295,6 +295,73 @@ static void RunRop(void)
         }
 }
 
+/* the Finder's selection marquee (2026-12-08, Steve's screenshot: pieces of the frame left behind
+   after a drag): a one-pixel frame in the gray pattern, XOR mode, drawn to show and drawn once more
+   to erase. (a) single frames at every alignment, the blitter's against the ROM's; (b) the Finder's
+   drag: a frame erased and the next drawn, hundreds of times, then the last erased - the area must
+   be what it was; (c) the same with every frame drawn and erased at once. A leftover is reported
+   with its position and both bytes. */
+static void RunMarquee(void)
+{
+    Rect bg, r, k;
+    int dx, dy, i, ok = 1, n = 0;
+    unsigned short seed = 12345;
+    char msg[200], line[250], *q;
+    unsigned long c0;
+    if (st->version < 5) { Say("marquee: the extension is older than version 5"); return; }
+    SetRect(&bg, 150, 110, 150 + 300, 110 + 250);
+    st->enabled = 0;
+    FillRect(&bg, &qd.ltGray);                              /* a background with structure under the frames */
+    SetRect(&k, 170, 130, 200, 160); PaintRect(&k);
+    SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
+    SetRect(&k, 230, 240, 233, 330); PaintRect(&k);
+    PenMode(patXor); PenPat(&qd.gray);
+    c0 = CTX_L(BBROP(2));
+    /* (a) single frames: the ROM's, kept; the blitter's, compared */
+    for (dy = 0; dy <= 2 && ok; dy++)
+        for (dx = 0; dx <= 4 && ok; dx++) {
+            SetRect(&r, 160 + dx, 120 + dy, 160 + dx + 61 + dx, 120 + dy + 37 + dy);
+            st->enabled = 0; FrameRect(&r); Keep(&bg); FrameRect(&r);
+            st->enabled = 1; FrameRect(&r); ok = Same(&bg, msg); FrameRect(&r); n++;
+        }
+    q = Cat(line, "marquee, single frames: ");
+    if (ok) { q = CatN(q, n); q = Cat(q, " ok, "); q = CatN(q, (long)(CTX_L(BBROP(2)) - c0)); q = Cat(q, " XOR fills on the blitter"); }
+    else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
+    Say(line);
+    /* (b) the drag: erase the last, draw the next, 400 times; (c) draw and erase at once, 400 times */
+    st->enabled = 0; Keep(&bg); st->enabled = 1;
+    ok = 1; msg[0] = 0;
+    SetRect(&r, 200, 150, 260, 190); FrameRect(&r);
+    for (i = 0; i < 400; i++) {
+        FrameRect(&r);                                       /* erase */
+        seed = (unsigned short)(seed * 25173 + 13849);
+        r.left = 155 + (seed % 120); r.top = 115 + ((seed >> 7) % 100);
+        seed = (unsigned short)(seed * 25173 + 13849);
+        r.right = r.left + 2 + (seed % 150); r.bottom = r.top + 2 + ((seed >> 7) % 110);
+        FrameRect(&r);                                       /* draw */
+    }
+    FrameRect(&r);
+    ok = Same(&bg, msg);
+    q = Cat(line, "marquee, a drag of 400 frames: ");
+    if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER"); q = Cat(q, msg); }
+    Say(line);
+    ok = 1; msg[0] = 0;
+    for (i = 0; i < 400 && ok; i++) {
+        seed = (unsigned short)(seed * 25173 + 13849);
+        r.left = 155 + (seed % 120); r.top = 115 + ((seed >> 7) % 100);
+        seed = (unsigned short)(seed * 25173 + 13849);
+        r.right = r.left + 1 + (seed % 150); r.bottom = r.top + 1 + ((seed >> 7) % 110);
+        FrameRect(&r); FrameRect(&r);
+        if ((i & 31) == 31) ok = Same(&bg, msg);
+    }
+    if (ok) ok = Same(&bg, msg);
+    q = Cat(line, "marquee, 400 frames drawn and erased: ");
+    if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER after frame "); q = CatN(q, i); q = Cat(q, msg); }
+    Say(line);
+    PenNormal();
+    st->enabled = 0; FillRect(&bg, &qd.white); st->enabled = 1;
+}
+
 /* the frame of the last pattern fill the extension did (psm[1]: the ROM's locals -152..-117 as
    9 longs, then the expansion's first bytes), after the first failing pattern: PATROW (-142, the
    low word of long 2), PATVMASK (-138, the low word of long 3), 16 bytes of the expansion */
@@ -397,6 +464,7 @@ int main(void)
         RunOld();
         ClosePort(&oldPort);
         RunRop();
+        RunMarquee();
         RunGWorld();
         st->enabled = 1;
         ShowCursor();

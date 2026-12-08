@@ -358,6 +358,55 @@ static void RunMarquee(void)
     q = Cat(line, "marquee, 400 frames drawn and erased: ");
     if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER after frame "); q = CatN(q, i); q = Cat(q, msg); }
     Say(line);
+    /* (d) the cursor: the Finder drags with the cursor on the marquee's moving corner, and the
+       extension shields it around every blit - the ROM then restores the 16x16 under it with CPU
+       writes right before the blitter's XOR reads those bytes. Mimic: a 16x16 block under the
+       corner written with a "cursor" and then with its background by the CPU, the frame at once */
+    ok = 1; msg[0] = 0;
+    for (i = 0; i < 400 && ok; i++) {
+        unsigned char *p; short y, x, cw = nib ? 8 : 16 * bpp;
+        seed = (unsigned short)(seed * 25173 + 13849);
+        r.left = 155 + (seed % 120); r.top = 115 + ((seed >> 7) % 100);
+        seed = (unsigned short)(seed * 25173 + 13849);
+        r.right = r.left + 2 + (seed % 140); r.bottom = r.top + 2 + ((seed >> 7) % 100);
+        for (y = 0; y < 16; y++) { p = ScreenAt(r.right - 8, r.bottom - 8 + y); for (x = 0; x < cw; x++) p[x] = 0; }          /* the cursor's image */
+        for (y = 0; y < 16; y++) { p = ScreenAt(r.right - 8, r.bottom - 8 + y); for (x = 0; x < cw; x++)
+            p[x] = saved[(long)(r.bottom - 8 + y - bg.top) * RowBytesOf(&bg) + (nib ? (r.right - 8 - bg.left) / 2 : (r.right - 8 - bg.left) * bpp) + x]; }   /* its restore */
+        FrameRect(&r); FrameRect(&r);
+        if ((i & 15) == 15) ok = Same(&bg, msg);
+    }
+    if (ok) ok = Same(&bg, msg);
+    q = Cat(line, "marquee, 400 frames with a cursor restore under the corner: ");
+    if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER after frame "); q = CatN(q, i); q = Cat(q, msg); }
+    Say(line);
+    /* (e) the real thing: the cursor SHOWN and the frames' corner under it - the extension's
+       ShieldCursor then makes the ROM restore the pixels under the cursor inside the hook, right
+       before the blit's registers (case (d)'s writes are a FrameRect call too early: the island
+       throttles the CPU at the queue, so at most ~80 words are ever in flight, a microsecond).
+       The mouse must rest inside the area; the cursor is hidden for each compare */
+    ok = 1; msg[0] = 0;
+    { Point m; GetMouse(&m);
+      if (m.h < bg.left + 20 || m.h > bg.right - 20 || m.v < bg.top + 20 || m.v > bg.bottom - 20) {
+          Say("marquee, the cursor on the corner: SKIPPED - rest the mouse inside the test area (the window's middle) and run again");
+      } else {
+          ShowCursor();
+          for (i = 0; i < 300 && ok; i++) {
+              seed = (unsigned short)(seed * 25173 + 13849);
+              r.right = m.h + 1 + (seed % 6); r.bottom = m.v + 1 + ((seed >> 7) % 6);
+              seed = (unsigned short)(seed * 25173 + 13849);
+              r.left = r.right - 20 - (seed % 100); r.top = r.bottom - 20 - ((seed >> 7) % 70);
+              if (r.left < bg.left + 2) r.left = bg.left + 2;
+              if (r.top < bg.top + 2) r.top = bg.top + 2;
+              FrameRect(&r); FrameRect(&r);
+              if ((i & 15) == 15) { HideCursor(); ok = Same(&bg, msg); ShowCursor(); }
+          }
+          HideCursor();
+          if (ok) ok = Same(&bg, msg);
+          q = Cat(line, "marquee, 300 frames with the cursor on the corner: ");
+          if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER after frame "); q = CatN(q, i); q = Cat(q, msg); }
+          Say(line);
+      }
+    }
     PenNormal();
     st->enabled = 0; FillRect(&bg, &qd.white); st->enabled = 1;
 }

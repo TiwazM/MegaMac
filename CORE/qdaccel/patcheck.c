@@ -31,7 +31,7 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static Str255 report[38];
+static Str255 report[40];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -49,7 +49,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 38) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 40) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -558,7 +558,8 @@ static void RunMarquee(void)
             q = CatN(q, (long)(CTX_L(BBROP(2)) - c0rop)); q = Cat(q, " XOR fills of "); q = CatN(q, (long)(CTX_L(BBCALLS) - c0calls)); q = Cat(q, " calls, refused ");
             for (w8 = 0; w8 < 8; w8++) { q = CatN(q, (long)(CTX_L(BBWHY(w8)) - c0why[w8])); *q++ = ' '; }
             q = Cat(q, "gate "); for (w8 = 0; w8 < 4; w8++) { q = CatN(q, (long)(CTX_L(BBGATE(w8)) - c0gate[w8])); *q++ = ' '; } *q = 0;
-            q = Cat(q, ok ? "- as it was" : "- LEFTOVER "); if (!ok) q = Cat(q, msg + 13);
+            Say(line);
+            q = Cat(line, "    no read until the end: "); q = Cat(q, ok ? "as it was" : "LEFTOVER "); if (!ok) q = Cat(q, msg + 13);
         } else if (ok) q = Cat(q, "as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg + 13); }
         Say(line);
       }

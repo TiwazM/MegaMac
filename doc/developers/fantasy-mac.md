@@ -6699,3 +6699,22 @@ configurations. Rule: after any change to mac_vramfp or rtg_vram, run tb_vstress
 is doubtful (wrong pixels, not pointers), but it disqualifies pf2 for daily use on its own: build
 **M9-pf3-R6** = pf2 + the fix, incremental.
 
+**The bisect (2026-12-08, 21:00-21:45):** PatCheck will not run without the INIT ("no QDAccel
+extension", it quits), but QDBench does: on pf2 with Shift held at boot **QDBench halted the Mac
+too**, at the "CopyBits srcOr 300x200" row - the ring's last retired PC $4082CE4E = `adda.w a0,a5`
+right after `or.l d0,(a5)` in the ROM's srcOr loop (`bfextu (a4){6:32},d0` = the misaligned source
+read, `or.l d0,(a5)` = the VRAM longword's read-modify-write), h=01, be=0 again. So the extension
+is cleared: two halts, both in a CPU read-modify-write loop on the VRAM. **On M8-r5i-R6 (Shift,
+QDBench) it runs through; on M9-pf3-R6 (pf2 + the index fix, Shift, QDBench) it runs through.** So
+the index collision WAS the halt, by a path not yet understood (a wrong read's bytes are pixels;
+the suspect is the second R_HIT entry of a demand descriptor whose read was answered by a hit
+already: it answers the NEXT pending read at once from whatever its line holds, and rewrites
+`fpv_rdata_o`/`fpv_rline_o` while the island may still be latching the previous answer across the
+clock domains - a torn line fill). The ROM's own drawing on pf2/pf3 without the blitter at 8 bit:
+EraseRect 400x300 1269 us (5747 in November), CopyBits 300x200 1215 (10345), InvertRect 400x300
+3086, DrawText 43 chars 94 - the island rounds and the prefetcher together made the ROM's drawing
+4-8x faster than the November ROM figures the blitter was measured against. Also: the firmware
+takes one serial character a main-loop pass and dropped the digits of a filter command sent back
+to back (the ring then held an arbitrary selection); `tracedump.py -c` paces them (0.35 s each).
+The INIT's mouse-button escape did not take on pf2 (the icon showed) - Button() at INIT time; open.
+

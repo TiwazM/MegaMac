@@ -31,7 +31,7 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static Str255 report[28];
+static Str255 report[30];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -44,7 +44,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 28) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 30) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -408,6 +408,61 @@ static void RunMarquee(void)
       }
     }
     PenNormal();
+    /* (f) tiny inverts (2026-12-08 night, pf4 still leaves dots and short bars): InvertRect of 1x1,
+       1x7, 7x1, 2x2, 3x3 at 15 alignments, the blitter against the ROM - the pieces a region
+       difference is made of */
+    ok = 1; msg[0] = 0; n = 0;
+    { static const short sz[5][2] = { {1, 1}, {1, 7}, {7, 1}, {2, 2}, {3, 3} };
+      int z;
+      for (z = 0; z < 5 && ok; z++)
+          for (dy = 0; dy <= 2 && ok; dy++)
+              for (dx = 0; dx <= 4 && ok; dx++) {
+                  SetRect(&r, 200 + dx + 11 * z, 150 + dy + 13 * z, 200 + dx + 11 * z + sz[z][0], 150 + dy + 13 * z + sz[z][1]);
+                  st->enabled = 0; FillRect(&bg, &qd.ltGray); InvertRect(&r); Keep(&bg); FillRect(&bg, &qd.ltGray);
+                  st->enabled = 1; InvertRect(&r); ok = Same(&bg, msg); n++;
+              }
+    }
+    q = Cat(line, "tiny inverts (1x1 .. 3x3): ");
+    if (ok) { q = CatN(q, n); q = Cat(q, " ok"); } else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
+    Say(line);
+    /* (g) the marquee as a region difference: the frame of the next rect XOR the frame of the last
+       as a region, inverted (InvertRgn) - a step is dots and short runs through the hook; 300
+       steps, then the last frame inverted away: the area as it was; and each step's pieces
+       against the ROM's (the first 40 steps) */
+    ok = 1; msg[0] = 0;
+    st->enabled = 0; FillRect(&bg, &qd.ltGray);
+    SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
+    Keep(&bg); st->enabled = 1;
+    { RgnHandle ra = NewRgn(), rb = NewRgn(), rd = NewRgn(), ri = NewRgn();
+      Rect prev;
+      SetRect(&prev, 200, 150, 260, 190);
+      RectRgn(ra, &prev); k = prev; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(ra, ri, ra);   /* the frame region */
+      InvertRgn(ra);
+      for (i = 0; i < 300 && ok; i++) {
+          seed = (unsigned short)(seed * 25173 + 13849);
+          r = prev; r.left += (short)(seed % 5) - 2; r.top += (short)((seed >> 7) % 5) - 2;
+          seed = (unsigned short)(seed * 25173 + 13849);
+          r.right += (short)(seed % 5) - 2; r.bottom += (short)((seed >> 7) % 5) - 2;
+          if (r.left < bg.left + 2) r.left = bg.left + 2; if (r.top < bg.top + 2) r.top = bg.top + 2;
+          if (r.right > bg.right - 2) r.right = bg.right - 2; if (r.bottom > bg.bottom - 2) r.bottom = bg.bottom - 2;
+          if (r.right - r.left < 3) r.right = r.left + 3; if (r.bottom - r.top < 3) r.bottom = r.top + 3;
+          RectRgn(rb, &r); k = r; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(rb, ri, rb);
+          XorRgn(ra, rb, rd);
+          if (i < 40) {                                        /* this step's pieces: the ROM's, kept, then the blitter's */
+              st->enabled = 0; InvertRgn(rd); Keep(&bg); InvertRgn(rd); st->enabled = 1;
+              InvertRgn(rd); ok = Same(&bg, msg);
+              if (!ok) { q = Cat(msg + 0, ""); }
+          } else InvertRgn(rd);
+          CopyRgn(rb, ra); prev = r;
+          if (i >= 40 && (i & 31) == 31) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }
+      }
+      InvertRgn(ra);
+      if (ok) ok = Same(&bg, msg);
+      DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
+    }
+    q = Cat(line, "marquee as a region difference, 300 steps: ");
+    if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg); }
+    Say(line);
     st->enabled = 0; FillRect(&bg, &qd.white); st->enabled = 1;
 }
 

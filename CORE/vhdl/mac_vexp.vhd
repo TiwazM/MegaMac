@@ -53,6 +53,7 @@ entity mac_vexp is
       c_ready_o      : out std_logic;
       c_strm_i       : in  std_logic := '0';               -- the client streams (rtg_vram strm_i, passed through)
       c_ready_c_o    : out std_logic;
+      idle_o         : out std_logic;                      -- passing through, no expansion running (blit-drain)
 
       -- to rtg_vram
       v_sel_o        : out std_logic;
@@ -131,6 +132,7 @@ begin
    -- to mirror it, so it goes the registered way, which the client waits for through exp_on)
    v_strm_o    <= '1' when state = S_EXP else (c_strm_i and not in_screen) when state = S_PASS else '0';
    c_ready_c_o <= (v_ready_c_i and not in_screen) when state = S_PASS else '0';
+   idle_o      <= '1' when state = S_PASS else '0';
 
    -- pass-through (also while the packed write waits for its ready - but not once it has
    -- it, while the divider still runs: the memory would take the write again), the shadow

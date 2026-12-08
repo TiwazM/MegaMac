@@ -174,6 +174,9 @@ set_multicycle_path -hold 1 -from [get_cells -hierarchical -filter {IS_PRIMITIVE
 ## (ASYNC_REG) and get one hr_clk period.
 set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_rtg_blitter/m_par_*}] -to [get_clocks hr_clk] 20.000
 set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_rtg_blitter/m_req_reg*}] -to [get_cells -hierarchical -filter {NAME =~ CORE/i_rtg_blitter/h_req_meta_reg*}] 10.000
+## MegaMac 2026-12-08 (blit-drain): the core side's "no VRAM write pending" flag (mega65.vhd
+## main_vram_wr_idle, main_clk) into the HyperRAM clock through two ASYNC_REG flops
+set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/main_vram_wr_idle_reg*}] -to [get_cells -hierarchical -filter {NAME =~ CORE/hr_core_idle_m_reg*}] 10.000
 set_max_delay -datapath_only -from [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ CORE/i_rtg_blitter/h_ack_reg*}] -to [get_cells -hierarchical -filter {NAME =~ CORE/i_rtg_blitter/m_ack_meta_reg*}] 10.000
 ## MegaMac 2026-11-16 (ram-copy): the RAM reader (main.vhd i_ramblit, main_clk) hands the blitter's
 ## engine (hr_clk) one 16-byte line at a time: rl_data is held while rl_req (toggle) crosses through

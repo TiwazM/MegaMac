@@ -86,7 +86,10 @@
 -- until that path has been quiet (quiet_i: FIFO output empty and the combiner holding nothing) for
 -- C_QUIET clocks, and asks the combiner to send what it holds (h_flush_o) meanwhile; the CPU's
 -- start write is issued after its last board write was accepted by the FIFO, and the start toggle
--- needs longer to cross than the FIFO.
+-- needs longer to cross than the FIFO. MegaMac 2026-12-08 (blit-drain): that no longer held - the
+-- CPU's VRAM writes are fire-and-forget through mac_vramfp's queue and stream and the expander, so
+-- quiet_i also takes the core side's "no write pending" (mega65.vhd), synchronised; the Finder's
+-- marquee left frame pieces where a cursor restore was still queued when the XOR read the bytes.
 --
 -- Board memory layout as in rtg_vram: byte A at HyperRAM word G_BASE_WORD + A/2, the even byte in
 -- bits 7:0.

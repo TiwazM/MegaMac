@@ -173,6 +173,7 @@ entity mac_vramfp is
       lf_done_i      : in  std_logic := '0';
 
       wr_o           : out std_logic;                      -- a VRAM write word went out (mac_dafb counts them)
+      wr_idle_o      : out std_logic;                      -- no write queued or streaming (blit-drain, 2026-12-08: the blitter waits for it)
       acc_wr_o       : out std_logic;                      -- a fast-port write request taken (the trace's counters)
       acc_rd_o       : out std_logic                       -- a fast-port read request taken
    );
@@ -330,6 +331,7 @@ begin
    c_ready_o <= v_ready_i and not fast;
    v_strm_o  <= fast;
    wr_o      <= wr_r;
+   wr_idle_o <= '1' when state = S_IDLE and q_empty = '1' else '0';
    w_done    <= v_ready_c_i or (v_ready_i and not skip_rdy);
 
    p_fast : process (clk_i)

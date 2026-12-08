@@ -401,6 +401,15 @@ signal vfp_sel, vfp_we, vfp_lds_n, vfp_uds_n, vfp_wr : std_logic;
 signal vfp_addr               : std_logic_vector(21 downto 1);
 signal vfp_wrdata, vfp_rddata : std_logic_vector(15 downto 0);
 signal vfp_ready, vfp_strm, vfp_ready_c : std_logic;
+-- blit-drain (2026-12-08): the CPU's VRAM writes still on the core side (vramfp's queue and stream, the
+-- expander, rtg_vram's pending write) - the blitter's start waits until none is left (the old quiet
+-- condition saw only the FIFO's output and the combiner: a cursor restore of 64 longwords was still
+-- queued when a marquee's XOR read the bytes under it - the Finder's leftover frame pieces)
+signal vfp_wr_idle, vx_idle, vram_wr_idle : std_logic;
+signal main_vram_wr_idle           : std_logic := '0';     -- registered on the core clock
+signal hr_core_idle_m, hr_core_idle_s : std_logic := '0';  -- ... two flops into the HyperRAM clock
+attribute ASYNC_REG : string;
+attribute ASYNC_REG of hr_core_idle_m, hr_core_idle_s : signal is "TRUE";
 signal vfp_acc_wr, vfp_acc_rd : std_logic;              -- the VRAM fast-port requests taken (the trace's counters)
 signal vlf_req, vlf_valid, vlf_done : std_logic;         -- the read cache's line fetch (mac_vramfp -> rtg_vram)
 signal vlf_half, vlf_a4, vlf_take : std_logic;           -- ... a half fetch, the take handshake (prefetch, 2026-12-08)
@@ -1415,6 +1424,7 @@ begin
          v_ready_c_i => vfp_ready_c,
          wr_o       => vfp_wr,
          acc_wr_o   => vfp_acc_wr,
+         wr_idle_o  => vfp_wr_idle,
          acc_rd_o   => vfp_acc_rd,
          inval_i    => main_blt_busy,
          lf_req_o   => vlf_req,
@@ -1447,6 +1457,7 @@ begin
          c_ready_o => vfp_ready,
          c_strm_i  => vfp_strm,
          c_ready_c_o => vfp_ready_c,
+         idle_o    => vx_idle,
          v_sel_o   => vx_sel,
          v_we_o    => vx_we,
          v_addr_o  => vx_addr,
@@ -1484,6 +1495,7 @@ begin
          lf_done_o             => vlf_done,
          avm_write_o           => main_vram_avm_write,
          avm_read_o            => main_vram_avm_read,
+         wr_idle_o             => vram_wr_idle,
          avm_address_o         => main_vram_avm_address,
          avm_writedata_o       => main_vram_avm_writedata,
          avm_byteenable_o      => main_vram_avm_byteenable,
@@ -1553,7 +1565,23 @@ begin
       ); -- i_rtg_wcomb
 
    -- the CPU path holds nothing for the board memory: FIFO output empty, combiner empty
-   hr_vram_quiet <= hr_wcomb_idle and not (hr_vram_avm_write or hr_vram_avm_read);
+   -- blit-drain: the core side idle (registered, then synchronised; the blitter's quiet window of 16
+   -- HyperRAM clocks covers the FIFO's crossing, which is shorter than the flag's), the FIFO's
+   -- output idle, the combiner idle
+   p_wr_idle : process (main_clk)
+   begin
+      if rising_edge(main_clk) then
+         main_vram_wr_idle <= vfp_wr_idle and vx_idle and vram_wr_idle;
+      end if;
+   end process p_wr_idle;
+   p_core_idle_sync : process (hr_clk_i)
+   begin
+      if rising_edge(hr_clk_i) then
+         hr_core_idle_m <= main_vram_wr_idle;
+         hr_core_idle_s <= hr_core_idle_m;
+      end if;
+   end process p_core_idle_sync;
+   hr_vram_quiet <= hr_wcomb_idle and hr_core_idle_s and not (hr_vram_avm_write or hr_vram_avm_read);
 
    i_rtg_blitter : entity work.rtg_blitter
       port map (

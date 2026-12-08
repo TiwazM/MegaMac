@@ -24,7 +24,8 @@ entity tb_vstress is
       G_SEED    : natural := 1;
       G_ITER    : natural := 20000;
       G_DEPTH   : std_logic_vector(1 downto 0) := "01";   -- the expander's depth: "00" off, "01" a 1-bit screen
-      G_INVAL   : boolean := true    -- the blitter's busy level in random bursts
+      G_INVAL   : boolean := true;   -- the blitter's busy level in random bursts
+      G_DRAIN   : boolean := true    -- the quiet condition with the core side's idle (blit-drain); false = the old one (red)
    );
 end entity;
 
@@ -58,7 +59,12 @@ architecture sim of tb_vstress is
    signal lf_data : std_logic_vector(15 downto 0);
    signal depth : std_logic_vector(1 downto 0) := G_DEPTH;
    signal inval : std_logic := '0';
-   signal fast_rises : natural := 0;   -- vramfp's fast rising while a 16-bit-port access waits (the lost-ready window)
+   signal fast_rises : natural := 0;
+   -- blit-drain (2026-12-08): the three idle outputs, the quiet condition as mega65.vhd builds it for
+   -- the blitter's start (core-side idle synchronised into the HyperRAM clock, the FIFO's output
+   -- idle, the combiner idle) held for 16 HyperRAM clocks - then every write issued has landed
+   signal vfp_wr_idle, vx_idle, vram_wr_idle, core_idle, core_idle_m, core_idle_s : std_logic := '0';
+   signal quiet16 : std_logic := '0';   -- vramfp's fast rising while a 16-bit-port access waits (the lost-ready window)
    -- Avalon: adapter -> fifo (28 MHz side)
    signal a_write, a_read, a_rdv, a_wait : std_logic;
    signal a_addr : std_logic_vector(31 downto 0);
@@ -102,7 +108,7 @@ begin
          c_data_i => c_wdata, c_data_o => c_rdata, c_ready_o => c_ready,
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
          v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => open,
-         acc_wr_o => open, acc_rd_o => open, inval_i => inval,
+         acc_wr_o => open, acc_rd_o => open, inval_i => inval, wr_idle_o => vfp_wr_idle,
          lf_req_o => lf_req, lf_addr_o => lf_addr, lf_half_o => lf_half, lf_a4_o => lf_a4, lf_take_i => lf_take, lf_data_i => lf_data, lf_valid_i => lf_valid, lf_done_i => lf_done);
 
    vexp : entity work.mac_vexp
@@ -110,7 +116,7 @@ begin
       port map (clk_i => clk, rst_i => rst, depth_i => depth, base_i => (others => '0'), stride_i => std_logic_vector(to_unsigned(64, 14)),
          size_i => std_logic_vector(to_unsigned(64 * 8, 22)), pitch_i => std_logic_vector(to_unsigned(1024, 14)),
          c_sel_i => v_sel, c_we_i => v_we, c_addr_i => v_addr, c_lds_n_i => v_lds_n, c_uds_n_i => v_uds_n,
-         c_data_i => v_wdata, c_data_o => v_rdata, c_ready_o => v_ready, c_strm_i => v_strm, c_ready_c_o => v_ready_c,
+         c_data_i => v_wdata, c_data_o => v_rdata, c_ready_o => v_ready, c_strm_i => v_strm, c_ready_c_o => v_ready_c, idle_o => vx_idle,
          v_sel_o => x_sel, v_we_o => x_we, v_addr_o => x_addr, v_lds_n_o => x_lds_n, v_uds_n_o => x_uds_n,
          v_data_o => x_wdata, v_data_i => x_rdata, v_ready_i => x_ready, v_strm_o => x_strm, v_ready_c_i => x_ready_c);
 
@@ -120,7 +126,7 @@ begin
          sel_i => x_sel, we_i => x_we, addr_i => x_addr, lds_n_i => x_lds_n, uds_n_i => x_uds_n,
          data_i => x_wdata, data_o => x_rdata, ready_o => x_ready, inval_i => inval, strm_i => x_strm, ready_c_o => x_ready_c,
          lf_req_i => lf_req, lf_addr_i => lf_addr, lf_half_i => lf_half, lf_a4_i => lf_a4, lf_take_o => lf_take, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
-         avm_write_o => a_write, avm_read_o => a_read, avm_address_o => a_addr, avm_writedata_o => a_wdata,
+         avm_write_o => a_write, avm_read_o => a_read, wr_idle_o => vram_wr_idle, avm_address_o => a_addr, avm_writedata_o => a_wdata,
          avm_byteenable_o => a_be, avm_burstcount_o => a_burst, avm_readdata_i => a_rdata,
          avm_readdatavalid_i => a_rdv, avm_waitrequest_i => a_wait);
 
@@ -209,6 +215,23 @@ begin
                if cnt > 0 then cnt := cnt - 1; else st := H_IDLE; end if;
          end case;
          if st /= H_IDLE then hr_busy_n <= hr_busy_n + 1; end if;
+      end if;
+   end process;
+
+   -- the quiet condition (mega65.vhd blit-drain): core idle registered on the core clock, two flops
+   -- into the HyperRAM clock, and-ed with the FIFO's output idle and the combiner idle; 16 clocks
+   core_idle <= vfp_wr_idle and vx_idle and vram_wr_idle;
+   p_quiet : process (hclk)
+      variable cnt : natural range 0 to 16 := 0;
+   begin
+      if rising_edge(hclk) then
+         core_idle_m <= core_idle; core_idle_s <= core_idle_m;
+         if (core_idle_s = '1' or not G_DRAIN) and wc_idle = '1' and f_write = '0' and f_read = '0' then
+            if cnt < 16 then cnt := cnt + 1; end if;
+         else
+            cnt := 0;
+         end if;
+         if cnt = 16 then quiet16 <= '1'; else quiet16 <= '0'; end if;
       end if;
    end process;
 
@@ -374,6 +397,22 @@ begin
             else a := raddr(1); case a mod 4 is when 0 => be := "1000"; when 1 => be := "0100"; when 2 => be := "0010"; when others => be := "0001"; end case; a := (a / 4) * 4;
             end if;
             wr(a, be, rdata);
+            if rnd(4) = 0 then                       -- blit-drain: once quiet, the word must be in the HyperRAM
+               -- as the blitter's start sees it: the flag's drop reaches the HyperRAM clock before
+               -- the start toggle would (one core clock + two flops against two core clocks + two
+               -- flops), so wait for the drop first - a level still high from before the write is
+               -- stale - then for the window
+               k := 0;
+               while quiet16 = '1' and k < 12 loop wait until rising_edge(hclk); k := k + 1; end loop;
+               k := 0;
+               while quiet16 = '0' and k < 20000 loop wait until rising_edge(hclk); k := k + 1; end loop;
+               if k >= 20000 then hang("the quiet condition (blit-drain)"); end if;
+               if mem(a / 2) /= ref(a / 2) or mem(a / 2 + 1) /= ref(a / 2 + 1) then
+                  report "FAIL: quiet but the write at " & integer'image(a) & " has not landed: " & to_hstring(mem(a / 2)) & " " & to_hstring(mem(a / 2 + 1)) & " expected " & to_hstring(ref(a / 2)) & " " & to_hstring(ref(a / 2 + 1)) & " (iteration " & integer'image(it) & ", seed " & integer'image(G_SEED) & ")" severity error;
+                  errors <= errors + 1;
+               end if;
+               wait until rising_edge(clk);
+            end if;
          elsif op < 60 then
             rd(raddr(16), '1');
          elsif op < 70 then

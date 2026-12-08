@@ -6750,3 +6750,40 @@ strings now take the ROM), fills/copies/inverts as before; the dithers at 0.9x (
 background load, the mounted tools CD suspected, not the extension. Open from Steve: a drawing
 glitch WITH the INIT at 16 and 256 colours (fine without it) - not yet described; next session.
 
+### 2026-12-08 (late night): the Finder's marquee leftovers - blit-drain
+
+Steve's glitch, finally with a picture: after dragging a selection rectangle in a Finder window
+at 16 or 256 colours, short pieces of the one-pixel frame stay behind (vertical and horizontal
+fragments scattered over the drag's path); without the INIT the window is clean. The marquee is a
+gray-pattern XOR frame drawn once to show and once more to erase, so a leftover is an edge whose
+two XORs did not cancel. **PatCheck's new marquee cases** (single frames at 15 alignments against
+the ROM, a drag of 400 frames, 400 draw-erase pairs) all pass on pf3 with version 11: 120 XOR
+fills on the blitter for 15 frames (every edge), the area as it was - the fills are right, the
+glitch is a race. The Finder differs in one thing: the cursor sits on the marquee's moving corner,
+and the extension shields it around every blit, so the ROM restores the 16x16 under the cursor
+with CPU writes (64 longwords at 8 bit) right before the blitter's XOR reads those bytes.
+
+**The core's start wait was a heuristic.** `rtg_blitter` E_QUIET waits for `h_quiet_i` high for
+16 HyperRAM clocks = `hr_wcomb_idle and not (fifo output write or read)` - the FIFO's OUTPUT side
+and the combiner. Its header assumed "the CPU's start write is issued after its last board write
+was accepted by the FIFO", true on the Amiga (synchronous VRAM writes through rtg_vram) and false
+since vramff (2026-10-28): the island's VRAM writes are fire-and-forget into mac_vramfp's 16-deep
+queue, the stream, the expander (a packed-screen write becomes 2-4 shadow words at 1/2/4 bit) and
+rtg_vram, none of which the condition saw. A 64-longword restore drains in microseconds; the
+engine started after 160 ns of combiner idleness - any bubble (the read path interleaving, the
+FIFO's crossing) let it go, the XOR read the cursor's image, the restore landed over the XORed
+byte, the erase XORed once more: a leftover. 4 and 8 bit, as Steve saw (1 bit refuses everything).
+
+**blit-drain:** `mac_vramfp` `wr_idle_o` (the queue empty and the stream idle), `mac_vexp` `idle_o`
+(S_PASS), `rtg_vram` `wr_idle_o` (no write presented or pending); `mega65.vhd` registers their AND
+on the core clock (`main_vram_wr_idle`), two ASYNC_REG flops into the HyperRAM clock
+(`hr_core_idle_s`, CORE.xdc max_delay 10 ns), and `hr_vram_quiet` takes it. The flag's drop
+reaches the HyperRAM clock before the start toggle would (one core clock + two flops against two
+core clocks + two flops), and the blitter's 16-clock window covers the FIFO's own crossing.
+`tb_vstress` wires the three idles, rebuilds the quiet condition with its 16-clock counter and,
+after a quarter of its writes, waits for the flag's drop and the window and then checks the
+HyperRAM holds the word: **G_DRAIN=false (the old condition) fails at iteration 31 ("quiet but the
+write at 228 has not landed"), G_DRAIN=true passes 6,000 iterations.** PatCheck's case (d) mimics
+the cursor (a 16x16 "cursor" and then its background written by the CPU under the corner, the
+frame at once) for the board. Build M9-pf4-R6 = pf3 + blit-drain, incremental.
+

@@ -77,6 +77,7 @@ entity rtg_vram is
       -- Avalon master (core clock; the parent crosses it to the HyperRAM clock)
       avm_write_o           : out std_logic;
       avm_read_o            : out std_logic;
+      wr_idle_o             : out std_logic;     -- no write presented or pending (blit-drain)
       avm_address_o         : out std_logic_vector(31 downto 0);
       avm_writedata_o       : out std_logic_vector(15 downto 0);
       avm_byteenable_o      : out std_logic_vector( 1 downto 0);
@@ -143,6 +144,7 @@ begin
    ready_c_o        <= '1' when (state = S_WRITE and avm_waitrequest_i = '0') or strm_take = '1' else '0';
    data_o           <= data;
    avm_write_o      <= avm_write or strm_wr;
+   wr_idle_o        <= '1' when avm_write = '0' and strm_wr = '0' and state /= S_WRITE else '0';
    avm_read_o       <= avm_read;
    lf_data_o        <= lf_data;
    lf_valid_o       <= lf_valid;

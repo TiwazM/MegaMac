@@ -6826,4 +6826,20 @@ replays the case's LCG and lists the steps whose pieces touched a pixel. Next: t
 (tb_vchain's chain + rtg_blitter + avm_arbit + the HyperRAM model + the quiet/hold logic) replaying
 steps 40-64's pieces as hook commands, with and without a CPU read between steps; and on the board,
 the Finder with hwRop 0 (the control's prediction: clean).
+**The leftover's position (23:40): bg-local +49,66 = window (199,176), got $00 (white), expected $FF
+(the ltGray background's black pixel).** marquee_replay.py: in the free-running phase the pixel is
+XORed by loop 40 (the first free step: the piece x 199..254 y 176 - a 56-pixel run whose FIRST byte is
+the pixel, at the odd address 199 = lane 1 of the first word; the piece before it in that step is the
+one-pixel run at (197,176), the one before that the 59-pixel top edge on row 175), by loop 63 (the
+piece x 198..199 y 176 = exactly one word, both lanes) and by the compare's erase of the frame
+(199,167,262,195) whose left edge runs through it. Three XORs expected, two happened. Candidates for
+tomorrow, in order: (1) an integration bench (the chain + rtg_blitter + avm_arbit + the HyperRAM model
++ the quiet/hold logic) replaying loops 40-63's pieces as the hook issues them - the first byte of an
+odd-start run right after a one-pixel run in the same 32-byte block, and the one-word piece; (2) the
+island side: the blit-sweep's refusal window (`vinv_req && !vinv_done` in rd/wr_accept) against the
+st-acc store stream - a register store of the next command taken in the clock the sweep starts could
+be lost (M8 round 5's "took a level-held store twice" family); tb_vinv predates st-acc; and
+main.vhd p_sweep's hold against m_ack: a clock in which the CMD register reads not busy before the
+hold rises lets BltWait out early; (3) on the board, the control variant reading a byte FAR from the
+area between steps (does any read help, or a line of the area in the L1?).
 

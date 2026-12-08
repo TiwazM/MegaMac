@@ -6623,3 +6623,17 @@ build complained about: an artefact of the incremental synthesis flow, gone with
 same sources. Rule: a Synth 8-295 in an untouched module after an incremental synthesis = rerun with
 `NO_REF_SYNTH=1` before looking for a loop. Saved with fw/. This is the build to load: it supersedes
 M9-pf-R6 (never loaded).
+
+**M9-pf2-R6 on the board (2026-12-08 evening, Steve's go, JTAG at 19:20, the Finder at 19:22 with the
+desktop restored): Speedometer runs through** - the drawing rows against M8-r5i-R6 (the QDAccel extension
+on in both runs): B&W ~0.5 -> 0.77, 2 Bit ~0.5 -> 0.68, 4 Bit 0.72 -> 0.98, 8 Bit 1.33 -> 1.56, 16 Bit
+1.50 -> 1.77, Color Ave. 0.99 -> 1.15, Graf ~0.5 -> 0.74 (the Quadra 840AV record: 1.60 / 1.55 / 1.48 /
+1.42 / 1.32 / 1.47 / 0.81). The CPU side is flat: CPU 2.41 (2.45), integer average 2.79 (2.78; KWhet 8.24,
+Dhry 2.12, Towers 2.22, Quicksort 2.12, Bubble 1.86, Queens 1.71, Puzzle 2.42, Permute 2.03, Int. Matrix
+3.07, Sieve 2.09), FPU 1.13, Disk 3.21, Math 30.28, PR 1.57; headline average 1.152. So the prefetcher's
+three rounds are board-confirmed with no regression, and the ROM's own drawing against the VRAM - the
+per-row RMW loops the 1-bit profile named - gained a third to a half at every depth. The 1-bit row is at
+half of the 840AV's now (a third before): the rest of that row is the CPU's part of the ROM loops and the
+RAM-side CopyBits (the midday entry), not the VRAM. M9-pf2-R6 = the REF. The SCAN register is in the build
+but untested until the Quake port writes it. Not yet run on it: QDBench/PatCheck at 8 bit (the extension's
+own paths; its 8-bit fill bug is still to be shown again).

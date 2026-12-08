@@ -164,6 +164,23 @@ begin
       rw(16#10A#, v); check(v(2) = '0' and irq = '0', "cleared by any write to $10C (the ROM writes 0)");
       -- $303: the ROM's CLUT test, ignored
       wb(16#303#, x"55"); rw(16#302#, v); check(v = x"0000", "$300.. reads 0");
+      -- $400 SCAN: the doubled scan-out (2026-12-08) at 640x480 8 bit, base $1000, stride $400
+      rw(16#400#, v); check(v = x"4D00", "SCAN reads $4D00: the register exists, off");
+      wb(16#401#, x"01"); wait for 2*T;
+      check(unsigned(hsize) = 320 and unsigned(vsize) = 240 and unsigned(stride) = 16#400# and base = x"00401000",
+            "SCAN 1: 320x240 handed to the scaler, the stride and the base the mode's");
+      rw(16#400#, v); check(v = x"4D01", "SCAN reads back 1");
+      wb(16#401#, x"03"); wait for 2*T;
+      check(unsigned(hsize) = 320 and unsigned(stride) = 16#200#, "SCAN 3: packed rows, the stride halved");
+      wl(16#200#, x"00000000"); wl(16#220#, x"00000080"); wait for 2*T;   -- 1 bit (RAMDAC index 0 again: the LUT test left it at 1): ignored
+      check(unsigned(hsize) = 640 and unsigned(vsize) = 480 and unsigned(stride) = 1024, "SCAN ignored at 1 bit");
+      wl(16#220#, x"00000098"); wait for 2*T;
+      check(unsigned(hsize) = 320 and unsigned(stride) = 16#200#, "and back at 8 bit");
+      wb(16#401#, x"00"); wait for 2*T;
+      check(unsigned(hsize) = 640 and unsigned(vsize) = 480 and unsigned(stride) = 16#400#, "SCAN 0: the mode again");
+      rst <= '1'; wait for 2*T; rst <= '0'; wait for 2*T;
+      wb(16#401#, x"01"); rst <= '1'; wait for 2*T; rst <= '0'; wait for 2*T;
+      rw(16#400#, v); check(v = x"4D00", "a reset clears SCAN");
       if errs = 0 then report "PASS mac_dafb"; else report "FAILED mac_dafb" severity failure; end if;
       done <= true; wait;
    end process;

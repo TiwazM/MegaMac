@@ -6439,3 +6439,26 @@ Not in this round (the Quake side's items 1 and 2, measured in Verilator on r5i'
 The bigger L1 means `vb`/`db`/`rrb` out of flops into RAM rows (the atc-rows rule: no flop arrays
 indexed by the set) and a longer blit sweep (3 -> 6 us) and CPUSHA; the victim buffer is a cache state
 machine change. They go after the drawing round with the clock round.
+
+### 2026-12-08: the doubled scan-out - DAFB register $400 SCAN (the drawing round's first item built)
+
+The Quake side's ask (and every game that renders 320x200 or 320x240): the picture doubled by the
+VIDEO side instead of the CPU or the blitter. The framework already does the doubling - `digital_
+pipeline.vhd` shows a framebuffer that is exactly half the HDMI mode 2:1 (M2M exception 19's half
+sizes; `p_rtgv` in mega65.vhd maps 320x240 -> C_RTGV_640, 400x300 -> 800, 512x384 -> 1024, and the
+mode code does not change, so the HDMI link never re-syncs), so the core's part is one register in
+`mac_dafb.vhd`: **$400 SCAN** (the DAFB's $300..$7FF were ignored; the blitter sits at $800) - bit 0
+doubled: `hsize_o`/`vsize_o` = half of `m_w`/`m_h`; bit 1 packed: `stride_o` halved too (a contiguous
+320-byte-row frame at 8 bit); the base is the mode's (VADDR), the depth the Mac's (8/16/32 bit only -
+below 8 the shadow screen's size is the expander's business, the bit is ignored there); a reset clears
+it. The register reads back `$4D` in the high byte, so a program tells the core from a real DAFB or
+QEMU (both read 0 there) with one word read. A game writes 1 (or 3), renders into the top-left
+quarter (or the packed rows), and writes 0 when it leaves (restoring the screen's contents itself: the
+Mac's own picture is the full frame, nothing in the core saves it). 832x624 and 1152x870 halves are
+not in the framework's half table and get scaled to the mode (soft, but doubled in size); the 640x480
+VGA monitor is the one the games want. `tb_dafb`: 7 new cases (the signature, 320x240 with the mode's
+stride and base, the packed stride, ignored at 1 bit and back at 8, off again, cleared by a reset) -
+PASS, with a bench fix (the LUT read-back test left the RAMDAC index at 1, so a depth write went to
+command byte 1). What it saves Quake: the blitter doubling of 7 ms a frame (the frame's 64 KB
+written once instead of 256 KB through the VRAM port). Not built yet: the drawing round's build
+carries it with the prefetcher.

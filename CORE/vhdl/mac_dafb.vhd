@@ -25,6 +25,17 @@
 --   the rest of $000..$1FF reads back what was written (the timing registers at
 --   $120..$16B and all the others the ROM uses); $300..$3FF (the ROM's CLUT test
 --   writes) is ignored and reads 0, like QEMU.
+--   $400 SCAN (MegaMac, 2026-12-08, the drawing round; no DAFB has it): the DOUBLED
+--        SCAN-OUT for the games - bit 0 set = the scaler is handed HALF the width and
+--        height of the Mac's mode (320x240 for 640x480, 400x300, 512x384, ...), so the
+--        frame's top-left quarter fills the screen with every pixel doubled (the
+--        framework shows an exact half size 2:1; 832x624 and 1152x870 halves are scaled
+--        to the mode instead), bit 1 set = the rows are PACKED, the stride halved too
+--        (a 320x240 frame contiguous at 320 bytes a row at 8 bit); the base stays the
+--        mode's. Only at 8/16/32 bit (ignored below 8), cleared by a reset. Reads back
+--        $4D (an 'M') in the high byte and the bits in the low one: a real DAFB and QEMU
+--        read 0 at $400, so the high byte tells a program the register exists. Quake
+--        doubled its 320x200 frame with the blitter, 7 ms a frame at the VRAM port's pace.
 -- The interrupt goes to VIA2 as the slot 9 interrupt (CA1 + port A bit 0, low).
 ----------------------------------------------------------------------------------
 
@@ -141,6 +152,12 @@ architecture synthesis of mac_dafb is
    signal m_size     : unsigned(21 downto 0) := (others => '0');   -- lines x stride, one clock after a mode
    signal m_pitch    : unsigned(13 downto 0);
    signal m_off      : unsigned(20 downto 0) := (others => '0');   -- the frame buffer's byte offset in the VRAM
+   -- $400 SCAN: the doubled scan-out (bit 0) with packed rows (bit 1), 8 bit and up
+   signal scan_dbl   : std_logic := '0';
+   signal scan_pack  : std_logic := '0';
+   signal dbl_act    : std_logic;
+   signal d_w, d_h   : unsigned(11 downto 0);                      -- the sizes handed to the scaler
+   signal d_stride   : unsigned(13 downto 0);
 
    -- the VBL
    signal vbl_cnt    : natural range 0 to G_VBL_PERIOD - 1 := 0;
@@ -207,8 +224,13 @@ begin
    spl_act   <= spl_on_r and not vram_seen and not spl_done;
    spl_act_o <= spl_act;
    ena_o    <= '1' when spl_act = '1' else m_ena and vram_seen;
-   hsize_o  <= std_logic_vector(spl_w_r) when spl_act = '1' else std_logic_vector(m_w);
-   vsize_o  <= std_logic_vector(spl_h_r) when spl_act = '1' else std_logic_vector(m_h);
+   -- the doubled scan-out ($400): half the mode's size, the rows packed on request
+   dbl_act  <= scan_dbl when m_depth >= 8 else '0';
+   d_w      <= '0' & m_w(11 downto 1) when dbl_act = '1' else m_w;
+   d_h      <= '0' & m_h(11 downto 1) when dbl_act = '1' else m_h;
+   d_stride <= '0' & m_stride(13 downto 1) when dbl_act = '1' and scan_pack = '1' else m_stride;
+   hsize_o  <= std_logic_vector(spl_w_r) when spl_act = '1' else std_logic_vector(d_w);
+   vsize_o  <= std_logic_vector(spl_h_r) when spl_act = '1' else std_logic_vector(d_h);
    -- ascal: 8 bpp with the palette, 16 bpp 1:5:5:5 and 32 bpp xRGB, both BIG-ENDIAN as
    -- the Mac writes them (format bit 5, M2M exception fb-bigendian, 2026-10-25: ascal's own
    -- 16-bit pixel is the word little-endian, its 32-bit one the bytes R, G, B, x - the
@@ -224,7 +246,7 @@ begin
    -- so the shadow has its own pitch, a power of two - 2026-10-25)
    m_pitch  <= to_unsigned(2048, 14) when m_w > 1024 else to_unsigned(1024, 14);
    stride_o <= std_logic_vector(resize(spl_w_r & '0', 14)) when spl_act = '1' else
-               std_logic_vector(m_stride) when m_depth >= 8 else std_logic_vector(m_pitch);
+               std_logic_vector(d_stride) when m_depth >= 8 else std_logic_vector(m_pitch);
    exp_pitch_o <= std_logic_vector(m_pitch);
    exp_depth_o <= "00" when spl_act = '1' else "01" when m_depth = 1 else "10" when m_depth = 2 else "11" when m_depth = 4 else "00";
    exp_base_o  <= std_logic_vector(resize(m_off, 22));
@@ -342,6 +364,18 @@ begin
                   end if;
                end if;
 
+            elsif rs_i(11 downto 4) = x"40" then
+               ------------------------------------------------------------
+               -- $400: SCAN, the doubled scan-out (MegaMac): bit 0 doubled, bit 1 packed
+               -- rows; reads back $4D in the high byte
+               ------------------------------------------------------------
+               if wr_i = '1' and lds_n_i = '0' then
+                  scan_dbl  <= din_i(0);
+                  scan_pack <= din_i(1);
+               elsif rd_i = '1' then
+                  dout_r <= x"4D" & "000000" & scan_pack & scan_dbl;
+               end if;
+
             elsif rs_i(11 downto 4) = x"20" then
                ------------------------------------------------------------
                -- $200: the LUT index
@@ -397,7 +431,7 @@ begin
                   end case;
                end if;
             end if;
-            -- $300..$7FF: ignored, reads 0
+            -- the rest of $300..$7FF: ignored, reads 0
          end if;
 
          if rst_i = '1' then
@@ -410,6 +444,8 @@ begin
             regs(C_R_ISTAT) <= (others => '0');
             regs(C_R_SENSE) <= (others => '0');
             m_ena    <= '0';
+            scan_dbl <= '0';
+            scan_pack <= '0';
             dac_idx  <= '0';
             dac_cmd0 <= (others => '0');
             dac_cmd1 <= (others => '0');

@@ -257,6 +257,16 @@ verbatim so upstream merges stay easy:
   The choice is the Mac's own Monitors > Options (kept in PRAM, on the card as pram.bin) - a core menu
   entry for it was built and taken out the same day (the ROM writes the PRAM bytes back from elsewhere;
   two switches for one choice). `CORE/tools/pramdump.py` reads the PRAM over the firmware's `M`.
+- **Doubled scan-out, DAFB register $400 SCAN (2026-12-08, the drawing round; needs a core build, not yet
+  built):** `mac_dafb.vhd` - a word at `$F9800400`: bit 0 = the scaler is handed HALF the mode's width and
+  height (320x240 for 640x480, 400x300, 512x384: the framework shows an exact half 2:1; the 832x624 and
+  1152x870 halves are scaled), the frame's top-left quarter fills the screen with every pixel doubled; bit
+  1 = packed rows (the stride halved too: a 320x240 frame contiguous at 320 bytes a row at 8 bit); the base
+  stays the mode's; 8/16/32 bit only (ignored below 8); a reset clears it. Reads back `$4D` in the high
+  byte + the bits (a real DAFB and QEMU read 0 at $400: `(*(volatile unsigned short *)0xF9800400 >> 8) ==
+  0x4D` = the register exists). For the games (Quake doubled its 320x200 frame with the blitter, 7 ms a
+  frame): write 1 (or 3), draw the frame into the top-left quarter (or the packed rows), restore the
+  screen's contents and write 0 at the end. Bench `tb_dafb`. History: fantasy-mac.md "2026-12-08".
 - **Menu lines and the framework's load-status poll (2026-11-15 night, M6-lines-R6):** " ROM: ROM:<Load>"
   and the vanishing disk names: `OPT_MENU_GETKEY` polls each manual CRT/ROM device's CSR STATUS and flips
   the line's loaded flag; the ROM loader's STATUS is OK after `MAC_RELEASE`, the three disk lines shared

@@ -6862,4 +6862,16 @@ is the island's CPU read-modify-write of the VRAM (the L1 / vramfp read path: a 
 back) and the extension was never involved; if it is clean without the INIT but there with the
 switch off, it is the extension's presence (its hooks' entry code on every StdRect call, the
 pstack switch) - the Finder's drag goes through StdRect's frame verb, the region case does not.
+**00:30, the controls on the SAME sequence (seed 10657):** the main run LEFTOVER at step 64 (+49,66,
+$00 for $FF, deterministic); hwRop 0 / a far-away read between steps / compared after each of the
+first 48 / the extension's switch off: all "as it was"; the counted run's verdict ran off the edge
+(split onto its own line, ISO 00:31). With 0 hook calls the switch cannot matter, so what separates
+the failing main run from the clean controls is its HISTORY: forty steps in which the ROM inverted
+each piece set three times with a 75 KB read of the area after each (phase 1), then the free phase -
+the controls start cold. That reads like the island's VRAM write-through: a line of the area sits
+in the L1 (and the vramfp cache) from the last read, a store misses the copy (or a stale copy is
+re-read) and a later read-modify-write writes the stale byte back; a read of the area refreshes the
+copy. Next: the Shift-booted run (the no-INIT line; if it fails, the extension is out for good), then
+the same PatCheck on the saved builds backwards (M8-r5c, r4b, r3b, M6-dst2 = before the M8 store
+rounds: st-acc, xst, fwd-byte/mask, walloc, dfp-col, mis-one) to find the round that brought it.
 

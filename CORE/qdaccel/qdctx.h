@@ -5,7 +5,7 @@
  * addresses some by offset (asserted there), PatCheck reads 836/840, and an older tool must
  * still find what it knows in a newer extension (`version` says how far the block goes:
  * 2 = up to psm, 3 = the text fields, 4 = the old-style port counters, 5 = the raster
- * operations and the hardware sweep, 6 = the glyph cache's counters).
+ * operations and the hardware sweep, 6 = the glyph cache's counters, ... 11 = textMax).
  */
 #ifndef MEGAMAC_QDCTX_H
 #define MEGAMAC_QDCTX_H
@@ -116,6 +116,12 @@ typedef struct Ctx {
     /* version 10 (2026-11-16): the blitter's nibble template writes the expander's shadow in the same command
        (dst2, M6-dst2): one command a glyph at 4 bit, so nibText starts ON on such a core */
     unsigned long hwDst2;
+    /* version 11 (2026-12-08): the longest string taken on the blitter (0 = no cap). On the M9 cores
+       (the island's M8 rounds + the VRAM prefetcher) the ROM's own text is ~20x November's (QDBench
+       at 8 bit: 43 chars 90 us against the glyph cache's 135; 1 char 70 / 43, 10 chars 67 / 62), so
+       the blitter wins only short strings: 12 at install; the monitor's [ / ] move it, QDBench and
+       TextCheck lift it for their runs */
+    unsigned long textMax;
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

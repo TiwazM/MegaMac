@@ -44,7 +44,7 @@ static GrafPort oldPort;                 /* an old-style GrafPort on the screen 
 static short depth;
 static GWorldPtr gw = NULL;             /* the offscreen source of B_GWCOPY, at the screen's depth */
 static Ctx *ctx;                         /* the QDAccel extension's state block, NULL = not installed */
-static long wasOn = 0, wasText = 0, wasMin = 0, wasNib = 0, wasDst2 = 0;
+static long wasOn = 0, wasText = 0, wasMin = 0, wasNib = 0, wasDst2 = 0, wasMax = 0;
 
 static void Body(int which)
 {
@@ -174,6 +174,7 @@ int main(void)
         npass = 2;
         wasOn = ctx->enabled;
         if (ctx->version >= 3) { wasText = ctx->textOn; wasMin = ctx->textMin; }
+        if (ctx->version >= 11) wasMax = ctx->textMax;
         if (ctx->version >= 8 && ctx->hwNib) { wasNib = ctx->nibText; ctx->nibText = 1; }   /* the blitter column measures 4-bit text on the nibble template */
         if (ctx->version >= 10 && ctx->hwNib && ctx->hwDst2 && depth == 4) { npass = 3; wasDst2 = ctx->hwDst2; }   /* and a third pass with the pass off: two commands a glyph, same run */
     }
@@ -202,6 +203,7 @@ int main(void)
         if (ctx != NULL) {
             ctx->enabled = pass != 0;            /* pass 0: everything with the ROM */
             if (ctx->version >= 3 && pass >= 1) { ctx->textOn = (ctx->tplTest == 1); ctx->textMin = 1; }
+            if (ctx->version >= 11 && pass >= 1) ctx->textMax = 0;   /* the blitter column measures every length (the cap is the default's business) */
             if (pass == 2) ctx->hwDst2 = 0;      /* the third column: the nibble template without the shadow pass */
         }
         RunOne(pass, done % B_N);
@@ -209,6 +211,7 @@ int main(void)
             if (npass == 3) ctx->hwDst2 = wasDst2;
             ctx->enabled = wasOn;
             if (ctx->version >= 3) { ctx->textOn = wasText; ctx->textMin = wasMin; }
+            if (ctx->version >= 11) ctx->textMax = wasMax;
         }
         done++;
         DrawWindow();

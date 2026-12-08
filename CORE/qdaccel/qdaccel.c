@@ -97,6 +97,10 @@ static void DrawContent(void)
             if (ctx->tplTest != 1) { DrawString("\pwith the ROM, the template self-test said "); NumToString(ctx->tplTest, s); DrawString(s); }
             else DrawString(ctx->textOn ? "\pON THE BLITTER (t: off)" : "\poff (t: on)");
             DrawString("\p   strings of "); NumToString(ctx->textMin, s); DrawString(s); DrawString("\p characters and more (+/-)");
+            if (ctx->version >= 11) {                /* version 11: the cap (the ROM's text is fast on the M9 cores) */
+                if (ctx->textMax == 0) DrawString("\p, no cap ([ ])");
+                else { DrawString("\p, up to "); NumToString((long)ctx->textMax, s); DrawString(s); DrawString("\p ([ ])"); }
+            }
             MoveTo(16, 308); DrawString("\pStdText calls "); NumToString((long)ctx->textCalls, s); DrawString(s);
             DrawString("\p   on the blitter "); NumToString((long)ctx->textDone, s); DrawString(s);
             DrawString("\p   characters "); NumToString((long)ctx->textChars, s); DrawString(s);
@@ -195,6 +199,8 @@ int main(void)
                     else if ((c == 'n' || c == 'N') && ctx->version >= 8 && ctx->hwNib) ctx->nibText = !ctx->nibText;
                     else if (c == '+' || c == '=') { if (ctx->textMin < 255) ctx->textMin++; }
                     else if (c == '-') { if (ctx->textMin > 1) ctx->textMin--; }
+                    else if (c == ']' && ctx->version >= 11) { if (ctx->textMax < 255) ctx->textMax++; }
+                    else if (c == '[' && ctx->version >= 11) { if (ctx->textMax > 0) ctx->textMax--; }
                     DrawWindow();
                     break;
                 }

@@ -64,7 +64,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
     _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 10, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 11, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -719,7 +719,7 @@ pascal void PatchText(short count, Ptr textAddr, Point numer, Point denom)
              *(unsigned char *)0xBF4 != 0 /* FractEnable */) why = T_SPACING;
     else if ((unsigned short)port->txFont >= 0x4000) why = T_FONT;                 /* another script's font */
     else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = T_REGION;
-    else if (count < 1 || count < acc.textMin || count > 255) why = T_COUNT;
+    else if (count < 1 || count < acc.textMin || count > 255 || (acc.textMax != 0 && count > acc.textMax)) why = T_COUNT;
     if (why >= 0) { acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return; }
 
     txs.busy = 1;
@@ -1498,6 +1498,10 @@ void _start(void)
     acc.textOn = (acc.tplTest == 1);                     /* on from the start since the glyph cache wins at
                                                             every length (QDBench 2026-11-15: 1 char 317 -> 164 us,
                                                             43 chars 1980 -> 749); the monitor's t switches it */
+    acc.textMax = 12;                                    /* version 11 (2026-12-08): on the M9 cores the ROM's own
+                                                            text is ~20x faster (QDBench at 8 bit: 43 chars ROM 90 us,
+                                                            blitter 135; 10 chars 67 / 62) - longer strings go to the
+                                                            ROM; the monitor's [ ] move the cap, 0 = none */
     MARK(0x000E, acc.tplTest);
     acc.oldText = (StdTextProc)GetToolTrap(_StdText);
     SetToolTrap(_StdText, (void *)TextEntry);

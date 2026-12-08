@@ -6526,3 +6526,29 @@ Three new tb_vchain cases exercise the spoil (a write into the line being prefet
 drop (a write into a cached line during a fill), and the block fetches' data. run.sh: 18/18. Expected
 on the board: Speedometer's 1-bit test (the ROM's per-row loops) and the 8-bit ROM paths the extension
 refuses; the counters `vr` (reads taken) will not change, the time per read will.
+
+### 2026-12-08: the prefetcher, round 2 - two fetches in flight (bench-confirmed, not yet built)
+
+Round 1's bound was the fill engine's cycle (~22-25 bus clocks a fetch, 8 of them the FIFO's drain).
+Now `rtg_vram.vhd` runs the line fetches in a state of their own (`S_LF`): a presented fetch's read is
+issued when fewer than two are outstanding (`lf_take_o` pulses at the issue; a two-entry queue of
+word counts, `lf_n`/`lf_len0`/`lf_len1`), the words come back in order and are counted to the head
+(`lf_done_o` at its last), a streamed write may pass between two fetches' reads (`strm_wr` allowed in
+S_LF while no read is being issued: it lands behind them in the FIFO, in order), and the read-ahead
+lines are no longer touched by a line fetch. `mac_vramfp.vhd` keeps the presented fetch (`pres`,
+`lf_req` until taken) and a two-deep queue of fetches in flight (`d0`/`d1`, records of tag, two,
+lines, spoil, demand-or-prefetch); the words go to d0; a fetch is presented when the queue has
+drained and the stream is idle, as before (what was queued before it is in front of its read) - the
+demand read's miss first, unless a fetch of its line is already in flight or presented, else a
+prefetch whose line is neither cached nor in flight; the write stream RUNS while fetches are in
+flight (round 1 held it: with two in flight the second could never start while the first blocked the
+drain), and a write pushed into the line of any fetch - head, next or presented - spoils that one
+(the presented one too: its read may still be issued after the write streams, or before, no way to
+tell cheaply). `settle` is the clock after a pop (valid settles before the next demand decision).
+**tb_vchain: a vertical RMW row 25 -> 18.2 (42 before the round), vertical reads 21 -> 16.2,
+sequential line reads 15 -> 13, horizontal RMW 6.8; the cold read 28 and the stores unchanged.** The
+row is now the island's own pace plus the drain: the RMW loop's read, body, write, body (~9 of the
+bench's clocks) and the 8-word drain. tb_vramfp's HyperRAM model had to learn what the real FIFO
+does - queue a read command issued while a burst is still delivered (it dropped it, and the first
+round-2 run "lost" every second fetch there). Benches: tb_vramfp, tb_vchain (the coherence cases
+included), run.sh.

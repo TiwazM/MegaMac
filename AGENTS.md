@@ -277,8 +277,14 @@ verbatim so upstream merges stay easy:
   chain (vramfp, expander, adapter, avm_fifo with `axi_fifo_sim.vhd` for the XPM FIFO, rtg_wcomb,
   avm_arbit, a HyperRAM model with hyperram_ctrl's timing) under the ROM's loop shapes with data checks;
   bus clocks: a cold line read 36 -> 28, a vertical RMW row 42 -> 25, a horizontal longword 10.6 -> 6.8,
-  sequential line reads 24 -> 15. Run tb_vramfp AND tb_vchain (run.sh) after any change to the VRAM path.
-  Next: two fetches in flight (round 2). History: fantasy-mac.md "2026-12-08".
+  sequential line reads 24 -> 15. **Round 2 (same day): two fetches in flight** - `rtg_vram` state `S_LF`
+  issues a presented fetch's read while the previous one's words arrive (`lf_take_o`, a two-entry
+  queue of word counts; a streamed write may pass between the reads), `mac_vramfp` keeps the presented
+  fetch and a two-deep in-flight queue (`d0`/`d1`), the write stream runs during fetches, a write into
+  any fetch's line (in flight or presented) spoils that fetch: a vertical RMW row 42 -> 18.2 bus
+  clocks, vertical reads 38 -> 16.2, sequential line reads 24 -> 13. Run tb_vramfp AND tb_vchain
+  (run.sh) after any change to the VRAM path; a bench's memory model must queue a read issued during a
+  burst, as the FIFO does. History: fantasy-mac.md "2026-12-08".
 - **Menu lines and the framework's load-status poll (2026-11-15 night, M6-lines-R6):** " ROM: ROM:<Load>"
   and the vanishing disk names: `OPT_MENU_GETKEY` polls each manual CRT/ROM device's CSR STATUS and flips
   the line's loaded flag; the ROM loader's STATUS is OK after `MAC_RELEASE`, the three disk lines shared

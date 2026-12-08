@@ -36,7 +36,7 @@ architecture sim of tb_vramfp is
    signal depth      : std_logic_vector(1 downto 0) := "00";
    signal wr_count   : natural := 0;
    signal acc_wr, acc_rd : std_logic;
-   signal lf_req, lf_valid, lf_done, lf_half, lf_a4 : std_logic;
+   signal lf_req, lf_valid, lf_done, lf_half, lf_a4, lf_take : std_logic;
    signal lf_addr : std_logic_vector(21 downto 5);
    signal lf_data : std_logic_vector(15 downto 0);
    signal acc_wr_n, acc_rd_n : natural := 0;
@@ -70,7 +70,7 @@ begin
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
          v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => wr,
          acc_wr_o => acc_wr, acc_rd_o => acc_rd, inval_i => '0',
-         lf_req_o => lf_req, lf_addr_o => lf_addr, lf_half_o => lf_half, lf_a4_o => lf_a4, lf_data_i => lf_data, lf_valid_i => lf_valid, lf_done_i => lf_done);
+         lf_req_o => lf_req, lf_addr_o => lf_addr, lf_half_o => lf_half, lf_a4_o => lf_a4, lf_take_i => lf_take, lf_data_i => lf_data, lf_valid_i => lf_valid, lf_done_i => lf_done);
 
    vexp : entity work.mac_vexp
       generic map (G_SHADOW => to_unsigned(16#1000#, 22))
@@ -86,7 +86,7 @@ begin
       port map (clk_i => clk, rst_i => rst,
          sel_i => x_sel, we_i => x_we, addr_i => x_addr, lds_n_i => x_lds_n, uds_n_i => x_uds_n,
          data_i => x_wdata, data_o => x_rdata, ready_o => x_ready, inval_i => '0', strm_i => x_strm, ready_c_o => x_ready_c,
-         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_half_i => lf_half, lf_a4_i => lf_a4, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
+         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_half_i => lf_half, lf_a4_i => lf_a4, lf_take_o => lf_take, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
          avm_write_o => avm_write, avm_read_o => avm_read, avm_address_o => avm_addr, avm_writedata_o => avm_wdata,
          avm_byteenable_o => avm_be, avm_burstcount_o => avm_burst, avm_readdata_i => avm_rdata,
          avm_readdatavalid_i => avm_rdv, avm_waitrequest_i => avm_wait);
@@ -105,6 +105,7 @@ begin
       variable rd_left : natural := 0;
       variable rd_addr : natural := 0;
       variable d1, d2  : natural := 0;    -- a two-clock pipeline of "words to deliver"
+      variable p_left, p_addr : natural := 0;   -- a second read command queued while a burst is delivered (prefetch round 2: the FIFO holds it)
    begin
       if rising_edge(clk) then
          avm_rdv <= '0';
@@ -117,8 +118,12 @@ begin
          if avm_read = '1' and rd_left = 0 then
             rd_left := to_integer(unsigned(avm_burst)); rd_addr := to_integer(unsigned(avm_addr)) - C_BASE;
          elsif rd_left > 0 then
+            if avm_read = '1' then                       -- a read behind the burst: queued, as the FIFO does
+               p_left := to_integer(unsigned(avm_burst)); p_addr := to_integer(unsigned(avm_addr)) - C_BASE;
+            end if;
             avm_rdata <= mem(rd_addr); avm_rdv <= '1';
             rd_addr := rd_addr + 1; rd_left := rd_left - 1;
+            if rd_left = 0 and p_left > 0 then rd_left := p_left; rd_addr := p_addr; p_left := 0; end if;
          end if;
       end if;
    end process;

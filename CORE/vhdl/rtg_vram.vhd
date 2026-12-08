@@ -58,17 +58,18 @@ entity rtg_vram is
       strm_i                : in  std_logic := '0';
       ready_c_o             : out std_logic;
       -- MegaMac 2026-10-27 (M5 vcache): a line fetch for the fast port's read cache - lf_req_i
-      -- held high (when the port is idle) fetches the aligned 16-word block lf_addr_i as one
-      -- burst, each word on lf_data_o with lf_valid_o as it arrives, lf_done_o after the last
-      -- (or the watchdog); the block also lands in a read-ahead line. lf_req_i is ignored in
-      -- the clock lf_done_o is high (the client drops it then).
+      -- presents a fetch of the aligned 16-word block lf_addr_i, or (lf_half_i, the prefetcher
+      -- 2026-12-08) of the 8 words of the 16-byte line lf_addr_i & lf_a4_i; lf_take_o pulses in
+      -- the clock the fetch's read goes to the Avalon side (the client presents the next one
+      -- then, or drops lf_req_i); TWO fetches may be outstanding (prefetch round 2: the second
+      -- one's read is issued while the first one's words arrive). Each word comes on
+      -- lf_data_o with lf_valid_o, in order, lf_done_o after the last word of a fetch (or the
+      -- watchdog). The read-ahead lines are not touched by a line fetch.
       lf_req_i              : in  std_logic := '0';
       lf_addr_i             : in  std_logic_vector(21 downto 5) := (others => '0');
-      -- MegaMac 2026-12-08 (the drawing round's prefetcher): a HALF fetch - lf_half_i set = the
-      -- 8 words of the 16-byte line lf_addr_i & lf_a4_i (one HyperRAM burst of 8); the words go
-      -- out as before, the read-ahead line that received them is left invalid (half a block)
       lf_half_i             : in  std_logic := '0';
       lf_a4_i               : in  std_logic := '0';
+      lf_take_o             : out std_logic;
       lf_data_o             : out std_logic_vector(15 downto 0);
       lf_valid_o            : out std_logic;
       lf_done_o             : out std_logic;
@@ -88,7 +89,7 @@ end entity rtg_vram;
 
 architecture synthesis of rtg_vram is
 
-   type t_state is (S_IDLE, S_WRITE, S_READ, S_RDATA, S_DONE);
+   type t_state is (S_IDLE, S_WRITE, S_READ, S_RDATA, S_DONE, S_LF);
    type t_lines is array (0 to 31) of std_logic_vector(7 downto 0);    -- line L, word i: L*16+i
    type t_tags  is array (0 to 1) of std_logic_vector(21 downto 5);
 
@@ -113,7 +114,6 @@ architecture synthesis of rtg_vram is
    signal f_want    : unsigned(3 downto 0) := (others => '0');   -- the word the CPU waits for
    signal f_given   : std_logic := '0';                          -- the CPU has it
    signal f_spoil   : std_logic := '0';                          -- inval_i during the fill
-   signal f_end     : unsigned(3 downto 0) := (others => '1');   -- the fill's last word index (15, or 7 for a half fetch's low half)
 
    signal hit0      : std_logic;
    signal hit1      : std_logic;
@@ -124,7 +124,11 @@ architecture synthesis of rtg_vram is
    -- that does not stream (the expander's packed word, the CPU's port) take the FSM.
    signal strm_wr   : std_logic;
    signal strm_take : std_logic;
-   signal f_lf      : std_logic := '0';                          -- the fill is a line fetch (lf_*)
+   -- the line fetches (S_LF): up to two outstanding, their lengths in a two-entry queue
+   signal lf_n      : natural range 0 to 2 := 0;                 -- outstanding fetches
+   signal lf_len0, lf_len1 : unsigned(4 downto 0) := (others => '0');   -- the head's and the next one's word count
+   signal lf_cnt    : unsigned(4 downto 0) := (others => '0');   -- the head's words received
+   signal lf_take   : std_logic := '0';
    signal lf_valid  : std_logic := '0';
    signal lf_done   : std_logic := '0';
    signal lf_data   : std_logic_vector(15 downto 0) := (others => '0');
@@ -132,7 +136,7 @@ architecture synthesis of rtg_vram is
 begin
 
    ready_o          <= ready;
-   strm_wr          <= '1' when state = S_IDLE and strm_i = '1' and sel_i = '1' and we_i = '1' else '0';
+   strm_wr          <= '1' when (state = S_IDLE or (state = S_LF and avm_read = '0')) and strm_i = '1' and sel_i = '1' and we_i = '1' else '0';
    strm_take        <= strm_wr and not avm_waitrequest_i;
    ready_c_o        <= '1' when (state = S_WRITE and avm_waitrequest_i = '0') or strm_take = '1' else '0';
    data_o           <= data;
@@ -141,6 +145,7 @@ begin
    lf_data_o        <= lf_data;
    lf_valid_o       <= lf_valid;
    lf_done_o        <= lf_done;
+   lf_take_o        <= lf_take;
    avm_address_o    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) + unsigned(addr_i)) when strm_wr = '1' else avm_addr_r;
    avm_writedata_o  <= data_i when strm_wr = '1' else avm_wdata_r;
    avm_byteenable_o <= (not uds_n_i) & (not lds_n_i) when strm_wr = '1' else avm_be_r;
@@ -155,15 +160,41 @@ begin
       variable v_we   : std_logic_vector(1 downto 0);    -- line write (one per clock)
       variable v_widx : natural range 0 to 31;
       variable v_wd   : std_logic_vector(15 downto 0);
+      variable v_pop   : boolean;                        -- the head line fetch completes this clock
+      variable v_issue : boolean;                        -- a line fetch's read is issued this clock
    begin
       if rising_edge(clk_i) then
          ready <= '0';
          lf_valid <= '0';
          lf_done  <= '0';
+         lf_take  <= '0';
          v_rdy := '0';
+         v_pop := false;
+         v_issue := false;
          v_we  := "00";
          v_widx := 0;
          v_wd  := data_i;
+
+         -- the line fetches' words (S_LF): in order, the head's count; its last word is lf_done
+         -- and pops the queue; the watchdog ends a fetch whose words never come
+         if state = S_LF then
+            v_pop := false;
+            if lf_n > 0 then watchdog <= watchdog + 1; end if;
+            if avm_readdatavalid_i = '1' and lf_n > 0 then
+               lf_data  <= avm_readdata_i;
+               lf_valid <= '1';
+               watchdog <= (others => '0');
+               if lf_cnt + 1 = lf_len0 then v_pop := true; else lf_cnt <= lf_cnt + 1; end if;
+            elsif lf_n > 0 and watchdog = (watchdog'range => '1') then
+               v_pop := true;                              -- (the client got fewer words: its line stays invalid)
+            end if;
+            if v_pop then
+               lf_done <= '1';
+               lf_cnt  <= (others => '0');
+               lf_len0 <= lf_len1;
+               watchdog <= (others => '0');
+            end if;
+         end if;
 
          case state is
             when S_IDLE =>
@@ -213,35 +244,43 @@ begin
                      f_want           <= unsigned(addr_i(4 downto 1));
                      f_given          <= '0';
                      f_spoil          <= '0';
-                     f_end            <= (others => '1');
-                     f_lf             <= '0';
                      state            <= S_READ;
                   end if;
-               elsif lf_req_i = '1' and lf_done = '0' then   -- a line fetch (MegaMac vcache)
-                  if lf_half_i = '1' then                      -- (prefetcher: 8 words of one 16-byte line)
-                     avm_addr_r    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
-                                      unsigned(std_logic_vector'(lf_addr_i & lf_a4_i & "000")));
-                     avm_burst_r   <= x"08";
-                     f_idx         <= lf_a4_i & "000";
-                     f_end         <= lf_a4_i & "111";
-                     f_spoil       <= '1';                     -- half a block: the read-ahead line stays invalid
+               elsif lf_req_i = '1' then                     -- line fetches (MegaMac vcache / prefetch)
+                  lf_n     <= 0;
+                  lf_cnt   <= (others => '0');
+                  watchdog <= (others => '0');
+                  state    <= S_LF;
+               end if;
+
+            when S_LF =>
+               -- the line fetches: a presented fetch's read is issued when fewer than two are
+               -- outstanding and the port is not writing this clock (a streamed write may pass
+               -- between the fetches: it is behind them in the FIFO, in order); the words of
+               -- the head fetch are counted out, lf_done at its last; back to S_IDLE once no
+               -- fetch is outstanding and none is presented
+               if avm_read = '1' then
+                  if avm_waitrequest_i = '0' then avm_read <= '0'; end if;
+               elsif lf_req_i = '1' and lf_n < 2 and strm_wr = '0' then
+                  if lf_half_i = '1' then
+                     avm_addr_r  <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
+                                    unsigned(std_logic_vector'(lf_addr_i & lf_a4_i & "000")));
+                     avm_burst_r <= x"08";
                   else
-                     avm_addr_r    <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
-                                      unsigned(std_logic_vector'(lf_addr_i & "0000")));
-                     avm_burst_r   <= x"10";
-                     f_idx         <= (others => '0');
-                     f_end         <= (others => '1');
-                     f_spoil       <= '0';
+                     avm_addr_r  <= std_logic_vector(to_unsigned(G_BASE_WORD, 32) +
+                                    unsigned(std_logic_vector'(lf_addr_i & "0000")));
+                     avm_burst_r <= x"10";
                   end if;
-                  avm_read         <= '1';
-                  watchdog         <= (others => '0');
-                  valid(victim)    <= '0';
-                  tags(victim)     <= lf_addr_i;
-                  f_line           <= victim;
-                  victim           <= 1 - victim;
-                  f_given          <= '1';                   -- no ready for the port
-                  f_lf             <= '1';
-                  state            <= S_READ;
+                  avm_read <= '1';
+                  lf_take  <= '1';
+                  if lf_n = 0 or (lf_n = 1 and v_pop) then
+                     if lf_half_i = '1' then lf_len0 <= to_unsigned(8, 5); else lf_len0 <= to_unsigned(16, 5); end if;
+                  else
+                     if lf_half_i = '1' then lf_len1 <= to_unsigned(8, 5); else lf_len1 <= to_unsigned(16, 5); end if;
+                  end if;
+                  v_issue := true;
+               elsif lf_n = 0 and lf_req_i = '0' then
+                  state <= S_IDLE;
                end if;
 
             when S_WRITE =>                              -- posted: done once accepted
@@ -265,20 +304,15 @@ begin
                   v_widx := f_line * 16 + to_integer(f_idx);
                   v_wd   := avm_readdata_i;
                   f_idx <= f_idx + 1;
-                  if f_lf = '1' then                           -- the line fetch's word
-                     lf_data  <= avm_readdata_i;
-                     lf_valid <= '1';
-                  end if;
                   if f_idx = f_want and f_given = '0' then   -- the CPU's word: answer at once
                      data    <= avm_readdata_i;
                      ready   <= '1';
                      v_rdy   := '1';
                      f_given <= '1';
                   end if;
-                  if f_idx = f_end then                      -- block (or half block) complete
+                  if f_idx = 15 then                         -- block complete
                      avm_read      <= '0';
                      valid(f_line) <= not (f_spoil or inval_i);
-                     if f_lf = '1' then lf_done <= '1'; end if;
                      if v_rdy = '1' then
                         state <= S_DONE;                     -- the skipped clock after ready
                      else
@@ -286,7 +320,6 @@ begin
                      end if;
                   end if;
                elsif state = S_RDATA and watchdog = (watchdog'range => '1') then
-                  if f_lf = '1' then lf_done <= '1'; end if;  -- (the client got fewer than 16 words: its line stays invalid)
                   if f_given = '0' then                      -- lost response: do not hang
                      data  <= (others => '1');
                      ready <= '1';
@@ -299,6 +332,12 @@ begin
             when S_DONE =>                               -- the CPU takes ready now; skip
                state <= S_IDLE;                          -- this clock (see the header)
          end case;
+
+         if state = S_LF then
+            if v_pop and not v_issue then lf_n <= lf_n - 1;
+            elsif v_issue and not v_pop then lf_n <= lf_n + 1;
+            end if;
+         end if;
 
          if v_we(0) = '1' then
             lines_lo(v_widx) <= v_wd(7 downto 0);
@@ -319,6 +358,7 @@ begin
             avm_read  <= '0';
             valid     <= "00";
             victim    <= 0;
+            lf_n      <= 0;
          end if;
       end if;
    end process p_fsm;

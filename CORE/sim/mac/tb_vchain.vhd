@@ -42,7 +42,7 @@ architecture sim of tb_vchain is
    signal x_sel, x_we, x_lds_n, x_uds_n, x_ready, x_strm, x_ready_c : std_logic;
    signal x_addr : std_logic_vector(21 downto 1);
    signal x_wdata, x_rdata : std_logic_vector(15 downto 0);
-   signal lf_req, lf_valid, lf_done, lf_half, lf_a4 : std_logic;
+   signal lf_req, lf_valid, lf_done, lf_half, lf_a4, lf_take : std_logic;
    signal lf_addr : std_logic_vector(21 downto 5);
    signal lf_data : std_logic_vector(15 downto 0);
    signal depth : std_logic_vector(1 downto 0) := "00";
@@ -90,7 +90,7 @@ begin
          v_sel_o => v_sel, v_we_o => v_we, v_addr_o => v_addr, v_lds_n_o => v_lds_n, v_uds_n_o => v_uds_n,
          v_data_o => v_wdata, v_data_i => v_rdata, v_ready_i => v_ready, v_strm_o => v_strm, v_ready_c_i => v_ready_c, wr_o => open,
          acc_wr_o => open, acc_rd_o => open, inval_i => '0',
-         lf_req_o => lf_req, lf_addr_o => lf_addr, lf_half_o => lf_half, lf_a4_o => lf_a4, lf_data_i => lf_data, lf_valid_i => lf_valid, lf_done_i => lf_done);
+         lf_req_o => lf_req, lf_addr_o => lf_addr, lf_half_o => lf_half, lf_a4_o => lf_a4, lf_take_i => lf_take, lf_data_i => lf_data, lf_valid_i => lf_valid, lf_done_i => lf_done);
 
    vexp : entity work.mac_vexp
       generic map (G_SHADOW => to_unsigned(16#1000#, 22))
@@ -106,7 +106,7 @@ begin
       port map (clk_i => clk, rst_i => rst,
          sel_i => x_sel, we_i => x_we, addr_i => x_addr, lds_n_i => x_lds_n, uds_n_i => x_uds_n,
          data_i => x_wdata, data_o => x_rdata, ready_o => x_ready, inval_i => '0', strm_i => x_strm, ready_c_o => x_ready_c,
-         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_half_i => lf_half, lf_a4_i => lf_a4, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
+         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_half_i => lf_half, lf_a4_i => lf_a4, lf_take_o => lf_take, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
          avm_write_o => a_write, avm_read_o => a_read, avm_address_o => a_addr, avm_writedata_o => a_wdata,
          avm_byteenable_o => a_be, avm_burstcount_o => a_burst, avm_readdata_i => a_rdata,
          avm_readdatavalid_i => a_rdv, avm_waitrequest_i => a_wait);

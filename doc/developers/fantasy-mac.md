@@ -6795,3 +6795,16 @@ writes and a Finder drag makes with the moving cursor (the VBL cursor task's sav
 interrupt time between frames) - nothing an application can stage. So the proof is pf4 with a real
 drag at 256 colours; if pieces remain there, instrument the extension's blit log at a leftover.
 
+**pf4 on the board (23:04-23:30): the drain is in (the timing report has main_vram_wr_idle_reg ->
+hr_core_idle_m_reg) and the leftovers REMAIN, at 16 colours too; smaller this time (dots, short
+bars). And a second symptom: in the Control Panels submenu an item whose text the ROM drew with the
+CPU ("QuickTime Settings", 19 characters, over textMax 12) hilites to a SOLID BLACK BAR without the
+text, an item from the glyph cache ("Sound") hilites right, and with the monitor's switch off the
+long item hilites right too: CPU-written text, then an invert on the blitter = the text is not what
+the XOR reads. Not the island's store forwarding (fw2_ok has no non-cacheable exclusion - a latent
+bug: a forwarded BLT_CMD read after a COPY (code 2, bit 0 clear) would return "not busy"; fills (1)
+and templates (3) read busy): the invert is a fill. PatCheck cases (f) tiny inverts, (g) the marquee
+as a region difference, (h) ROM text then a blitter invert (the menu sequence verbatim) are on the
+23:13 ISO; the integration bench of the chain with the blitter and the arbiter is the next tool if
+(h) passes.
+

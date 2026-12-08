@@ -6740,3 +6740,13 @@ Speedometer on pf3 (21:46, the INIT on): B&W 0.77, 2 Bit 0.68, 4 Bit 0.98, 8 Bit
 Color Ave. 1.16, Graf 0.73, CPU 2.41, integer average 2.79, FPU 1.13, headline 1.158 - pf2's run to
 the hundredth: the index fix costs nothing.
 
+**Extension version 11 (2026-12-08, 22:30, board-confirmed on pf3):** `textMax` = the longest string
+the glyph cache takes, 12 at install (0 = no cap), the monitor's `[` `]`; QDBench's blitter column
+and TextCheck lift it for their runs. QDBench at 8 bit, version 11: 1 char 78 / 43 (1.8x), 5 chars
+78 / 52, 10 chars 76 / 63 (1.2x), 43 chars 98 / 138 (0.7x, the lifted cap - the Finder's long
+strings now take the ROM), fills/copies/inverts as before; the dithers at 0.9x (FillRect gray 1322 /
+1356: the eight strided fills slightly behind the ROM now - no switch yet). The two late runs were
+~13 % slower across BOTH columns than the 22:00 one (EraseRect 1428 vs 1257, LineTo 153 vs 100): a
+background load, the mounted tools CD suspected, not the extension. Open from Steve: a drawing
+glitch WITH the INIT at 16 and 256 colours (fine without it) - not yet described; next session.
+

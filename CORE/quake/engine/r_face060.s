@@ -72,11 +72,11 @@ ME_V0			equ	0
 ME_V1			equ	2
 ME_CACHED		equ	4
 FULLY_CLIPPED_CACHED	equ	31		; its bit number; the rest is a frame count
-; edge_t (r_local.h), 32 bytes
+; edge_t (r_shared.h), 48 bytes
 E_SURFS			equ	12			; unsigned short [2]
 E_NEARZI		equ	24
 E_OWNER			equ	28
-E_SIZE			equ	32
+E_SIZE			equ	48
 ; entity_t: model; model_t: edges, surfedges
 ENT_MODEL		equ	132
 MOD_EDGES		equ	156
@@ -84,19 +84,18 @@ MOD_SURFEDGES	equ	188
 ; clipplane_t: next
 CP_NEXT			equ	16
 CP_SIZE			equ	24
-; surf_t (r_shared.h), 64 bytes
-SF_SPANS		equ	16
+; surf_t (r_shared.h), 80 bytes
+SF_SPANS		equ	14
 SF_KEY			equ	8
-SF_SPANSTATE	equ	12
-SF_FLAGS		equ	24
-SF_DATA			equ	28
-SF_ENTITY		equ	32
-SF_NEARZI		equ	36
-SF_INSUBMODEL	equ	14
-SF_ZIORIGIN		equ	40
-SF_ZISTEPU		equ	44
-SF_ZISTEPV		equ	48
-SF_SIZE			equ	64
+SF_STATE		equ	12			; bytes spanstate, insubmodel; word spans
+SF_FLAGS		equ	16
+SF_DATA			equ	20
+SF_ENTITY		equ	24
+SF_NEARZI		equ	28
+SF_ZIORIGIN		equ	32
+SF_ZISTEPU		equ	36
+SF_ZISTEPV		equ	40
+SF_SIZE			equ	80
 ; mplane_t
 PL_DIST			equ	12
 
@@ -151,10 +150,10 @@ Edge	macro
 	move.l	_r_pcurrentvertbase,a1
 	moveq	#0,d0
 	move.w	\2(a0),d0
-	mulu.w	#12,d0
+	lsl.l	#4,d0				; * sizeof (mvertex_t)
 	moveq	#0,d1
 	move.w	\1(a0),d1
-	mulu.w	#12,d1
+	lsl.l	#4,d1
 	move.l	a2,-(sp)
 	pea	(a1,d0.l)
 	pea	(a1,d1.l)
@@ -187,7 +186,7 @@ _R_RenderFace
 .surfok
 	move.l	MS_NUMEDGES(a3),d4
 	move.l	d4,d0
-	lsl.l	#5,d0				; * sizeof (edge_t)
+	mulu.w	#E_SIZE,d0
 	add.l	_edge_p,d0
 	add.l	#4*E_SIZE,d0
 	cmp.l	_edge_max,d0
@@ -275,14 +274,18 @@ _R_RenderFace
 	move.l	a3,SF_DATA(a0)
 	move.l	_r_nearzi,SF_NEARZI(a0)
 	move.l	MS_FLAGS(a3),SF_FLAGS(a0)
-	clr.w	SF_SPANSTATE(a0)
-	move.w	_insubmodel+2,SF_INSUBMODEL(a0)
+	move.l	_insubmodel,d0			; (0 or 1)
+	swap	d0
+	move.l	d0,SF_STATE(a0)
 	move.l	_currententity,SF_ENTITY(a0)
 	move.l	_r_currentkey,d0
-	move.l	d0,SF_KEY(a0)
+	move.w	d0,SF_KEY(a0)
 	addq.l	#1,d0
 	move.l	d0,_r_currentkey
-	clr.l	SF_SPANS(a0)
+
+	; the world's: only if it shows (R_SurfaceGradients, r_draw.c)
+	tst.l	_insubmodel
+	beq	.posted
 
 	; p_normal = the plane's normal in view space (stored as floats, as
 	; the C's vec3_t is), then distinv and the 1/z gradients
@@ -350,6 +353,7 @@ _R_RenderFace
 	fneg.x	fp0
 	fadd.x	fp1,fp0
 	fmove.s	fp0,SF_ZIORIGIN(a0)
+.posted
 	lea	SF_SIZE(a0),a0
 	move.l	a0,_surface_p
 
@@ -367,7 +371,6 @@ _R_RenderFace
 EmitCached
 	move.l	_surface_p,d0
 	sub.l	_surfaces,d0
-	asr.l	#6,d0				; / sizeof (surf_t)
 	tst.w	E_SURFS(a1)
 	bne	.second
 	move.w	d0,E_SURFS(a1)

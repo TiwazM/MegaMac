@@ -68,11 +68,16 @@ extern	entity_t		*currententity;
 #define	MAXSPANS			3000
 
 // !!! if this is changed, it must be changed in asm_draw.h too !!!
+// MegaMac: 8 bytes, two to a cache line (it was 16: 30 KB of spans in a busy frame)
 typedef struct espan_s
 {
-	int				u, v, count;
-	struct espan_s	*pnext;
+	short			u, v, count;
+	unsigned short	next;			// offset from r_spanbase, 0 = the last one
 } espan_t;
+
+extern espan_t	*r_spanbase;		// (its first element is not used)
+#define SPAN_OFS(p)		((unsigned short)((byte *)(p) - (byte *)r_spanbase))
+#define OFS_SPAN(o)		((o) ? (espan_t *)((byte *)r_spanbase + (o)) : (espan_t *)NULL)
 
 // FIXME: compress, make a union if that will help
 // insubmodel is only 1, flags is fewer than 32, spanstate could be a byte
@@ -80,24 +85,33 @@ typedef struct surf_s
 {
 	struct surf_s	*next;			// active surface stack in r_edge.c
 	struct surf_s	*prev;			// used in r_edge.c for active surf stack
-	// MegaMac: what the scan looks at for every edge shares the first 16 bytes,
-	// one line of the data cache (it was spread over three)
-	int			key;				// sorting key (BSP order)
-	short		spanstate;			// 0 = not in span
+	// MegaMac: all that the scan looks at is in the first 16 bytes, one line of the
+	// data cache (it was spread over three)
+	short		key;				// sorting key (BSP order)
+	short		last_u;				// set during tracing
+	signed char	spanstate;			// 0 = not in span
 									// 1 = in span
 									// -1 = in inverted span (end before
 									//  start)
-	short		insubmodel;
-	struct espan_s	*spans;			// pointer to linked list of spans to draw
-	int			last_u;				// set during tracing
+	byte		insubmodel;
+	unsigned short	spans;			// linked list of spans to draw: OFS_SPAN
 	int			flags;				// currentface flags
 	void		*data;				// associated data like msurface_t
 	entity_t	*entity;
 	float		nearzi;				// nearest 1/z on surface, for mipmapping
 	float		d_ziorigin, d_zistepu, d_zistepv;
 
-	int			pad[3];				// to 64 bytes
+	int			pad[9];				// MegaMac: to 80 bytes, 5 cache lines: at 64 the hot first
+									// lines of all surfaces shared a quarter of the cache
 } surf_t;
+
+// edge_t.surfs: the surface's offset in bytes (65535 / 80 surfaces at most)
+#define SURF_OFS(s)		((unsigned short)((byte *)(s) - (byte *)surfaces))
+#define OFS_SURF(o)		((surf_t *)((byte *)surfaces + (o)))
+#define MAXSURFACES		818
+
+// MegaMac: the 1/z gradients of a world surface, when it turns out to have spans
+void R_SurfaceGradients (surf_t *s);
 
 extern	surf_t	*surfaces, *surface_p, *surf_max;
 
@@ -159,6 +173,7 @@ typedef struct edge_s
 	struct edge_s	*nextremove;
 	float			nearzi;
 	medge_t			*owner;
+	int				pad[4];			// 48 bytes, for the same reason as surf_t's
 } edge_t;
 
 #endif	// _R_SHARED_H_

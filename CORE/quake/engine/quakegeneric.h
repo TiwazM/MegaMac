@@ -46,6 +46,10 @@ void QG_DrawFrame(void *pixels);
 // warpQuake: only rows y .. y+rows-1 of the frame changed (the rest of the
 // display already shows the rest of pixels)
 void QG_DrawFrameRows(void *pixels, int y, int rows);
+// MegaMac: a frame buffer in the video memory, behind the picture (NULL: use one in RAM), and
+// the wait for the last QG_DrawFrameRows to be done with it
+void *QG_DirectBuffer(int *rowbytes);
+void QG_WaitFrame(void);
 void QG_SetPalette(unsigned char palette[768]);
 int QG_GetKey(int *down, int *key);
 void QG_GetMouseMove(int *x, int *y);

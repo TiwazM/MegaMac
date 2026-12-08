@@ -220,9 +220,11 @@ void R_AliasWorldCorners (entity_t *e, vec3_t corners[8]);
 typedef struct
 {
 	float	u, v, lzi;		// clamped screen position and 1/z, as R_EmitEdge uses them
-	int		stamp;			// valid while == r_projstamp
-	int		pad[2];			// 24 bytes: twice an mvertex_t, so r_draw060.s finds
-							// the entry at 2 * the vertex's byte offset
+	unsigned short	stamp;	// valid while == r_projstamp
+	byte	notin, out;		// r_iedge040.s
+	int		x, y, z;		// MegaMac: the vertex * 32
+	int		pad;			// 32 bytes, two cache lines (the second only for a new view),
+							// twice an mvertex_t: the entry is at 2 * the vertex's offset
 } projvert_t;
 extern projvert_t	*r_projverts;	// one per world vertex, allocated by R_NewMap
 extern int			r_projstamp;	// bumped whenever modelorg or the view axes change

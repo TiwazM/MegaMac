@@ -867,6 +867,8 @@ void SCR_UpdateScreen (void)
 	if (!scr_initialized || !con_initialized)
 		return;				// not initialized yet
 
+	QG_WaitFrame ();		// MegaMac: the blitter may still be showing the last frame
+
 	if (scr_viewsize.value != oldscr_viewsize)
 	{
 		oldscr_viewsize = scr_viewsize.value;

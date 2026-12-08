@@ -61,13 +61,14 @@ extern cvar_t	d_intspans;			// MegaMac: the integer span drawer
 // a surface for the integer span drawer: IS_* in d_ispans040.s, made by D_SetISpans
 typedef struct
 {
-	int				su, sv, so, tu, tv, to, zu, zv, zo, su16, tu16, zu16;
-	int				smax, tmax, u0, v0;
-	espan_t			*next;
+	int				su, tu, zu, sr, tr, zr, sv, tv, zv, v, u0;
+	int				smax, tmax, s, t;
+	espan_t			*spans;
 	int				k, mask, k2;
 	byte			*block;
-	espan_t			*spans;
-	int				pad[2];			// 96 bytes
+	int				sn, tn, zn, sh, len, th32, th64;
+	int				izu, izv, izo, v0;
+	espan_t			*span;			// 128 bytes
 } ispan_t;
 
 qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi);	// false: use the float drawer
@@ -118,9 +119,8 @@ extern pixel_t	*d_viewbuffer;
 extern short	*zspantable[MAXHEIGHT];
 
 // warpQuake z coverage (d_zcover.c): per screen row, the z-buffer is written
-// for d_zcov_x0 <= x < d_zcov_x1 only
-extern short	d_zcov_x0[MAXHEIGHT];
-extern short	d_zcov_x1[MAXHEIGHT];
+// for d_zcov[y][0] <= x < d_zcov[y][1] only
+extern short	d_zcov[MAXHEIGHT][2];
 
 extern int		d_minmip;
 extern float	d_scalemip[3];

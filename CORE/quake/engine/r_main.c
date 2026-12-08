@@ -259,6 +259,9 @@ void R_NewMap (void)
 	if (r_cnumsurfs <= MINSURFACES)
 		r_cnumsurfs = MINSURFACES;
 
+	if (r_cnumsurfs > MAXSURFACES)	// edge_t.surfs holds offsets
+		r_cnumsurfs = MAXSURFACES;
+
 	if (r_cnumsurfs > NUMSTACKSURFACES)
 	{
 		surfaces = Hunk_AllocName (r_cnumsurfs * sizeof(surf_t), "surfaces");

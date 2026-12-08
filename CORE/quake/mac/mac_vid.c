@@ -7,7 +7,9 @@
  * of every doubled pair by itself while the next frame is being drawn; another 68040 Mac
  * writes both lines with the CPU. A MegaMac core with the doubled scan-out (mac_dafb.vhd,
  * register $400, 2026-12-08) shows the screen's top-left quarter with every pixel doubled,
- * so there the frame is copied once, as it is. The colours go to the video driver directly (SetEntries
+ * so there the game draws straight into the video memory, into a hidden part to the right of
+ * that quarter, and the blitter copies the finished frame over (QG_DirectBuffer): no lines of
+ * a frame buffer in RAM pass through the data cache. The colours go to the video driver directly (SetEntries
  * of the driver, not of the Color Manager, which would rebuild its tables after every
  * damage flash), and on the MegaMac, while the game runs, straight into the RAMDAC: the
  * driver waits for the vertical blank, 11 ms on average, and Quake changes the palette in
@@ -42,6 +44,7 @@ static WindowPtr win;
 static int       mode;                      /* index into modes */
 static int       isOpen, hasBlt;
 static int       hasScan, scanOn;           /* the core can double the picture; it does */
+static unsigned char *backBase;             /* the hidden frame buffer, NULL: it is in RAM */
 static unsigned char *screenBase, *frameBase;   /* the screen; the picture's first pixel there */
 static long      screenRow;
 static int       screenW, screenH;
@@ -268,7 +271,8 @@ void MacVideoClose(void)
 /* ------------------------------------------------------------------ the frame */
 void QG_DrawFrameRows(void *pixels, int y, int rows)
 {
-    const unsigned char *src = (const unsigned char *)pixels + y * (long)modes[mode].w;
+    long srcRow = backBase ? screenRow : modes[mode].w;
+    const unsigned char *src = (const unsigned char *)pixels + y * srcRow;
     int w = modes[mode].w, zoom = scanOn ? 1 : modes[mode].zoom;
     unsigned char *dst = frameBase + y * zoom * screenRow;
 
@@ -280,9 +284,27 @@ void QG_DrawFrameRows(void *pixels, int y, int rows)
             unsigned long o = (unsigned long)dst - VRAM_BASE;
             BltCopy(o, 2 * screenRow, o + screenRow, 2 * screenRow, 2 * w, rows);
         }
-    } else
-        for (; rows > 0; rows--, src += w, dst += screenRow) MacMove16(src, dst, w);
+    } else if (backBase && hasBlt)
+        BltCopy((unsigned long)src - VRAM_BASE, screenRow, (unsigned long)dst - VRAM_BASE, screenRow, w, rows);
+    else
+        for (; rows > 0; rows--, src += srcRow, dst += screenRow) MacMove16(src, dst, w);
 }
+
+/* the doubled scan-out shows the left half of the screen's rows: the right half is free */
+void *QG_DirectBuffer(int *rowbytes)
+{
+    int y;
+
+    backBase = NULL;
+    if (!scanOn || MacOption("-nodirect")) return NULL;
+    backBase = screenBase + (screenRow / 2 & ~15L);
+    *rowbytes = screenRow;
+    if (hasBlt) BltWait();
+    for (y = 0; y < modes[mode].h; y++) memset(backBase + y * screenRow, 0, modes[mode].w);
+    return backBase;
+}
+
+void QG_WaitFrame(void)             { if (backBase && hasBlt) BltWait(); }
 
 void QG_DrawFrame(void *pixels)     { QG_DrawFrameRows(pixels, 0, modes[mode].h); }
 
@@ -302,7 +324,7 @@ const char *QG_VideoInfo(void)
     static char s[64];
 
     sprintf(s, "%dx%d %s%s", modes[mode].w, modes[mode].h, modes[mode].zoom == 2 ? "doubled" : "actual size",
-            scanOn ? ", scan-out" : hasBlt ? ", blitter" : "");
+            backBase ? ", scan-out, direct" : scanOn ? ", scan-out" : hasBlt ? ", blitter" : "");
     return s;
 }
 

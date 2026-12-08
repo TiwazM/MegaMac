@@ -148,6 +148,6 @@ void D_DrawSkyScans8 (espan_t *pspan)
 
 		} while (count > 0);
 
-	} while ((pspan = pspan->pnext) != NULL);
+	} while ((pspan = OFS_SPAN (pspan->next)) != NULL);
 }
 

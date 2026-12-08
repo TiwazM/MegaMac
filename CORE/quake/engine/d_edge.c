@@ -92,7 +92,7 @@ void D_DrawSolidSurface (surf_t *surf, int color)
 	{
 		unsigned short	c = d_8to16table[color];
 
-		for (span=surf->spans ; span ; span=span->pnext)
+		for (span=OFS_SPAN (surf->spans) ; span ; span=OFS_SPAN (span->next))
 		{
 			unsigned short	*pd = (unsigned short *)d_viewbuffer + screenwidth*span->v + span->u;
 
@@ -103,7 +103,7 @@ void D_DrawSolidSurface (surf_t *surf, int color)
 	}
 	
 	pix = (color<<24) | (color<<16) | (color<<8) | color;
-	for (span=surf->spans ; span ; span=span->pnext)
+	for (span=OFS_SPAN (surf->spans) ; span ; span=OFS_SPAN (span->next))
 	{
 		pdest = (byte *)d_viewbuffer + screenwidth*span->v;
 		u = span->u;
@@ -201,7 +201,7 @@ void D_DrawSurfaces (void)
 D_DrawBatch
 
 MegaMac: the plain textured surfaces, up to BATCH at a time and one phase after
-the other: the cache blocks, the gradients, the pixels, the z-buffer. A surface
+the other: the cache blocks, the gradients, the pixels with the z-buffer. A surface
 at a time ran through ~4 KB of code, all of the instruction cache, for each one.
 (Every pixel belongs to one span, so the order does not matter; a batch is
 smaller than any number of cells of one size in the cache, d_surf.c.)
@@ -224,6 +224,7 @@ static void D_DrawBatch (vec3_t world_transformed_modelorg)
 	for (i = 0 ; i < batchn ; i++)
 	{
 		s = batch[i].s;
+		R_SurfaceGradients (s);
 		currententity = s->insubmodel ? s->entity : &cl_entities[0];	// animated textures
 		batch[i].mip = D_MipLevelForScale (s->nearzi * scale_for_mip
 				* ((msurface_t *)s->data)->texinfo->mipadjust);
@@ -261,9 +262,12 @@ static void D_DrawBatch (vec3_t world_transformed_modelorg)
 		cacheblock = (pixel_t *)batch[i].cache->pixels;
 		cachewidth = batch[i].cache->rowbytes;
 		D_CalcGradients (s->data);
-		batch[i].drawn = !D_SetISpans (&batchis[i], s->spans, s->nearzi);
+		batch[i].drawn = !D_SetISpans (&batchis[i], OFS_SPAN (s->spans), s->nearzi);
 		if (batch[i].drawn)
-			D_DrawSpans16f (s->spans);
+		{
+			D_DrawSpans16f (OFS_SPAN (s->spans));
+			D_DrawZSpans (OFS_SPAN (s->spans));
+		}
 	}
 	if (ent != &cl_entities[0])
 	{
@@ -279,14 +283,6 @@ static void D_DrawBatch (vec3_t world_transformed_modelorg)
 	for (i = 0 ; i < batchn ; i++)
 		if (!batch[i].drawn)
 			D_DrawISpans (&batchis[i]);
-	for (i = 0 ; i < batchn ; i++)
-	{
-		s = batch[i].s;
-		d_zistepu = s->d_zistepu;
-		d_zistepv = s->d_zistepv;
-		d_ziorigin = s->d_ziorigin;
-		D_DrawZSpans (s->spans);
-	}
 	batchn = 0;
 }
 #endif
@@ -311,12 +307,13 @@ static void D_DrawSurfaces_ (void)
 			if (!s->spans)
 				continue;
 
+			R_SurfaceGradients (s);
 			d_zistepu = s->d_zistepu;
 			d_zistepv = s->d_zistepv;
 			d_ziorigin = s->d_ziorigin;
 
 			D_DrawSolidSurface (s, (intptr_t)s->data & 0xFF);
-			D_DrawZSpans (s->spans);
+			D_DrawZSpans (OFS_SPAN (s->spans));
 		}
 	}
 	else
@@ -339,6 +336,7 @@ static void D_DrawSurfaces_ (void)
 			}
 #endif
 
+			R_SurfaceGradients (s);
 			d_zistepu = s->d_zistepu;
 			d_zistepv = s->d_zistepv;
 			d_ziorigin = s->d_ziorigin;
@@ -350,8 +348,8 @@ static void D_DrawSurfaces_ (void)
 					R_MakeSky ();
 				}
 
-				D_DrawSkyScans8 (s->spans);
-				D_DrawZSpans (s->spans);
+				D_DrawSkyScans8 (OFS_SPAN (s->spans));
+				D_DrawZSpans (OFS_SPAN (s->spans));
 			}
 			else if (s->flags & SURF_DRAWBACKGROUND)
 			{
@@ -362,7 +360,7 @@ static void D_DrawSurfaces_ (void)
 				d_ziorigin = -0.9;
 
 				D_DrawSolidSurface (s, (int)r_clearcolor.value & 0xFF);
-				D_DrawZSpans (s->spans);
+				D_DrawZSpans (OFS_SPAN (s->spans));
 			}
 			else if (s->flags & SURF_DRAWTURB)
 			{
@@ -388,8 +386,8 @@ static void D_DrawSurfaces_ (void)
 				}
 
 				D_CalcGradients (pface);
-				Turbulent8 (s->spans);
-				D_DrawZSpans (s->spans);
+				Turbulent8 (OFS_SPAN (s->spans));
+				D_DrawZSpans (OFS_SPAN (s->spans));
 
 				if (s->insubmodel)
 				{
@@ -435,9 +433,9 @@ static void D_DrawSurfaces_ (void)
 
 				D_CalcGradients (pface);
 
-				(*d_drawspans) (s->spans);
+				(*d_drawspans) (OFS_SPAN (s->spans));
 
-				D_DrawZSpans (s->spans);
+				D_DrawZSpans (OFS_SPAN (s->spans));
 
 				if (s->insubmodel)
 				{

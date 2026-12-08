@@ -614,7 +614,7 @@ void R_DrawParticles (void)
 	float			time2, time3;
 	float			time1;
 	float			dvel;
-	float			frametime;
+	float			frametime, now;
 	
 	D_StartParticles ();
 
@@ -623,6 +623,7 @@ void R_DrawParticles (void)
 	VectorCopy (vpn, r_ppn);
 
 	frametime = cl.time - cl.oldtime;
+	now = cl.time;					// MegaMac: cl.time is a double
 	time3 = frametime * 15;
 	time2 = frametime * 10; // 15;
 	time1 = frametime * 5;
@@ -632,7 +633,7 @@ void R_DrawParticles (void)
 	for ( ;; ) 
 	{
 		kill = active_particles;
-		if (kill && kill->die < cl.time)
+		if (kill && kill->die < now)
 		{
 			active_particles = kill->next;
 			kill->next = free_particles;
@@ -647,7 +648,7 @@ void R_DrawParticles (void)
 		for ( ;; )
 		{
 			kill = p->next;
-			if (kill && kill->die < cl.time)
+			if (kill && kill->die < now)
 			{
 				p->next = kill->next;
 				kill->next = free_particles;

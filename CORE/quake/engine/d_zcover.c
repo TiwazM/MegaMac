@@ -36,9 +36,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "d_local.h"
 #include "wq_prof.h"
 
-// per screen row: the z-buffer is written for d_zcov_x0 <= x < d_zcov_x1
-short	d_zcov_x0[MAXHEIGHT];
-short	d_zcov_x1[MAXHEIGHT];
+// per screen row: the z-buffer is written for d_zcov[y][0] <= x < d_zcov[y][1]
+short	d_zcov[MAXHEIGHT][2];
 
 cvar_t	r_zcover = {"r_zcover", "1"};
 
@@ -60,15 +59,15 @@ static void AddRect (int x0, int y0, int x1, int y1)
 	{
 		// pointers, not indexes: vbcc reloaded both tables' addresses for
 		// every row of the indexed version
-		short	*p0 = &d_zcov_x0[y0], *p1 = &d_zcov_x1[y0];
+		short	*p = d_zcov[y0];
 		short	sx0 = (short)x0, sx1 = (short)(x1 + 1);
 
-		for (y = y1 - y0 ; y >= 0 ; y--, p0++, p1++)
+		for (y = y1 - y0 ; y >= 0 ; y--, p += 2)
 		{
-			if (sx0 < *p0)
-				*p0 = sx0;
-			if (sx1 > *p1)
-				*p1 = sx1;
+			if (sx0 < p[0])
+				p[0] = sx0;
+			if (sx1 > p[1])
+				p[1] = sx1;
 		}
 	}
 }
@@ -342,16 +341,16 @@ void D_ZCoverBuild (void)
 	{
 		for (y = viewy0 ; y <= viewy1 ; y++)
 		{
-			d_zcov_x0[y] = viewx0;
-			d_zcov_x1[y] = viewx1 + 1;
+			d_zcov[y][0] = viewx0;
+			d_zcov[y][1] = viewx1 + 1;
 		}
 		return;
 	}
 
 	for (y = viewy0 ; y <= viewy1 ; y++)
 	{
-		d_zcov_x0[y] = viewx1 + 1;	// empty
-		d_zcov_x1[y] = viewx0;
+		d_zcov[y][0] = viewx1 + 1;	// empty
+		d_zcov[y][1] = viewx0;
 	}
 
 	// everything R_DrawEntitiesOnList might draw (the player's own model

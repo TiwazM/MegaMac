@@ -62,8 +62,7 @@ PIX16	equ	0
 	xref	_bbextents			; fixed16_t: largest s and t in the block
 	xref	_bbextentt
 	xref	_wqc_count			; unsigned long[]: wq_prof.h work counters
-	xref	_d_zcov_x0			; short[]: per row, z is written from x0 ...
-	xref	_d_zcov_x1			; ... up to x1 (d_zcover.c)
+	xref	_d_zcov				; short[][2]: per row, z is written from x0 up to x1
 
 	if PIX16
 	xdef	_D_DrawSpansRGB
@@ -89,9 +88,19 @@ CYCLE		equ	128			; d_iface.h: the turbulence table's period
 
 ; espan_t (d_iface.h)
 SPAN_U		equ	0
-SPAN_V		equ	4
-SPAN_COUNT	equ	8
-SPAN_NEXT	equ	12
+SPAN_V		equ	2
+SPAN_COUNT	equ	4
+SPAN_NEXT	equ	6			; offset from r_spanbase, 0 = none
+	xref	_r_spanbase
+
+; NextSpan span, d: the span after the one at \1, or 0
+NextSpan	macro
+	moveq	#0,\2
+	move.w	SPAN_NEXT(\1),\2
+	beq.s	.none\@
+	add.l	_r_spanbase,\2
+.none\@
+	endm
 
 ; wqc_count[] byte offsets: the order of wqp_counter_t in wq_prof.h
 WQC_SPAN_PIXELS	equ	0*4
@@ -168,8 +177,8 @@ StartDiv	macro
 ; Issued for the next span during the current one's last block, so the
 ; divide overlaps those pixels.  Uses d0, fp0, fp1.
 SpanFP	macro
-	fmove.l	SPAN_U(\1),fp1			; du
-	fmove.l	SPAN_V(\1),fp0			; dv
+	fmove.w	SPAN_U(\1),fp1			; du
+	fmove.w	SPAN_V(\1),fp0			; dv
 	fmove.s	_d_sdivzstepv,fp2
 	fmul.x	fp0,fp2
 	fadd.s	_d_sdivzorigin,fp2
@@ -274,8 +283,7 @@ SpanDrawer	macro
 
 .span
 	; fp6/fp5/fp2 hold this span's s/z, t/z, 1/z, and fp3 its divide
-	move.l	SPAN_COUNT(a2),d0
-	move.l	d0,a3
+	move.w	SPAN_COUNT(a2),a3
 
 	; s and t at the first pixel, clamped to 0 .. bbextents/t
 	FixedAtZ	fp6,_sadjust,d0
@@ -306,10 +314,10 @@ SpanDrawer	macro
 	; integer setup while that divide runs:
 	; pdest = d_viewbuffer + screenwidth * v + u
 	move.l	_screenwidth,d0
-	muls.l	SPAN_V(a2),d0
+	muls.w	SPAN_V(a2),d0
 	move.l	_d_viewbuffer,a1
 	add.l	d0,a1
-	add.l	SPAN_U(a2),a1
+	add.w	SPAN_U(a2),a1
 	move.l	a3,d0
 	add.l	d0,_wqc_count+WQC_SPAN_PIXELS
 	addq.l	#1,_wqc_count+WQC_SPANS
@@ -370,7 +378,8 @@ SpanDrawer	macro
 	bra	.nonext
 .nextspan
 	move.l	v_pspan,a0
-	move.l	SPAN_NEXT(a0),d0
+	NextSpan	a0,d0
+	tst.l	d0
 	beq	.nonext
 	move.l	d0,a0
 	SpanFP	a0
@@ -443,9 +452,10 @@ SpanDrawer	macro
 	bne	.block
 
 	move.l	v_pspan,a2
-	move.l	SPAN_NEXT(a2),d0
+	NextSpan	a2,d0
 	move.l	d0,v_pspan
 	move.l	d0,a2
+	tst.l	d0
 	bne	.span
 
 	fmovem.x	(sp)+,fp2-fp7
@@ -603,21 +613,21 @@ _D_DrawSpans16f
 	; and far end, and the block-end setup - SpanDrawer's float and integer
 	; work, hand-scheduled so the integer work (which does not depend on
 	; the float results it sits between) runs while the FPU computes.
-	move.l	SPAN_COUNT(a2),d0
-	move.l	d0,a3
+	move.w	SPAN_COUNT(a2),a3
 	; s at the first pixel (FixedAtZ), with pdest and the counters
 	fmove.x	fp3,fp0
 	move.l	_screenwidth,d1
 	fmul.x	fp6,fp0
-	muls.l	SPAN_V(a2),d1
+	muls.w	SPAN_V(a2),d1
 	move.l	_d_viewbuffer,a1
 	if PIX16
-	add.l	SPAN_U(a2),d1
 	add.l	d1,d1				; 2 bytes a pixel
 	add.l	d1,a1
+	add.w	SPAN_U(a2),a1
+	add.w	SPAN_U(a2),a1
 	else
 	add.l	d1,a1
-	add.l	SPAN_U(a2),a1
+	add.w	SPAN_U(a2),a1
 	endif
 	fmove.l	fp0,d0
 	move.l	a3,d1
@@ -637,7 +647,8 @@ _D_DrawSpans16f
 	moveq	#0,d0
 .s_ok
 	move.l	d0,a4
-	move.l	SPAN_NEXT(a2),v_nextspan
+	NextSpan	a2,d0
+	move.l	d0,v_nextspan
 	fmove.l	fp1,d0
 	add.l	_tadjust,d0
 	cmp.l	_bbextentt,d0
@@ -940,8 +951,8 @@ _D_DrawSpans16f
 	fmove.l	fp1,v_traw
 	Pixel	d0,d1
 	move.l	v_nextspan,a0
-	fmove.l	SPAN_U(a0),fp1
-	fmove.l	SPAN_V(a0),fp0
+	fmove.w	SPAN_U(a0),fp1
+	fmove.w	SPAN_V(a0),fp0
 	fmove.s	_d_sdivzstepv,fp2
 	Pixel	d1,d0
 	fmul.x	fp0,fp2
@@ -1008,9 +1019,9 @@ _D_DrawSpans16f
 	move.l	v_nextspan,d0
 	beq	.lastnofp
 	move.l	d0,a2
-	fmove.l	SPAN_U(a2),fp1
+	fmove.w	SPAN_U(a2),fp1
 	move.l	d2,d0
-	fmove.l	SPAN_V(a2),fp0
+	fmove.w	SPAN_V(a2),fp0
 	swap	d0
 	fmove.s	_d_sdivzstepv,fp2
 	ext.l	d0
@@ -1112,21 +1123,20 @@ _D_DrawZSpans
 	fmove.l	fp0,d5
 
 .zspan
-	; lo = max (u, d_zcov_x0[v]), hi = min (u + count, d_zcov_x1[v])
-	move.l	SPAN_V(a3),d0
-	lea	_d_zcov_x0,a0
-	move.w	(a0,d0.l*2),d1
-	ext.l	d1
-	lea	_d_zcov_x1,a0
-	move.w	(a0,d0.l*2),d6
-	ext.l	d6
-	move.l	SPAN_U(a3),d7
+	; lo = max (u, d_zcov[v][0]), hi = min (u + count, d_zcov[v][1])
+	move.w	SPAN_V(a3),d0
+	ext.l	d0
+	lea	_d_zcov,a0
+	movem.w	(a0,d0.l*4),d1/d6
+	move.w	SPAN_U(a3),d7
+	ext.l	d7
 	cmp.l	d7,d1
 	bge.s	.zlo
 	move.l	d7,d1
 .zlo
-	move.l	d7,d0
-	add.l	SPAN_COUNT(a3),d0
+	move.w	SPAN_COUNT(a3),d0
+	ext.l	d0
+	add.l	d7,d0
 	cmp.l	d0,d6
 	ble.s	.zhi
 	move.l	d0,d6
@@ -1136,7 +1146,7 @@ _D_DrawZSpans
 
 	; pdest = d_pzbuffer + d_zwidth * v + lo
 	move.l	_d_zwidth,d0
-	mulu.l	SPAN_V(a3),d0
+	mulu.w	SPAN_V(a3),d0
 	add.l	d1,d0
 	add.l	d0,d0
 	move.l	_d_pzbuffer,a2
@@ -1147,8 +1157,8 @@ _D_DrawZSpans
 
 	; izi at the first pixel (zi is a double in the C; vbcc keeps it in a
 	; register, so it is never rounded)
-	fmove.l	SPAN_U(a3),fp1
-	fmove.l	SPAN_V(a3),fp0
+	fmove.w	SPAN_U(a3),fp1
+	fmove.w	SPAN_V(a3),fp0
 	fmul.s	_d_zistepv,fp0
 	fadd.s	_d_ziorigin,fp0
 	fmul.s	_d_zistepu,fp1
@@ -1190,8 +1200,9 @@ _D_DrawZSpans
 	swap	d2
 	move.w	d2,(a2)
 .znext
-	move.l	SPAN_NEXT(a3),d0
+	NextSpan	a3,d0
 	move.l	d0,a3
+	tst.l	d0
 	bne	.zspan
 
 	fmovem.x	(sp)+,fp2-fp7

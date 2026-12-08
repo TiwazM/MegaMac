@@ -37,8 +37,10 @@ each float-to-int cast switches the FPCR twice (two casts for every 8 pixels).
 - **Screen**: MOVE16 into the video memory; doubled modes write every second line and the
   MegaMac's blitter copies it to the one below while the next frame is drawn. A core with the doubled
   scan-out (the DAFB's register $400, commit 7c4b697) doubles the picture itself on a 640x480,
-  800x600 or 1024x768 screen: the frame is copied once, as it is. `-noscan` in "Quake Options"
-  keeps the old way for a comparison; the bench's first line says `scan-out` or `blitter`. If
+  800x600 or 1024x768 screen. There the game draws straight into the video memory, into the
+  hidden right half of the screen's rows, and the blitter copies the finished frame over.
+  `-nodirect` in "Quake Options" keeps the frame buffer in RAM, `-noscan` the doubling by the
+  blitter, for a comparison; the bench says `scan-out, direct`, `scan-out` or `blitter`. If
   the game crashes with it on, the Mac's screen stays in its top left quarter until a restart.
 
 ## Speed round 1 (2026-12-08)
@@ -77,6 +79,34 @@ between its two frames).
 Against the first version, every 10th frame of demo1..3: about 1.5 % of the pixels take the
 neighbouring texel, no holes or streaks.
 
+## Speed round 2 (2026-12-08, late)
+
+Six frames spread over demo1 (80, 240, .. 880) replayed as in round 1: 164.3 -> 143.0 ms for the
+3D view, and the copy to the screen (2 ms) is the blitter's now. **On the board (2026-12-08,
+23:23): 139.3 ms a frame, 7.2 fps** (6.2 after round 1). In ms, round 1 -> 2: spans, z, sky and water
+47.3 -> 41.7, world BSP + edges 26.8 -> 23.0, edge sort + span generation 16.2 -> 11.1, models
+19.3 -> 16.3, the copy 2.0 -> 0.04; hardly changed: surface cache 10.9, the gun 9.4, setup 5.4. The tools
+are in `~/megamac-builds/quake-r2`: `pm.sh TAG` captures and replays the six side by side (80 s),
+`avg.py`, `lst.py` and `hot.py` say what every instruction waits for.
+
+- **Drawing in the video memory** (`QG_DirectBuffer`): a byte store there costs the CPU nothing,
+  while a frame buffer in RAM went through the data cache twice. -5 ms with the copy.
+- **Branches**: this 68040 guesses every conditional branch taken; one that falls through costs
+  ~5 clocks. The hot loops are laid out for it.
+- **Records for the cache**: all the edge scan needs of a surface in one line, spans of 8 bytes
+  (16), a projected vertex in one line; edges 48 and surfaces 80 bytes apart, because at 32 and
+  64 their hot lines shared a half and a quarter of the cache. The edge scan 17.6 -> 11.4 ms.
+- **Spans**: the z-buffer part right after the pixels and in integers, perspective correct
+  points up to 64 pixels apart where a straight line is at most about a texel off
+  (`d_ispans040.s`). The stray carry that round 1 could take into a block is gone.
+- **World edges**: clipped vertices projected in integers, planes that both ends are surely
+  inside of skipped, the 1/z gradients only for surfaces that show. 31.2 -> 27.3 ms.
+- **Models** (`r_ialias040.s`, `CalcGradients`): vertices, their light and the triangles'
+  gradients in integers. 10.6 -> 6.3 ms.
+
+Every 10th frame of demo1..3 against round 1: neighbouring texels, no holes or streaks. The
+frames drawn in the video memory and in RAM are the same.
+
 ### What the core could do (2026-12-08, r5i's RTL, the same two frames)
 
 | variant | quiet | fight | L1 line fills |
@@ -93,6 +123,10 @@ build needs them in RAM; and the sweep of the VRAM lines after a blit grows with
 (3 us now, 12 us with 256). A 512 KB L2: 2..3 % at best (the same frame a second time, so
 that the L2 is warm: 3.0 % and 2.4 %). The first replay starts with an empty L2 and shows
 nothing (0.5 % faster, 1.9 % slower).
+
+**Branch prediction** (measured in round 2): 67,000 conditional branches a frame fall through and
+are guessed taken, ~4 clocks each too many: 6 ms, 4.4 % of the frame, after the hot loops were laid out
+for it. Other programs are not, so a small direction predictor should help them more.
 
 A third of the clocks retire an instruction. The rest: 14 % data lines, 12 % the FPU, 5..6 %
 a dirty line written out before the new one is fetched (a victim buffer would hide it), 4 %

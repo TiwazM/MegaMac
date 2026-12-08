@@ -282,6 +282,56 @@ void R_AliasTransformVector (vec3_t in, vec3_t out)
 }
 
 
+#if WQ_ASM
+/*
+================
+R_AliasSetIMatrix
+
+MegaMac: the model's transform and light as integers (r_ialias040.s). False if it does
+not fit: the float code's model.
+================
+*/
+int		r_aim[18];					// AM_* in r_ialias040.s
+short	r_anormals16[NUMVERTEXNORMALS][4];
+int R_AliasIVerts (finalvert_t *fv, stvert_t *pstverts, int clip);
+
+static qboolean R_AliasSetIMatrix (qboolean clip)
+{
+	int		i, j;
+	double	scale[3];
+
+	if (clip)
+	{
+		scale[0] = aliasxscale * 1024.0;
+		scale[1] = aliasyscale * 1024.0;
+		scale[2] = 65536.0;
+	}
+	else	// R_AliasSetUpTransform has the screen's scale and 2^-31 in it
+	{
+		scale[0] = scale[1] = 2147483648.0 * 1024.0;
+		scale[2] = 2147483648.0 * 65536.0;
+	}
+	for (i = 0 ; i < 3 ; i++)
+	{
+		if (fabs (aliastransform[i][3] * scale[i]) > 2000000000.0)
+			return false;
+		for (j = 0 ; j < 4 ; j++)
+			r_aim[i*4 + j] = (int)(aliastransform[i][j] * scale[i]);
+	}
+	r_aim[12] = (int)(aliasxcenter * 1024.0);
+	r_aim[13] = (int)(aliasycenter * 1024.0);
+	r_aim[14] = clip && currententity == &cl.viewent;	// ziscale
+	for (i = 0 ; i < 3 ; i++)
+		((short *)&r_aim[15])[i] = (short)(r_plightvec[i] * 16384.0);
+	r_aim[17] = (int)r_shadelight;
+	if (!r_anormals16[0][0])
+		for (i = 0 ; i < NUMVERTEXNORMALS ; i++)
+			for (j = 0 ; j < 3 ; j++)
+				r_anormals16[i][j] = (short)(r_avertexnormals[i][j] * 16384.0);
+	return true;
+}
+#endif
+
 /*
 ================
 R_AliasPreparePoints
@@ -304,7 +354,8 @@ void R_AliasPreparePoints (void)
 	av = pauxverts;
 
 #if WQ_ASM
-	R_AliasTransformClipVerts (fv, av, pstverts, r_anumverts);
+	if (!R_AliasSetIMatrix (true) || !R_AliasIVerts (fv, pstverts, true))
+		R_AliasTransformClipVerts (fv, av, pstverts, r_anumverts);
 #else
 	for (i=0 ; i<r_anumverts ; i++, fv++, av++, r_apverts++, pstverts++)
 	{
@@ -566,6 +617,9 @@ void R_AliasPrepareUnclippedPoints (void)
 // FIXME: just use pfinalverts directly?
 	fv = pfinalverts;
 
+#if WQ_ASM
+	if (!R_AliasSetIMatrix (false) || !R_AliasIVerts (fv, pstverts, false))
+#endif
 	R_AliasTransformAndProjectFinalVerts (fv, pstverts);
 
 	if (r_affinetridesc.drawtype)

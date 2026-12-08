@@ -67,8 +67,7 @@ void D_ProjectParticle (particle_t *pparticle)
 // transform point
 	VectorSubtract (pparticle->org, r_origin, local);
 
-	transformed[0] = DotProduct(local, r_pright);
-	transformed[1] = DotProduct(local, r_pup);
+	// MegaMac: a step at a time, for those behind the view or beside it
 	transformed[2] = DotProduct(local, r_ppn);		
 
 	if (transformed[2] < PARTICLE_Z_CLIP)
@@ -77,16 +76,14 @@ void D_ProjectParticle (particle_t *pparticle)
 // project the point
 // FIXME: preadjust xcenter and ycenter
 	zi = 1.0 / transformed[2];
+	transformed[0] = DotProduct(local, r_pright);
 	u = (int)(xcenter + zi * transformed[0] + 0.5);
-	v = (int)(ycenter - zi * transformed[1] + 0.5);
-
-	if ((v > d_vrectbottom_particle) || 
-		(u > d_vrectright_particle) ||
-		(v < d_vrecty) ||
-		(u < d_vrectx))
-	{
+	if (u > d_vrectright_particle || u < d_vrectx)
 		return;
-	}
+	transformed[1] = DotProduct(local, r_pup);
+	v = (int)(ycenter - zi * transformed[1] + 0.5);
+	if (v > d_vrectbottom_particle || v < d_vrecty)
+		return;
 
 	pparticle->wq_u = u;
 	pparticle->wq_v = v;

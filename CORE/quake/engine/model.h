@@ -47,6 +47,7 @@ BRUSH MODELS
 typedef struct
 {
 	vec3_t		position;
+	float		pad;				// MegaMac: 16 bytes, half a projvert_t
 } mvertex_t;
 
 #define	SIDE_FRONT	0

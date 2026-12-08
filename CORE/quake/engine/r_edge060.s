@@ -43,45 +43,49 @@ E_SURF0		equ	12			; unsigned short: surface on the left
 E_SURF1		equ	14			; unsigned short: surface on the right
 E_NEXTREMOVE	equ	20
 
-; surf_t (r_shared.h), 64 bytes
+; surf_t (r_shared.h), 80 bytes
 S_NEXT		equ	0
 S_PREV		equ	4
-S_SPANS		equ	16
-S_KEY		equ	8
-S_LAST_U	equ	20
-S_SPANSTATE	equ	12
-S_INSUBMODEL	equ	14
-SURF_SHIFT	equ	6			; log2 (sizeof (surf_t))
+S_SPANS		equ	14			; word: offset from r_spanbase
+S_KEY		equ	8			; word
+S_LAST_U	equ	10			; word
+S_SPANSTATE	equ	12			; byte
+S_INSUBMODEL	equ	13			; byte
+S_SIZE		equ	80			; (E_SURF0, E_SURF1 are offsets in bytes)
 
-; espan_t (r_shared.h), 16 bytes
-SP_U		equ	0
-SP_V		equ	4
-SP_COUNT	equ	8
-SP_PNEXT	equ	12
+; espan_t (r_shared.h), 8 bytes: u, v, count, next
+	xref	_r_spanbase
 
 	section	CODE,code
 
 ;------------------------------------------------------------------------------
+; MegaMac (2026-12-08): on its 68040 a conditional branch that falls through costs ~5
+; clocks and a taken one 1..2 (every one is guessed taken), so the usual way is the taken
+; one here; spanstate and insubmodel are tested as one longword.
+;
 ; EmitSpan surf: a span for surf from its last_u up to iu (d1), if it is not
 ; empty: u = last_u, count = iu - last_u, v = the scan line, pushed on the
-; surface's span list.  Uses d3.
+; surface's span list.  Uses d2, d3.
 ;
-;   a3 = span_p (kept in a register for the whole scan, stored at the end)
+;   a3 = span_p (kept in a register for the whole scan, stored at the end), d4 = its offset
 ;   d7 = current_iv
 ;------------------------------------------------------------------------------
 
 EmitSpan	macro
-	move.l	S_LAST_U(\1),d3
-	cmp.l	d3,d1
-	ble.s	.nospan\@
-	move.l	d3,SP_U(a3)
-	move.l	d7,SP_V(a3)
-	neg.l	d3
-	add.l	d1,d3
-	move.l	d3,SP_COUNT(a3)
-	move.l	S_SPANS(\1),SP_PNEXT(a3)
-	move.l	a3,S_SPANS(\1)
-	lea	16(a3),a3
+	move.w	S_LAST_U(\1),d3
+	move.w	d1,d2
+	sub.w	d3,d2
+	bgt.s	.span\@
+	bra.s	.nospan\@
+.span\@
+	swap	d3
+	move.w	d7,d3
+	swap	d2
+	move.l	d3,(a3)+			; u, v
+	move.w	S_SPANS(\1),d2
+	move.l	d2,(a3)+			; count, the one before
+	move.w	d4,S_SPANS(\1)
+	addq.l	#8,d4
 .nospan\@
 	endm
 
@@ -93,8 +97,9 @@ EmitSpan	macro
 ; inserted into the active surface stack by key; whenever the top surface
 ; changes, the old top gets a span up to here.
 ;
-;   a2 = edge   a4 = &surfaces[1] (the background, head of the stack)
-;   a5 = surfaces   a3 = span_p   d7 = current_iv
+;   a2 = edge   d6 = the next one   a4 = &surfaces[1] (the background, head of the stack)
+;   a5 = surfaces   a3 = span_p, d4 = its offset   d7 = current_iv
+;   d5 = $0100: spanstate 1, insubmodel 0
 ;   a0 = surf   a1 = surf2   d1 = iu = edge->u >> 20   d2 = key
 ;------------------------------------------------------------------------------
 
@@ -103,96 +108,99 @@ _R_GenerateSpans
 	movem.l	d2-d7/a2-a6,-(sp)
 	clr.l	_r_bmodelactive
 	move.l	_surfaces,a5
-	lea	64(a5),a4			; the background surface ...
+	lea	S_SIZE(a5),a4			; the background surface ...
 	move.l	a4,S_NEXT(a4)			; ... alone in the stack
 	move.l	a4,S_PREV(a4)
-	move.l	_edge_head_u_shift20,S_LAST_U(a4)
+	move.w	_edge_head_u_shift20+2,S_LAST_U(a4)
 	move.l	_span_p,a3
+	move.l	a3,d4
 	move.l	_current_iv,d7
+	sub.l	_r_spanbase,d4
+	move.w	#$100,d5
 	move.l	_edge_head+E_NEXT,a2
 	cmpa.l	#_edge_tail,a2
 	beq	.done
 
+	cnop	0,4
 .edge
 	moveq	#0,d0
+	move.l	E_NEXT(a2),d6
 	move.w	E_SURF0(a2),d0
-	beq.s	.leading
+	bne.s	.trailing
+	move.w	E_SURF1(a2),d0			; (an edge has one of the two)
+	bra	.lead_surf
 
+.trailing
 	; trailing edge: surf = surfaces + surfs[0]; it goes away once its
 	; span state drops to 0 (an inverted span counts the other way)
-	lsl.l	#SURF_SHIFT,d0
 	lea	(a5,d0.l),a0
-	subq.w	#1,S_SPANSTATE(a0)
+	cmp.w	S_SPANSTATE(a0),d5
+	beq.s	.t_gone				; the world's, and its one span ends
+	subq.b	#1,S_SPANSTATE(a0)
 	bne.s	.trailed
-	tst.w	S_INSUBMODEL(a0)
-	beq.s	.t_world
+	tst.b	S_INSUBMODEL(a0)
+	beq.s	.t_gone
 	subq.l	#1,_r_bmodelactive
-.t_world
-	cmpa.l	S_NEXT(a4),a0
-	bne.s	.t_unlink
-	; the top is going away: its span ends here, the one below starts
-	move.l	E_U(a2),d1
-	moveq	#20,d0
-	asr.l	d0,d1				; iu
-	EmitSpan	a0
-	move.l	S_NEXT(a0),a1
-	move.l	d1,S_LAST_U(a1)
-.t_unlink
+.t_gone
 	move.l	S_PREV(a0),a1
 	move.l	S_NEXT(a0),a6
+	clr.b	S_SPANSTATE(a0)
+	cmpa.l	a4,a1
+	bne.s	.t_unlink
+	; the top is going away: its span ends here, the one below starts
+	move.w	E_U(a2),d1
+	asr.w	#4,d1				; iu
+	EmitSpan	a0
+	move.w	d1,S_LAST_U(a6)
+.t_unlink
 	move.l	a6,S_NEXT(a1)
 	move.l	a1,S_PREV(a6)
 .trailed
 	moveq	#0,d0
 	move.w	E_SURF1(a2),d0
-	beq.s	.next
-	bra.s	.lead_surf
-
-.leading
-	move.w	E_SURF1(a2),d0
-	beq.s	.next
+	beq	.next
 .lead_surf
 	; leading edge: surf = surfaces + surfs[1]
-	lsl.l	#SURF_SHIFT,d0
 	lea	(a5,d0.l),a0
-	tst.w	S_INSUBMODEL(a0)
+	move.w	S_KEY(a0),d2
+	tst.w	S_SPANSTATE(a0)
+	beq.s	.fresh
+	tst.b	S_INSUBMODEL(a0)
 	bne	.bmodel
-	addq.w	#1,S_SPANSTATE(a0)
-	moveq	#1,d0
-	cmp.w	S_SPANSTATE(a0),d0
-	bne.s	.next				; not the start of a span (inverted)
-
+	addq.b	#1,S_SPANSTATE(a0)
+	bra	.lead_old
+.fresh
+	move.w	d5,S_SPANSTATE(a0)
+.lead_start
 	move.l	S_NEXT(a4),a1			; surf2 = the current top
-	move.l	S_KEY(a0),d2
-	cmp.l	S_KEY(a1),d2
-	blt	.newtop				; in front of the top
+	cmp.w	S_KEY(a1),d2
+	blt.s	.newtop				; in front of the top
 .search
 	; find the first surface it is not behind (equal keys: the one
 	; already active stays in front, for a world surface)
 	move.l	S_NEXT(a1),a1
-	cmp.l	S_KEY(a1),d2
+	cmp.w	S_KEY(a1),d2
 	bge.s	.search
-	bra	.insert
+	bra.s	.insert
 
 .newtop
 	; it obscures the current top: the top's span ends here
-	move.l	E_U(a2),d1
-	moveq	#20,d0
-	asr.l	d0,d1				; iu
+	move.w	E_U(a2),d1
+	asr.w	#4,d1				; iu
 	EmitSpan	a1
-	move.l	d1,S_LAST_U(a0)
+	move.w	d1,S_LAST_U(a0)
 
 .insert
 	; insert surf before surf2
-	move.l	a1,S_NEXT(a0)
 	move.l	S_PREV(a1),a6
+	move.l	a1,S_NEXT(a0)
 	move.l	a6,S_PREV(a0)
 	move.l	a0,S_NEXT(a6)
 	move.l	a0,S_PREV(a1)
 
 .next
-	move.l	E_NEXT(a2),a2
-	cmpa.l	#_edge_tail,a2
+	move.l	d6,a2
+	cmp.l	#_edge_tail,d6
 	bne	.edge
 
 .done
@@ -201,42 +209,46 @@ _R_GenerateSpans
 	movem.l	(sp)+,d2-d7/a2-a6
 	rts
 
+.lead_old
+	cmp.b	#1,S_SPANSTATE(a0)
+	beq	.lead_start
+	bra	.next				; not the start of a span (inverted)
+
 .bmodel
 	; A brush model's surface: as a world one, but it counts in
 	; r_bmodelactive, and where it meets an active surface with the same key
 	; (two brush models in one leaf) the order is decided by 1/z, in float -
 	; that rare case goes to the C.  So first find the place without
 	; changing anything: the C may still have to do it all.
-	tst.w	S_SPANSTATE(a0)
+	tst.b	S_SPANSTATE(a0)
 	bne	.bm_inside			; not the start of a span: just count it
 	move.l	S_NEXT(a4),a1
-	move.l	S_KEY(a0),d2
-	cmp.l	S_KEY(a1),d2
+	cmp.w	S_KEY(a1),d2
 	blt	.bm_newtop
 	beq	.bm_c
 .bm_search
 	move.l	S_NEXT(a1),a1
-	cmp.l	S_KEY(a1),d2
+	cmp.w	S_KEY(a1),d2
 	bgt	.bm_search
 	beq	.bm_c
-	move.w	#1,S_SPANSTATE(a0)
+	move.b	#1,S_SPANSTATE(a0)
 	addq.l	#1,_r_bmodelactive
 	bra	.insert
 .bm_newtop
-	move.w	#1,S_SPANSTATE(a0)
+	move.b	#1,S_SPANSTATE(a0)
 	addq.l	#1,_r_bmodelactive
 	bra	.newtop
 .bm_inside
-	addq.w	#1,S_SPANSTATE(a0)
+	addq.b	#1,S_SPANSTATE(a0)
 	bra	.next
 .bm_c
 	move.l	a3,_span_p
-	move.l	d2,-(sp)			; (Retro68: a C function may change d2)
 	move.l	a2,-(sp)
-	jsr	_R_LeadingEdge
+	jsr	_R_LeadingEdge			; (Retro68: a C function may change d2)
 	addq.l	#4,sp
-	move.l	(sp)+,d2
 	move.l	_span_p,a3
+	move.l	a3,d4
+	sub.l	_r_spanbase,d4
 	bra	.next
 
 ;------------------------------------------------------------------------------
@@ -246,27 +258,43 @@ _R_GenerateSpans
 ; sorted: an edge that passes the one before it is pulled out and walked
 ; back to its place.  The list ends in edge_tail, then edge_aftertail.
 ;
-;   a0 = pedge   a1 = prev, then pwedge   a2 = pnext_edge   d0 = u
+;   a0 = pedge   d0, d1 = its u and the u of the one before, in turn: only an edge out
+;   of order needs its prev, which is in the edge's second cache line
 ;------------------------------------------------------------------------------
 
 	cnop	0,4
 _R_StepActiveU
 	move.l	4(sp),a0
-	movem.l	a2-a3,-(sp)
+	move.l	a2,-(sp)
+	move.l	a3,-(sp)
+	move.l	E_PREV(a0),a1
+	move.l	E_U(a1),d1
 .step
 	move.l	E_U(a0),d0
 	add.l	E_USTEP(a0),d0
 	move.l	d0,E_U(a0)
-	move.l	E_PREV(a0),a1
-	cmp.l	E_U(a1),d0
-	blt.s	.pushback
+	cmp.l	d1,d0
+	bge.s	.ok
+	bra.s	.pushback
+.ok
+	move.l	E_NEXT(a0),a0
+	move.l	E_U(a0),d1
+	add.l	E_USTEP(a0),d1
+	move.l	d1,E_U(a0)
+	cmp.l	d0,d1
+	bge.s	.ok2
+	bra.s	.pushback2
+.ok2
 	move.l	E_NEXT(a0),a0
 	bra.s	.step
 
+.pushback2
+	exg	d0,d1
 .pushback
 	cmpa.l	#_edge_aftertail,a0
 	beq.s	.out
 	; pull it out (prev is a1) ...
+	move.l	E_PREV(a0),a1
 	move.l	E_NEXT(a0),a2			; pnext_edge
 	move.l	a1,E_PREV(a2)
 	move.l	a2,E_NEXT(a1)
@@ -284,11 +312,12 @@ _R_StepActiveU
 	move.l	a1,E_PREV(a0)
 	move.l	a0,E_PREV(a3)
 	move.l	a0,E_NEXT(a1)
-	move.l	a2,a0				; continue with pnext_edge
-	cmpa.l	#_edge_tail,a0
+	move.l	a2,a0				; continue with pnext_edge, whose prev is the
+	cmpa.l	#_edge_tail,a0			; same as this one's was (d1 is its u)
 	bne.s	.step
 .out
-	movem.l	(sp)+,a2-a3
+	move.l	(sp)+,a3
+	move.l	(sp)+,a2
 	rts
 
 ;------------------------------------------------------------------------------
@@ -307,12 +336,12 @@ _R_InsertNewEdges
 .add
 	move.l	E_NEXT(a0),-(sp)		; next_edge
 	move.l	E_U(a0),d0
+	bra.s	.search_in
+.adv
+	move.l	E_NEXT(a1),a1
 .search_in
 	cmp.l	E_U(a1),d0
-	ble.s	.addedge
-	move.l	E_NEXT(a1),a1
-	bra.s	.search_in
-.addedge
+	bgt.s	.adv
 	; insert edgestoadd before edgelist
 	move.l	a1,E_NEXT(a0)
 	move.l	E_PREV(a1),a2

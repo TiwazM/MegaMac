@@ -46,7 +46,7 @@ surf_t	*surfaces, *surface_p, *surf_max;
 edge_t	*newedges[MAXHEIGHT];
 edge_t	*removeedges[MAXHEIGHT];
 
-espan_t	*span_p, *max_span_p;
+espan_t	*span_p, *max_span_p, *r_spanbase;
 
 int		r_currentkey;
 
@@ -133,7 +133,7 @@ void R_BeginEdgeFrame (void)
 
 	surface_p = &surfaces[2];	// background is surface 1,
 								//  surface 0 is a dummy
-	surfaces[1].spans = NULL;	// no background spans yet
+	surfaces[1].spans = 0;	// no background spans yet
 	surfaces[1].flags = SURF_DRAWBACKGROUND;
 
 // put the background behind everything in the world
@@ -146,7 +146,7 @@ void R_BeginEdgeFrame (void)
 	else
 	{
 		pdrawfunc = R_GenerateSpans;
-		surfaces[1].key = 0x7FFFFFFF;
+		surfaces[1].key = 0x7FFF;
 		r_currentkey = 0;
 	}
 
@@ -308,8 +308,8 @@ void R_CleanupSpan ()
 		span->u = surf->last_u;
 		span->count = iu - span->u;
 		span->v = current_iv;
-		span->pnext = surf->spans;
-		surf->spans = span;
+		span->next = surf->spans;
+		surf->spans = SPAN_OFS (span);
 	}
 
 // reset spanstate for all surfaces in the surface stack
@@ -333,7 +333,7 @@ void R_LeadingEdgeBackwards (edge_t *edge)
 	int				iu;
 
 // it's adding a new surface in, so find the correct place
-	surf = &surfaces[edge->surfs[1]];
+	surf = OFS_SURF (edge->surfs[1]);
 
 // don't start a span if this is an inverted span, with the end
 // edge preceding the start edge (that is, we've already seen the
@@ -384,8 +384,8 @@ newtop:
 			span->u = surf2->last_u;
 			span->count = iu - span->u;
 			span->v = current_iv;
-			span->pnext = surf2->spans;
-			surf2->spans = span;
+			span->next = surf2->spans;
+			surf2->spans = SPAN_OFS (span);
 		}
 
 		// set last_u on the new span
@@ -429,8 +429,8 @@ void R_TrailingEdge (surf_t *surf, edge_t *edge)
 				span->u = surf->last_u;
 				span->count = iu - span->u;
 				span->v = current_iv;
-				span->pnext = surf->spans;
-				surf->spans = span;
+				span->next = surf->spans;
+				surf->spans = SPAN_OFS (span);
 			}
 
 		// set last_u on the surface below
@@ -457,7 +457,7 @@ void R_LeadingEdge (edge_t *edge)
 	if (edge->surfs[1])
 	{
 	// it's adding a new surface in, so find the correct place
-		surf = &surfaces[edge->surfs[1]];
+		surf = OFS_SURF (edge->surfs[1]);
 
 	// don't start a span if this is an inverted span, with the end
 	// edge preceding the start edge (that is, we've already seen the
@@ -552,8 +552,8 @@ newtop:
 				span->u = surf2->last_u;
 				span->count = iu - span->u;
 				span->v = current_iv;
-				span->pnext = surf2->spans;
-				surf2->spans = span;
+				span->next = surf2->spans;
+				surf2->spans = SPAN_OFS (span);
 			}
 
 			// set last_u on the new span
@@ -593,7 +593,7 @@ void R_GenerateSpans (void)
 		if (edge->surfs[0])
 		{
 		// it has a left surface, so a surface is going away for this span
-			surf = &surfaces[edge->surfs[0]];
+			surf = OFS_SURF (edge->surfs[0]);
 
 			R_TrailingEdge (surf, edge);
 
@@ -628,7 +628,7 @@ void R_GenerateSpansBackward (void)
 	for (edge=edge_head.next ; edge != &edge_tail; edge=edge->next)
 	{			
 		if (edge->surfs[0])
-			R_TrailingEdge (&surfaces[edge->surfs[0]], edge);
+			R_TrailingEdge (OFS_SURF (edge->surfs[0]), edge);
 
 		if (edge->surfs[1])
 			R_LeadingEdgeBackwards (edge);
@@ -661,7 +661,8 @@ void R_ScanEdges (void)
 			((intptr_t)(basespans + CACHE_SIZE - 1) & ~(CACHE_SIZE - 1));
 	max_span_p = &basespan_p[MAXSPANS - r_refdef.vrect.width];
 
-	span_p = basespan_p;
+	r_spanbase = basespan_p;
+	span_p = basespan_p + 1;		// offset 0 ends a list
 
 // clear active edges to just the background edges around the whole screen
 // FIXME: most of this only needs to be set up once
@@ -671,14 +672,14 @@ void R_ScanEdges (void)
 	edge_head.prev = NULL;
 	edge_head.next = &edge_tail;
 	edge_head.surfs[0] = 0;
-	edge_head.surfs[1] = 1;
+	edge_head.surfs[1] = sizeof (surf_t);
 	
 	edge_tail.u = (r_refdef.vrectright << 20) + 0xFFFFF;
 	edge_tail_u_shift20 = edge_tail.u >> 20;
 	edge_tail.u_step = 0;
 	edge_tail.prev = &edge_head;
 	edge_tail.next = &edge_aftertail;
-	edge_tail.surfs[0] = 1;
+	edge_tail.surfs[0] = sizeof (surf_t);
 	edge_tail.surfs[1] = 0;
 	
 	edge_aftertail.u = -1;		// force a move
@@ -729,9 +730,9 @@ void R_ScanEdges (void)
 
 		// clear the surface span pointers
 			for (s = &surfaces[1] ; s<surface_p ; s++)
-				s->spans = NULL;
+				s->spans = 0;
 
-			span_p = basespan_p;
+			span_p = basespan_p + 1;
 		}
 
 		if (removeedges[iv])

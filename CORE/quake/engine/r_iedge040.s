@@ -54,8 +54,7 @@
 	xref	_r_projstamp		; int: entries with this stamp are valid
 	xref	_r_projhits			; unsigned long: profile counters
 	xref	_r_projmisses
-	xref	_r_ip				; int [32]: IP_*
-	xref	_r_iverts			; int (*)[3]: the world's vertices * 32
+	xref	_r_ip				; int [40]: IP_*
 
 	xdef	_R_ClipEdge
 
@@ -71,16 +70,17 @@ IP_UMIN		equ	96
 IP_UMAX		equ	100
 IP_VMIN		equ	104
 IP_VMAX		equ	108
-IP_STAMP	equ	112			; r_projstamp
+IP_STAMP	equ	114			; r_projstamp, its lower word
+IP_AXES		equ	116			; right, up, forward * 2^30
 
-; projvert_t (r_local.h): 24 bytes, twice an mvertex_t
+; projvert_t (r_local.h): 32 bytes, twice an mvertex_t
 PV_U		equ	0			; u, v (12.20) and 1/z; x, y, z until it is projected
 PV_V		equ	4
 PV_LZI		equ	8
-PV_STAMP	equ	12
-PV_NOTIN	equ	16			; byte, a bit per side: not surely inside
-PV_OUT		equ	17			; byte: surely outside
-PV_DONE		equ	18			; byte: projected
+PV_STAMP	equ	12			; word
+PV_NOTIN	equ	14			; byte, a bit per side: not surely inside; bit 7: projected
+PV_OUT		equ	15			; byte: surely outside
+PV_XYZ		equ	16			; the vertex * 32
 
 ; refdef_t (render.h)
 RD_FVRECTX_ADJ		equ	68
@@ -97,7 +97,7 @@ E_SURF0		equ	12
 E_NEXTREMOVE	equ	20
 E_NEARZI	equ	24
 E_OWNER		equ	28
-E_SIZE		equ	32
+E_SIZE		equ	48
 
 FULLY_CLIPPED_CACHED	equ	$80000000
 FRAMECOUNT_MASK		equ	$7FFFFFFF
@@ -281,15 +281,13 @@ Vert
 	move.l	_r_projverts,a0
 	add.l	d0,a0
 	add.l	d0,a0
-	move.l	PV_STAMP(a0),d1
-	cmp.l	IP_STAMP(a2),d1
+	move.w	PV_STAMP(a0),d1
+	cmp.w	IP_STAMP(a2),d1
 	bne	.new
 	rts
 .new
 	movem.l	d4-d7,-(sp)
-	move.l	_r_iverts,a1
-	add.l	d0,a1
-	movem.l	(a1),d1-d3
+	movem.l	PV_XYZ(a0),d1-d3
 	Row	IP_X,d4
 	Row	IP_Y,d5
 	Row	IP_Z,d6
@@ -304,9 +302,10 @@ Vert
 	Side	1,d4
 	Side	2,d5
 	Side	3,d5
-	move.l	IP_STAMP(a2),PV_STAMP(a0)
 	swap	d3
-	move.l	d3,PV_NOTIN(a0)			; and PV_DONE = 0
+	move.w	IP_STAMP(a2),d3
+	swap	d3
+	move.l	d3,PV_STAMP(a0)			; and PV_NOTIN, PV_OUT: not projected yet
 	movem.l	(sp)+,d4-d7
 	rts
 
@@ -319,15 +318,16 @@ Proj
 	move.l	a1,d0
 	sub.l	_r_projvertbase,d0
 	cmp.l	_r_projlimit,d0
-	bcc	FProj
+	bcc	ClippedVert
 	move.l	a1,-(sp)
 	bsr	Vert
 	move.l	(sp)+,a1
-	tst.b	PV_DONE(a0)
-	beq	.project
+	tst.b	PV_NOTIN(a0)
+	bpl	.project
 	rts
 .project
-	st	PV_DONE(a0)
+	bset	#7,PV_NOTIN(a0)
+Project
 	move.l	PV_LZI(a0),d3			; z
 	cmp.l	#NEARZ,d3
 	blt	FProj
@@ -361,7 +361,48 @@ Proj
 	fmove.s	fp1,PV_LZI(a0)
 	rts
 
-; a clipped or a very near vertex, or a brush model's: id's float projection
+; a clipped vertex, or a brush model's, at a1: x, y, z in integers too, from the eye
+EyeRow	macro					; d1 = (d4, d5, d6) . axis \1, 2^-17 units.  Uses d0, d2
+	move.l	d4,d0
+	muls.l	IP_AXES+12*\1(a2),d1:d0
+	move.l	d5,d0
+	muls.l	IP_AXES+12*\1+4(a2),d2:d0
+	add.l	d2,d1
+	move.l	d6,d0
+	muls.l	IP_AXES+12*\1+8(a2),d2:d0
+	add.l	d2,d1
+	add.l	d1,d1
+	endm
+
+	cnop	0,4
+ClippedVert
+	fmove.s	(a1),fp0
+	move.l	d4,-(sp)
+	fsub.s	_modelorg,fp0
+	move.l	d5,-(sp)
+	fmul.s	#262144,fp0			; * 2^18
+	move.l	d6,-(sp)
+	fmove.l	fp0,d4
+	fmove.s	4(a1),fp0
+	fsub.s	4+_modelorg,fp0
+	fmul.s	#262144,fp0
+	fmove.l	fp0,d5
+	fmove.s	8(a1),fp0
+	fsub.s	8+_modelorg,fp0
+	fmul.s	#262144,fp0
+	fmove.l	fp0,d6
+	EyeRow	0
+	move.l	d1,PV_U(a0)
+	EyeRow	1
+	move.l	d1,PV_V(a0)
+	EyeRow	2
+	move.l	d1,PV_LZI(a0)
+	move.l	(sp)+,d6
+	move.l	(sp)+,d5
+	move.l	(sp)+,d4
+	bra	Project
+
+; a very near vertex: id's float projection
 FProj
 	fmovem.x	fp3/fp6/fp7,-(sp)
 	ProjectInto	a1,a0
@@ -389,6 +430,7 @@ _R_ClipEdge
 	move.l	12+11*4(sp),d0
 	beq	.emit
 	move.l	d0,a4
+	moveq	#-1,d7				; the sides an end may be outside of
 
 	move.l	a5,d6				; both world vertices?
 	sub.l	_r_projvertbase,d6
@@ -417,6 +459,7 @@ _R_ClipEdge
 	lsr.w	#8,d0
 	and.b	d4,d0
 	beq	.emit				; both ends inside
+	move.b	d0,d7
 	and.b	d5,d6
 	and.b	d4,d6				; sides both ends are outside of
 	beq	.slow
@@ -441,6 +484,9 @@ _R_ClipEdge
 	fmove.s	#$00000000,fp5
 
 .plane
+	move.b	CP_BIT(a4),d0			; both ends surely inside: so is every point
+	and.b	d7,d0				; between them
+	beq	.nextplane
 	; d0, d1: the two ends' distances to this plane (kept extended, as vbcc
 	; keeps them in registers)
 	fmove.s	(a5),fp1
@@ -578,7 +624,6 @@ _R_ClipEdge
 	move.l	d7,E_NEARZI(a3)
 	move.l	_surface_p,d1
 	sub.l	_surfaces,d1
-	asr.l	#6,d1				; surface_p - surfaces
 	cmp.l	d0,d6
 	blt	.leading
 	swap	d1				; a trailing edge: surfs[0]
@@ -664,7 +709,7 @@ _R_ClipEdge
 v_cv	ds.l	9				; three clip vertex buffers, 12 bytes each
 v_loc	ds.l	3				; local[] of the vertex being projected
 v_tr	ds.l	3				; transformed[]
-v_t0	ds.l	6				; projvert_t for clipped vertices
-v_t1	ds.l	6
+v_t0	ds.l	4				; projvert_t for clipped vertices (the first line)
+v_t1	ds.l	4
 
 	end

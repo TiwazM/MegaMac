@@ -295,7 +295,7 @@ void Turbulent8 (espan_t *pspan)
 
 		} while (count > 0);
 
-	} while ((pspan = pspan->pnext) != NULL);
+	} while ((pspan = OFS_SPAN (pspan->next)) != NULL);
 }
 
 #if !WQ_ASM	// d_spans060.s has both D_DrawSpans8 and D_DrawZSpans
@@ -436,7 +436,7 @@ void D_DrawSpans8 (espan_t *pspan)
 
 		} while (count > 0);
 
-	} while ((pspan = pspan->pnext) != NULL);
+	} while ((pspan = OFS_SPAN (pspan->next)) != NULL);
 }
 
 /*
@@ -575,7 +575,7 @@ void D_DrawSpans16f (espan_t *pspan)
 
 		} while (count > 0);
 
-	} while ((pspan = pspan->pnext) != NULL);
+	} while ((pspan = OFS_SPAN (pspan->next)) != NULL);
 }
 
 /*
@@ -712,7 +712,7 @@ void D_DrawSpansRGB (espan_t *pspan)
 
 		} while (count > 0);
 
-	} while ((pspan = pspan->pnext) != NULL);
+	} while ((pspan = OFS_SPAN (pspan->next)) != NULL);
 }
 
 /*
@@ -737,8 +737,8 @@ void D_DrawZSpans (espan_t *pspan)
 		int		lo, hi;
 
 	// warpQuake: only the part of the row anything will read (d_zcover.c)
-		lo = d_zcov_x0[pspan->v];
-		hi = d_zcov_x1[pspan->v];
+		lo = d_zcov[pspan->v][0];
+		hi = d_zcov[pspan->v][1];
 		if (lo < pspan->u)
 			lo = pspan->u;
 		if (hi > pspan->u + pspan->count)
@@ -786,7 +786,7 @@ void D_DrawZSpans (espan_t *pspan)
 		if (count & 1)
 			*pdest = (short)(izi >> 16);
 
-	} while ((pspan = pspan->pnext) != NULL);
+	} while ((pspan = OFS_SPAN (pspan->next)) != NULL);
 }
 
 #endif	// !WQ_ASM
@@ -801,7 +801,7 @@ drawer (d_ispans040.s, which explains the scales). Surfaces without a nearest
 =============
 */
 cvar_t	d_intspans = {"d_intspans", "1"};
-int		d_recip[15];				// 2^31 / n
+int		d_recip[63];				// 2^31 / n
 
 qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
 {
@@ -811,10 +811,10 @@ qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
 
 	x.f = nearzi;
 	e = (int)(x.u >> 23) - 127;			// nearzi < 2^(e+1); a negative one gives a large e
-	if (e < -60 || e > 60)
+	if (e < -60 || e > -1)				// (the z-buffer's 1/z * 2^31 has to fit)
 		return false;
 	if (!d_recip[1])
-		for (i = 1 ; i < 16 ; i++)
+		for (i = 1 ; i < 64 ; i++)
 			d_recip[i-1] = (i == 1) ? 0x7fffffff : (int)(0x80000000u / i);
 
 	x.u = (unsigned)(29 - e + 127) << 23;
@@ -829,12 +829,14 @@ qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
 	// the origin is the first span's start: at 0,0 the plane can be far out of range
 	u0 = pspan->u;
 	v0 = pspan->v;
-	zo = d_ziorigin * scale + u0 * zu + v0 * zv;
-	is->so = (int)((d_sdivzorigin + u0 * d_sdivzstepu + v0 * d_sdivzstepv) * sscale + zo * adj);
+	zo = d_ziorigin + u0 * d_zistepu + v0 * d_zistepv;
+	is->izo = (int)(zo * 2147483648.0);
+	zo *= scale;
+	is->sr = (int)((d_sdivzorigin + u0 * d_sdivzstepu + v0 * d_sdivzstepv) * sscale + zo * adj);
 	adj = (tadjust + 0x400) * (1.0 / 16777216.0);
 	tu = d_tdivzstepu * sscale + zu * adj;
 	tv = d_tdivzstepv * sscale + zv * adj;
-	is->to = (int)((d_tdivzorigin + u0 * d_tdivzstepu + v0 * d_tdivzstepv) * sscale + zo * adj);
+	is->tr = (int)((d_tdivzorigin + u0 * d_tdivzstepu + v0 * d_tdivzstepv) * sscale + zo * adj);
 
 	// a sliver seen edge on: a pixel's step does not fit
 #define TOOBIG(x)	(fabs (x) >= 1073741824.0)
@@ -846,14 +848,22 @@ qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
 	is->tv = (int)tv;
 	is->zu = (int)zu;
 	is->zv = (int)zv;
-	is->zo = (int)zo;
-	is->su16 = is->su << 4;
-	is->tu16 = is->tu << 4;
-	is->zu16 = is->zu << 4;
+	is->zr = (int)zo;
+	is->izu = (int)(d_zistepu * 2147483648.0);
+	is->izv = (int)(d_zistepv * 2147483648.0);
+	is->v = is->v0 = pspan->v;
+	is->u0 = pspan->u;
+	// the perspective correct points: how far apart (d_ispans040.s)
+	is->sh = 4;
+	is->len = 16;
+	is->sn = is->su << 4;
+	is->tn = is->tu << 4;
+	is->zn = is->zu << 4;
+	i = abs (is->zu);
+	is->th32 = (i < 0x400000) ? i * 256 : 0x7fffffff;
+	is->th64 = (i < 0x100000) ? i * 1024 : 0x7fffffff;
 	is->smax = bbextents - 0x800;
 	is->tmax = bbextentt - 0x800;
-	is->u0 = pspan->u;
-	is->v0 = pspan->v;
 	for (i = 4 ; (1 << i) < cachewidth ; i++)
 		;
 	is->k = 16 - i;

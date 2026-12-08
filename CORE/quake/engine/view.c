@@ -525,6 +525,7 @@ void V_UpdatePalette (void)
 	byte	pal[768];
 	int		r,g,b;
 	qboolean force;
+	cshift_t	active[NUM_CSHIFTS], *activeend, *c;
 
 	V_CalcPowerupCshift ();
 	
@@ -569,6 +570,10 @@ void V_UpdatePalette (void)
 			
 	basepal = host_basepal;
 	newpal = pal;
+	activeend = active;
+	for (j=0 ; j<NUM_CSHIFTS ; j++)
+		if (cl.cshifts[j].percent)
+			*activeend++ = cl.cshifts[j];
 	
 	for (i=0 ; i<256 ; i++)
 	{
@@ -577,11 +582,11 @@ void V_UpdatePalette (void)
 		b = basepal[2];
 		basepal += 3;
 	
-		for (j=0 ; j<NUM_CSHIFTS ; j++)	
+		for (c=active ; c<activeend ; c++)	// MegaMac: most of the four are idle
 		{
-			r += (cl.cshifts[j].percent*(cl.cshifts[j].destcolor[0]-r))>>8;
-			g += (cl.cshifts[j].percent*(cl.cshifts[j].destcolor[1]-g))>>8;
-			b += (cl.cshifts[j].percent*(cl.cshifts[j].destcolor[2]-b))>>8;
+			r += (c->percent*(c->destcolor[0]-r))>>8;
+			g += (c->percent*(c->destcolor[1]-g))>>8;
+			b += (c->percent*(c->destcolor[2]-b))>>8;
 		}
 		
 		newpal[0] = gammatable[r];

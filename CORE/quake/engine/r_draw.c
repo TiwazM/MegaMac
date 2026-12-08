@@ -138,8 +138,19 @@ MegaMac: the view (modelorg, the axes, the frustum) as integers for the edges
 (r_iedge040.s has the scales), with every new r_projstamp.
 ================
 */
-int		(*r_iverts)[3];
-int		r_ip[32];					// IP_* in r_iedge040.s
+static void R_NextStamp (void)
+{
+	int		i;
+
+	r_projstamp = (r_projstamp + 1) & 0xffff;
+	if (r_projstamp)
+		return;
+	for (i = 0 ; i < cl.worldmodel->numvertexes ; i++)	// all 65535 used up
+		r_projverts[i].stamp = 0;
+	r_projstamp = 1;
+}
+
+int		r_ip[40];					// IP_* in r_iedge040.s
 
 void R_SetIProj (void)
 {
@@ -147,7 +158,7 @@ void R_SetIProj (void)
 	double	d;
 	int		i, j;
 
-	r_projstamp++;
+	R_NextStamp ();
 	axis[0] = vright;
 	axis[1] = vup;
 	axis[2] = vpn;
@@ -175,6 +186,9 @@ void R_SetIProj (void)
 	r_ip[26] = (int)(r_refdef.fvrecty_adj * 1048576.0);
 	r_ip[27] = (int)(r_refdef.fvrectbottom_adj * 1048576.0);
 	r_ip[28] = r_projstamp;
+	for (i = 0 ; i < 3 ; i++)			// for clipped vertices, relative to the eye
+		for (j = 0 ; j < 3 ; j++)
+			r_ip[29 + i*3 + j] = (int)(axis[i][j] * 1073741824.0);
 }
 #else
 void R_SetIProj (void)
@@ -185,20 +199,20 @@ void R_SetIProj (void)
 
 void R_AllocProjVerts (void)
 {
-	r_projverts = Hunk_AllocName (cl.worldmodel->numvertexes * sizeof(projvert_t), "projvert");
+	r_projverts = Hunk_AllocName (cl.worldmodel->numvertexes * sizeof(projvert_t) + 16, "projvert");
+	r_projverts = (projvert_t *)(((intptr_t)r_projverts + 15) & ~15);
 	r_projvertbase = cl.worldmodel->vertexes;
 	r_projlimit = cl.worldmodel->numvertexes * sizeof(mvertex_t);
 #if WQ_ASM
 	{
 		int		i, j;
 
-		r_iverts = Hunk_AllocName (cl.worldmodel->numvertexes * 3 * sizeof(int), "iverts");
 		for (i = 0 ; i < cl.worldmodel->numvertexes ; i++)
 			for (j = 0 ; j < 3 ; j++)
-				r_iverts[i][j] = (int)floor (cl.worldmodel->vertexes[i].position[j] * 32 + 0.5);
+				(&r_projverts[i].x)[j] = (int)floor (cl.worldmodel->vertexes[i].position[j] * 32 + 0.5);
 	}
 #endif
-	r_projstamp++;
+	r_projstamp = 1;				// (the entries are new: stamp 0)
 }
 
 static projvert_t *R_ProjectedVertex (mvertex_t *pv)
@@ -297,7 +311,7 @@ void R_EmitEdge (mvertex_t *pv0, mvertex_t *pv1)
 		v = ceilv0;
 		v2 = r_ceilv1 - 1;
 
-		edge->surfs[0] = surface_p - surfaces;
+		edge->surfs[0] = SURF_OFS (surface_p);
 		edge->surfs[1] = 0;
 
 		u_step = ((r_u1 - u0) / (r_v1 - v0));
@@ -310,7 +324,7 @@ void R_EmitEdge (mvertex_t *pv0, mvertex_t *pv1)
 		v = r_ceilv1;
 
 		edge->surfs[0] = 0;
-		edge->surfs[1] = surface_p - surfaces;
+		edge->surfs[1] = SURF_OFS (surface_p);
 
 		u_step = ((u0 - r_u1) / (v0 - r_v1));
 		u = r_u1 + ((float)v - r_v1) * u_step;
@@ -473,14 +487,43 @@ void R_EmitCachedEdge (void)
 	pedge_t = (edge_t *)((uintptr_t)r_edges + r_pedge->cachededgeoffset);
 
 	if (!pedge_t->surfs[0])
-		pedge_t->surfs[0] = surface_p - surfaces;
+		pedge_t->surfs[0] = SURF_OFS (surface_p);
 	else
-		pedge_t->surfs[1] = surface_p - surfaces;
+		pedge_t->surfs[1] = SURF_OFS (surface_p);
 
 	if (pedge_t->nearzi > r_nearzi)	// for mipmap finding
 		r_nearzi = pedge_t->nearzi;
 
 	r_emitted = 1;
+}
+
+
+/*
+================
+R_SurfaceGradients
+
+MegaMac: the end of id's R_RenderFace, for a world surface that has spans: half of those
+R_RenderFace posts are hidden. (Brush models need the gradients during the edge scan.)
+================
+*/
+void R_SurfaceGradients (surf_t *s)
+{
+#if WQ_ASM
+	mplane_t	*pplane;
+	float		distinv, x, y, z;
+
+	if (s->insubmodel || (s->flags & SURF_DRAWBACKGROUND))
+		return;
+	pplane = ((msurface_t *)s->data)->plane;
+	x = pplane->normal[0];
+	y = pplane->normal[1];
+	z = pplane->normal[2];
+	distinv = 1.0 / (pplane->dist - (base_modelorg[0]*x + base_modelorg[1]*y + base_modelorg[2]*z));
+	s->d_zistepu = (x*base_vright[0] + y*base_vright[1] + z*base_vright[2]) * xscaleinv * distinv;
+	s->d_zistepv = -(x*base_vup[0] + y*base_vup[1] + z*base_vup[2]) * yscaleinv * distinv;
+	s->d_ziorigin = (x*base_vpn[0] + y*base_vpn[1] + z*base_vpn[2]) * distinv
+			- xcenter * s->d_zistepu - ycenter * s->d_zistepv;
+#endif
 }
 
 
@@ -664,7 +707,7 @@ void R_RenderFace (msurface_t *fa, int clipflags)
 	surface_p->spanstate = 0;
 	surface_p->entity = currententity;
 	surface_p->key = r_currentkey++;
-	surface_p->spans = NULL;
+	surface_p->spans = 0;
 
 	pplane = fa->plane;
 // FIXME: cache this?
@@ -780,7 +823,7 @@ void R_RenderBmodelFace (bedge_t *pedges, msurface_t *psurf)
 	surface_p->spanstate = 0;
 	surface_p->entity = currententity;
 	surface_p->key = r_currentbkey;
-	surface_p->spans = NULL;
+	surface_p->spans = 0;
 
 	pplane = psurf->plane;
 // FIXME: cache this?

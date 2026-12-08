@@ -353,144 +353,104 @@ SetUpLineScan
 ;   step_x = (t1 * p01_minus_p21 - t0 * p11_minus_p21) * xstepdenominv
 ;   step_y = (t1 * p00_minus_p20 - t0 * p10_minus_p20) * ystepdenominv
 ;
-; with t0, t1 the value's differences to vertex 2; ceil() for the light,
-; truncation for the rest.  vbcc's operation order throughout (see the file
-; header), with these registers:
+; with t0, t1 the value's differences to vertex 2; ystepdenominv = -xstepdenominv.
 ;
-;   fp4 = p00_minus_p20   fp3 = p10_minus_p20   fp6 = p11_minus_p21
-;   fp5 = xstepdenominv   v_p01 = p01_minus_p21 (a float in memory, as vbcc
-;   keeps it; exact - a screen coordinate difference)   fp0, fp1 = t0, t1
-;   fp2, fp7 = scratch
+; MegaMac: in integers (most of a monster's triangles have a few pixels, and the floating
+; point took ~530 clocks for each). R = 2^31 / d_xdenom; a numerator with t0, t1 shifted
+; down so that it fits in 32 bits, times R, and the high half is half the quotient.
 ;
-; ystepdenominv = -xstepdenominv is not kept: x * -y is -(x * y) exactly, so
-; each y step is its product with xstepdenominv, negated.
-;
-; CalcGradients is the internal entry: d0 = skinwidth.  Uses d0-d1, fp0-fp7;
-; the caller saves fp2-fp7.
+; CalcGradients is the internal entry: d0 = skinwidth.  Uses d0-d1.
 ;------------------------------------------------------------------------------
 
-; Ceil a, then truncate it to an int at dest (vbcc's inline ceil: truncate,
-; and add 1 if that went down).  Uses fp1.
-CeilTo	macro
-	fmove.l	\1,\2				; 68040: FPCR rounds to zero, so this truncates
-	fmove.l	\2,fp1
-	fcmp.x	fp1,\1
-	fble	.c\@
-	addq.l	#1,\2
-.c\@
+Numer	macro					; \1 = d5 * \2 - d4 * \3
+	move.l	d5,\1
+	muls.l	\2,\1
+	move.l	d4,d0
+	muls.l	\3,d0
+	sub.l	d0,\1
 	endm
 
-; The s or t gradients: \1 = offset of the value in a vertex, \2 / \3 the x
-; and y step variables.  vbcc's code for these rounds to single at each of
-; its spills: x = single (xinv * single (single (t1 * p01) - single (t0 *
-; p11))), y unrounded.
-STGradients	macro
-	move.l	_r_p0+\1,d0
-	sub.l	_r_p2+\1,d0
-	fmove.l	d0,fp0				; t0
-	move.l	_r_p1+\1,d0
-	sub.l	_r_p2+\1,d0
-	fmove.l	d0,fp1				; t1
-	fmove.x	fp0,fp2
-	fmul.x	fp6,fp2
-	fsmove.x	fp2,fp2			; single (t0 * p11)
-	fmove.x	fp1,fp7
-	fmul.s	v_p01,fp7
-	fsmove.x	fp7,fp7			; single (t1 * p01)
-	fsub.x	fp2,fp7
-	fsmove.x	fp7,fp7
-	fmul.x	fp5,fp7
-	fsmove.x	fp7,fp7
-	fmove.l	fp7,\2
-	fmul.x	fp4,fp1				; t1 * p00
-	fmul.x	fp3,fp0				; t0 * p10
-	fneg.x	fp0
-	fadd.x	fp1,fp0
-	fmul.x	fp5,fp0
-	fneg.x	fp0					; * ystepdenominv
-	fmove.l	fp0,\3
+IGradients	macro				; vertex offset \1, shift \2 -> d1 = x, d7 = y step / (2 << \2)
+	move.l	_r_p0+\1,d4
+	move.l	_r_p2+\1,d0
+	move.l	_r_p1+\1,d5
+	sub.l	d0,d4				; t0
+	sub.l	d0,d5				; t1
+	if	\2
+	asr.l	#\2,d4
+	asr.l	#\2,d5
+	endif
+	Numer	d1,(a3),d6
+	Numer	d7,d2,d3
+	muls.l	4(a3),d0:d1
+	move.l	d0,d1
+	muls.l	4(a3),d0:d7
+	moveq	#0,d7
+	sub.l	d0,d7
 	endm
 
 	cnop	0,4
 _D_PolysetCalcGradients
 	move.l	4(sp),d0
-	fmovem.x	fp2-fp7,-(sp)
-	bsr.s	CalcGradients
-	fmovem.x	(sp)+,fp2-fp7
+	bsr	CalcGradients
 	rts
 
 CalcGradients
 	move.l	d0,-(sp)			; skinwidth, for the end
-	move.l	_r_p0+V_U,d0
-	sub.l	_r_p2+V_U,d0
-	fmove.l	d0,fp4				; p00_minus_p20
+	movem.l	d2-d7/a3,-(sp)
+	lea	v_igr,a3
+	moveq	#0,d4
+	move.l	#$80000000,d0
+	divs.l	_d_xdenom,d4:d0			; d_xdenom < 0
+	move.l	_r_p2+V_U,d4
+	move.l	_r_p2+V_V,d5
+	move.l	d0,4(a3)			; R
+	move.l	_r_p0+V_U,d2
 	move.l	_r_p0+V_V,d0
-	sub.l	_r_p2+V_V,d0
-	fmove.l	d0,fp0
-	fmove.s	fp0,v_p01			; p01_minus_p21
-	move.l	_r_p1+V_U,d0
-	sub.l	_r_p2+V_U,d0
-	fmove.l	d0,fp3				; p10_minus_p20
-	move.l	_r_p1+V_V,d0
-	sub.l	_r_p2+V_V,d0
-	fmove.l	d0,fp6				; p11_minus_p21
-	fmove.l	_d_xdenom,fp0
-	fmove.s	#$3f800000,fp5
-	fdiv.x	fp0,fp5				; xstepdenominv = 1.0 / d_xdenom
-
-	; light: t0, t1 are floats in memory in vbcc's code (exact: light is
-	; 16 bits)
-	move.l	_r_p0+V_LIGHT,d0
-	sub.l	_r_p2+V_LIGHT,d0
-	fmove.l	d0,fp7				; t0
-	move.l	_r_p1+V_LIGHT,d0
-	sub.l	_r_p2+V_LIGHT,d0
-	fmove.l	d0,fp2				; t1
-	fmove.x	fp2,fp0
-	fmul.s	v_p01,fp0			; t1 * p01
-	fmove.x	fp7,fp1
-	fmul.x	fp6,fp1				; t0 * p11
-	fneg.x	fp1
-	fadd.x	fp0,fp1
-	fmul.x	fp5,fp1
-	fmove.x	fp1,fp0
-	CeilTo	fp0,_r_lstepx
-	fmove.x	fp2,fp0
-	fmul.x	fp4,fp0				; t1 * p00
-	fmove.x	fp7,fp1
-	fmul.x	fp3,fp1				; t0 * p10
-	fneg.x	fp1
-	fadd.x	fp0,fp1
-	fmul.x	fp5,fp1
-	fneg.x	fp1					; * ystepdenominv
-	fmove.x	fp1,fp0
-	CeilTo	fp0,_r_lstepy
-
-	STGradients	V_S,_r_sstepx,_r_sstepy
-	STGradients	V_T,_r_tstepx,_r_tstepy
-
-	; 1/z: x = xinv * (single (t1 * p01) - t0 * p11), no other rounding
-	move.l	_r_p0+V_ZI,d0
-	sub.l	_r_p2+V_ZI,d0
-	fmove.l	d0,fp0				; t0
-	move.l	_r_p1+V_ZI,d0
-	sub.l	_r_p2+V_ZI,d0
-	fmove.l	d0,fp1				; t1
-	fmove.x	fp1,fp7
-	fmul.s	v_p01,fp7
-	fsmove.x	fp7,fp7			; single (t1 * p01)
-	fmul.x	fp0,fp6				; p11 * t0
-	fneg.x	fp6
-	fadd.x	fp7,fp6
-	fmul.x	fp5,fp6				; (vbcc: into fp5; xinv is still needed)
-	fmove.l	fp6,_r_zistepx
-	fmul.x	fp4,fp1
-	fmul.x	fp3,fp0
-	fneg.x	fp0
-	fadd.x	fp1,fp0
-	fmul.x	fp5,fp0
-	fneg.x	fp0
-	fmove.l	fp0,_r_zistepy
+	sub.l	d4,d2				; p00_minus_p20
+	move.l	_r_p1+V_U,d3
+	sub.l	d5,d0				; p01_minus_p21
+	move.l	_r_p1+V_V,d6
+	sub.l	d4,d3				; p10_minus_p20
+	move.l	d0,(a3)
+	sub.l	d5,d6				; p11_minus_p21
+	IGradients	V_LIGHT,0
+	add.l	d1,d1				; * 2, rounded up
+	add.l	d7,d7
+	addq.l	#1,d1
+	addq.l	#1,d7
+	move.l	d1,_r_lstepx
+	move.l	d7,_r_lstepy
+	IGradients	V_S,4
+	lsl.l	#5,d1
+	lsl.l	#5,d7
+	move.l	d1,_r_sstepx
+	move.l	d7,_r_sstepy
+	IGradients	V_T,4
+	lsl.l	#5,d1
+	lsl.l	#5,d7
+	move.l	d1,_r_tstepx
+	move.l	d7,_r_tstepy
+	move.l	_r_p0+V_ZI,d4
+	move.l	_r_p2+V_ZI,d0
+	move.l	_r_p1+V_ZI,d5
+	sub.l	d0,d4
+	sub.l	d0,d5
+	asr.l	#8,d4
+	asr.l	#8,d5
+	Numer	d1,(a3),d6
+	Numer	d7,d2,d3
+	muls.l	4(a3),d0:d1
+	move.l	d0,d1
+	muls.l	4(a3),d0:d7
+	moveq	#0,d7
+	sub.l	d0,d7
+	moveq	#9,d0
+	lsl.l	d0,d1
+	lsl.l	d0,d7
+	move.l	d1,_r_zistepx
+	move.l	d7,_r_zistepy
+	movem.l	(sp)+,d2-d7/a3
 
 	; a_sstepxfrac, a_tstepxfrac, a_ststepxwhole
 	move.l	(sp)+,d0			; skinwidth
@@ -532,7 +492,6 @@ _D_RasterizeAliasPolySmooth
 ; loop state), which it saves.
 Rasterize
 	movem.l	d7/a2-a3,-(sp)
-	fmovem.x	fp2-fp7,-(sp)
 	move.l	_pedgetable,a6
 	move.l	ET_LEFT0(a6),a2
 	move.l	ET_LEFT1(a6),a4
@@ -545,7 +504,6 @@ Rasterize
 
 	move.l	_r_affinetridesc+ATD_SKINWIDTH,d0
 	bsr	CalcGradients
-	fmovem.x	(sp)+,fp2-fp7
 
 	move.l	_a_spans,_d_pedgespanpackage
 
@@ -777,4 +735,4 @@ LeftSection
 	section	BSS,bss
 
 	cnop	0,4
-v_p01	ds.l	1				; float: p01_minus_p21
+v_igr	ds.l	2				; CalcGradients: p01_minus_p21, R

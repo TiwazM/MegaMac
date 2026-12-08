@@ -100,10 +100,17 @@ static void VID_SetBuffers (void)
 	free (vid_buffer_mem);
 
 	// zeroed: what malloc leaves there differs per build, and -crc sees it
-	vid_buffer_mem = calloc (width * height * r_pixbytes + 15, 1);
-	vid_buffer = (byte *)(((intptr_t)vid_buffer_mem + 15) & ~(intptr_t)15);
+	vid.rowbytes = width;					// in pixels, also at 16 bpp
+	vid_buffer_mem = NULL;
+	vid_buffer = QG_DirectBuffer ((int *)&vid.rowbytes);
+	if (!vid_buffer)
+	{
+		vid_buffer_mem = calloc (width * height * r_pixbytes + 15, 1);
+		if (vid_buffer_mem)
+			vid_buffer = (byte *)(((intptr_t)vid_buffer_mem + 15) & ~(intptr_t)15);
+	}
 	zbuffer = calloc (width * height, sizeof(short));
-	if (!vid_buffer_mem || !zbuffer)
+	if (!vid_buffer || !zbuffer)
 		Sys_Error ("VID_Init: no memory for a %dx%d frame", width, height);
 
 	vid.width = vid.conwidth = width;
@@ -115,7 +122,7 @@ static void VID_SetBuffers (void)
 	vid.colormap = host_colormap;
 	vid.fullbright = 256 - LittleLong (*((int *)vid.colormap + 2048));
 	vid.buffer = vid.conbuffer = vid_buffer;
-	vid.rowbytes = vid.conrowbytes = width;	// in pixels, also at 16 bpp
+	vid.conrowbytes = vid.rowbytes;
 	
 	d_pzbuffer = zbuffer;
 

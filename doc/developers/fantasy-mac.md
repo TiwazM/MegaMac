@@ -6552,3 +6552,12 @@ bench's clocks) and the 8-word drain. tb_vramfp's HyperRAM model had to learn wh
 does - queue a read command issued while a burst is still delivered (it dropped it, and the first
 round-2 run "lost" every second fetch there). Benches: tb_vramfp, tb_vchain (the coherence cases
 included), run.sh.
+
+**Build M9-pf-R6 (2026-12-08 10:30-10:50, incremental from M8-r5i-R6 = the REF; the SCAN register +
+the prefetcher rounds 1 and 2): met timing at +0.229 ns (WHS +0.036, the HyperRAM read-capture hold
+0.252), 86,935 LUTs (r5i 84,726: +2.2k, most of it `tags_reg` - the 32 x 18-bit tag array is read at
+too many sites for a LUT RAM and Vivado dissolved it into flops with muxes, Synth 8-4767; harmless at
+28 MHz, but a tag RAM with one read port per site would be the diet), 177.5 BRAM tiles, 20 minutes.**
+The q_mem write queue has been dissolved into registers since vramfp exists (r5i's log has the same
+warning: 16 x 56 flops - one for a later diet). Saved with fw/ (`patch_firmware.sh save`). Board next:
+Speedometer 1-bit (the ROM's per-row loops), QDBench and PatCheck at 8 bit, the Quake port with SCAN.

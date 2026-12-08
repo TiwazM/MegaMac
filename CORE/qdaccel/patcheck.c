@@ -31,7 +31,7 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static Str255 report[36];
+static Str255 report[38];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -49,7 +49,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 36) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 38) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -306,11 +306,49 @@ static void RunRop(void)
    drag: a frame erased and the next drawn, hundreds of times, then the last erased - the area must
    be what it was; (c) the same with every frame drawn and erased at once. A leftover is reported
    with its position and both bytes. */
+/* the region-difference marquee WITHOUT the extension (2026-12-09): the same 300 steps from the same
+   seed as a full run's (g) (cases (b)..(e) consumed 3000 LCG steps), the ROM alone, compared at the end */
+static void RunRegionNoExt(void)
+{
+    Rect bg, r, k, prev;
+    int i, ok = 1;
+    unsigned short seed = 10657;
+    char msg[200], line[250], *q;
+    RgnHandle ra = NewRgn(), rb = NewRgn(), rd = NewRgn(), ri = NewRgn();
+    SetRect(&bg, 150, 110, 150 + 300, 110 + 250);
+    FillRect(&bg, &qd.ltGray);
+    SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
+    Keep(&bg);
+    SetRect(&prev, 200, 150, 260, 190);
+    RectRgn(ra, &prev); k = prev; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(ra, ri, ra);
+    InvertRgn(ra);
+    for (i = 0; i < 300; i++) {
+        seed = (unsigned short)(seed * 25173 + 13849);
+        r = prev; r.left += (short)(seed % 5) - 2; r.top += (short)((seed >> 7) % 5) - 2;
+        seed = (unsigned short)(seed * 25173 + 13849);
+        r.right += (short)(seed % 5) - 2; r.bottom += (short)((seed >> 7) % 5) - 2;
+        if (r.left < bg.left + 2) r.left = bg.left + 2; if (r.top < bg.top + 2) r.top = bg.top + 2;
+        if (r.right > bg.right - 2) r.right = bg.right - 2; if (r.bottom > bg.bottom - 2) r.bottom = bg.bottom - 2;
+        if (r.right - r.left < 3) r.right = r.left + 3; if (r.bottom - r.top < 3) r.bottom = r.top + 3;
+        RectRgn(rb, &r); k = r; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(rb, ri, rb);
+        XorRgn(ra, rb, rd);
+        InvertRgn(rd);
+        CopyRgn(rb, ra); prev = r;
+    }
+    InvertRgn(ra);
+    ok = Same(&bg, msg);
+    DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
+    q = Cat(line, "marquee as a region difference, 300 steps, NO extension: ");
+    if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER "); q = Cat(q, msg + 13); }
+    Say(line);
+    FillRect(&bg, &qd.white);
+}
+
 static void RunMarquee(void)
 {
     Rect bg, r, k;
     int dx, dy, i, ok = 1, n = 0;
-    unsigned short seed = 12345;
+    unsigned short seed = 12345, seedg = 0;
     char msg[200], line[250], *q;
     unsigned long c0;
     if (st->version < 5) { Say("marquee: the extension is older than version 5"); return; }
@@ -433,8 +471,11 @@ static void RunMarquee(void)
     /* (g) the marquee as a region difference: the frame of the next rect XOR the frame of the last
        as a region, inverted (InvertRgn) - a step is dots and short runs through the hook; 300
        steps, then the last frame inverted away: the area as it was; and each step's pieces
-       against the ROM's (the first 40 steps) */
+       against the ROM's (the first 40 steps). 2026-12-09: the counters say InvertRgn enters NEITHER
+       hook (0 calls, 0 XOR fills): the pieces are the ROM's own CPU read-modify-write, and the
+       controls below replay the SAME sequence (the seed saved here) */
     ok = 1; msg[0] = 0;
+    seedg = seed;
     st->enabled = 0; FillRect(&bg, &qd.ltGray);
     SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
     Keep(&bg); st->enabled = 1;
@@ -465,7 +506,7 @@ static void RunMarquee(void)
       if (ok) ok = Same(&bg, msg);
       DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
     }
-    q = Cat(line, "marquee as a region difference, 300 steps: ");
+    q = Cat(line, "marquee as a region difference, 300 steps (seed "); q = CatN(q, seedg); q = Cat(q, "): ");
     if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); }
     Say(line);
     if (!ok) { q = Cat(line, "   "); q = Cat(q, msg + 13); Say(line); }   /* the position on its own line: "at +x,y got $.. ROM $.." */
@@ -474,7 +515,7 @@ static void RunMarquee(void)
        v 3: the free run again with the extension's counters read before and after (RAM only, no
        VRAM read): XOR fills done, _BitBlt calls, the refusals by reason and the pattern gate */
     { int v;
-      for (v = 0; v < 4 && st->version >= 5; v++) {
+      for (v = 0; v < 5 && st->version >= 5; v++) {
         unsigned long wasRop = CTX_L(HWROP);
         unsigned long c0rop = CTX_L(BBROP(2)), c0calls = CTX_L(BBCALLS), c0why[8], c0gate[4], c1why[8], c1gate[4];
         int w8;
@@ -487,7 +528,8 @@ static void RunMarquee(void)
         SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
         Keep(&bg); st->enabled = 1;
         if (v == 0) CTX_L(HWROP) = 0;
-        seed = 777;
+        if (v == 4) st->enabled = 0;                            /* v 4: the extension's switch off (every hook refuses) */
+        seed = seedg;                                           /* the main run's sequence */
         SetRect(&prev, 200, 150, 260, 190);
         RectRgn(ra, &prev); k = prev; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(ra, ri, ra);
         InvertRgn(ra);
@@ -504,18 +546,19 @@ static void RunMarquee(void)
             InvertRgn(rd);
             CopyRgn(rb, ra); prev = r;
             if (v == 1) { volatile unsigned char *p = ScreenAt(10, 420 + (i % 40)); (void)p[i % 300]; }   /* a CPU read FAR from the area (window 10,420..) between steps */
-            if ((v != 3 && (i & 31) == 31) || (v == 2 && i < 48)) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }   /* v 2: a compare after each of the first 48 steps; v 3: none until the end */
+            if ((v != 3 && v != 4 && (i & 31) == 31) || (v == 2 && i < 48)) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }   /* v 2: a compare after each of the first 48 steps; v 3/4: none until the end */
         }
         InvertRgn(ra);
         if (ok) ok = Same(&bg, msg);
         CTX_L(HWROP) = wasRop;
         DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
-        q = Cat(line, v == 0 ? "  the same with every invert to the ROM: " : v == 1 ? "  the same with a CPU read far away between steps: " : v == 2 ? "  the same, compared after each of the first 48 steps: " : "  the same, counted: ");
+        if (v == 4) st->enabled = 1;
+        q = Cat(line, v == 0 ? "  hwRop 0: " : v == 1 ? "  a CPU read far away between steps: " : v == 2 ? "  compared after each of the first 48 steps: " : v == 3 ? "  counted: " : "  the extension's switch off: ");
         if (v == 3) {
             q = CatN(q, (long)(CTX_L(BBROP(2)) - c0rop)); q = Cat(q, " XOR fills of "); q = CatN(q, (long)(CTX_L(BBCALLS) - c0calls)); q = Cat(q, " calls, refused ");
             for (w8 = 0; w8 < 8; w8++) { q = CatN(q, (long)(CTX_L(BBWHY(w8)) - c0why[w8])); *q++ = ' '; }
             q = Cat(q, "gate "); for (w8 = 0; w8 < 4; w8++) { q = CatN(q, (long)(CTX_L(BBGATE(w8)) - c0gate[w8])); *q++ = ' '; } *q = 0;
-            q = Cat(q, ok ? "- as it was" : "- LEFTOVER");
+            q = Cat(q, ok ? "- as it was" : "- LEFTOVER "); if (!ok) q = Cat(q, msg + 13);
         } else if (ok) q = Cat(q, "as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg + 13); }
         Say(line);
       }
@@ -598,7 +641,7 @@ static void DrawReport(void)
     TextFont(4); TextSize(9);
     for (i = 0; i < nrep; i++) { MoveTo(16, 40 + 12 * i); DrawString(report[i]); }
     TextFont(0); TextSize(12);
-    MoveTo(16, 430); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 40 + 12 * (nrep < 32 ? 32 : nrep) + 6); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -616,13 +659,13 @@ int main(void)
     bpp = (**(**gd).gdPMap).pixelSize / 8;
     nib = ((**(**gd).gdPMap).pixelSize == 4);
     bounds = (**(**gd).gdPMap).bounds;
-    SetRect(&r, 30, 40, 30 + 460, 40 + 450);
+    SetRect(&r, 30, 40, 30 + 460, 40 + 520);
     win = NewCWindow(NULL, &r, "\pPatCheck", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
     saved = (unsigned char *)NewPtr(256L * 1024);
     st = (Gestalt(0x4D4D7164UL, &resp) == noErr && resp != 0 && ((QDState *)resp)->magic == 0x4D4D7164UL) ? (QDState *)resp : NULL;
-    if (st == NULL) Say("no QDAccel extension");
+    if (st == NULL) { Say("no QDAccel extension"); if (saved != NULL) { HideCursor(); RunRegionNoExt(); ShowCursor(); } }
     else if (saved == NULL) Say("no memory");
     else if (bpp == 0 && !nib) Say("the screen is not 4, 8 or 16 bit");
     else {

@@ -6736,4 +6736,7 @@ way) and text LOSES beyond ~10 characters: the glyph-cache blit ~3 us a glyph ag
 Next for the extension (no core build): a text length cap at 8 bit (break-even ~10-15 characters),
 re-measure the 4-bit rows (nibble text was 1.6x in November against a ROM that is now much faster),
 and re-measure Speedometer's colour rows on pf3 (pf2: 8 bit 1.56, 16 bit 1.77).
+Speedometer on pf3 (21:46, the INIT on): B&W 0.77, 2 Bit 0.68, 4 Bit 0.98, 8 Bit 1.57, 16 Bit 1.78,
+Color Ave. 1.16, Graf 0.73, CPU 2.41, integer average 2.79, FPU 1.13, headline 1.158 - pf2's run to
+the hundredth: the index fix costs nothing.
 

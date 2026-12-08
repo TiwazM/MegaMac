@@ -6843,3 +6843,23 @@ main.vhd p_sweep's hold against m_ack: a clock in which the CMD register reads n
 hold rises lets BltWait out early; (3) on the board, the control variant reading a byte FAR from the
 area between steps (does any read help, or a line of the area in the L1?).
 
+### 2026-12-09 (after midnight): the region inverts never enter the extension
+
+`tb_vblit.vhd` (the chain + rtg_blitter + avm_arbit + the HyperRAM model + the quiet condition and the
+sweep hold, a hook model writing the registers as BltFillM does) replays loops 40-63 and the erase
+(1,500 XOR fills) and PASSES at three paces - and then PatCheck's counted run said why it cannot
+reproduce: **InvertRgn enters neither hook - 0 _BitBlt calls, 0 XOR fills, 0 refusals - the pieces
+are the ROM's own CPU read-modify-write** (StdRgn's region blitter does not go through the $AB00
+trap or StdRect). So the bench replayed an actor the board never used, and the three earlier
+controls ("hwRop 0 / a read between steps / compared after each step: as it was") PROVED NOTHING:
+they restarted the LCG at 777 while the main run continues its sequence - another sequence, maybe
+benign. Fixed: the controls replay the main run's sequence (its seed saved and printed: 10657 when
+case (e) ran), a fifth control with the extension's switch off, and `RunRegionNoExt` runs the same
+300 steps from the same seed WITHOUT the INIT (PatCheck now runs that case when there is no
+extension). ISO 00:09. The two runs that decide: normal (the main line and five controls, same
+sequence) and Shift-booted (the no-extension line). If the leftover is there without the INIT, it
+is the island's CPU read-modify-write of the VRAM (the L1 / vramfp read path: a stale read written
+back) and the extension was never involved; if it is clean without the INIT but there with the
+switch off, it is the extension's presence (its hooks' entry code on every StdRect call, the
+pstack switch) - the Finder's drag goes through StdRect's frame verb, the region case does not.
+

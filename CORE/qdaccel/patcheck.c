@@ -31,7 +31,7 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static Str255 report[34];
+static Str255 report[35];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -46,7 +46,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 34) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 35) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -469,7 +469,7 @@ static void RunMarquee(void)
     /* the same run twice more as controls: every invert refused to the ROM (hwRop 0: a CPU run), and
        the blitter's run with a CPU read of the area between steps (time, and the CPU's reads) */
     { int v;
-      for (v = 0; v < 2 && st->version >= 5; v++) {
+      for (v = 0; v < 3 && st->version >= 5; v++) {
         unsigned long wasRop = CTX_L(HWROP);
         RgnHandle ra = NewRgn(), rb = NewRgn(), rd = NewRgn(), ri = NewRgn();
         Rect prev;
@@ -494,15 +494,15 @@ static void RunMarquee(void)
             XorRgn(ra, rb, rd);
             InvertRgn(rd);
             CopyRgn(rb, ra); prev = r;
-            if (v == 1) { volatile unsigned char *p = ScreenAt(bg.left, bg.top + (i % 200)); (void)p[i % 300]; }   /* a CPU read between steps */
-            if ((i & 31) == 31) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }
+            if (v == 1) { volatile unsigned char *p = ScreenAt(10, 420 + (i % 40)); (void)p[i % 300]; }   /* a CPU read FAR from the area (window 10,420..) between steps */
+            if ((i & 31) == 31 || (v == 2 && i < 48)) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }   /* v 2: a compare after each of the first 48 steps */
         }
         InvertRgn(ra);
         if (ok) ok = Same(&bg, msg);
         CTX_L(HWROP) = wasRop;
         DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
-        q = Cat(line, v == 0 ? "  the same with every invert to the ROM: " : "  the same with a CPU read between steps: ");
-        if (ok) q = Cat(q, "as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg + 5); }
+        q = Cat(line, v == 0 ? "  the same with every invert to the ROM: " : v == 1 ? "  the same with a CPU read far away between steps: " : "  the same, compared after each of the first 48 steps: ");
+        if (ok) q = Cat(q, "as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); q = Cat(q, msg + 13); }
         Say(line);
       }
     }

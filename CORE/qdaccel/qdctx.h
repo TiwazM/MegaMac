@@ -5,7 +5,7 @@
  * addresses some by offset (asserted there), PatCheck reads 836/840, and an older tool must
  * still find what it knows in a newer extension (`version` says how far the block goes:
  * 2 = up to psm, 3 = the text fields, 4 = the old-style port counters, 5 = the raster
- * operations and the hardware sweep, 6 = the glyph cache's counters, ... 11 = textMax).
+ * operations and the hardware sweep, 6 = the glyph cache's counters, ... 11 = textMax, 12 = xlog, 13/14 = syncEnd, 15 = bbShield, 16 = opMask, 17 = the pattern fills' ring entries carry the coordinate bases, 18 = the _BitBlt wrapper keeps A0, 19 = bbRet, 20 = the regions).
  */
 #ifndef MEGAMAC_QDCTX_H
 #define MEGAMAC_QDCTX_H
@@ -122,6 +122,48 @@ typedef struct Ctx {
        the blitter wins only short strings: 12 at install; the monitor's [ / ] move it, QDBench and
        TextCheck lift it for their runs */
     unsigned long textMax;
+    /* version 12 (2026-12-09): a long ring of every blit the extension did, for the Finder's marquee
+       question (pieces of the selection frame left after a drag, only with the extension): the 16-entry
+       log held only the menu bar's clock by the time it was read. [0] kind (as log) | rop << 8 | the
+       pattern inverted << 12, [1] dst, [2] w:h, [3] x as log. ctxdump.py reads it and sums the XOR
+       fills' coverage: a pixel XORed an odd number of times is a piece the extension itself left. */
+    unsigned long xlogN;
+    unsigned long xlog[1024][4];
+    /* version 13/14 (2026-12-09 night): 0 = a command runs on while QuickDraw continues (the extension
+       waits only before its NEXT command); 1 = every blit helper waits for its command to END before it
+       returns (blit.h BLT_SYNC); 2 = a call the extension hands to the ROM (StdRect, StdBits, StdText,
+       _BitBlt) waits for the blitter first, blitter-to-blitter sequences keep their overlap (version 14,
+       the default). The ring of a real Finder drag showed the marquee's strips XORed once each through
+       the hook and never erased through it: the ROM's CPU drawing raced the running command (and the
+       L1's VRAM lines, swept only at the command's end). The monitor's `w` cycles the three. */
+    unsigned long syncEnd;
+    /* version 15 (2026-12-09 night): 1 = the _BitBlt hook shields the cursor over its rectangle before its
+       blits (ShieldCursor/ShowCursor, as PatchRect/PatchBits/PatchText do); 0 = it relies on the ROM's
+       caller having done so - which StdRect does, and the region painter apparently does not: the
+       Finder's marquee pieces are the corner bits the hook paints under the pointer. The monitor's `s`. */
+    unsigned long bbShield;
+    /* version 16 (2026-12-10): per-class switches for the bisect of the Finder's marquee pieces (every
+       mechanism modelled so far passes PatCheck; the pieces survive the wait states, the cursor shield,
+       pf4's drain and the M8 cores): bit 0 the hook's solid fills, 1 its pattern fills, 2 its screen
+       copies, 3 its copies from RAM, 4 PatchRect, 5 PatchBits (text has textOn). A class switched off is
+       refused to the ROM (B_OFF / W_OFF). The monitor's keys 1..6. */
+    unsigned long opMask;
+    /* version 19 (2026-12-10): the return addresses of the last 8 _BitBlt calls whose pattern fill the
+       hook did (the trap's return on the caller's stack = the ROM's painter right after its call):
+       with the fills alone making the Finder's marquee pieces (the class bisect, key 2) and their pixels
+       equal to the ROM's (PatCheck), what the painter does after a BitBlt that did not run is the
+       question. [0] the newest. */
+    unsigned long bbRetN;
+    unsigned long bbRet[8];
+    /* version 20 (2026-12-10): the regions. QuickDraw's painters hand _BitBlt three regions in the
+       frame's arguments (rgnA $12(a6), rgnB $e(a6), rgnC $a(a6): the port's clip and visible regions
+       and the shape) and the ROM's BitBlt walks their runs through the mask machinery (SEEKMASK, the
+       STATE records); the hook filled MINRECT whole. opMask bit 6 (key 7): a call with a region that is
+       not a rectangle is refused (bbRgn counts them). bbFrm: the last 8 pattern-fill calls' frame
+       words - [0] RECTFLAG (-2) and the three handles' rgnSize, [1..3] the handles */
+    unsigned long bbRgn;
+    unsigned long bbFrmN;
+    unsigned long bbFrm[8][4];
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

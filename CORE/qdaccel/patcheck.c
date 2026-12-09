@@ -71,6 +71,7 @@ static short RowBytesOf(const Rect *r)
 
 static char *Cat(char *q, const char *s) { while (*s) *q++ = *s++; *q = 0; return q; }
 static char *CatN(char *q, long v) { Num(q, v); while (*q) q++; return q; }
+static void SayFrame2(const char *label);
 
 /* the screen's bytes under r: copied away (Keep), compared with the copy (Same: 0 and a message
    at the first difference) */
@@ -573,6 +574,144 @@ static void RunMarquee(void)
         Say(line);
       }
     }
+    /* (gg) 2026-12-09 night: the marquee the way the FINDER draws it. The ring of a real drag
+       (extension version 12, ctxdump.py) held 41 pattern XOR fills of one or two rows with the
+       inverted gray pattern and no solid invert at all, 477 pixels XORed an odd number of times:
+       the Finder paints the difference region with the gray pattern in notPatXor, and a gray
+       region paint reaches the _BitBlt hook (as calls per band), where InvertRgn above never does.
+       First one L-shaped region, the ROM's paint kept against the blitter's; then the 300-step
+       drag of (g) with PaintRgn in place of InvertRgn, the first 40 steps compared piece by piece. */
+    ok = 1; msg[0] = 0;
+    st->enabled = 0; FillRect(&bg, &qd.ltGray);
+    SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
+    Keep(&bg); st->enabled = 1;
+    PenPat(&qd.gray); PenMode(notPatXor);
+    { RgnHandle ra = NewRgn(), rb = NewRgn(), rd = NewRgn(), ri = NewRgn();
+      Rect prev;
+      SetRect(&k, 210, 140, 250, 170); RectRgn(ra, &k); SetRect(&k, 230, 160, 290, 185); RectRgn(rb, &k); UnionRgn(ra, rb, rd);
+      PaintRgn(rd); PaintRgn(rd); n = Same(&bg, msg);           /* the blitter's paint and erase cancel? (saved = the baseline) */
+      q = Cat(line, "gray notPatXor on an L-shaped region: ");
+      if (n) q = Cat(q, "cancels"); else { q = Cat(q, "does NOT cancel"); q = Cat(q, msg); }
+      msg[0] = 0;
+      st->enabled = 0; PaintRgn(rd); Keep(&bg); PaintRgn(rd); st->enabled = 1;
+      PaintRgn(rd); ok = Same(&bg, msg); PaintRgn(rd);
+      if (ok) q = Cat(q, ", matches the ROM"); else { q = Cat(q, ", FAIL"); q = Cat(q, msg); }
+      Say(line);
+      SayFrame2("the L's last call");
+      ok = 1; msg[0] = 0;
+      st->enabled = 0; FillRect(&bg, &qd.ltGray);                 /* the baseline again (the Keep above holds the painted L) */
+      SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k); Keep(&bg); st->enabled = 1;
+      PenPat(&qd.gray); PenMode(notPatXor);
+      seed = seedg;
+      SetRect(&prev, 200, 150, 260, 190);
+      RectRgn(ra, &prev); k = prev; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(ra, ri, ra);
+      PaintRgn(ra);
+      for (i = 0; i < 300 && ok; i++) {
+          seed = (unsigned short)(seed * 25173 + 13849);
+          r = prev; r.left += (short)(seed % 5) - 2; r.top += (short)((seed >> 7) % 5) - 2;
+          seed = (unsigned short)(seed * 25173 + 13849);
+          r.right += (short)(seed % 5) - 2; r.bottom += (short)((seed >> 7) % 5) - 2;
+          if (r.left < bg.left + 2) r.left = bg.left + 2; if (r.top < bg.top + 2) r.top = bg.top + 2;
+          if (r.right > bg.right - 2) r.right = bg.right - 2; if (r.bottom > bg.bottom - 2) r.bottom = bg.bottom - 2;
+          if (r.right - r.left < 3) r.right = r.left + 3; if (r.bottom - r.top < 3) r.bottom = r.top + 3;
+          RectRgn(rb, &r); k = r; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(rb, ri, rb);
+          XorRgn(ra, rb, rd);
+          if (i < 40) {
+              st->enabled = 0; PaintRgn(rd); Keep(&bg); PaintRgn(rd); st->enabled = 1;
+              PaintRgn(rd); ok = Same(&bg, msg);
+          } else PaintRgn(rd);
+          CopyRgn(rb, ra); prev = r;
+          if (i == 39) { PaintRgn(ra); Keep(&bg); PaintRgn(ra); }
+          if (i >= 40 && (i & 31) == 31) { PaintRgn(ra); ok = Same(&bg, msg); PaintRgn(ra); }
+      }
+      PaintRgn(ra);
+      if (ok) ok = Same(&bg, msg);
+      DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
+    }
+    PenNormal();
+    q = Cat(line, "marquee as a gray notPatXor region, 300 steps: ");
+    if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); }
+    Say(line);
+    if (!ok) { q = Cat(line, "   "); q = Cat(q, msg + 13); Say(line); }
+    /* (gg0) 2026-12-10: the Finder's exact call - a TINY RECT (1x1 .. 3x5) painted with gray in notPatXor
+       through PaintRect (StdRect -> the system's painter -> _BitBlt with rectangular regions): the ring of
+       a drag on version 20 showed three such calls taken by the hook, a 2x4, a 1x1 and a 1x4, and the
+       parity said exactly their 13 pixels stayed odd. Each rect: the ROM's paint kept, erased, the
+       blitter's paint compared, erased, and the area compared with the baseline */
+    ok = 1; msg[0] = 0; n = 0;
+    st->enabled = 0; FillRect(&bg, &qd.ltGray);
+    SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
+    Keep(&bg); st->enabled = 1;
+    PenPat(&qd.gray); PenMode(notPatXor);
+    for (i = 0; i < 120 && ok; i++) {
+        seed = (unsigned short)(seed * 25173 + 13849);
+        SetRect(&r, bg.left + 4 + (seed % 380), bg.top + 4 + ((seed >> 7) % 280), 0, 0);
+        seed = (unsigned short)(seed * 25173 + 13849);
+        r.right = r.left + 1 + (seed % 3); r.bottom = r.top + 1 + ((seed >> 7) % 5);
+        st->enabled = 0; PaintRect(&r); Keep(&r); PaintRect(&r); st->enabled = 1;
+        PaintRect(&r); ok = Same(&r, msg); n++;
+        if (!ok) {                                           /* every byte of the rect: the blitter's (the screen) and the ROM's (kept) */
+            static const char hx[] = "0123456789ABCDEF";
+            short yy, xx, w = RowBytesOf(&r);
+            q = Cat(line, "   rect "); q = CatN(q, r.left); *q++ = ','; q = CatN(q, r.top); *q++ = ' '; q = CatN(q, r.right - r.left); *q++ = 'x'; q = CatN(q, r.bottom - r.top);
+            q = Cat(q, " blitter:");
+            for (yy = 0; yy < r.bottom - r.top; yy++) { unsigned char *p = ScreenAt(r.left, r.top + yy); *q++ = ' '; for (xx = 0; xx < w; xx++) { *q++ = hx[p[xx] >> 4]; *q++ = hx[p[xx] & 15]; } }
+            q = Cat(q, "  ROM:");
+            for (yy = 0; yy < r.bottom - r.top; yy++) { *q++ = ' '; for (xx = 0; xx < w; xx++) { unsigned char v = saved[(long)yy * w + xx]; *q++ = hx[v >> 4]; *q++ = hx[v & 15]; } }
+            *q = 0;
+            Say(line); line[0] = 0;
+            SayFrame2("the failing call");
+        }
+        PaintRect(&r);
+        if (ok) ok = Same(&bg, msg) ? 1 : 0;
+    }
+    PenNormal();
+    q = Cat(line, "gray notPatXor tiny rects (1x1 .. 3x5) through PaintRect: ");
+    if (ok) { q = CatN(q, n); q = Cat(q, " ok"); } else { q = Cat(q, "FAIL at rect "); q = CatN(q, n); q = Cat(q, msg); }
+    Say(line);
+    /* (gg2) the same marquee with the CURSOR SHOWN on its corner, as in the Finder: the hook's blits
+       (the corner bits the ROM's region painter hands to _BitBlt) under the pointer. The mouse must
+       rest inside the area; every 16th step compared with the cursor hidden */
+    ok = 1; msg[0] = 0;
+    { Point m; GetMouse(&m);
+      if (m.h < bg.left + 20 || m.h > bg.right - 20 || m.v < bg.top + 20 || m.v > bg.bottom - 20) {
+          Say("gray marquee, the cursor on the corner: SKIPPED - rest the mouse inside the test area (the window's middle) and run again");
+      } else {
+          RgnHandle ra = NewRgn(), rb = NewRgn(), rd = NewRgn(), ri = NewRgn();
+          unsigned long c0 = CTX_L(PATFILL);
+          st->enabled = 0; FillRect(&bg, &qd.ltGray);
+          SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
+          Keep(&bg); st->enabled = 1;
+          PenPat(&qd.gray); PenMode(notPatXor);
+          SetRect(&r, m.h - 30, m.v - 30, m.h + 1, m.v + 1);
+          RectRgn(ra, &r); k = r; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(ra, ri, ra);
+          ShowCursor();
+          PaintRgn(ra);
+          for (i = 0; i < 300 && ok; i++) {
+              seed = (unsigned short)(seed * 25173 + 13849);
+              r.right = m.h + 1 + (seed % 6); r.bottom = m.v + 1 + ((seed >> 7) % 6);
+              seed = (unsigned short)(seed * 25173 + 13849);
+              r.left = r.right - 20 - (seed % 100); r.top = r.bottom - 20 - ((seed >> 7) % 70);
+              if (r.left < bg.left + 2) r.left = bg.left + 2;
+              if (r.top < bg.top + 2) r.top = bg.top + 2;
+              RectRgn(rb, &r); k = r; InsetRect(&k, 1, 1); RectRgn(ri, &k); DiffRgn(rb, ri, rb);
+              XorRgn(ra, rb, rd);
+              PaintRgn(rd);
+              CopyRgn(rb, ra);
+              if ((i & 15) == 15) { HideCursor(); PaintRgn(ra); ok = Same(&bg, msg); PaintRgn(ra); ShowCursor(); }
+          }
+          PaintRgn(ra);
+          HideCursor();
+          if (ok) ok = Same(&bg, msg);
+          PenNormal();
+          q = Cat(line, "gray marquee, 300 steps with the cursor on the corner: ");
+          if (ok) q = Cat(q, "the area is as it was"); else { q = Cat(q, "LEFTOVER at step "); q = CatN(q, i); }
+          q = Cat(q, ", "); q = CatN(q, (long)(CTX_L(PATFILL) - c0)); q = Cat(q, " pattern fills on the blitter");
+          Say(line);
+          if (!ok) { q = Cat(line, "   "); q = Cat(q, msg + 13); Say(line); }
+          DisposeRgn(ra); DisposeRgn(rb); DisposeRgn(rd); DisposeRgn(ri);
+      }
+    }
     /* (h) the menu hilite (2026-12-08 night, pf4: "QuickTime Settings" hilites to a solid black bar,
        "Sound" correctly - with version 11 strings over textMax go to the ROM): text drawn by the ROM's
        CPU path, then the item's rect inverted on the blitter at once; against the ROM doing both */
@@ -599,6 +738,25 @@ static void RunMarquee(void)
 /* the frame of the last pattern fill the extension did (psm[1]: the ROM's locals -152..-117 as
    9 longs, then the expansion's first bytes), after the first failing pattern: PATROW (-142, the
    low word of long 2), PATVMASK (-138, the low word of long 3), 16 bytes of the expansion */
+/* the same, every time, with a label and the mode words: LOCMODE (the high word of long 0), PATHPOS (the
+   high word of long 2), PATHMASK (the high word of long 3), DSTSHIFT (the low word of long 8) */
+static void SayFrame2(const char *label)
+{
+    static const char hx[] = "0123456789ABCDEF";
+    char line[200], *q;
+    unsigned long *f = (unsigned long *)((char *)st + 1388 + 100);
+    const unsigned char *x = (const unsigned char *)(f + 9);
+    int i;
+    if (st->version < 2) return;
+    q = Cat(line, "  "); q = Cat(q, label); q = Cat(q, ": LOCMODE "); q = CatN(q, (long)(f[0] >> 16));
+    q = Cat(q, " PATHPOS "); q = CatN(q, (long)(f[2] >> 16)); q = Cat(q, " PATROW "); q = CatN(q, (long)(f[2] & 0xFFFF));
+    q = Cat(q, " PATHMASK "); q = CatN(q, (long)(f[3] >> 16)); q = Cat(q, " PATVMASK "); q = CatN(q, (long)(f[3] & 0xFFFF));
+    q = Cat(q, " DSTSHIFT "); q = CatN(q, (long)(f[8] & 0xFFFF)); q = Cat(q, " exp $");
+    for (i = 0; i < 16; i++) { *q++ = hx[x[i] >> 4]; *q++ = hx[x[i] & 15]; if ((i & 3) == 3) *q++ = ' '; }
+    *q = 0;
+    Say(line);
+}
+
 static void SayFrame(void)
 {
     static int said = 0;

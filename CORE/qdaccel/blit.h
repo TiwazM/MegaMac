@@ -59,6 +59,9 @@ static inline int BltHasRop(void)
     BLT_REG(BLT_ROP) = BLT_ROP_COPY;
     return r;
 }
+#ifndef BLT_SYNC
+#define BLT_SYNC 0                 /* the extension: acc.syncEnd (version 13) - wait for the command to end */
+#endif
 static inline int BltBusy(void)    { return BLT_REG(BLT_CMD) & 1; }
 /* 2026-11-15: the nibble template (a template with BPP 0 paints a nibble a bit, for 16-colour
    text): a core with it reads TCTRL back, bits 6:0; an older core reads 0 */
@@ -122,6 +125,7 @@ static inline void BltRamCopy(unsigned long src, short sstride, unsigned long ds
     BLT_REG(BLT_HEIGHT)  = height;
     BLT_REG(BLT_MASK)    = 0xFF;
     BLT_REG(BLT_CMD)     = BLT_CMD_RAMCOPY;
+    if (BLT_SYNC) while (BLT_REG(BLT_CMD) & 1) ;
 }
 
 /* the 68040's data cache holds VRAM lines (write-through): what the blitter wrote behind a
@@ -160,6 +164,7 @@ static inline void BltFillM(unsigned long dst, short dstride, unsigned short wid
     BLT_REG(BLT_BPP)     = bpp;
     BLT_REG(BLT_MASK)    = mask;
     BLT_REG(BLT_CMD)     = BLT_CMD_FILL;
+    if (BLT_SYNC) while (BLT_REG(BLT_CMD) & 1) ;
 }
 static inline void BltFillR(unsigned long dst, short dstride, unsigned short width, unsigned short height,
                             unsigned long pat, unsigned short bpp, unsigned short rop)
@@ -189,6 +194,7 @@ static inline void BltCopyM(unsigned long src, short sstride, unsigned long dst,
     BLT_REG(BLT_HEIGHT)  = height;
     BLT_REG(BLT_MASK)    = mask;
     BLT_REG(BLT_CMD)     = BLT_CMD_COPY;
+    if (BLT_SYNC) while (BLT_REG(BLT_CMD) & 1) ;
 }
 static inline void BltCopyR(unsigned long src, short sstride, unsigned long dst, short dstride,
                             unsigned short width, unsigned short height, unsigned short rop)
@@ -250,6 +256,7 @@ static inline void BltTemplate(unsigned long src, short sstride, unsigned short 
     BLT_REG(BLT_TCTRL)   = (unsigned short)(tbit & 7);
     BLT_REG(BLT_MASK)    = 0xFF;
     BLT_REG(BLT_CMD)     = BLT_CMD_TEMPLATE;
+    if (BLT_SYNC) while (BLT_REG(BLT_CMD) & 1) ;
 }
 /* the template with the whole TCTRL word: the bit offset plus JAM2 / ODDS / ODDE; bpp 0 = the
    nibble template (width = destination BYTES, two pixels each); with BLT_TCTRL_DST2 in tctrl
@@ -278,6 +285,7 @@ static inline void BltTemplateX(unsigned long src, short sstride, unsigned short
     BLT_REG(BLT_TCTRL)   = tctrl;
     BLT_REG(BLT_MASK)    = 0xFF;
     BLT_REG(BLT_CMD)     = BLT_CMD_TEMPLATE;
+    if (BLT_SYNC) while (BLT_REG(BLT_CMD) & 1) ;
 }
 
 /* Does the template command do on this core what the model says? MegaMac had never run it

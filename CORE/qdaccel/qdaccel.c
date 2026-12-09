@@ -56,7 +56,8 @@ static void DrawContent(void)
         MoveTo(16, 38); DrawString("\pThe QDAccel extension is not installed (put it in the Extensions folder and restart;");
         MoveTo(16, 50); DrawString("\pthe mouse button held during the start skips it).");
     } else {
-        MoveTo(16, 38); DrawString(ctx->enabled ? "\pextension installed, ENABLED - click to switch it off" : "\pextension installed, OFF - click to switch it on");
+        MoveTo(16, 38); DrawString("\pextension version "); NumToString(ctx->version, s); DrawString(s);
+        DrawString(ctx->enabled ? "\p installed, ENABLED - click to switch it off" : "\p installed, OFF - click to switch it on");
         ShowCount(56, "\pflush selector", (unsigned long)ctx->flushSel);
         if (ctx->version >= 5) {
             MoveTo(240, 56);
@@ -73,6 +74,7 @@ static void DrawContent(void)
         for (i = 0; i < 14; i++) ShowCount(116 + 12 * i, whyNames[i], ctx->why[i]);
         MoveTo(240, 116); DrawString("\pverbs 0..4:");
         for (i = 0; i < 5; i++) { MoveTo(320, 116 + 12 * i); NumToString((long)ctx->verbs[i], s); DrawString(s); }
+        MoveTo(240, 174); DrawString("\pblock at $"); HexStr((unsigned long)ctx, s); DrawString(s);   /* for ctxdump.py (2026-12-09): no heap scan */
         MoveTo(240, 186); DrawString("\pStdRect at $"); HexStr((unsigned long)NGetTrapAddress(_StdRect, kToolboxTrapType), s); DrawString(s);
         MoveTo(240, 198); DrawString("\pold one at $"); HexStr((unsigned long)ctx->oldRect, s); DrawString(s);
         MoveTo(240, 222); DrawString("\pBitBlt "); NumToString((long)ctx->bbCalls, s); DrawString(s);
@@ -91,6 +93,8 @@ static void DrawContent(void)
         MoveTo(240, 210); DrawString("\pstarts "); NumToString((long)ctx->starts, s); DrawString(s);
         DrawString("\p  exit "); NumToString((long)ctx->exitWhy, s); DrawString(s);
         DrawString("\p  blits "); NumToString((long)ctx->logN, s); DrawString(s);
+        if (ctx->version >= 13) DrawString(ctx->syncEnd == 2 ? "\p  wait before the ROM draws (w)" : ctx->syncEnd == 1 ? "\p  wait at the end of every blit (w)" : "\p  NO wait (w)");
+        if (ctx->version >= 15) DrawString(ctx->bbShield ? "\p  hook shields the cursor (s)" : "\p  hook does NOT shield (s)");
         if (ctx->version >= 3) {                 /* M6.4: text, and what the _BitBlt hook refuses on the screen */
             int n = 0;
             MoveTo(16, 296); DrawString("\ptext: ");
@@ -155,7 +159,15 @@ static void DrawContent(void)
         }
     }
     TextFont(0); TextSize(12);
-    MoveTo(16, 428); DrawString("\pClick: on/off.  t: text.  +/-: shortest string.  q: quit.");
+    if (ctx != NULL && ctx->version >= 16) {
+        static const char *cls[7] = { "\p1 fills", "\p2 patterns", "\p3 copies", "\p4 RAM copies", "\p5 StdRect", "\p6 StdBits", "\p7 region check" };
+        MoveTo(16, 416); DrawString("\pkeys 1-6: ");
+        for (i = 0; i < 3; i++) { DrawString((ConstStr255Param)cls[i]); DrawString((ctx->opMask & (1UL << i)) ? "\p ON  " : "\p off  "); }
+        MoveTo(260, 416);
+        for (i = 3; i < (ctx->version >= 20 ? 7 : 6); i++) { DrawString((ConstStr255Param)cls[i]); DrawString((ctx->opMask & (1UL << i)) ? "\p ON  " : "\p off  "); }
+        if (ctx->version >= 20) { DrawString("\p refused "); NumToString((long)ctx->bbRgn, s); DrawString(s); }
+    }
+    MoveTo(16, 428); DrawString("\pClick: on/off.  t: text.  w: wait after blits.  s: shield.  1-6: classes.  q: quit.");
     if (back == NULL) DrawString("\p   (no back buffer)");
 }
 
@@ -201,6 +213,9 @@ int main(void)
                     else if (c == '-') { if (ctx->textMin > 1) ctx->textMin--; }
                     else if (c == ']' && ctx->version >= 11) { if (ctx->textMax < 255) ctx->textMax++; }
                     else if (c == '[' && ctx->version >= 11) { if (ctx->textMax > 0) ctx->textMax--; }
+                    else if ((c == 's' || c == 'S') && ctx->version >= 15) ctx->bbShield = !ctx->bbShield;
+                    else if (c >= '1' && c <= '7' && ctx->version >= 16 && (c < '7' || ctx->version >= 20)) ctx->opMask ^= 1UL << (c - '1');
+                    else if ((c == 'w' || c == 'W') && ctx->version >= 13) ctx->syncEnd = (ctx->syncEnd + 1) % (ctx->version >= 14 ? 3 : 2);
                     DrawWindow();
                     break;
                 }

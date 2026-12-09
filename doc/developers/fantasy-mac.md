@@ -6933,3 +6933,72 @@ which modes, which sizes) before another model is built. QEMU driving notes: QMP
 moves are taken as drags if sent right after a button event; the Finder's double-click needs a
 gap between the clicks; `meta_l+o` opens the selection; typing a name on the desktop launches
 whatever the typeahead lands on.
+
+### 2026-12-09 (night) / 2026-12-10: the Finder's marquee pieces - isolated to the hook's pattern fills, reproduced in PatCheck
+
+The evening's question - pieces of the selection frame left after a drag at 8 bit, only with the
+QDAccel INIT, both directions, "random" - was run down with a long ring in the extension and a
+switch per operation class. The hypotheses tried, each with its board result:
+
+- **The ring (extension version 12, `xlogN/xlog[1024][4]`, `CORE/tools/ctxdump.py`):** every blit
+  the extension does, with the raster op; the decoder diffs two readings and sums the XOR fills'
+  coverage. A drag's pattern XOR fills (the gray pattern in notPatXor, PATROW 0, 16 rows) left
+  477 of 722 pixels XORed an ODD number of times, in strips exactly where the pieces were: the
+  hook paints them once, nothing it sees erases them. The marquee's long edges never reach the hook
+  (the system's region painter draws those itself); the hook gets the corner remainders (1x1, 2x1,
+  1x4, 2x4) and, in a vertical drag, whole bottom-edge strips.
+- **PatCheck cases (all PASS with the extension):** gray notPatXor on an L-shaped region; the 300-step
+  marquee as a gray notPatXor region difference, 40 steps compared piece by piece; the same with the
+  cursor shown on the frame's corner. (The old region case used InvertRgn, which never enters either
+  hook - "0 calls" - so it had modelled nothing.)
+- **Version 13/14 `syncEnd`** (the monitor's `w`: 0 no wait, 1 every blit helper waits for its
+  command to end, 2 a call handed to the ROM waits for the blitter first): pieces in all three
+  states. The ROM-vs-blitter race is not it; 2 stays the default (cheap, correct by construction).
+- **Version 15 `bbShield`** (the _BitBlt hook shields the cursor over its rect, `s`): no change.
+- **The cores:** pieces on M9-pf3, M9-pf4 (blit-drain), M8-r5i (no VRAM prefetcher): neither
+  the prefetcher nor the drain; older than both.
+- **Version 16 `opMask`** (keys 1..6: the hook's solid fills, its pattern fills, its screen copies,
+  its RAM copies, PatchRect, PatchBits; a class off is refused to the ROM, text has `textOn`): **key 2
+  alone - the hook's pattern fills - makes the pieces, and the menus' black hilite bars with them**
+  (Steve: with 2 off the menus are fine too). Everything else on, clean.
+- **Version 17:** a pattern fill's ring entry carries MINRECT.top/left and the PixMap bounds. The
+  ROM's BitBlt takes the pattern row from MINRECT.top & 15 (ROM $2A8A0 / $2C8CC `and.w (a3),d7`) and the
+  byte phase from the device x; the hook from the device row - equal when the frame's bounds are 0,
+  which they are for the marquee (the Window Manager port), but NOT for a window with a shifted origin
+  (entry 2052: a scrolled icon window, bounds (54,-55): ROM 3 vs hook 10). A real discrepancy, to be
+  fixed (use MINRECT.top & 15 as the ROM does), not the pieces.
+- **Version 18:** the _BitBlt wrapper keeps A0 (it jumped to the ROM through A0: the ROM's routine got
+  the wrapper's jump address in A0; `_BitBlt` is an internal routine with a register interface) - the
+  target now goes through the stack. Correct by construction; did not change the pieces.
+- **Version 19 `bbRet`:** the callers of the hook's pattern fills: all $00020474 - System 7.5's
+  QuickDraw painter in the system heap (`jsr ([$1a00])`, the trap slot). Its frame holds the three
+  regions as arguments ($12 rgnA, $e rgnB, $a rgnC) and intersects their boxes into MINRECT; the
+  ROM's BitBlt applies their RUNS through its mask machinery (SEEKMASK, the STATE records at -108..-37,
+  RECTFLAG at -2 - which is garbage in these frames). The hook had filled MINRECT whole.
+- **Version 20:** the hook refuses a call whose rgnA/B/C is not a rectangle (`bbRgn`, key 7, on):
+  598 refusals in one short Finder session - a correctness fix (and the 2026-11-09 "menu hilites to a
+  black bar" may be this), and worth doing properly later (the extension walking the runs, a fill per
+  run; a hardware left/right clip per scanline after that). **Not the pieces:** the drag's three taken
+  fills (2x4, 1x1, 1x4, all regions rectangles) stayed odd, 13 pixels = the pieces.
+- **PatCheck "gray notPatXor tiny rects (1x1 .. 3x5) through PaintRect": FAIL at rect 1** - the
+  Finder's exact call (StdRect -> PatchRect refuses W_MODE untouched -> the system's painter ->
+  _BitBlt -> the hook's PatFill) reproduced in the test on the first rect, where the same fill
+  through the region painter passes. The next PatCheck (00:23 ISO) prints the failing rect's bytes
+  (blitter and ROM) and the frame words (LOCMODE, PATHPOS, PATROW, PATHMASK, PATVMASK, DSTSHIFT, the
+  expansion) of the failing call and of the L region's last call: the difference between the two
+  frames is the bug. Steve stopped for the night before that run.
+
+Also found: the PatCheck one-off ("gray, red: FAIL ... got $23 ROM $00" on pf4, 2026-12-09) is a
+FIXED pixel, local (114,130)..(116,132), on pf3 and pf4, several runs tonight, in the dither cases'
+first rects: a read-back or write-landing fault at one VRAM byte, separate from the pieces, open.
+And an idle bomb (Finder, error 10 = F-line) on pf3 with version 11 while nothing but the menu
+bar's clock (a 60x15 copy from RAM every second) ran; the trace watch cannot catch it (the freeze is
+a firmware poll, milliseconds late), its stack frame was lost to the restart.
+
+Tools of the evening: `ctxdump.py ADDR [-o this.bin] [-c previous.bin] [-f saved.bin]` (the block's
+address from the monitor's "block at $" line since the 22:32 ISO); the monitor shows the version,
+the wait and shield states and the classes; `scanheap.py` (scratch) found the block by its magic in
+~5 minutes when the monitor was older. Lessons: a PatCheck "ROM" reference goes through the patched
+traps too (a wrapper fault is invisible to it); PatCheck's keys and switches do nothing on an older
+INIT than the monitor (check the version line first); the Finder's windows have shifted origins and
+non-rectangular regions, which no PatCheck window had.

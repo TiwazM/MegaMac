@@ -39,8 +39,11 @@
 #include <Multiverse.h>
 #include <Retro68Runtime.h>
 #include <stddef.h>
-#include "blit.h"
 #include "qdctx.h"
+extern Ctx acc;
+extern unsigned long pstack[2048];   /* the entry code's private stack and slots (below) */
+#define BLT_SYNC (acc.syncEnd == 1)  /* version 13: wait for every command to end (the Finder marquee A/B) */
+#include "blit.h"
 
 /* the entry code below addresses these by offset */
 #define CTX_AT(f, n) typedef char ctx_at_##f[(offsetof(Ctx, f) == (n)) ? 1 : -1]
@@ -49,7 +52,7 @@ CTX_AT(bbPatFill, 836); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
 CTX_AT(txBlits, 2428); CTX_AT(rcCopies, 2464);     /* PatCheck reads rcCopies by offset */
-CTX_AT(textMin, 1596); CTX_AT(textMax, 2492);      /* PatCheck sets both for its menu-hilite case */
+CTX_AT(textMin, 1596); CTX_AT(textMax, 2492); CTX_AT(xlogN, 2496); CTX_AT(syncEnd, 18884); CTX_AT(bbShield, 18888); CTX_AT(opMask, 18892); CTX_AT(bbRetN, 18896); CTX_AT(bbRgn, 18932);      /* PatCheck sets both for its menu-hilite case */
 
 /* boot diagnostics (2026-11-01): three 16-bit writes into blitter registers no blit is using
    (SRC hi/lo, BG hi) - the trace ring's filter on the blitter window records them with the PC */
@@ -61,11 +64,13 @@ CTX_AT(textMin, 1596); CTX_AT(textMax, 2492);      /* PatCheck sets both for its
 
 enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 
-#define LOGOP(kind, dst, w, h, x) do { unsigned long *_l = acc.log[acc.logN & 15]; \
-    _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; } while (0)
+#define LOGOPR(kind, rop, inv, dst, w, h, x) do { unsigned long *_l = acc.log[acc.logN & 15], *_x = acc.xlog[acc.xlogN & 1023]; \
+    _l[0] = (kind); _l[1] = (dst); _l[2] = ((unsigned long)(unsigned short)(w) << 16) | (unsigned short)(h); _l[3] = (x); acc.logN++; \
+    _x[0] = (kind) | ((unsigned long)(rop) << 8) | ((unsigned long)((inv) != 0) << 12); _x[1] = _l[1]; _x[2] = _l[2]; _x[3] = _l[3]; acc.xlogN++; } while (0)
+#define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 11, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 20, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -330,7 +335,16 @@ static int OldPix(long c, int bpp, unsigned long *pix)
 /* ---------------------------------------------------------------------------- StdRect */
 /* *rom (cleared by the entry) = 1: not ours - the entry hands the call to the ROM's procedure on
    the CALLER's stack (2026-11-09; until then it was called from here, on the private stack) */
+static pascal void PatchRect0(GrafVerb verb, const Rect *r, long *rom);
+/* version 14 (2026-12-09 night): a call handed to the ROM waits for the blitter first (syncEnd 2) - the ROM
+   then draws with the CPU on bytes no command is still writing, and the L1 has been swept of its VRAM
+   lines (the sweep comes with the command's end). Blitter-to-blitter sequences keep their overlap. */
 pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
+{
+    PatchRect0(verb, r, rom);
+    if (*rom && acc.syncEnd == 2) BltWait();
+}
+static pascal void PatchRect0(GrafVerb verb, const Rect *r, long *rom)
 {
     GrafPtr gp;
     CGrafPtr port;
@@ -347,7 +361,7 @@ pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
     old = !PortColor(gp);
     acc.opCalls[0] += old;
     if (acc.rectCalls <= 6) { MARK(0xA000 + acc.rectCalls, gp); MARK(0xA100 + acc.rectCalls, acc.oldRect); }
-    if (!acc.enabled) why = W_OFF;
+    if (!acc.enabled || !(acc.opMask & 16)) why = W_OFF;   /* version 16: the class switch */
     else if (!PortScreen(gp, &scr)) { why = W_NOTSCREEN; if (old) OldOff(gp, 0); }
     else if (port->picSave != NULL || port->rgnSave != NULL || port->polySave != NULL) why = W_RECORD;
     else if (verb != paint && verb != erase && verb != fill && !(verb == invert && acc.hwRop)) why = W_VERB;
@@ -377,13 +391,13 @@ pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
 
     ShieldRect(&d, &scr);
     if (scr.nib) {
-        LOGOP(1, Shadow(&scr, d.left, d.top), d.right - d.left, d.bottom - d.top, pix);
+        LOGOPR(1, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY, 0, Shadow(&scr, d.left, d.top), d.right - d.left, d.bottom - d.top, pix);
         NibFill(&scr, d.left, d.top, d.right, d.bottom, (verb == invert) ? 15 : pix, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
     } else {
         pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
         dst = scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes
               + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
-        LOGOP(1, dst, (d.right - d.left) * scr.bpp, d.bottom - d.top, pat);
+        LOGOPR(1, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY, 0, dst, (d.right - d.left) * scr.bpp, d.bottom - d.top, pat);
         BltFillR(dst, scr.rowBytes, (unsigned short)((d.right - d.left) * scr.bpp), (unsigned short)(d.bottom - d.top), pat, scr.bpp,
                  (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
     }
@@ -396,7 +410,13 @@ pascal void PatchRect(GrafVerb verb, const Rect *r, long *rom)
 }
 
 /* ---------------------------------------------------------------------------- StdBits */
+static pascal void PatchBits0(const BitMap *src, const Rect *srcR, const Rect *dstR, INTEGER mode, RgnHandle mask, long *rom);
 pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INTEGER mode, RgnHandle mask, long *rom)
+{
+    PatchBits0(src, srcR, dstR, mode, mask, rom);
+    if (*rom && acc.syncEnd == 2) BltWait();
+}
+static pascal void PatchBits0(const BitMap *src, const Rect *srcR, const Rect *dstR, INTEGER mode, RgnHandle mask, long *rom)
 {
     GrafPtr gp;
     CGrafPtr port;
@@ -411,7 +431,7 @@ pascal void PatchBits(const BitMap *src, const Rect *srcR, const Rect *dstR, INT
     port = (CGrafPtr)gp;
     old = !PortColor(gp);
     acc.opCalls[1] += old;
-    if (!acc.enabled) why = W_OFF;
+    if (!acc.enabled || !(acc.opMask & 32)) why = W_OFF;   /* version 16: the class switch */
     else if (mask != NULL) why = W_MASK;
     else if (mode != srcCopy) why = W_MODE;
     else if (!PortScreen(gp, &ds)) { why = W_NOTSCREEN; if (old) OldOff(gp, 1); }
@@ -690,6 +710,12 @@ static int GlyphRender(struct Strike *st, CGrafPtr port, unsigned char c, Point 
     return (int)gc.nglyph++;
 }
 
+static void TextToRom(short count, Ptr textAddr, Point numer, Point denom)
+{
+    if (acc.syncEnd == 2) BltWait();                        /* version 14: the ROM's text waits for the blitter */
+    acc.oldText(count, textAddr, numer, denom);
+}
+
 pascal void PatchText(short count, Ptr textAddr, Point numer, Point denom)
 {
     GrafPtr gp;
@@ -721,11 +747,11 @@ pascal void PatchText(short count, Ptr textAddr, Point numer, Point denom)
     else if ((unsigned short)port->txFont >= 0x4000) why = T_FONT;                 /* another script's font */
     else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = T_REGION;
     else if (count < 1 || count < acc.textMin || count > 255 || (acc.textMax != 0 && count > acc.textMax)) why = T_COUNT;
-    if (why >= 0) { acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return; }
+    if (why >= 0) { acc.textWhy[why]++; TextToRom(count, textAddr, numer, denom); return; }
 
     txs.busy = 1;
     st = StrikeFor(port, &why);
-    if (st == NULL) { txs.busy = 0; acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return; }
+    if (st == NULL) { txs.busy = 0; acc.textWhy[why]++; TextToRom(count, textAddr, numer, denom); return; }
 again:
     total = 0; any = 0;
     for (i = 0; i < count; i++) {
@@ -735,10 +761,10 @@ again:
             r = GlyphRender(st, port, c, numer, denom);
             if (r < 0) {                                     /* the cache started over: the strike too */
                 st = StrikeFor(port, &why);
-                if (st == NULL) { txs.busy = 0; acc.textWhy[why]++; acc.oldText(count, textAddr, numer, denom); return; }
+                if (st == NULL) { txs.busy = 0; acc.textWhy[why]++; TextToRom(count, textAddr, numer, denom); return; }
                 goto again;
             }
-            if (r == 0) { txs.busy = 0; acc.textWhy[T_OVERFLOW]++; acc.oldText(count, textAddr, numer, denom); return; }
+            if (r == 0) { txs.busy = 0; acc.textWhy[T_OVERFLOW]++; TextToRom(count, textAddr, numer, denom); return; }
         }
         gidx[i] = (unsigned short)r;
         g = &glyphs[r];
@@ -830,6 +856,11 @@ again:
 enum { B_OFF, B_INVERT, B_MODE, B_DST, B_DEPTH, B_PATTERN, B_SRC, B_SIZE };
 enum { P_SHAPE, P_STRIDE, P_ROOM, P_WIDTH };   /* bbWhy2: why a pattern fill went to the ROM */
 
+/* version 17 (2026-12-10): the x word of a pattern fill's ring entry = the coordinate bases, for the
+   question whether the ROM's pattern row (MINRECT.top & 15, ROM $2A8A0) and the hook's (the device
+   row & 15) can differ: MINRECT.top, the PixMap's bounds.top, MINRECT.left, bounds.left, a byte each */
+#define PATPHASE(ds, mr) (((unsigned long)((mr)->top & 0xFF) << 24) | ((unsigned long)((ds)->bounds.top & 0xFF) << 16) | \
+                          ((unsigned long)((mr)->left & 0xFF) << 8) | ((unsigned long)((ds)->bounds.left & 0xFF)))
 /* ---------------------------------------------------------- pattern fills (M6.3, 2026-11-07) */
 /* The ROM's expansion (EXPAT): `rows` rows of `prow` bytes, a row = the pattern's pixels at
    the screen's depth, repeating every prow bytes; the ROM takes row (y & (rows - 1)) for the
@@ -945,7 +976,7 @@ static int PatFillNib(const Scr *ds, const Rect *mr, const unsigned char *xp, in
         sh = SHADOW_OFF + (unsigned long)y * ds->pitch + (unsigned long)px0;
         PatRun(sh, (short)sS, (unsigned short)(px1 - px0), (unsigned short)cnt, er, elen, px0, fitsS, srcS, 0, rop, 0xFF);
     }
-    LOGOP((fitsP && fitsS) ? 5 : 6, ds->off + (unsigned long)top * ds->rowBytes + dbx, px1 - px0, bot - top, ((unsigned long)rows << 16) | prow);
+    LOGOPR((fitsP && fitsS) ? 5 : 6, rop, inv, ds->off + (unsigned long)top * ds->rowBytes + dbx, px1 - px0, bot - top, PATPHASE(ds, mr));
     if (fitsP && fitsS) acc.bbPatFill++; else acc.bbPatCopy++;
     return 1;
 }
@@ -1007,12 +1038,28 @@ static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n
             BltCopyR(scr + (unsigned long)i * wb + (unsigned long)(dbx & (prow - 1)), 0, dst, (short)stride,
                     (unsigned short)w, (unsigned short)cnt, (unsigned short)rop);
     }
-    LOGOP(fits ? 5 : 6, ds->off + (unsigned long)top * ds->rowBytes + dbx, w, bot - top, ((unsigned long)rows << 16) | prow);
+    LOGOPR(fits ? 5 : 6, rop, inv, ds->off + (unsigned long)top * ds->rowBytes + dbx, w, bot - top, PATPHASE(ds, mr));
     if (fits) acc.bbPatFill++; else acc.bbPatCopy++;
     return 1;
 }
 
+static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, const PixMap *sp, const PixMap *dp);
 unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap *sp, const PixMap *dp)
+{
+    unsigned long r;
+    Scr t;
+    int sh = 0;
+    if (acc.bbShield && PixScreen(dp, &t)) {         /* version 15: the cursor shielded over the rect (the ROM's region
+                                                        painter does not do it for us; StdRect's caller did already) */
+        Rect mr = *(const Rect *)((const char *)fp + FR_MINRECT);
+        ShieldRect(&mr, &t); sh = 1;
+    }
+    r = BitBltC0(fp, srcR, dstR, sp, dp);
+    if (r != 0 && acc.syncEnd == 2) BltWait();   /* version 14: the ROM's BitBlt waits for the blitter */
+    if (sh) ShowCursor();
+    return r;
+}
+static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, const PixMap *sp, const PixMap *dp)
 {
     Scr ds, ss;
     Rect mr;
@@ -1091,8 +1138,38 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         else if (FR_W(fp, FR_SRCSHIFT) != dshift || ss.bpp != ds.bpp || ss.nib != ds.nib) why = B_DEPTH;
         else if (ds.nib && ((srcR->left ^ dstR->left) & 1)) { why = B_DEPTH; acc.nibOdd++; }   /* a nibble shift */
     }
+    {   /* version 20: the regions of the call (the frame's arguments) - recorded for pattern fills, and a
+           non-rectangular one refused when the class is on: the ROM's BitBlt applies its runs */
+        RgnHandle ra = *(RgnHandle *)((char *)fp + 0x12), rb = *(RgnHandle *)((char *)fp + 0x0E), rc = *(RgnHandle *)((char *)fp + 0x0A);
+        int nonrect = 0, k;
+        RgnHandle hs[3]; hs[0] = ra; hs[1] = rb; hs[2] = rc;
+        if (why < 0 && (mode & 8) && !solid) {
+            unsigned long *f = acc.bbFrm[acc.bbFrmN++ & 7];
+            f[0] = ((unsigned long)(unsigned short)FR_W(fp, -2) << 16);
+            for (k = 0; k < 3; k++) { f[1 + k] = (unsigned long)hs[k];
+                if ((unsigned long)hs[k] > 0x1000UL && (unsigned long)hs[k] < acc.ramTop && (unsigned long)*hs[k] > 0x1000UL && (unsigned long)*hs[k] < acc.ramTop)
+                    f[0] |= ((unsigned long)((**hs[k]).rgnSize & 0x1F)) << (5 * k); }
+        }
+        for (k = 0; k < 3; k++)
+            if ((unsigned long)hs[k] > 0x1000UL && (unsigned long)hs[k] < acc.ramTop && (unsigned long)*hs[k] > 0x1000UL && (unsigned long)*hs[k] < acc.ramTop && (**hs[k]).rgnSize != 10) nonrect = 1;
+        if (why < 0 && nonrect && (acc.opMask & 64)) { acc.bbRgn++; why = B_OFF; }
+    }
+    if (why < 0) {                                       /* version 16: the per-class switches (the bisect) */
+        if (mode & 8) { if (!(acc.opMask & (solid ? 1 : 2))) why = B_OFF; }
+        else if (!(acc.opMask & (ramsrc ? 8 : 4))) why = B_OFF;
+    }
     if (why >= 0) {
         acc.bbWhy[why]++;
+        {   /* version 13: every refusal into the long ring too - kind $20 + the reason, the mode in the rop/inv
+               byte, the destination's baseAddr (the screen or not), where and how big (the Finder marquee question:
+               who drew what; ctxdump.py prints them as "ref") */
+            unsigned long *_x = acc.xlog[acc.xlogN & 1023];
+            _x[0] = 0x20UL | (unsigned long)why | ((unsigned long)(mode & 0xFF) << 8);
+            _x[1] = (dp != NULL) ? (unsigned long)dp->baseAddr : 0;
+            _x[2] = ((unsigned long)(unsigned short)mr.left << 16) | (unsigned short)mr.top;
+            _x[3] = ((unsigned long)(unsigned short)(mr.right - mr.left) << 16) | (unsigned short)(mr.bottom - mr.top);
+            acc.xlogN++;
+        }
         if (why == B_INVERT || why == B_MODE || why == B_SRC || why == B_DEPTH) {   /* on the screen: what a raster operation would win */
             Scr t;
             if (PixScreen(dp, &t)) {
@@ -1116,8 +1193,9 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
         CopyLongs(acc.psm[ok], (const char *)fp - 152, 9);
         CopyLongs(acc.psm[ok] + 9, xp, n >= 64 ? 16 : (n + 3) / 4);   /* never past the expansion (review 2026-11-07) */
         if (!ok) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }
+        acc.bbRet[acc.bbRetN++ & 7] = pstack[0] ? *(unsigned long *)pstack[1] : 0;   /* version 19: the caller (the trap's return) */
     } else if (mode & 8) {
-        LOGOP(3, dst, w, h, pat);
+        LOGOPR(3, rop, inv, dst, w, h, pat);
         if (ds.nib) NibFill(&ds, mr.left, mr.top, mr.right, mr.bottom, pix, (unsigned short)rop);
         else BltFillR(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp, (unsigned short)rop);
         acc.bbFill++;
@@ -1128,7 +1206,7 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
             acc.bbWhy[B_SRC]++; return acc.oldBitBlt;
         }
         src = ss.off + (unsigned long)(st - ss.bounds.top) * ss.rowBytes + (unsigned long)(sl - ss.bounds.left) * ss.bpp;
-        LOGOP(ramsrc ? 8 : 4, dst, w, h, src);
+        LOGOPR(ramsrc ? 8 : 4, rop, 0, dst, w, h, src);
         if (ramsrc) {                                    /* ram-copy: the RAM address is the source, top-down (no overlap) */
             BltRamCopy(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop, (int)acc.hwRamPush);
             acc.rcCopies++;
@@ -1164,20 +1242,26 @@ unsigned long BitBltC(void *fp, const Rect *srcR, const Rect *dstR, const PixMap
    file's C code runs on the private stack: a call the patches refuse goes to the ROM's procedure
    from the entry, on the caller's stack (QuickDraw measures its stack room against the
    application heap and sets StkLowPt itself when it borrows a heap block as a stack, ROM $3796A). */
-unsigned long pstack[2048] = { 0, 0, 1, 0 }; /* 8 KB, grows down from pstack + 2048; initialised data, not
+unsigned long pstack[2048] = { 0, 0, 1, 0, 0 }; /* 8 KB, grows down from pstack + 2048; initialised data, not
                                                BSS (a flat resource has none): [0] = nest, [1] = the
                                                caller's SP, [2] nonzero so that the array is data,
-                                               [3] = StkLowPt while the sniffer is off */
+                                               [3] = StkLowPt while the sniffer is off, [4] the hook's jump target (version 18) */
 
-/* the trap's entry: registers kept (A0 is scratch), the frame and the four pointers to C */
+/* the trap's entry: EVERY register kept, A0 included (version 18, 2026-12-10: _BitBlt is QuickDraw's
+   internal routine with a register interface, not a Pascal trap - a caller may hand it something in
+   A0, and until now the wrapper jumped to the ROM through A0, so the ROM's routine got the wrapper's
+   jump address instead; the Finder's marquee pieces with every class refused were the suspect).
+   The jump target leaves the C code in D0 and reaches the ROM through the stack (push, rts), the
+   registers restored from the saved frame with a displacement movem, the private stack switched
+   back first. The frame and the four pointers go to C as before. */
 __asm__(
     "    .text\n"
     "    .globl BitBltHook\n"
     "BitBltHook:\n"
     "    tst.l acc+8\n"                    /* switched off: straight to the ROM, no stack used */
     "    bne.s 0f\n"
-    "    movea.l acc+788,%a0\n"
-    "    jmp (%a0)\n"
+    "    move.l acc+788,-(%sp)\n"         /* through the stack: A0 untouched */
+    "    rts\n"
     "0:  tst.l pstack\n"
     "    bne.s 2f\n"                       /* nested: on the current stack */
     "    move.l #1,pstack\n"
@@ -1185,7 +1269,7 @@ __asm__(
     "    clr.l 0x110\n"                    /* application heap's end) goes off BEFORE the switch and comes back AFTER it */
     "    move.l %sp,pstack+4\n"
     "    lea pstack+8192,%sp\n"
-    "    movem.l %d0-%d7/%a1-%a6,-(%sp)\n"
+    "    movem.l %d0-%d7/%a0-%a6,-(%sp)\n" /* 15 registers, 60 bytes: pstack+8132 .. pstack+8191 */
     "    move.l %a5,-(%sp)\n"
     "    move.l %a4,-(%sp)\n"
     "    move.l %a3,-(%sp)\n"
@@ -1193,16 +1277,18 @@ __asm__(
     "    move.l %a6,-(%sp)\n"
     "    jsr BitBltC\n"
     "    lea (20,%sp),%sp\n"
-    "    movea.l %d0,%a0\n"
-    "    movem.l (%sp)+,%d0-%d7/%a1-%a6\n"
-    "    movea.l pstack+4,%sp\n"
+    "    move.l %d0,pstack+16\n"           /* the target (0 = done) in the block's slot: nest is still set, so */
+    "    movem.l (%sp),%d0-%d7/%a0-%a6\n"  /* no other entry uses the private stack or the slot meanwhile */
+    "    movea.l pstack+4,%sp\n"           /* the caller's stack back, the sniffer, then the target onto it */
     "    move.l pstack+12,0x110\n"
-    "    clr.l pstack\n"
-    "    tst.l %a0\n"
+    "    tst.l pstack+16\n"
     "    beq.s 1f\n"
-    "    jmp (%a0)\n"
-    "1:  rts\n"
-    "2:  movem.l %d0-%d7/%a1-%a6,-(%sp)\n"
+    "    move.l pstack+16,-(%sp)\n"
+    "    clr.l pstack\n"
+    "    rts\n"                            /* = jmp to the ROM's routine */
+    "1:  clr.l pstack\n"
+    "    rts\n"
+    "2:  movem.l %d0-%d7/%a0-%a6,-(%sp)\n" /* nested: on the current stack, the target below the frame */
     "    move.l %a5,-(%sp)\n"
     "    move.l %a4,-(%sp)\n"
     "    move.l %a3,-(%sp)\n"
@@ -1210,11 +1296,15 @@ __asm__(
     "    move.l %a6,-(%sp)\n"
     "    jsr BitBltC\n"
     "    lea (20,%sp),%sp\n"
-    "    movea.l %d0,%a0\n"
-    "    movem.l (%sp)+,%d0-%d7/%a1-%a6\n"
-    "    tst.l %a0\n"
-    "    beq.s 1b\n"
-    "    jmp (%a0)\n");
+    "    move.l %d0,-(%sp)\n"              /* (sp) target, 4(sp) the 15 registers, 64(sp) the trap's return */
+    "    movem.l 4(%sp),%d0-%d7/%a0-%a6\n"
+    "    tst.l (%sp)\n"
+    "    beq.s 3f\n"
+    "    move.l (%sp),60(%sp)\n"           /* the target in place of the last saved register */
+    "    lea 60(%sp),%sp\n"
+    "    rts\n"
+    "3:  lea 64(%sp),%sp\n"
+    "    rts\n");
 extern void BitBltHook(void);
 
 /* the StdRect / StdBits entries (Pascal: the arguments on the caller's stack, popped by the
@@ -1499,6 +1589,9 @@ void _start(void)
     acc.textOn = (acc.tplTest == 1);                     /* on from the start since the glyph cache wins at
                                                             every length (QDBench 2026-11-15: 1 char 317 -> 164 us,
                                                             43 chars 1980 -> 749); the monitor's t switches it */
+    acc.opMask = 127;                                    /* version 16: every class on; bit 6 (version 20): the region check */
+    acc.bbShield = 1;                                    /* version 15: the hook shields the cursor itself */
+    acc.syncEnd = 2;                                     /* version 14: wait before a call goes to the ROM (1: at the end of every blit, 0: never) */
     acc.textMax = 12;                                    /* version 11 (2026-12-08): on the M9 cores the ROM's own
                                                             text is ~20x faster (QDBench at 8 bit: 43 chars ROM 90 us,
                                                             blitter 135; 10 chars 67 / 62) - longer strings go to the

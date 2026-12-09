@@ -6875,3 +6875,25 @@ copy. Next: the Shift-booted run (the no-INIT line; if it fails, the extension i
 the same PatCheck on the saved builds backwards (M8-r5c, r4b, r3b, M6-dst2 = before the M8 store
 rounds: st-acc, xst, fwd-byte/mask, walloc, dfp-col, mis-one) to find the round that brought it.
 
+
+### 2026-12-09 (morning): the extension is cleared - the leftover is the core's
+
+On M9-pf4-R6 with the 00:33 ISO (1e0f005), both decisive lines fail at the same byte: "the main
+run's history, the switch off: LEFTOVER at step 64 at +49,66" (the extension loaded, `enabled` 0,
+every hook call jumps to the ROM) and, Shift-booted with PatCheck copied to the hard disk (a Shift
+boot has no CD-ROM driver), "the main run's history, NO extension: LEFTOVER". So the pieces are a
+CORE bug in the CPU's path to the VRAM, reached by a sequence of pure CPU reads and read-modify-
+writes (0 hook calls, no blitter command) after a history of 75 KB area reads. The same run also
+showed a NEW, one-off failure in a case that had passed 82/82 on every run: "gray, red: FAIL rect
+22,120 at +92,10 got $23 ROM $00" - the expansion ($23002300 / 00230023) says that byte (even row,
+even column) is $23, so the blitter's fill was right and the ROM's own CPU fill or its read-back
+produced the wrong byte. Same class: the CPU's view of the VRAM stale, intermittently.
+
+What the chain benches (tb_vstress, tb_vchain, tb_vblit) cannot see: the island's L1 holds VRAM
+lines write-through, and a store reaches the VRAM by one of two paths - the fast port `fpv` for
+accesses that fit (bytes, words not at 3 mod 4, aligned longwords) and the 16-bit Macintosh bus
+through mac_bus into vramfp's `c_` port for the rest. A fill of an L1 line (the fast port) can
+overtake an older store to that line on the slow path, so the line comes in with pre-store data
+and every later read-modify-write of it writes the stale byte back; whether the line is resident
+depends on the history. A hypothesis, not a finding: the ladder first (pf3 = no drain, same
+prefetcher; M8-r5i = no prefetcher), then a bench of the island with a VRAM model on BOTH ports.

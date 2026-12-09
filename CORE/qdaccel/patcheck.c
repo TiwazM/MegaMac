@@ -335,6 +335,7 @@ static void RunRegionNoExt(void)
         if (i < 40) { InvertRgn(rd); Keep(&bg); InvertRgn(rd); InvertRgn(rd); ok = Same(&bg, msg); }   /* the main run's history */
         else InvertRgn(rd);
         CopyRgn(rb, ra); prev = r;
+        if (i == 39) { InvertRgn(ra); Keep(&bg); InvertRgn(ra); }   /* the baseline again WITHOUT a frame (the Keeps above hold the step's frame) */
         if (i >= 40 && (i & 31) == 31 && ok) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }
         if (!ok) break;
     }
@@ -503,6 +504,9 @@ static void RunMarquee(void)
               if (!ok) { q = Cat(msg + 0, ""); }
           } else InvertRgn(rd);
           CopyRgn(rb, ra); prev = r;
+          if (i == 39) { InvertRgn(ra); Keep(&bg); InvertRgn(ra); }   /* the baseline again WITHOUT a frame: the Keeps above hold the step's
+                                                                          frame, and the first compare below (step 63, said as 64) found frame
+                                                                          39's pixel in it - the 2026-12-08/09 "LEFTOVER", on QEMU too */
           if (i >= 40 && (i & 31) == 31) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }
       }
       InvertRgn(ra);
@@ -549,6 +553,7 @@ static void RunMarquee(void)
             if (v == 4 && i < 40) { InvertRgn(rd); Keep(&bg); InvertRgn(rd); InvertRgn(rd); ok = Same(&bg, msg); }   /* v 4: the main run's history, the switch off */
             else InvertRgn(rd);
             CopyRgn(rb, ra); prev = r;
+            if (v == 4 && i == 39) { InvertRgn(ra); Keep(&bg); InvertRgn(ra); }   /* the baseline without a frame, as in the main run */
             if (v == 1) { volatile unsigned char *p = ScreenAt(10, 420 + (i % 40)); (void)p[i % 300]; }   /* a CPU read FAR from the area (window 10,420..) between steps */
             if ((v != 3 && (i & 31) == 31 && !(v == 4 && i < 40)) || (v == 2 && i < 48)) { InvertRgn(ra); ok = Same(&bg, msg); InvertRgn(ra); }   /* v 2: a compare after each of the first 48 steps; v 3: none until the end */
         }

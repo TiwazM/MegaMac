@@ -6897,3 +6897,39 @@ overtake an older store to that line on the slow path, so the line comes in with
 and every later read-modify-write of it writes the stale byte back; whether the line is resident
 depends on the history. A hypothesis, not a finding: the ladder first (pf3 = no drain, same
 prefetcher; M8-r5i = no prefetcher), then a bench of the island with a VRAM model on BOTH ports.
+
+### 2026-12-09 (evening): the "leftover" was PatCheck's own baseline - the core is cleared, the Finder's pieces are open again
+
+M5-sonic10-R6 (7 November: before the M8 rounds, the prefetcher, the ROPs) showed the same
+LEFTOVER at step 64, +49,66 - and so did QEMU's Quadra 800 (`~/megamac-builds/quake-test`, the
+29 October disk clone without the INIT, PatCheck copied in with `hcopy -m`, driven over QMP):
+"the main run's history, NO extension: LEFT...". A real QuickDraw with no MegaMac hardware under
+it fails the same byte at the same step, so the sequence itself was wrong. It was: the history
+phase's `InvertRgn(rd); Keep(&bg); InvertRgn(rd); InvertRgn(rd); Same` keeps the area WITH the
+step's frame in it (the per-step comparison of the blitter's pieces against the ROM's needs that),
+and the last of those Keeps, at step 39, became the baseline of the free phase - whose first
+compare at step 63 (said as 64 by the loop's increment) erases the current frame and compares a
+bare background against a baseline holding frame 39. The "leftover" was frame 39's pixel in the
+baseline: deterministic, the same byte on every core, passed by every control without an in-loop
+Keep, and reproduced in QEMU. Fix (patcheck.c, all three runs): after step 39 the baseline is
+kept again with the frame inverted away; QEMU says "as it was" with it.
+
+So: every conclusion of the 2026-12-08 (late night), the 2026-12-09 (after midnight) and the
+2026-12-09 (morning) entries that rests on the region case is withdrawn - no history-dependent
+VRAM staleness has been shown, the island's two write paths are not a suspect on this evidence,
+and the bisect ladder is moot. blit-drain (pf4) stays as a correct tightening of the blitter's
+start condition, but it was never the Finder's bug. What stands: Steve sees the Finder's marquee
+pieces WITH the INIT and not without (his observation, now unchallenged), PatCheck's marquee
+cases (a)..(h) all pass on the blitter, so the Finder's drag does something none of them models.
+And one real oddity from the 20:xx pf4 run: "gray, red: FAIL rect 22,120 at +92,10 got $23 ROM
+$00" once, in a case that passed 82/82 before and after - the expansion says $23, so the ROM's
+fill or its read-back had a wrong byte; unexplained, to be watched (a repeat would be the first
+genuine CPU-side VRAM mismatch).
+
+Next for the Finder's pieces: the extension's own evidence - the blit log (`log[16][4]`), the
+refusal ring (`bbRing`) and the counters right after a drag that left pieces (QDAccel the monitor,
+photographed), to see what the Finder's marquee really calls (StdRect frame verb? a region?
+which modes, which sizes) before another model is built. QEMU driving notes: QMP relative mouse
+moves are taken as drags if sent right after a button event; the Finder's double-click needs a
+gap between the clicks; `meta_l+o` opens the selection; typing a name on the desktop launches
+whatever the typeahead lands on.

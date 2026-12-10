@@ -165,7 +165,7 @@ typedef struct Ctx {
     unsigned long bbFrmN;
     unsigned long bbFrm[8][4];
     unsigned long bbColor;         /* version 22: copies refused because the port's colours would colourise the source */
-    unsigned long cpyFrm[256];     /* version 25: the BitBlt frame fp-0x470 .. fp-0x74 at the last COPY the hook judged (PatCheck
+    unsigned long cpyFrm[256];     /* version 25: the BitBlt frame fp-0x260 .. fp-0x64 (128 longs; the rest unused) at the last COPY the hook judged (PatCheck
                                       diffs a plain copy's against a colourised one's to find the ROM's colourising flag) */
     unsigned long plainSmp[4];     /* version 24: the last port PortPlain judged NOT plain - the port, portVersion:fgColor's index,
                                       rgbFgColor red:green, rgbBkColor red:green (PatCheck 18:58 refused every copy of its own port) */

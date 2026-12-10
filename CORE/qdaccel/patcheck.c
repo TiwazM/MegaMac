@@ -236,13 +236,13 @@ static void RunGWorld(void)
             static const char hx[] = "0123456789ABCDEF";
             int b, nd = 0, k; unsigned long v, w;
             q = Cat(line, "   frame longs differing, colourised vs plain (offset: colourised plain):");
-            for (b = 0; b < 256 && nd < 28; b++) {
+            for (b = 0; b < 128 && nd < 28; b++) {
                 v = CTX_L(CPYFRM(b)); w = frmPlain[b];
                 if (v == w) continue;
-                if (b >= 0xF0 && b <= 0xFF) continue;             /* MINRECT and the rect copies: different rects */
+                if (b >= 0x78 && b <= 0x7F) continue;             /* -$80..-$64: MINRECT and the rect copies: different rects */
                 nd++;
                 if ((nd & 7) == 1 && nd > 1) { *q = 0; Say(line); q = Cat(line, "     "); }
-                *q++ = ' '; *q++ = '-'; *q++ = '$'; { long o = 0x470 - 4 * b; *q++ = hx[(o >> 8) & 15]; *q++ = hx[(o >> 4) & 15]; *q++ = hx[o & 15]; } *q++ = ':';
+                *q++ = ' '; *q++ = '-'; *q++ = '$'; { long o = 0x260 - 4 * b; *q++ = hx[(o >> 8) & 15]; *q++ = hx[(o >> 4) & 15]; *q++ = hx[o & 15]; } *q++ = ':';
                 for (k = 28; k >= 0; k -= 4) *q++ = hx[(v >> k) & 15]; *q++ = '/';
                 for (k = 28; k >= 0; k -= 4) *q++ = hx[(w >> k) & 15];
             }
@@ -353,7 +353,7 @@ static void RunRop(void)
                 }
             if (ok) { SetRect(&r, 161, 121, 161 + 257, 121 + 203); ok = CheckRop(&r, kind, kind == 1 ? pm[m] : sm[m], msg); n++; }
             if (kind == 0 && m == 1) { RGBForeColor(&blk); RGBBackColor(&wht); }
-            if (kind == 2 && m == 2 && st->version >= 25) { int b; for (b = 0; b < 256; b++) frmPlain[b] = CTX_L(CPYFRM(b)); }
+            if (kind == 2 && m == 2 && st->version >= 25) { int b; for (b = 0; b < 128; b++) frmPlain[b] = CTX_L(CPYFRM(b)); }
             if (kind == 2 && m == 2 && st->version >= 24 && st->version < 25 && CTX_L(PLAINSMP(0)) != 0) {   /* version 24: what the hook saw of the port */
                 static const char hx[] = "0123456789ABCDEF"; int b; unsigned long v;
                 char *p = Cat(line, "   the hook's last port not plain: port $");

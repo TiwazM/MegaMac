@@ -1140,7 +1140,9 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
         }
     }
     if (why < 0 && !(mode & 8)) {                        /* a copy: screen to screen, same depth */
-        CopyLongs(acc.cpyFrm, (const char *)fp - 0x470, 256);   /* version 25: the frame, for PatCheck's diff */
+        CopyLongs(acc.cpyFrm, (const char *)fp - 0x260, 128);   /* version 25: the frame (the ROM's BitBlt uses down to -$250), for
+                                                                   PatCheck's diff; the first version read 0x470 below a6 and PatCheck
+                                                                   died at its launch with an address error (19:20) */
         if (!PortPlain()) { why = B_SRC; acc.bbColor++; }  /* version 22: the ROM colourises the source. WRONG PORT: the hook runs under
                                                               the ROM's own port ($1ADD0, white on black) - PatCheck 19:06; the frame
                                                               snapshot above is the way to the ROM's flag (version 25) */

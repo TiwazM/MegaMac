@@ -70,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 #define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 20, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 21, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -1109,11 +1109,10 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
         } else if (ds.nib) {                               /* 4 bit: one pixel value = every byte the same nibble twice */
             for (i = 0; i < n; i++) if (xp[i] != xp[0]) { solid = 0; break; }
             if ((xp[0] >> 4) != (xp[0] & 15)) solid = 0;
-            if (solid) { pix = xp[0] & 15; if (inv) pix ^= 15; }
+            if (solid) pix = xp[0] & 15;                   /* the expansion is already inverted for a not- mode (version 21) */
         } else {
             for (i = 0; i < n; i++) if (xp[i] != xp[i % ds.bpp]) { solid = 0; break; }
             if (solid) { pix = (ds.bpp == 1) ? xp[0] : (((unsigned long)xp[0] << 8) | xp[1]);
-                         if (inv) pix ^= (ds.bpp == 1) ? 0xFF : 0xFFFF;
                          pat = (ds.bpp == 1) ? (pix << 24) : (pix << 16); }
         }
     }
@@ -1189,7 +1188,15 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
     h = (short)(mr.bottom - mr.top);
     dst = ds.off + (unsigned long)(mr.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(mr.left - ds.bounds.left) * ds.bpp;
     if ((mode & 8) && !solid) {
-        int ok = PatFill(&ds, &mr, xp, n, prow, &pwhy, rop, inv);
+        /* version 21 (2026-12-10): the expansion is taken AS IT IS for a not- mode too. The ROM's expander
+           inverts the pattern into EXPAT for notPatCopy..notPatBic (INVERTFLAG is read at ROM $2A86A and
+           used by the SOURCE path only; the pattern path at $2A89E takes EXPAT[MINRECT.top & 15] unchanged),
+           so the hook's own inversion since 2026-11-14 (hwRop) made every not- pattern fill the pattern's
+           complement: the Finder's gray notPatXor marquee was drawn by the hook and erased by the ROM
+           (or the other way round) wherever one of the two calls was refused, and the two XORs did not
+           cancel - the 'marquee pieces' of 2026-12-09. PatCheck 18:17: the tiny rect's bytes 00 FF 00
+           against the ROM's FF 00 FF, the frame's expansion $00FF00FF... with LOCMODE 14. */
+        int ok = PatFill(&ds, &mr, xp, n, prow, &pwhy, rop, 0);
         CopyLongs(acc.psm[ok], (const char *)fp - 152, 9);
         CopyLongs(acc.psm[ok] + 9, xp, n >= 64 ? 16 : (n + 3) / 4);   /* never past the expansion (review 2026-11-07) */
         if (!ok) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }

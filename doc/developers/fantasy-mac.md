@@ -7015,3 +7015,33 @@ the Finder's tiny gray notPatXor rects through PaintRect match the ROM pixel for
 around, on the blitter - what the Finder does differently remains (its windows' shifted origins, the
 row phase rule, the regions the hook refuses since v20), the next run is the fixed PatCheck and then a
 drag with the ring (`ctxdump.py`) against the leftover pieces' positions.
+
+**2026-12-10 (18:26): THE MARQUEE PIECES - the hook inverted a not- mode's pattern a second time.**
+The fixed PatCheck (18:17 ISO, pf4, version 20) printed the tiny rect's bytes: `rect 496,175 1x3
+blitter: 00 FF 00  ROM: FF 00 FF`, every byte the complement, with the failing call's frame `LOCMODE
+14 PATHPOS 14 PATROW 0 PATHMASK 4 PATVMASK 63 DSTSHIFT 3`, expansion `$00FF00FF FF00FF00 00FF00FF
+FF00FF00` - and the L region's last call (which matched) `LOCMODE 10 ...`, expansion `$FF00FF00
+00FF00FF ...`. Gray's row 0 is $FF00FF00 at 8 bit (bit 1 = the foreground, black = $FF), so the
+expansion of the notPatXor call is the INVERTED pattern: the ROM's expander folds the "not" of
+notPatCopy..notPatBic into EXPAT. The ROM's BitBlt (capstone over `quadra800.rom`): $2A86A reads
+INVERTFLAG (-$1C8) into d7 and branches on mode bit 3; the PATTERN path at $2A89E overwrites d7 with
+`MINRECT.top & 15` and takes `EXPAT[d7]` unchanged, line after line (`addq #1,d7; andi #$f,d7` at
+$2AB7E) - INVERTFLAG serves the SOURCE path only. The hook (since hwRop, 2026-11-14: "a notPat* mode
+inverts the pattern first") XORed the expansion with $FF again, so every not- pattern fill it took was
+the pattern's complement. Why that looked right for a month: a notPatXor marquee drawn AND erased by
+the hook cancels either way; the pieces appeared exactly where one of the two calls went to the ROM
+(a region call since v20, the cursor's shield, a refusal) and the other to the hook - gray XOR ~gray =
+every pixel set, a solid or dotted piece of the frame. The menus' black bars were the same double
+inversion on a not- fill. The L region matched because its calls arrived as patXor (LOCMODE 10, the
+plain expansion): the region painter normalises the mode, the rect painter does not.
+Fix = version 21: the expansion is taken as it is (`PatFill(..., 0)`, the solid pixel too), `inv` stays
+a logged attribute; PatCheck's PaintRect cases cover the four not- modes with the cross pattern (one
+report line). Lesson: a mode's "not" is not the hook's to apply - the frame holds what the ROM draws
+with; and a test that only pairs the hook with itself (draw + erase) proves nothing about the phase.
+Open from the same screen: the fixed-pixel one-off at local (114,130) (`gray: FAIL rect 26,120 at
++89,7 got $FF ROM $00`, `gray, red ... +92,4 got $23`), the region calls (v20 refuses them, the
+Finder's marquee as a region difference goes to the ROM; v21 could take them again now that the
+hook's fills are right - the pieces were never the regions' doing), the row phase for shifted origins
+(MINRECT.top & 15 against the device row: equal when bounds.top is a multiple of 16, which a window's
+never is - an open question for period-16 patterns, not for gray's period 2 where parity suffices...
+bounds.top odd flips it: a window at an odd y draws gray dithers through the hook one row off).

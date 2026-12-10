@@ -618,16 +618,19 @@ verbatim so upstream merges stay easy:
   2026-10-27). Now one write port (`v_cwe/v_cwa/v_cwd`), LUT RAM as intended, ~14k LUTs less; rule:
   grep every build log for `Synth 8-4767` (QNICE's uart ring buffer is the one expected hit). History
   "2026-12-06 (afternoon)".
-- **Finder marquee pieces (2026-12-09/10, open, isolated):** pieces of the gray XOR selection frame after a
-  drag, only with the QDAccel INIT, every core: the class bisect (extension version 16+, the monitor's keys
-  1-7) names the hook's PATTERN FILLS alone (key 2 off = clean, the menus' black bars too); reproduced as
-  PatCheck "gray notPatXor tiny rects through PaintRect: FAIL at rect 1" - which was the TEST's (12-10 evening:
-  an in-loop Keep overwrote the area baseline, as in the region case; a second keep buffer now), so those
-  rects MATCH the ROM on the blitter and the Finder's difference is still open (shifted origins, the row
-  phase, the regions v20 refuses) - next: a drag with the ring (`ctxdump.py`) against the pieces' positions. Landed meanwhile: v18 the _BitBlt wrapper keeps A0; v20 refuses calls with a non-rect rgnA/B/C
-  (the ROM applies the runs); v12+ the 1024-entry blit ring read by `CORE/tools/ctxdump.py` (the block's
-  address on the monitor). To fix too: the pattern row phase = MINRECT.top & 15 as the ROM's, not the device
-  row (differs in windows with a shifted origin). History "2026-12-09 (night) / 2026-12-10".
+- **Finder marquee pieces (2026-12-09/10) - FOUND 2026-12-10 18:26, extension version 21 (to be board-confirmed):**
+  the `_BitBlt` hook inverted a not- mode's pattern a SECOND time (hwRop, 2026-11-14): the ROM's expander
+  already folds notPatCopy..notPatBic into EXPAT and the ROM's pattern path ($2A89E) takes `EXPAT[MINRECT.top
+  & 15]` unchanged (INVERTFLAG serves the source path only), so every not- pattern fill the hook took was the
+  complement - the gray notPatXor marquee cancelled only while BOTH calls went the same way (hook or ROM), and
+  a refused half (a region call since v20, the shield, a tiny rect) left gray XOR ~gray = a solid piece; the
+  menus' black bars likewise. Found by PatCheck's tiny-rect bytes (`00 FF 00` vs the ROM's `FF 00 FF`) and the
+  frame's expansion `$00FF00FF...` at LOCMODE 14 (the 00:23 "FAIL at rect 1" was the test's own in-loop Keep, fixed
+  first). v21: the expansion as it is; PatCheck's PaintRect cases cover the four not- modes. Also landed: v18
+  the _BitBlt wrapper keeps A0; v20 refuses non-rect rgnA/B/C (the regions can come back now); the 1024-entry
+  blit ring (`CORE/tools/ctxdump.py`), the monitor's version/wait/shield/class lines. Open: the row phase for
+  windows at an odd y (MINRECT.top & 15 vs the device row), the fixed pixel at local (114,130) in PatCheck's
+  dither cases. History "2026-12-09 (night) / 2026-12-10" and "2026-12-10 (18:26)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

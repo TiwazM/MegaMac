@@ -274,17 +274,19 @@ static int CheckRop(const Rect *r, int kind, short mode, char *msg)
 
 static void RunRop(void)
 {
-    static const short pm[3] = { patOr, patXor, patBic }, sm[3] = { srcOr, srcXor, srcBic };
-    static const char *pn[3] = { "patOr", "patXor", "patBic" }, *sn[3] = { "srcOr", "srcXor", "srcBic" };
+    static const short pm[7] = { patOr, patXor, patBic, notPatCopy, notPatOr, notPatXor, notPatBic }, sm[3] = { srcOr, srcXor, srcBic };
+    static const char *pn[7] = { "patOr", "patXor", "patBic", "notPatCopy", "notPatOr", "notPatXor", "notPatBic" }, *sn[3] = { "srcOr", "srcXor", "srcBic" };
     Rect r;
-    int kind, m, dx, dy, ok, n;
+    int kind, m, dx, dy, ok, n, nn = 0, nfail = 0;
+    long nb = 0;
     char msg[200], line[250], *q;
     unsigned long c0[4];
     RGBColor red = { 0xFFFF, 0, 0 }, blue = { 0, 0, 0xFFFF }, blk = { 0, 0, 0 }, wht = { 0xFFFF, 0xFFFF, 0xFFFF };
     if (st->version < 5) { Say("raster operations: the extension is older than version 5"); return; }
     if (CTX_L(HWROP) == 0) Say("raster operations: this core's blitter has none (the lines below stay with the ROM)");
     for (kind = 0; kind < 3; kind++)
-        for (m = 0; m < (kind ? 3 : 2); m++) {        /* kind 0 twice: black on white, then red on blue */
+        for (m = 0; m < (kind == 1 ? 7 : kind ? 3 : 2); m++) {   /* kind 0 twice: black on white, then red on blue; kind 1 also
+                                                                   the four not- modes (version 21: the hook inverted the expansion AGAIN) */
             ok = 1; n = 0; msg[0] = 0;
             if (kind == 0 && m == 1) { RGBForeColor(&red); RGBBackColor(&blue); }
             c0[1] = CTX_L(BBROP(1)); c0[2] = CTX_L(BBROP(2)); c0[3] = CTX_L(BBROP(3));
@@ -295,6 +297,12 @@ static void RunRop(void)
                 }
             if (ok) { SetRect(&r, 161, 121, 161 + 257, 121 + 203); ok = CheckRop(&r, kind, kind == 1 ? pm[m] : sm[m], msg); n++; }
             if (kind == 0 && m == 1) { RGBForeColor(&blk); RGBBackColor(&wht); }
+            if (kind == 1 && m >= 3) {                       /* the four not- modes on one line (the report's height) */
+                nn += n; nb += CTX_L(BBROP(1)) - c0[1] + CTX_L(BBROP(2)) - c0[2] + CTX_L(BBROP(3)) - c0[3];
+                if (!ok) { q = Cat(line, "PaintRect "); q = Cat(q, pn[m]); q = Cat(q, ": FAIL"); q = Cat(q, msg); Say(line); nfail++; }
+                if (m == 6 && !nfail) { q = Cat(line, "PaintRect notPatCopy/Or/Xor/Bic: "); q = CatN(q, nn); q = Cat(q, " rects ok, "); q = CatN(q, nb); q = Cat(q, " on the blitter"); Say(line); }
+                continue;
+            }
             q = Cat(line, kind == 0 ? (m ? "InvertRect, red on blue" : "InvertRect") : kind == 1 ? "PaintRect " : "CopyBits ");
             if (kind) q = Cat(q, kind == 1 ? pn[m] : sn[m]);
             q = Cat(q, ": ");

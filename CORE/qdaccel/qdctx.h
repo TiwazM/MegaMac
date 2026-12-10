@@ -5,7 +5,7 @@
  * addresses some by offset (asserted there), PatCheck reads 836/840, and an older tool must
  * still find what it knows in a newer extension (`version` says how far the block goes:
  * 2 = up to psm, 3 = the text fields, 4 = the old-style port counters, 5 = the raster
- * operations and the hardware sweep, 6 = the glyph cache's counters, ... 11 = textMax, 12 = xlog, 13/14 = syncEnd, 15 = bbShield, 16 = opMask, 17 = the pattern fills' ring entries carry the coordinate bases, 18 = the _BitBlt wrapper keeps A0, 19 = bbRet, 20 = the regions).
+ * operations and the hardware sweep, 6 = the glyph cache's counters, ... 11 = textMax, 12 = xlog, 13/14 = syncEnd, 15 = bbShield, 16 = opMask, 17 = the pattern fills' ring entries carry the coordinate bases, 18 = the _BitBlt wrapper keeps A0, 19 = bbRet, 20 = the regions, 21 = a not- mode's expansion is not inverted again).
  */
 #ifndef MEGAMAC_QDCTX_H
 #define MEGAMAC_QDCTX_H

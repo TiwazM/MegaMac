@@ -7134,3 +7134,10 @@ runs under the application's port). PatCheck prints the word for the hilite and 
 on the board: the CopyBits ROP lines back to 16 on the blitter, the GWorld copies on the blitter, the
 menu hilite still left to the ROM with its word $0001. The odd-y gray pixel: "+92,9 got $00 ROM $FF"
 with NO "STALE READ" - the screen byte really is $00 after the blitter's pass; open.
+**Board-confirmed 21:20 (PatCheck on v27):** CopyBits srcOr/srcXor/srcBic 16 of 16 on the blitter, 0 refused;
+GWorld copy 15 on the blitter; the menu hilite ok, left to the ROM; "colourising word -$104: hilite $0001
+plain $0000". The one open line: "window at an odd y, gray: FAIL rect 26,120 at +88,8 got $FF ROM $15" -
+this time the ROM side holds the odd byte, $15, which is no gray value at all: the byte PatCheck KEPT
+after the ROM's pass was not the ROM's fill (the stale-read check covers only the blitter pass's read).
+The place is the same again, local (114,128). Next instrument: on a mismatch repeat the case and read the
+kept byte's place twice after an eviction in BOTH passes.

@@ -631,7 +631,13 @@ verbatim so upstream merges stay easy:
   blit ring (`CORE/tools/ctxdump.py`), the monitor's version/wait/shield/class lines. **v22 = the menus' black
   bars:** the hook's copies (screen and RAM sources) and PatchBits' colour ports stay with the ROM when the port's
   foreground is not black or its background not white - CopyBits COLOURISES the source then (the MDEF's hilite: a
-  black fill, the item's cached image in srcOr with white on black); `bbColor` counts them. v23 (18:46, board-confirmed 18:55): the pattern
+  black fill, the item's cached image in srcOr with white on black); `bbColor` counts them. **v27 (21:16, board-
+  confirmed 21:20):** the judge is the BitBlt frame's own word at -$104 (the ROM's colour setup $2EC96 writes
+  "foreground not black" / "background not white", the dispatch $2A84E colourises when nonzero), NOT GetPort -
+  under the hook that is the ROM's port, and v22..26 refused every copy from a colour port (CopyBits 0 of 16 on
+  the blitter). Lesson of the day: three "unknown has unexpectedly quit" crashes blamed on the INIT were
+  PatCheck's own stack-line overflow; the block read over serial (`ramdump` for 'MMqd', `ctxdump`) shows where
+  a run stopped - read its `xlog:` ring, not the `log:` one (history 2026-12-10 21:05). v23 (18:46, board-confirmed 18:55): the pattern
   rows aligned to the port's LOCAL origin as the ROM's (`EXPAT[MINRECT.top & 15]`), not the device row - one
   row off in every window at an odd y before; PatCheck "window at an odd y" cases. Open: the fixed pixel at
   local (114,130) in PatCheck's dither cases; the region calls v20 refuses. History "2026-12-09 (night) / 2026-12-10" and "2026-12-10 (18:26)".

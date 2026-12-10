@@ -7163,3 +7163,22 @@ coherence watches the island's write stream - do BOTH write paths, the fast port
 cycles, reach it?), or a read issued while the scaler's burst holds the HyperRAM (tb_vchain models the
 chain without the scaler's bursts). Next: a CPU-only VRAM read-back stress at that offset range on the
 board (BlitTest), then tb_vchain with a scaler-like burst client.
+**22:05, the 21:34 PatCheck (the window inside the screen):** CopyBits srcOr/srcXor/srcBic 16 of 16 on the
+blitter, GWorld 15 of 15, the hilite left to the ROM - the corner finding confirmed. The pixel three
+times in one run, and now its value tells where it comes from: "gray, red: FAIL rect 24,120 at +99,5 got
+$23 ROM $FF evicted $23 flushed $23 repeat: ROM $23 blitter $23" - $FF is the black of the gray tests
+before, i.e. the content the place held BEFORE the ROM's red fill; "PaintRect patOr: ... got $FF ROM $DC"
+- $DC is no result of a cross ORed over gray, it is the red-on-blue inverts' leftover from the test
+before; "patBic: ... got $00 ROM $FF" the row below it. So the FIRST read after the ROM's CPU fill returns
+the pre-fill content of that place, i.e. the CPU's read passes its own earlier write (or is served from a
+copy fetched before the write landed), while the next read, microseconds later, is right. Screen places
+this run: (139,149), (256,170), (256,171) = VRAM offsets 0x1E4CB, 0x22980, 0x22CC0 (+0xE00) - so NOT
+one address range after all (the 128 KB idea of 21:50 falls), but always in the first rows of a rect the
+ROM has just filled top to bottom with ~1500 longwords. Candidates in mac_vramfp: a fetch presented while a
+write to its line is beyond the queue's and the stream's visibility (in the expander or the adapter), the
+line-buffer merge (round 3), or the stride detector's prefetch (a line fetched BEFORE its write was
+issued and kept: the detector runs ahead of the CPU's reads by a line - is a prefetched line dropped when
+the CPU then writes it? the ROM's fill writes rows top-down, Keep reads them top-down: no). Next: tb_vchain
+with the ROM's fill shape (a 97x61 rect at 832 stride, longwords, then the row-by-row read-back starting
+at once) and the data check - and on the board a CPU-only version of the sequence in BlitTest to see
+whether the blitter must be involved at all.

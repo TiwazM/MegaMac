@@ -323,6 +323,64 @@ begin
          end loop;
          report what & ": " & real'image(real((now / 35.2 ns) - n0) / real(lines)) & " bus clocks a line (" & integer'image(lines) & ")";
       end procedure;
+      -- 2026-12-10 (the one-off pixel): the ROM's pattern fill of a rect over OLD content - per row the RMW
+      -- read and the partial write at each edge, the full longwords between (StdRect's row loop) - and then,
+      -- as PatCheck's Keep right after it, the rows read back line by line: every byte of the rect must be
+      -- the fill's, never the old content (the board: the first read after the ROM's fill returned the old
+      -- byte in the first rows, at the right part of the row; every later read was right)
+      procedure rom_fill_rd(a0 : natural; wbytes : natural; stride : natural; rows : natural; gap : natural; what : string) is
+         variable la0, la1, la, le, ra : natural;
+         variable beL, beR : std_logic_vector(3 downto 0);
+         variable fillb : std_logic_vector(7 downto 0);
+         variable fillv : std_logic_vector(31 downto 0);
+         variable bad : natural := 0;
+      begin
+         la0 := a0 / 4 * 4; la1 := (a0 + wbytes - 1) / 4 * 4;
+         beL := "1111"; beR := "1111";
+         for k in 0 to 3 loop
+            if la0 + k < a0 then beL(3 - k) := '0'; end if;
+            if la1 + k >= a0 + wbytes then beR(3 - k) := '0'; end if;
+         end loop;
+         -- the old content over the rows' lines
+         for r in 0 to rows - 1 loop
+            la := (la0 + r * stride) / 16 * 16 - 16; le := la1 + r * stride + 32;
+            while la < le loop wr(la, "1111", x"55555555"); la := la + 4; end loop;
+         end loop;
+         while fp_wfull = '1' loop wait until rising_edge(clk); end loop;
+         wait for 5 us;
+         -- the fill, the ROM's way
+         for r in 0 to rows - 1 loop
+            fillb := std_logic_vector(to_unsigned(128 + r, 8)); fillv := fillb & fillb & fillb & fillb;
+            ra := r * stride;
+            rd(la0 + ra, '1'); body_wait(G_BODY);
+            wr(la0 + ra, beL, fillv); body_wait(1);
+            la := la0 + ra + 4;
+            while la < la1 + ra loop wr(la, "1111", fillv); body_wait(1); la := la + 4; end loop;
+            if la1 /= la0 then rd(la1 + ra, '1'); body_wait(G_BODY); wr(la1 + ra, beR, fillv); end if;
+            body_wait(G_BODY);
+         end loop;
+         body_wait(40);                                        -- the ROM's return to the caller
+         -- Keep: the rows read back line by line
+         for r in 0 to rows - 1 loop
+            fillb := std_logic_vector(to_unsigned(128 + r, 8));
+            ra := r * stride;
+            la := (a0 + ra) / 16 * 16; le := a0 + ra + wbytes;
+            while la < le loop
+               rd(la, '1'); body_wait(gap);
+               for k in 0 to 15 loop
+                  if la + k >= a0 + ra and la + k < le and fp_rline(127 - 8 * k downto 120 - 8 * k) /= fillb then
+                     if bad < 6 then
+                        report "FAIL: " & what & " row " & integer'image(r) & " byte +" & integer'image(la + k - a0 - ra) & " = " & to_hstring(fp_rline(127 - 8 * k downto 120 - 8 * k)) & " (the fill's " & to_hstring(fillb) & ")" severity error;
+                     end if;
+                     bad := bad + 1;
+                  end if;
+               end loop;
+               la := la + 16;
+            end loop;
+         end loop;
+         if bad > 0 then errors <= errors + 1; end if;
+         report what & ": " & integer'image(bad) & " stale bytes of " & integer'image(rows * wbytes);
+      end procedure;
       -- a 16-bit-port access the way mac_bus drives it: the select held until the ready, dropped the clock after
       procedure slow_wr(a : natural; d : std_logic_vector(15 downto 0)) is
          variable n : natural := 0;
@@ -410,6 +468,13 @@ begin
          if sw /= x"ABCD" then report "FAIL: 16-bit port read back " & to_hstring(sw) & " (k " & integer'image(k) & ")" severity error; errors <= errors + 1; end if;
          rd(base + 48, '1');                                                                    -- the prefetched line holds the slow write
          if fp_rline(63 downto 48) /= x"CDAB" then report "FAIL: the slow write missing from the prefetched line (" & to_hstring(fp_rline(63 downto 48)) & ", k " & integer'image(k) & ")" severity error; errors <= errors + 1; end if;
+      end loop;
+      -- (e) the ROM's fill then PatCheck's read-back (2026-12-10): PatCheck's rects, 97..105 bytes wide at x 2 mod 4
+      -- and at 0 mod 4, 61 rows at the 832-byte stride of the 800x600 screen
+      rom_fill_rd(16#10000# + 50, 97, 832, 61, 2, "ROM fill 97 bytes at 2 mod 4, 61 rows, gap 2");
+      rom_fill_rd(16#10000# + 44, 103, 832, 61, 2, "ROM fill 103 bytes at 0 mod 4, 61 rows, gap 2");
+      for g in 0 to 36 loop                                  -- the island's L1 walk: 16 byte reads a line, 16..30 clocks between the line requests
+         rom_fill_rd(16#10000# + 44 + (g mod 4) * 2, 97 + (g mod 8), 832, 12, g, "ROM fill, 12 rows, gap " & integer'image(g));
       end loop;
       -- the data: the vertical RMW rows hold FFFFFFFF, the horizontal ones i
       wait for 5 us;

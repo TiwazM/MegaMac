@@ -39,7 +39,7 @@ static short mmX = -1, mmY = -1;        /* the last mismatch's place in the kept
 static void FlushBoth(void) { __asm__ volatile(".word 0xA0BD" : : : "d0", "d1", "d2", "a0", "a1", "cc", "memory"); }   /* the eviction reads' sink (SameTo) */
 static unsigned char *basel;          /* 2026-12-10: a SECOND keep for a case's baseline - a Keep inside a loop must not
                                          lose it (the region case's and the tiny rects' 'FAIL' were the test's own) */
-static Str255 report[48];
+static Str255 report[52];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -61,7 +61,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 48) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 52) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static char *CatH(char *p, unsigned long v) { static const char hx[] = "0123456789ABCDEF"; int k; for (k = 12; k >= 0; k -= 4) *p++ = hx[(v >> k) & 15]; *p = 0; return p; }
 /* the _BitBlt hook's refusal counters (bbWhy, eight reasons) - WhySnap takes them, WhyDelta appends the
    ones that grew (2026-12-10 21:40: the copies went to the ROM with the report window reaching the screen's
@@ -933,6 +933,54 @@ static void RunPattern(const char *name, const Pattern *pat, PixPatHandle pp)
     if (!ok) SayFrame();
 }
 
+/* 2026-12-10 night: the one-off pixel - the FIRST read after the ROM's fill returns the content from
+   before the fill, every later read is right (the flushed re-reads of the 21:25 build). The plain
+   sequence in a loop, counting the stale first reads: A = the ROM's fill, the read, a flushed re-read;
+   B = the same with the blitter's fill of the rect between the iterations (PatCheck's own sequence);
+   C = A with ~50 us between the fill and the read (a write still in flight would have landed) */
+static void RunReadback(void)
+{
+    static const char hx[] = "0123456789ABCDEF";
+    static const char *names[3] = { "the ROM's fill then the read", "with the blitter's fill between", "with ~50 us before the read" };
+    Rect r;
+    int it, v, n, fx = 0, fy = 0, fit = -1;
+    unsigned char fgot = 0, ftrue = 0;
+    char line[250], *q;
+    SetRect(&r, 28, 120, 28 + 101, 120 + 61);                    /* screen x 44..144: PatCheck's rects with the window at 16 */
+    for (v = 0; v < 3; v++) {
+        n = 0; fit = -1;
+        for (it = 0; it < 400; it++) {
+            const Pattern *pat = (it & 1) ? &qd.dkGray : &qd.ltGray;
+            short w = RowBytesOf(&r), h = r.bottom - r.top, y, x;
+            unsigned char *p; int bad = 0;
+            st->enabled = 0;
+            FillRect(&r, pat);
+            if (v == 2) { volatile long k; for (k = 0; k < 1000; k++) ; }   /* ~50 us of nothing */
+            Keep(&r);
+            FlushBoth();
+            for (y = 0; y < h && !bad; y++) {
+                p = ScreenAt(r.left, r.top + y);
+                for (x = 0; x < w; x++)
+                    if (p[x] != saved[(long)y * w + x]) {
+                        bad = 1;
+                        if (fit < 0) { fit = it; fx = x; fy = y; fgot = saved[(long)y * w + x]; ftrue = p[x]; }
+                        break;
+                    }
+            }
+            n += bad;
+            if (v == 1) { EraseRect(&r); st->enabled = 1; FillRect(&r, pat); }
+        }
+        q = Cat(line, "read-back x400, "); q = Cat(q, names[v]); q = Cat(q, ": "); q = CatN(q, n); q = Cat(q, " stale first reads");
+        if (fit >= 0) {
+            q = Cat(q, "; the first at iteration "); q = CatN(q, fit); q = Cat(q, " +"); q = CatN(q, fx); *q++ = ','; q = CatN(q, fy);
+            q = Cat(q, " read $"); *q++ = hx[fgot >> 4]; *q++ = hx[fgot & 15];
+            q = Cat(q, " truly $"); *q++ = hx[ftrue >> 4]; *q++ = hx[ftrue & 15];
+        }
+        *q = 0; Say(line);
+    }
+    st->enabled = 1;
+}
+
 static void DrawReport(void)
 {
     int i;
@@ -941,9 +989,9 @@ static void DrawReport(void)
     TextFont(0); TextSize(12);
     MoveTo(16, 16); DrawString("\pMegaMac PatCheck - pattern fills: the blitter against the ROM");
     TextFont(4); TextSize(9);
-    for (i = 0; i < nrep; i++) { MoveTo(16, 30 + 11 * i); DrawString(report[i]); }
+    for (i = 0; i < nrep; i++) { MoveTo(16, 30 + 10 * i); DrawString(report[i]); }
     TextFont(0); TextSize(12);
-    MoveTo(16, 30 + 11 * (nrep < 32 ? 32 : nrep) + 10); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 30 + 10 * (nrep < 32 ? 32 : nrep) + 10); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -976,6 +1024,7 @@ int main(void)
     else {
         { char line[80], *q; q = Cat(line, "screen: "); q = CatN(q, (**(**gd).gdPMap).pixelSize); q = Cat(q, " bit, extension version "); q = CatN(q, st->version); *q = 0; Say(line); }
         HideCursor();
+        RunReadback();
         RunPattern("gray", &qd.gray, NULL);
         RunPattern("ltGray", &qd.ltGray, NULL);
         RunPattern("dkGray", &qd.dkGray, NULL);

@@ -7214,3 +7214,6 @@ seeds 1 (depth 01) and 2 (depth 00) green, elab_check OK. Build: M9-pfcoh-R6 fro
 tiles (pf4: +0.125, 88.0k). On the board 23:12: boots to the "not shut down properly" dialog of the JTAG reload.**
 The check: PatCheck (the 21:57 build) several runs - the odd-y gray, dkGray and the ROP lines must stay clean, the
 read-back lines at 0. The saved build = `~/megamac-builds/M9-pfcoh-R6` (no `fw/` patch dir yet).
+**PatCheck on M9-pfcoh-R6, first run (23:20): every line ok** - the odd-y gray, dkGray, InvertRect and the ROP
+lines that failed one run in three on pf4 (six bytes in the 21:50 run) are clean, the read-backs 0, the
+copies and the GWorld on the blitter. More runs to call it confirmed.

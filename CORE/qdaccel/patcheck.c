@@ -235,13 +235,16 @@ static void RunGWorld(void)
         if (st->version >= 25) {   /* the BitBlt frame of this colourised copy against PatCheck's plain srcBic copy: the longs that differ */
             static const char hx[] = "0123456789ABCDEF";
             int b, nd = 0, k; unsigned long v, w;
-            q = Cat(line, "   frame longs differing, colourised vs plain (offset: colourised plain):");
+            Say("   frame longs differing, colourised vs plain (offset: colourised plain):");
+            q = Cat(line, "     ");                           /* the entries on their own lines, 7 of 24 characters each: the first
+                                                                 version appended eight to the 75-character header and overran line[250]
+                                                                 (the stack: a type 2, then a type 1, right after the hilite copy, 2026-12-10) */
             for (b = 0; b < 128 && nd < 28; b++) {
                 v = CTX_L(CPYFRM(b)); w = frmPlain[b];
                 if (v == w) continue;
                 if (b >= 0x78 && b <= 0x7F) continue;             /* -$80..-$64: MINRECT and the rect copies: different rects */
                 nd++;
-                if ((nd & 7) == 1 && nd > 1) { *q = 0; Say(line); q = Cat(line, "     "); }
+                if (nd % 7 == 1 && nd > 1) { *q = 0; Say(line); q = Cat(line, "     "); }
                 *q++ = ' '; *q++ = '-'; *q++ = '$'; { long o = 0x260 - 4 * b; *q++ = hx[(o >> 8) & 15]; *q++ = hx[(o >> 4) & 15]; *q++ = hx[o & 15]; } *q++ = ':';
                 for (k = 28; k >= 0; k -= 4) *q++ = hx[(v >> k) & 15]; *q++ = '/';
                 for (k = 28; k >= 0; k -= 4) *q++ = hx[(w >> k) & 15];

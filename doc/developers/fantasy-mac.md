@@ -7100,3 +7100,21 @@ overwrote it, and the blit-sweep drops only the island's L1 - a whole stale line
 because Same stops at the first). PatCheck's compare now re-reads a mismatching byte after reading 64 lines
 far away and says "STALE READ" when it then matches. If so, the fix is in the core: the sweep (or any blitter
 write) must drop vramfp's lines too.
+
+**2026-12-10 (21:05): PatCheck's three deaths were its own line buffer.** PatCheck 19:20 (INIT v25), 20:30
+(v25 on the recopied image) and 20:58 (v26) all ended in "the application unknown has unexpectedly quit"
+(type 2, then type 1 twice), which looked like a launch crash in the hook's new frame snapshot (version 25:
+128 longs below the BitBlt frame pointer for the colourising diff). Two wrong builds followed - the snapshot
+shrunk to the frame (v25, 19:23), then the frame pointer recorded before the read and the read gated to the
+RAM (v26). The block read over serial (`ramdump.py` of $240000.. for the magic, `ctxdump.py $257088`) tells
+the truth: the xlog ring runs through EVERY test - the marquee section, the GWorld's three offscreen fills
+(refused dst), the 15 GWorld copies and the menu-hilite copy (all refused src = the colour gate) - and then
+the Finder's redraw of the windows PatCheck's window had covered: PatCheck died right AFTER the hilite copy,
+in its own frame-diff code: the 75-character header line plus eight 24-character entries overran `line[250]`
+on the stack. The entries go on their own lines now, seven each. Two misreadings on the way: (1) ctxdump
+prints TWO rings, `log:` (the 16-entry ring of DONE blits, dst as a byte offset) and `xlog:` (1024 entries,
+refusals included); the v25 analysis took the `log:` section's alert fills for the xlog's tail and concluded
+"nothing after the marquee". (2) The `ref off` entries are the REGION gate (v20: `bbRgn++; why = B_OFF`)
+under the Finder's non-rectangular visRgns, not a switched-off extension. A crash dialog's "unknown" names
+the process, not the moment. The v26 INIT stays (cpySmp, the RAM gate: harmless, 16 bytes). The colourising
+question is still open: the frame-diff lines from the next run.

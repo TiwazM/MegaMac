@@ -618,7 +618,7 @@ verbatim so upstream merges stay easy:
   2026-10-27). Now one write port (`v_cwe/v_cwa/v_cwd`), LUT RAM as intended, ~14k LUTs less; rule:
   grep every build log for `Synth 8-4767` (QNICE's uart ring buffer is the one expected hit). History
   "2026-12-06 (afternoon)".
-- **Finder marquee pieces (2026-12-09/10) - FOUND 2026-12-10 18:26, extension version 21 (to be board-confirmed):**
+- **Finder marquee pieces (2026-12-09/10) - FOUND 2026-12-10, extension versions 21 + 22, board-confirmed 2026-12-10 evening (drags and menus clean):**
   the `_BitBlt` hook inverted a not- mode's pattern a SECOND time (hwRop, 2026-11-14): the ROM's expander
   already folds notPatCopy..notPatBic into EXPAT and the ROM's pattern path ($2A89E) takes `EXPAT[MINRECT.top
   & 15]` unchanged (INVERTFLAG serves the source path only), so every not- pattern fill the hook took was the
@@ -628,7 +628,10 @@ verbatim so upstream merges stay easy:
   frame's expansion `$00FF00FF...` at LOCMODE 14 (the 00:23 "FAIL at rect 1" was the test's own in-loop Keep, fixed
   first). v21: the expansion as it is; PatCheck's PaintRect cases cover the four not- modes. Also landed: v18
   the _BitBlt wrapper keeps A0; v20 refuses non-rect rgnA/B/C (the regions can come back now); the 1024-entry
-  blit ring (`CORE/tools/ctxdump.py`), the monitor's version/wait/shield/class lines. Open: the row phase for
+  blit ring (`CORE/tools/ctxdump.py`), the monitor's version/wait/shield/class lines. **v22 = the menus' black
+  bars:** the hook's copies (screen and RAM sources) and PatchBits' colour ports stay with the ROM when the port's
+  foreground is not black or its background not white - CopyBits COLOURISES the source then (the MDEF's hilite: a
+  black fill, the item's cached image in srcOr with white on black); `bbColor` counts them. Open: the row phase for
   windows at an odd y (MINRECT.top & 15 vs the device row), the fixed pixel at local (114,130) in PatCheck's
   dither cases. History "2026-12-09 (night) / 2026-12-10" and "2026-12-10 (18:26)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated

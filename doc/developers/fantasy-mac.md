@@ -7064,3 +7064,5 @@ arrived with version 9 (2026-11-16) and the menu cache's srcOr copies were refus
 the srcOr ROP came with M6.5 (2026-11-14) and the RAM source after it, so the menus have been black
 since version 9 whenever the hook took the copy; they looked fine at times because the copy was
 refused for other reasons (a ctSeed mismatch after a depth change, the 4-bit screen).
+
+**Board-confirmed 2026-12-10 evening (version 22 on pf4):** Finder drags and menus clean (Steve: "drags an menus look fine now"). The marquee pieces and the black menu bars are closed.

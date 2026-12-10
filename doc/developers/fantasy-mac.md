@@ -7087,3 +7087,16 @@ Shift) is 1,798 LUTs / 642 FFs in pf4 (`~/megamac-builds/M9-pf4-R6/hier_utilizat
 report run on the routed checkpoint in the container: `BUILD_CMD='vivado -mode batch -source
 /builds/hier_util.tcl'`), the DAFB 1,260, the ESP 1,077, the SCSI 3,185, the SONIC 2,525, vramfp 3,374,
 the whole main 59,296 - worth a look when LUTs get tight.
+
+**2026-12-10 (19:06): two instruments, version 24.** PatCheck 18:58 on v23: (1) the colour gate refused EVERY
+copy from PatCheck's own colour port (16 of 16 on each CopyBits ROP line, the 15 GWorld copies), while the
+old-port copies pass and the menu hilite is correctly left to the ROM - `PortPlain()`'s colour-port branch says
+"not plain" for a black-on-white CGrafPort; v24 records the port it judged (`plainSmp`: the port, portVersion:
+fgColor, rgbFgColor, rgbBkColor), PatCheck prints it under the CopyBits lines. (2) The one-off pixel sits at
+the same WINDOW-relative place in every run (local ~(114,130): "dkGray ... at +92,10", "window at an odd y,
+gray ... at +92,8" with the window one pixel lower) - not a VRAM byte; the hypothesis is a stale line in the
+VRAM read prefetcher's cache (`mac_vramfp`, 32 lines; the CPU read it during the ROM pass, the blitter
+overwrote it, and the blit-sweep drops only the island's L1 - a whole stale line shows as ONE reported byte
+because Same stops at the first). PatCheck's compare now re-reads a mismatching byte after reading 64 lines
+far away and says "STALE READ" when it then matches. If so, the fix is in the core: the sweep (or any blitter
+write) must drop vramfp's lines too.

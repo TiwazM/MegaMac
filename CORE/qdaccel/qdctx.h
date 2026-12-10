@@ -165,6 +165,8 @@ typedef struct Ctx {
     unsigned long bbFrmN;
     unsigned long bbFrm[8][4];
     unsigned long bbColor;         /* version 22: copies refused because the port's colours would colourise the source */
+    unsigned long plainSmp[4];     /* version 24: the last port PortPlain judged NOT plain - the port, portVersion:fgColor's index,
+                                      rgbFgColor red:green, rgbBkColor red:green (PatCheck 18:58 refused every copy of its own port) */
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

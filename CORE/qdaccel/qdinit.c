@@ -48,7 +48,7 @@ extern unsigned long pstack[2048];   /* the entry code's private stack and slots
 /* the entry code below addresses these by offset */
 #define CTX_AT(f, n) typedef char ctx_at_##f[(offsetof(Ctx, f) == (n)) ? 1 : -1]
 CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 788);
-CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
+CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(plainSmp, 19072); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
 CTX_AT(txBlits, 2428); CTX_AT(rcCopies, 2464);     /* PatCheck reads rcCopies by offset */
@@ -70,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 #define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 23, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 24, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -301,8 +301,13 @@ static int PortPlain(void)
     GetPort(&gp);
     cp = (CGrafPtr)gp;
     if (!PortColor(gp)) return OldIndex(gp->fgColor) == 0 && OldIndex(gp->bkColor) == 7;
-    return (cp->rgbFgColor.red | cp->rgbFgColor.green | cp->rgbFgColor.blue) == 0 &&
-           (cp->rgbBkColor.red & cp->rgbBkColor.green & cp->rgbBkColor.blue) == 0xFFFF;
+    if ((cp->rgbFgColor.red | cp->rgbFgColor.green | cp->rgbFgColor.blue) == 0 &&
+        (cp->rgbBkColor.red & cp->rgbBkColor.green & cp->rgbBkColor.blue) == 0xFFFF) return 1;
+    acc.plainSmp[0] = (unsigned long)gp;
+    acc.plainSmp[1] = ((unsigned long)(unsigned short)cp->portVersion << 16) | (unsigned short)cp->fgColor;
+    acc.plainSmp[2] = ((unsigned long)cp->rgbFgColor.red << 16) | cp->rgbFgColor.green;
+    acc.plainSmp[3] = ((unsigned long)cp->rgbBkColor.red << 16) | cp->rgbBkColor.green;
+    return 0;
 }
 
 /* The pixel value of a classic colour on the main screen. 16 bit: the RGB's top five bits, as

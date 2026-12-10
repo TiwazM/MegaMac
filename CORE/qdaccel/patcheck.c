@@ -31,6 +31,7 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
+static volatile unsigned char evict_sink;   /* the eviction reads' sink (SameTo) */
 static unsigned char *basel;          /* 2026-12-10: a SECOND keep for a case's baseline - a Keep inside a loop must not
                                          lose it (the region case's and the tiny rects' 'FAIL' were the test's own) */
 static Str255 report[48];
@@ -45,6 +46,7 @@ static int nrep = 0;
 #define TEXTMIN  1596        /* version 3: the shortest string the glyph cache takes */
 #define TEXTMAX  2492        /* version 11: the longest (0 = no cap) */
 #define BBCOLOR  19068       /* version 22: copies refused for colourising port colours */
+#define PLAINSMP(i) (19072 + 4 * (i))   /* version 24: the last port the hook judged not plain */
 static GrafPort oldPort;     /* an old-style GrafPort on the screen (OpenPort: portBits = screenBits, global coordinates) */
 static Point worg;           /* the window's origin on the screen */
 static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintRect, 2 EraseRect, 3 InvertRect */
@@ -97,10 +99,22 @@ static int SameTo(const unsigned char *buf, const Rect *r, char *msg)
         for (x = 0; x < w; x++)
             if (p[x] != buf[(long)y * w + x]) {
                 unsigned char v = buf[(long)y * w + x];
-                char *q = Cat(msg, " rect ");
+                unsigned char got = p[x], again;
+                char *q;
+                {   /* 2026-12-10: a STALE READ? The one-off mismatches sit at the same window-relative place in
+                       every run (local ~(114,130)) whatever the window's y: not a VRAM byte but a line the CPU
+                       read during the ROM pass and the blitter overwrote since - the core's VRAM read prefetcher
+                       (mac_vramfp, M9) keeps 32 lines and the blit-sweep drops only the island's L1. Evict by
+                       reading 64 lines far away, read the byte again */
+                    volatile unsigned char *e = base + (long)(bounds.bottom - bounds.top - 8) * rb; long k; unsigned char sink = 0;
+                    for (k = 0; k < 64 * 16; k += 16) sink ^= e[k];
+                    evict_sink = sink;
+                    again = ((volatile unsigned char *)p)[x];
+                }
+                q = Cat(msg, again == v ? " STALE READ (right after an eviction) rect " : " rect ");
                 q = CatN(q, r->left); *q++ = ','; q = CatN(q, r->top); q = Cat(q, " at +");
                 q = CatN(q, nib ? x * 2 : x / bpp); *q++ = ','; q = CatN(q, y);
-                q = Cat(q, " got $"); *q++ = hx[p[x] >> 4]; *q++ = hx[p[x] & 15];
+                q = Cat(q, " got $"); *q++ = hx[got >> 4]; *q++ = hx[got & 15];
                 q = Cat(q, " ROM $"); *q++ = hx[v >> 4]; *q++ = hx[v & 15]; *q = 0;
                 return 0;
             }
@@ -321,6 +335,14 @@ static void RunRop(void)
                 }
             if (ok) { SetRect(&r, 161, 121, 161 + 257, 121 + 203); ok = CheckRop(&r, kind, kind == 1 ? pm[m] : sm[m], msg); n++; }
             if (kind == 0 && m == 1) { RGBForeColor(&blk); RGBBackColor(&wht); }
+            if (kind == 2 && m == 2 && st->version >= 24 && CTX_L(PLAINSMP(0)) != 0) {   /* version 24: what the hook saw of the port */
+                static const char hx[] = "0123456789ABCDEF"; int b; unsigned long v;
+                char *p = Cat(line, "   the hook's last port not plain: port $");
+                for (b = 0; b < 4; b++) { v = CTX_L(PLAINSMP(b)); { int k; for (k = 28; k >= 0; k -= 4) *p++ = hx[(v >> k) & 15]; } *p++ = ' '; }
+                p = Cat(p, "(port, portVersion:fgColor, rgbFg r:g, rgbBk r:g); this port $");
+                { v = (unsigned long)win; int k; for (k = 28; k >= 0; k -= 4) *p++ = hx[(v >> k) & 15]; } *p = 0;
+                Say(line);
+            }
             if (kind == 1 && m >= 3) {                       /* the four not- modes on one line (the report's height) */
                 nn += n; nb += CTX_L(BBROP(1)) - c0[1] + CTX_L(BBROP(2)) - c0[2] + CTX_L(BBROP(3)) - c0[3];
                 if (!ok) { q = Cat(line, "PaintRect "); q = Cat(q, pn[m]); q = Cat(q, ": FAIL"); q = Cat(q, msg); Say(line); nfail++; }

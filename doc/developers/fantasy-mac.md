@@ -7150,3 +7150,16 @@ while the rect fills get rect sections of it. The window is (16,24)-(784,600) no
 the hook's refusal reasons from the bbWhy deltas. Real-world note: every copy in a window touching a
 screen corner goes to the ROM - the regions (v20's refusal) are worth taking back into the hook for the
 rect-clipped common case.
+**21:50, the pixel is a READ artefact on the ROM-pass side.** PatCheck (the 21:25 build with the flushed
+re-reads) on v27: "dkGray: FAIL rect 28,126 at +96,4 got $00 ROM $FF evicted $00 flushed $00 repeat: ROM
+$00 blitter $00" - the byte PatCheck KEPT right after the ROM's pass was $FF, every read after it (after a
+64-line eviction, after CPUSHA BC, after the ROM's pass drawn again, after the blitter's) is $00. So the
+first read of the ROM's result returned a value the VRAM never held at that time; the blitter is cleared.
+The place is fixed on the SCREEN, not in the window: x 140..146, y 148..160 in every occurrence since
+2026-12-10 (windows at x 30 and 16, y 24 and 25), VRAM offsets 0x1EF8C..0x21692 with the 832-byte rows -
+the 10 KB around 128 KB. One run in ~4 shows it, always a gray-family dither at even or odd y. Suspects
+(all core side): the VRAM read prefetcher serving a line fetched before the ROM's writes landed (its
+coherence watches the island's write stream - do BOTH write paths, the fast port and the 16-bit bus
+cycles, reach it?), or a read issued while the scaler's burst holds the HyperRAM (tb_vchain models the
+chain without the scaler's bursts). Next: a CPU-only VRAM read-back stress at that offset range on the
+board (BlitTest), then tb_vchain with a scaler-like burst client.

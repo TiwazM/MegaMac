@@ -631,7 +631,7 @@ verbatim so upstream merges stay easy:
   blit ring (`CORE/tools/ctxdump.py`), the monitor's version/wait/shield/class lines. **v22 = the menus' black
   bars:** the hook's copies (screen and RAM sources) and PatchBits' colour ports stay with the ROM when the port's
   foreground is not black or its background not white - CopyBits COLOURISES the source then (the MDEF's hilite: a
-  black fill, the item's cached image in srcOr with white on black); `bbColor` counts them. v23 (18:46, to be board-confirmed): the pattern
+  black fill, the item's cached image in srcOr with white on black); `bbColor` counts them. v23 (18:46, board-confirmed 18:55): the pattern
   rows aligned to the port's LOCAL origin as the ROM's (`EXPAT[MINRECT.top & 15]`), not the device row - one
   row off in every window at an odd y before; PatCheck "window at an odd y" cases. Open: the fixed pixel at
   local (114,130) in PatCheck's dither cases; the region calls v20 refuses. History "2026-12-09 (night) / 2026-12-10" and "2026-12-10 (18:26)".

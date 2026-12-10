@@ -33,7 +33,7 @@ static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
 static unsigned char *basel;          /* 2026-12-10: a SECOND keep for a case's baseline - a Keep inside a loop must not
                                          lose it (the region case's and the tiny rects' 'FAIL' were the test's own) */
-static Str255 report[44];
+static Str255 report[48];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -52,7 +52,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 44) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 48) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -313,6 +313,7 @@ static void RunRop(void)
             ok = 1; n = 0; msg[0] = 0;
             if (kind == 0 && m == 1) { RGBForeColor(&red); RGBBackColor(&blue); }
             c0[1] = CTX_L(BBROP(1)); c0[2] = CTX_L(BBROP(2)); c0[3] = CTX_L(BBROP(3));
+            c0[0] = st->version >= 22 ? CTX_L(BBCOLOR) : 0;
             for (dy = 0; dy <= 2 && ok; dy++)
                 for (dx = 0; dx <= 4 && ok; dx++) {
                     SetRect(&r, 160 + dx, 120 + dy, 160 + dx + 77 + dx, 120 + dy + 41 + dy);
@@ -333,6 +334,7 @@ static void RunRop(void)
                 q = CatN(q, n); q = Cat(q, kind == 2 ? " copies ok, " : " rects ok, ");
                 q = CatN(q, (long)(CTX_L(BBROP(1)) - c0[1] + CTX_L(BBROP(2)) - c0[2] + CTX_L(BBROP(3)) - c0[3]));
                 q = Cat(q, " on the blitter");
+                if (kind == 2 && st->version >= 22) { q = Cat(q, ", "); q = CatN(q, (long)(CTX_L(BBCOLOR) - c0[0])); q = Cat(q, " refused for the colours"); }
             } else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
             Say(line);
         }
@@ -847,9 +849,9 @@ static void DrawReport(void)
     TextFont(0); TextSize(12);
     MoveTo(16, 20); DrawString("\pMegaMac PatCheck - pattern fills: the blitter against the ROM");
     TextFont(4); TextSize(9);
-    for (i = 0; i < nrep; i++) { MoveTo(16, 40 + 12 * i); DrawString(report[i]); }
+    for (i = 0; i < nrep; i++) { MoveTo(16, 40 + 11 * i); DrawString(report[i]); }
     TextFont(0); TextSize(12);
-    MoveTo(16, 40 + 12 * (nrep < 32 ? 32 : nrep) + 8); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 40 + 11 * (nrep < 32 ? 32 : nrep) + 8); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -867,7 +869,7 @@ int main(void)
     bpp = (**(**gd).gdPMap).pixelSize / 8;
     nib = ((**(**gd).gdPMap).pixelSize == 4);
     bounds = (**(**gd).gdPMap).bounds;
-    SetRect(&r, 30, 24, 30 + 600, 24 + 40 + 12 * 44 + 22);   /* 44 report lines, ~97 characters (Monaco 9) */
+    SetRect(&r, 30, 24, 30 + 600, 24 + 40 + 11 * 48 + 22);   /* 48 report lines at 11 px, ~97 characters (Monaco 9) */
     win = NewCWindow(NULL, &r, "\pPatCheck", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     worg.h = 0; worg.v = 0; LocalToGlobal(&worg);

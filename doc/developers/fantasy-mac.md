@@ -7078,3 +7078,12 @@ leave pieces again there. Version 23: `y = top + ((i - mr->top) & (rows - 1))` i
 horizontal phase was already the device byte, as the ROM's (`PATHPOS` from MINRECT.left - bounds.left
 at $2A96E). PatCheck runs gray and diagonal (period 8, the scratch rows) again with the window moved
 to y 25 ("window at an odd y, ..."). To be board-confirmed (ISO 18:46).
+**Board-confirmed 2026-12-10 18:55 (version 23 on pf4):** PatCheck all ok, "window at an odd y, gray/diagonal" 82
+rects each on the blitter. Two things in that run: the "CopyBits srcOr/srcXor/srcBic" cases say "0 on the
+blitter" where version 21 had 16 - v22's colour gate refuses PatCheck's screen copies although its port is black
+on white (PatCheck 18:58 prints the gate's count on those lines: to be run); and the GWorld lines fell off the
+44-line report (48 lines at 11 px now). Also: the keyboard (`mac_keyboard.vhd`, the labels with the synthesised
+Shift) is 1,798 LUTs / 642 FFs in pf4 (`~/megamac-builds/M9-pf4-R6/hier_utilization.rpt`, a hierarchical
+report run on the routed checkpoint in the container: `BUILD_CMD='vivado -mode batch -source
+/builds/hier_util.tcl'`), the DAFB 1,260, the ESP 1,077, the SCSI 3,185, the SONIC 2,525, vramfp 3,374,
+the whole main 59,296 - worth a look when LUTs get tight.

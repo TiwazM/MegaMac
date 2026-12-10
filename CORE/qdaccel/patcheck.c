@@ -31,6 +31,8 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
+static char *Cat(char *q, const char *s);
+static char *CatN(char *q, long v);
 static volatile unsigned char evict_sink;
 static short mmX = -1, mmY = -1;        /* the last mismatch's place in the kept buffer (bytes, rows) */
 /* _FlushCodeCache ($A0BD): on a 68040 Mac OS pushes and invalidates BOTH caches (CPUSHA BC) */
@@ -61,6 +63,22 @@ static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
 static void Say(const char *s) { if (nrep < 48) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static char *CatH(char *p, unsigned long v) { static const char hx[] = "0123456789ABCDEF"; int k; for (k = 12; k >= 0; k -= 4) *p++ = hx[(v >> k) & 15]; *p = 0; return p; }
+/* the _BitBlt hook's refusal counters (bbWhy, eight reasons) - WhySnap takes them, WhyDelta appends the
+   ones that grew (2026-12-10 21:40: the copies went to the ROM with the report window reaching the screen's
+   corner, 'off' = the region gate, and the lines said only "0 refused for the colours") */
+static const char *whyName[8] = { "region/off", "invert", "mode", "dst", "depth", "pattern", "src", "size" };
+static void WhySnap(unsigned long *w) { int i; for (i = 0; i < 8; i++) w[i] = CTX_L(BBWHY(i)); }
+static char *WhyDelta(char *q, const unsigned long *w)
+{
+    int i, any = 0;
+    for (i = 0; i < 8; i++) {
+        long d = (long)(CTX_L(BBWHY(i)) - w[i]);
+        if (d <= 0) continue;
+        q = Cat(q, any ? ", " : ", refused: "); any = 1;
+        q = CatN(q, d); *q++ = ' '; q = Cat(q, whyName[i]);
+    }
+    return q;
+}
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -204,7 +222,7 @@ static void RunGWorld(void)
     CGrafPtr savePort; GDHandle saveDev;
     Rect gr, s, d, k;
     int dx, dy, n = 0, ok = 1, pass;
-    long c0;
+    long c0; unsigned long w0[8];
     char msg[200], line[250], *q;
     msg[0] = 0;
     if (st->version < 9) { Say("GWorld copy: the extension is older than version 9"); return; }
@@ -217,7 +235,7 @@ static void RunGWorld(void)
     SetRect(&k, 9, 5, 40, 23); PaintRect(&k);
     SetRect(&k, 70, 20, 131, 43); FillRect(&k, &qd.gray);
     SetGWorld(savePort, saveDev);
-    c0 = CTX_L(RCCOPIES);
+    c0 = CTX_L(RCCOPIES); WhySnap(w0);
     for (dy = 0; dy <= 2 && ok; dy++)
         for (dx = 0; dx <= 4 && ok; dx++) {
             SetRect(&s, dx, dy, 131 - dx, 43 - dy);
@@ -232,7 +250,7 @@ static void RunGWorld(void)
             ok = Same(&d, msg); n++;
         }
     q = Cat(line, "GWorld copy: ");
-    if (ok) { q = CatN(q, n); q = Cat(q, " copies ok, "); q = CatN(q, (long)(CTX_L(RCCOPIES) - c0)); q = Cat(q, " on the blitter"); }
+    if (ok) { q = CatN(q, n); q = Cat(q, " copies ok, "); q = CatN(q, (long)(CTX_L(RCCOPIES) - c0)); q = Cat(q, " on the blitter"); q = WhyDelta(q, w0); }
     else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
     Say(line);
     /* version 22 (2026-12-10): the menu hilite - a black bar, then the item's cached image copied in srcOr
@@ -367,7 +385,7 @@ static void RunRop(void)
     int kind, m, dx, dy, ok, n, nn = 0, nfail = 0;
     long nb = 0;
     char msg[200], line[250], *q;
-    unsigned long c0[4];
+    unsigned long c0[4], w0[8];
     RGBColor red = { 0xFFFF, 0, 0 }, blue = { 0, 0, 0xFFFF }, blk = { 0, 0, 0 }, wht = { 0xFFFF, 0xFFFF, 0xFFFF };
     if (st->version < 5) { Say("raster operations: the extension is older than version 5"); return; }
     if (CTX_L(HWROP) == 0) Say("raster operations: this core's blitter has none (the lines below stay with the ROM)");
@@ -378,6 +396,7 @@ static void RunRop(void)
             if (kind == 0 && m == 1) { RGBForeColor(&red); RGBBackColor(&blue); }
             c0[1] = CTX_L(BBROP(1)); c0[2] = CTX_L(BBROP(2)); c0[3] = CTX_L(BBROP(3));
             c0[0] = st->version >= 22 ? CTX_L(BBCOLOR) : 0;
+            WhySnap(w0);
             for (dy = 0; dy <= 2 && ok; dy++)
                 for (dx = 0; dx <= 4 && ok; dx++) {
                     SetRect(&r, 160 + dx, 120 + dy, 160 + dx + 77 + dx, 120 + dy + 41 + dy);
@@ -407,7 +426,7 @@ static void RunRop(void)
                 q = CatN(q, n); q = Cat(q, kind == 2 ? " copies ok, " : " rects ok, ");
                 q = CatN(q, (long)(CTX_L(BBROP(1)) - c0[1] + CTX_L(BBROP(2)) - c0[2] + CTX_L(BBROP(3)) - c0[3]));
                 q = Cat(q, " on the blitter");
-                if (kind == 2 && st->version >= 22) { q = Cat(q, ", "); q = CatN(q, (long)(CTX_L(BBCOLOR) - c0[0])); q = Cat(q, " refused for the colours"); }
+                if (kind == 2) q = WhyDelta(q, w0);
             } else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
             Say(line);
         }
@@ -920,11 +939,11 @@ static void DrawReport(void)
     SetPort(win);
     EraseRect(&win->portRect);
     TextFont(0); TextSize(12);
-    MoveTo(16, 20); DrawString("\pMegaMac PatCheck - pattern fills: the blitter against the ROM");
+    MoveTo(16, 16); DrawString("\pMegaMac PatCheck - pattern fills: the blitter against the ROM");
     TextFont(4); TextSize(9);
-    for (i = 0; i < nrep; i++) { MoveTo(16, 40 + 11 * i); DrawString(report[i]); }
+    for (i = 0; i < nrep; i++) { MoveTo(16, 30 + 11 * i); DrawString(report[i]); }
     TextFont(0); TextSize(12);
-    MoveTo(16, 40 + 11 * (nrep < 32 ? 32 : nrep) + 8); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 30 + 11 * (nrep < 32 ? 32 : nrep) + 10); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -942,7 +961,9 @@ int main(void)
     bpp = (**(**gd).gdPMap).pixelSize / 8;
     nib = ((**(**gd).gdPMap).pixelSize == 4);
     bounds = (**(**gd).gdPMap).bounds;
-    SetRect(&r, 20, 24, 20 + 770, 24 + 40 + 11 * 48 + 22);   /* 48 report lines at 11 px, ~125 characters (Monaco 9) on the 800-wide screen */
+    SetRect(&r, 16, 24, 16 + 768, 600);   /* 48 report lines at 11 px, ~124 characters (Monaco 9), INSIDE the 800x600 screen: a window
+                                             over a corner of the desktop gets the GrayRgn's rounded corner in its visRgn, and the
+                                             hook's region gate then refuses every copy (21:40: 0 of 16 on the blitter) */
     win = NewCWindow(NULL, &r, "\pPatCheck", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
@@ -963,10 +984,10 @@ int main(void)
         /* version 23 (2026-12-10): the same with the window at an ODD y - the ROM aligns a pattern's rows to the
            port's local origin (EXPAT[MINRECT.top & 15]), the hook aligned them to the device row: one row off in
            every window at an odd y (the report's window sits at an even one, so this never showed) */
-        MoveWindow(win, 30, 25, false); worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
+        MoveWindow(win, 16, 25, false); worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
         RunPattern("window at an odd y, gray", &qd.gray, NULL);
         RunPattern("window at an odd y, diagonal", &diag, NULL);
-        MoveWindow(win, 30, 24, false); worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
+        MoveWindow(win, 16, 24, false); worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
         RGBForeColor(&red);
         RunPattern("gray, red", &qd.gray, NULL);
         RunPattern("cross, red", &cross, NULL);

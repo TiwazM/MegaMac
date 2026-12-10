@@ -7141,3 +7141,12 @@ this time the ROM side holds the odd byte, $15, which is no gray value at all: t
 after the ROM's pass was not the ROM's fill (the stale-read check covers only the blitter pass's read).
 The place is the same again, local (114,128). Next instrument: on a mismatch repeat the case and read the
 kept byte's place twice after an eviction in BOTH passes.
+**21:40, the second v27 run:** every line ok (the odd-y gray pixel did not show), but CopyBits 0 of 16 and the
+GWorld copies 0 of 15 on the blitter with "0 refused for the colours" - the block (now at $256FE8): bbWhy
+off 563 = bbRgn 563, the REGION gate. The only change was PatCheck's window, 770 wide to the screen's
+right edge and 614 tall on a 600-line screen: the desktop's GrayRgn has rounded corners, a window over a
+corner carries the cut-out in its visRgn, and the ROM hands CopyBits that region unchanged (rgnSize > 10)
+while the rect fills get rect sections of it. The window is (16,24)-(784,600) now, and the copy lines name
+the hook's refusal reasons from the bbWhy deltas. Real-world note: every copy in a window touching a
+screen corner goes to the ROM - the regions (v20's refusal) are worth taking back into the hook for the
+rect-clipped common case.

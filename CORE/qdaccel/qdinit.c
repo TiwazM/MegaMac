@@ -48,7 +48,7 @@ extern unsigned long pstack[2048];   /* the entry code's private stack and slots
 /* the entry code below addresses these by offset */
 #define CTX_AT(f, n) typedef char ctx_at_##f[(offsetof(Ctx, f) == (n)) ? 1 : -1]
 CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 788);
-CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(plainSmp, 19072); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
+CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(cpyFrm, 19072); CTX_AT(plainSmp, 20096); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
 CTX_AT(txBlits, 2428); CTX_AT(rcCopies, 2464);     /* PatCheck reads rcCopies by offset */
@@ -70,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 #define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 24, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 25, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -1140,7 +1140,10 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
         }
     }
     if (why < 0 && !(mode & 8)) {                        /* a copy: screen to screen, same depth */
-        if (!PortPlain()) { why = B_SRC; acc.bbColor++; }  /* version 22: the ROM colourises the source */
+        CopyLongs(acc.cpyFrm, (const char *)fp - 0x470, 256);   /* version 25: the frame, for PatCheck's diff */
+        if (!PortPlain()) { why = B_SRC; acc.bbColor++; }  /* version 22: the ROM colourises the source. WRONG PORT: the hook runs under
+                                                              the ROM's own port ($1ADD0, white on black) - PatCheck 19:06; the frame
+                                                              snapshot above is the way to the ROM's flag (version 25) */
         else if (!PixScreen(sp, &ss)) {
             /* ram-copy (version 9): a source in the RAM - an offscreen buffer, a game's frame - of the
                destination's depth and colour table goes through the blitter's copy from RAM */

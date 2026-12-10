@@ -46,7 +46,9 @@ static int nrep = 0;
 #define TEXTMIN  1596        /* version 3: the shortest string the glyph cache takes */
 #define TEXTMAX  2492        /* version 11: the longest (0 = no cap) */
 #define BBCOLOR  19068       /* version 22: copies refused for colourising port colours */
-#define PLAINSMP(i) (19072 + 4 * (i))   /* version 24: the last port the hook judged not plain */
+#define PLAINSMP(i) (20096 + 4 * (i))   /* version 24/25: the last port the hook judged not plain */
+#define CPYFRM(i)   (19072 + 4 * (i))   /* version 25: the BitBlt frame fp-0x470.. at the last copy */
+static unsigned long frmPlain[256];      /* the frame of PatCheck's own plain copy (RunRop's last) */
 static GrafPort oldPort;     /* an old-style GrafPort on the screen (OpenPort: portBits = screenBits, global coordinates) */
 static Point worg;           /* the window's origin on the screen */
 static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintRect, 2 EraseRect, 3 InvertRect */
@@ -230,6 +232,22 @@ static void RunGWorld(void)
         if (ok) { q = Cat(q, "ok, "); q = CatN(q, st->version >= 22 ? (long)(CTX_L(BBCOLOR) - c1) : 0L); q = Cat(q, " left to the ROM for the colours"); }
         else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
         Say(line);
+        if (st->version >= 25) {   /* the BitBlt frame of this colourised copy against PatCheck's plain srcBic copy: the longs that differ */
+            static const char hx[] = "0123456789ABCDEF";
+            int b, nd = 0, k; unsigned long v, w;
+            q = Cat(line, "   frame longs differing, colourised vs plain (offset: colourised plain):");
+            for (b = 0; b < 256 && nd < 28; b++) {
+                v = CTX_L(CPYFRM(b)); w = frmPlain[b];
+                if (v == w) continue;
+                if (b >= 0xF0 && b <= 0xFF) continue;             /* MINRECT and the rect copies: different rects */
+                nd++;
+                if ((nd & 7) == 1 && nd > 1) { *q = 0; Say(line); q = Cat(line, "     "); }
+                *q++ = ' '; *q++ = '-'; *q++ = '$'; { long o = 0x470 - 4 * b; *q++ = hx[(o >> 8) & 15]; *q++ = hx[(o >> 4) & 15]; *q++ = hx[o & 15]; } *q++ = ':';
+                for (k = 28; k >= 0; k -= 4) *q++ = hx[(v >> k) & 15]; *q++ = '/';
+                for (k = 28; k >= 0; k -= 4) *q++ = hx[(w >> k) & 15];
+            }
+            *q = 0; Say(line);
+        }
     }
     DisposeGWorld(gw);
 }
@@ -335,7 +353,8 @@ static void RunRop(void)
                 }
             if (ok) { SetRect(&r, 161, 121, 161 + 257, 121 + 203); ok = CheckRop(&r, kind, kind == 1 ? pm[m] : sm[m], msg); n++; }
             if (kind == 0 && m == 1) { RGBForeColor(&blk); RGBBackColor(&wht); }
-            if (kind == 2 && m == 2 && st->version >= 24 && CTX_L(PLAINSMP(0)) != 0) {   /* version 24: what the hook saw of the port */
+            if (kind == 2 && m == 2 && st->version >= 25) { int b; for (b = 0; b < 256; b++) frmPlain[b] = CTX_L(CPYFRM(b)); }
+            if (kind == 2 && m == 2 && st->version >= 24 && st->version < 25 && CTX_L(PLAINSMP(0)) != 0) {   /* version 24: what the hook saw of the port */
                 static const char hx[] = "0123456789ABCDEF"; int b; unsigned long v;
                 char *p = Cat(line, "   the hook's last port not plain: port $");
                 for (b = 0; b < 4; b++) { v = CTX_L(PLAINSMP(b)); { int k; for (k = 28; k >= 0; k -= 4) *p++ = hx[(v >> k) & 15]; } *p++ = ' '; }

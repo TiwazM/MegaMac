@@ -5,7 +5,7 @@
  * addresses some by offset (asserted there), PatCheck reads 836/840, and an older tool must
  * still find what it knows in a newer extension (`version` says how far the block goes:
  * 2 = up to psm, 3 = the text fields, 4 = the old-style port counters, 5 = the raster
- * operations and the hardware sweep, 6 = the glyph cache's counters, ... 11 = textMax, 12 = xlog, 13/14 = syncEnd, 15 = bbShield, 16 = opMask, 17 = the pattern fills' ring entries carry the coordinate bases, 18 = the _BitBlt wrapper keeps A0, 19 = bbRet, 20 = the regions, 21 = a not- mode's expansion is not inverted again, 22 = bbColor, copies refused under colourising port colours, 23 = the pattern rows aligned to the local origin).
+ * operations and the hardware sweep, 6 = the glyph cache's counters, ... 11 = textMax, 12 = xlog, 13/14 = syncEnd, 15 = bbShield, 16 = opMask, 17 = the pattern fills' ring entries carry the coordinate bases, 18 = the _BitBlt wrapper keeps A0, 19 = bbRet, 20 = the regions, 21 = a not- mode's expansion is not inverted again, 22 = bbColor, copies refused under colourising port colours, 23 = the pattern rows aligned to the local origin, 25 = cpyFrm).
  */
 #ifndef MEGAMAC_QDCTX_H
 #define MEGAMAC_QDCTX_H
@@ -165,6 +165,8 @@ typedef struct Ctx {
     unsigned long bbFrmN;
     unsigned long bbFrm[8][4];
     unsigned long bbColor;         /* version 22: copies refused because the port's colours would colourise the source */
+    unsigned long cpyFrm[256];     /* version 25: the BitBlt frame fp-0x470 .. fp-0x74 at the last COPY the hook judged (PatCheck
+                                      diffs a plain copy's against a colourised one's to find the ROM's colourising flag) */
     unsigned long plainSmp[4];     /* version 24: the last port PortPlain judged NOT plain - the port, portVersion:fgColor's index,
                                       rgbFgColor red:green, rgbBkColor red:green (PatCheck 18:58 refused every copy of its own port) */
 } Ctx;

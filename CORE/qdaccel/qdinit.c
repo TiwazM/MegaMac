@@ -48,7 +48,7 @@ extern unsigned long pstack[2048];   /* the entry code's private stack and slots
 /* the entry code below addresses these by offset */
 #define CTX_AT(f, n) typedef char ctx_at_##f[(offsetof(Ctx, f) == (n)) ? 1 : -1]
 CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 788);
-CTX_AT(bbPatFill, 836); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
+CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
 CTX_AT(txBlits, 2428); CTX_AT(rcCopies, 2464);     /* PatCheck reads rcCopies by offset */
@@ -70,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 #define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 21, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 22, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -288,6 +288,22 @@ static void OldOff(GrafPtr gp, int which)                   /* an old port that 
    (0 black, 1 yellow, 2 magenta, 3 red, 4 cyan, 5 green, 6 blue, 7 white), whose RGB goes
    through Color2Index. */
 static int OldIndex(long c) { return (c & 1) ? (int)((c >> 6) & 7) : 7; }
+/* version 22 (2026-12-10): CopyBits COLOURISES its source when the port's foreground is not black
+   or its background not white (black source pixels take the foreground colour, white ones the
+   background): the System's MDEF hilites a menu item as a black fill, then the item's cached
+   image (black on white, a RAM-source CopyBits in srcOr) with white on black - white text on the
+   bar. The hook's copy ORed the raw bytes onto the black bar: the "menus go black" of 2026-12-09.
+   Such a copy stays with the ROM. */
+static int PortPlain(void)
+{
+    GrafPtr gp;
+    CGrafPtr cp;
+    GetPort(&gp);
+    cp = (CGrafPtr)gp;
+    if (!PortColor(gp)) return OldIndex(gp->fgColor) == 0 && OldIndex(gp->bkColor) == 7;
+    return (cp->rgbFgColor.red | cp->rgbFgColor.green | cp->rgbFgColor.blue) == 0 &&
+           (cp->rgbBkColor.red & cp->rgbBkColor.green & cp->rgbBkColor.blue) == 0xFFFF;
+}
 
 /* The pixel value of a classic colour on the main screen. 16 bit: the RGB's top five bits, as
    Color2Index answers for a direct device. 8 bit: Color2Index itself, eight calls kept for the
@@ -437,7 +453,7 @@ static pascal void PatchBits0(const BitMap *src, const Rect *srcR, const Rect *d
     else if (!PortScreen(gp, &ds)) { why = W_NOTSCREEN; if (old) OldOff(gp, 1); }
     else if (port->picSave != NULL) why = W_RECORD;
     else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = W_REGION;
-    else if (old && (OldIndex(gp->fgColor) != 0 || OldIndex(gp->bkColor) != 7)) { why = W_NOTCOLOR; acc.opColor++; }   /* srcCopy colourises with other colours */
+    else if (!PortPlain()) { why = W_NOTCOLOR; acc.opColor++; }   /* srcCopy colourises with other colours (version 22: colour ports too) */
     else {
         int sok;
         if ((src->rowBytes & 0xC000) == 0xC000) {           /* a colour port's portBits: the PixMap handle */
@@ -1117,7 +1133,8 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
         }
     }
     if (why < 0 && !(mode & 8)) {                        /* a copy: screen to screen, same depth */
-        if (!PixScreen(sp, &ss)) {
+        if (!PortPlain()) { why = B_SRC; acc.bbColor++; }  /* version 22: the ROM colourises the source */
+        else if (!PixScreen(sp, &ss)) {
             /* ram-copy (version 9): a source in the RAM - an offscreen buffer, a game's frame - of the
                destination's depth and colour table goes through the blitter's copy from RAM */
             if (!acc.hwRam) why = B_SRC;

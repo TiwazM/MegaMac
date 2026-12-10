@@ -44,6 +44,7 @@ static int nrep = 0;
 #define BBGATE(i) (2340 + 4 * (i))   /* version 4: the pattern gate's refusals */
 #define TEXTMIN  1596        /* version 3: the shortest string the glyph cache takes */
 #define TEXTMAX  2492        /* version 11: the longest (0 = no cap) */
+#define BBCOLOR  19068       /* version 22: copies refused for colourising port colours */
 static GrafPort oldPort;     /* an old-style GrafPort on the screen (OpenPort: portBits = screenBits, global coordinates) */
 static Point worg;           /* the window's origin on the screen */
 static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintRect, 2 EraseRect, 3 InvertRect */
@@ -194,6 +195,28 @@ static void RunGWorld(void)
     if (ok) { q = CatN(q, n); q = Cat(q, " copies ok, "); q = CatN(q, (long)(CTX_L(RCCOPIES) - c0)); q = Cat(q, " on the blitter"); }
     else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
     Say(line);
+    /* version 22 (2026-12-10): the menu hilite - a black bar, then the item's cached image copied in srcOr
+       with WHITE on BLACK: CopyBits colourises the source (black -> the foreground, white -> the
+       background), so the text comes out white; the hook ORed the raw bytes and the bar stayed black */
+    {   RGBColor wht = { 0xFFFF, 0xFFFF, 0xFFFF }, blk = { 0, 0, 0 };
+        long c1 = st->version >= 22 ? CTX_L(BBCOLOR) : 0;
+        msg[0] = 0; ok = 1;
+        SetRect(&s, 0, 0, 131, 43); SetRect(&d, 160, 120, 291, 163);
+        for (pass = 0; pass < 2; pass++) {
+            st->enabled = 0;
+            PaintRect(&d);
+            RGBForeColor(&wht); RGBBackColor(&blk);
+            st->enabled = pass;
+            CopyBits((BitMap *)*GetGWorldPixMap(gw), &win->portBits, &s, &d, srcOr, NULL);
+            RGBForeColor(&blk); RGBBackColor(&wht);
+            if (pass == 0) Keep(&d);
+        }
+        ok = Same(&d, msg);
+        q = Cat(line, "menu hilite (a GWorld copy in srcOr, white on black): ");
+        if (ok) { q = Cat(q, "ok, "); q = CatN(q, st->version >= 22 ? (long)(CTX_L(BBCOLOR) - c1) : 0L); q = Cat(q, " left to the ROM for the colours"); }
+        else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
+        Say(line);
+    }
     DisposeGWorld(gw);
 }
 

@@ -7045,3 +7045,22 @@ hook's fills are right - the pieces were never the regions' doing), the row phas
 (MINRECT.top & 15 against the device row: equal when bounds.top is a multiple of 16, which a window's
 never is - an open question for period-16 patterns, not for gray's period 2 where parity suffices...
 bounds.top odd flips it: a window at an odd y draws gray dithers through the hook one row off).
+
+**2026-12-10 (18:35): the menus' black bars - the hook's copies ignored the port's colours (version 22).**
+Version 21 on the board: the Finder's drags are clean (Steve: "drags seem fine"), the menus still go
+black. The blit ring (`ctxdump.py 256EC8`) shows a menu item's hilite as three blits: a black fill of
+the item (`rect copy (455,160) 162x16 FF000000`), the item's text as a RAM-source copy in srcOr from
+the System's menu cache (`ram or (469,192) 114x15`), and the white fill that unhilites it. The text
+is white on a real Mac because CopyBits COLOURISES its source when the port's foreground is not
+black or its background not white (the MDEF sets white on black for the hilited item: the cached
+black-on-white image becomes white on black, then ORed onto the bar). The hook's RAM copy ORed the raw
+bytes: $FF text onto the $FF bar = black. PatchBits had the rule for old ports only (`W_NOTCOLOR`, the
+classic colour values). Version 22: `PortPlain()` (the current port's rgbFgColor black and rgbBkColor
+white, or an old port's blackColor/whiteColor) gates every copy the hook takes (screen and RAM
+sources, `bbColor` counts the refusals) and PatchBits' colour ports too; pattern fills need no gate
+(the ROM's expansion carries the colours). PatCheck "menu hilite (a GWorld copy in srcOr, white on
+black)". To be board-confirmed. Why it was never seen before 2026-12-09: the RAM-source copies
+arrived with version 9 (2026-11-16) and the menu cache's srcOr copies were refused by... nothing -
+the srcOr ROP came with M6.5 (2026-11-14) and the RAM source after it, so the menus have been black
+since version 9 whenever the hook took the copy; they looked fine at times because the copy was
+refused for other reasons (a ctSeed mismatch after a depth change, the 4-bit screen).

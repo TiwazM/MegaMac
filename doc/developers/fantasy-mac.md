@@ -7066,3 +7066,15 @@ since version 9 whenever the hook took the copy; they looked fine at times becau
 refused for other reasons (a ctSeed mismatch after a depth change, the 4-bit screen).
 
 **Board-confirmed 2026-12-10 evening (version 22 on pf4):** Finder drags and menus clean (Steve: "drags an menus look fine now"). The marquee pieces and the black menu bars are closed.
+
+**2026-12-10 (18:46): the pattern rows aligned to the local origin (version 23).** The last known way the
+pieces could still appear: the ROM takes a pattern's row from `MINRECT.top & 15` - MINRECT in the
+destination PixMap's coordinates, i.e. the port's LOCAL row - while the hook's `PatFill`/`PatFillNib`
+took the DEVICE row (`top = mr->top - bounds.top`). Equal while bounds.top is a multiple of 16, which
+PatCheck's window at y 24 (bounds.top -24, even: parity suffices for gray) hid and most windows are not:
+a window at an odd y got every hook dither one row off the ROM's, so a hook fill next to a ROM fill
+had a seam and the marquee (the hook's rect calls against the ROM's region calls since v20) could
+leave pieces again there. Version 23: `y = top + ((i - mr->top) & (rows - 1))` in both fills; the
+horizontal phase was already the device byte, as the ROM's (`PATHPOS` from MINRECT.left - bounds.left
+at $2A96E). PatCheck runs gray and diagonal (period 8, the scratch rows) again with the window moved
+to y 25 ("window at an odd y, ..."). To be board-confirmed (ISO 18:46).

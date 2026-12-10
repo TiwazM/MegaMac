@@ -885,6 +885,13 @@ int main(void)
         RunPattern("dkGray", &qd.dkGray, NULL);
         RunPattern("diagonal", &diag, NULL);
         RunPattern("cross", &cross, NULL);
+        /* version 23 (2026-12-10): the same with the window at an ODD y - the ROM aligns a pattern's rows to the
+           port's local origin (EXPAT[MINRECT.top & 15]), the hook aligned them to the device row: one row off in
+           every window at an odd y (the report's window sits at an even one, so this never showed) */
+        MoveWindow(win, 30, 25, false); worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
+        RunPattern("window at an odd y, gray", &qd.gray, NULL);
+        RunPattern("window at an odd y, diagonal", &diag, NULL);
+        MoveWindow(win, 30, 24, false); worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
         RGBForeColor(&red);
         RunPattern("gray, red", &qd.gray, NULL);
         RunPattern("cross, red", &cross, NULL);

@@ -70,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 #define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 22, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 23, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -981,7 +981,7 @@ static int PatFillNib(const Scr *ds, const Rect *mr, const unsigned char *xp, in
     for (i = 0; i < rows; i++) {
         const unsigned char *row = xp + i * prow;
         unsigned long srcP = scr + (unsigned long)i * wb, srcS = scr + (unsigned long)(rows + i) * wb;
-        y = top + ((i - top) & (rows - 1));
+        y = top + ((i - mr->top) & (rows - 1));     /* version 23: the local row (see PatFill) */
         if (y >= bot) continue;
         cnt = (bot - y + rows - 1) / rows;
         dst = ds->off + (unsigned long)y * ds->rowBytes + (unsigned long)dbx;
@@ -1041,7 +1041,9 @@ static int PatFill(const Scr *ds, const Rect *mr, const unsigned char *xp, int n
     }
 
     for (i = 0; i < rows; i++) {
-        y = top + ((i - top) & (rows - 1));         /* the first line of the rect with this pattern row */
+        y = top + ((i - mr->top) & (rows - 1));     /* the first line of the rect with this pattern row: the ROM aligns the rows to
+                                                       the port's LOCAL origin (EXPAT[MINRECT.top & 15] at $2A89E), not to the device -
+                                                       a window at an odd y drew every hook dither one row off (version 23, 2026-12-10) */
         if (y >= bot) continue;
         cnt = (bot - y + rows - 1) / rows;
         dst = ds->off + (unsigned long)y * ds->rowBytes + (unsigned long)dbx;

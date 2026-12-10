@@ -70,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 #define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 26, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 27, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -873,6 +873,13 @@ again:
 #define FR_LOCMODE      (-152)    /* word: the transfer mode (0 srcCopy, 8 patCopy, ...) */
 #define FR_SRCSHIFT     (-450)    /* word: log2 of the source's bits per pixel */
 #define FR_INVERTFLAG   (-456)    /* long: the not- modes */
+#define FR_COLOR        (-260)    /* word (version 27): the ROM's colour setup ($2EC96) writes byte -$103 = "the foreground is not
+                                     black" and byte -$104 = "the background is not white" (old ports: fgColor != blackColor,
+                                     bkColor != whiteColor); BitBlt's dispatch ($2A84E) tests the WORD and takes the colourising
+                                     table (+$28) when it is nonzero: the source's black pixels get the foreground, its white
+                                     ones the background. The hilite copy's frame read $0001 here, the icon copies $0000
+                                     (PatCheck 21:10, the block read over serial). GetPort cannot say it: the hook runs under
+                                     the ROM's own port */
 
 enum { B_OFF, B_INVERT, B_MODE, B_DST, B_DEPTH, B_PATTERN, B_SRC, B_SIZE };
 enum { P_SHAPE, P_STRIDE, P_ROOM, P_WIDTH };   /* bbWhy2: why a pattern fill went to the ROM */
@@ -1148,9 +1155,9 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
                                                                        twice (19:20 an address error reading from -0x470, 20:30 a bus
                                                                        error from -0x260; nothing of that copy was logged): version 26
                                                                        reads only a frame inside the RAM and keeps the pointer above */
-        if (!PortPlain()) { why = B_SRC; acc.bbColor++; }  /* version 22: the ROM colourises the source. WRONG PORT: the hook runs under
-                                                              the ROM's own port ($1ADD0, white on black) - PatCheck 19:06; the frame
-                                                              snapshot above is the way to the ROM's flag (version 25) */
+        if (FR_W(fp, FR_COLOR) != 0) { why = B_SRC; acc.bbColor++; }   /* version 27: the ROM would colourise the source (the frame's
+                                                              own flag; version 22 asked GetPort, which is the ROM's port under
+                                                              the hook, and refused every copy from a colour port) */
         else if (!PixScreen(sp, &ss)) {
             /* ram-copy (version 9): a source in the RAM - an offscreen buffer, a game's frame - of the
                destination's depth and colour table goes through the blitter's copy from RAM */

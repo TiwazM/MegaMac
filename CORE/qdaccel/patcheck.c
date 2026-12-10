@@ -57,6 +57,7 @@ static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
 static void Say(const char *s) { if (nrep < 48) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static char *CatH(char *p, unsigned long v) { static const char hx[] = "0123456789ABCDEF"; int k; for (k = 12; k >= 0; k -= 4) *p++ = hx[(v >> k) & 15]; *p = 0; return p; }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -232,14 +233,19 @@ static void RunGWorld(void)
         if (ok) { q = Cat(q, "ok, "); q = CatN(q, st->version >= 22 ? (long)(CTX_L(BBCOLOR) - c1) : 0L); q = Cat(q, " left to the ROM for the colours"); }
         else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
         Say(line);
-        if (st->version >= 25) {   /* the BitBlt frame of this colourised copy against PatCheck's plain srcBic copy: the longs that differ */
+        if (st->version >= 25) {   /* the BitBlt frame of this colourised copy against PatCheck's plain srcBic copy: the colourising
+                                      word at -$104 (version 27 gates on it) and the longs that differ (two lines; the 48-line cap) */
+            q = Cat(line, "   colourising word -$104: hilite $"); q = CatH(q, (CTX_L(CPYFRM(0x57)) >> 16) & 0xFFFF); q = Cat(q, " plain $");
+            q = CatH(q, (frmPlain[0x57] >> 16) & 0xFFFF); q = Cat(q, " (the ROM colourises when it is not 0)"); *q = 0; Say(line);
+        }
+        if (st->version >= 25 && st->version < 27) {
             static const char hx[] = "0123456789ABCDEF";
             int b, nd = 0, k; unsigned long v, w;
             Say("   frame longs differing, colourised vs plain (offset: colourised plain):");
             q = Cat(line, "     ");                           /* the entries on their own lines, 7 of 24 characters each: the first
                                                                  version appended eight to the 75-character header and overran line[250]
                                                                  (the stack: a type 2, then a type 1, right after the hilite copy, 2026-12-10) */
-            for (b = 0; b < 128 && nd < 28; b++) {
+            for (b = 0; b < 128 && nd < 14; b++) {
                 v = CTX_L(CPYFRM(b)); w = frmPlain[b];
                 if (v == w) continue;
                 if (b >= 0x78 && b <= 0x7F) continue;             /* -$80..-$64: MINRECT and the rect copies: different rects */

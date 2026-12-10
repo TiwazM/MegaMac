@@ -7118,3 +7118,19 @@ refusals included); the v25 analysis took the `log:` section's alert fills for t
 under the Finder's non-rectangular visRgns, not a switched-off extension. A crash dialog's "unknown" names
 the process, not the moment. The v26 INIT stays (cpySmp, the RAM gate: harmless, 16 bytes). The colourising
 question is still open: the frame-diff lines from the next run.
+
+**2026-12-10 (21:16): the ROM's colourising flag, version 27.** PatCheck 21:10 on v26 ran through (the
+frame-diff lines fell off the 48-line cap), so the hilite copy's frame was read from the block over
+serial and diffed against two icon copies' frames (the 20:58 and 21:00 dumps). The ROM's colour setup
+(Quadra ROM $2EC96, reached from StdBits before BitBlt) writes two bytes into the frame: -$103 = "the
+foreground is not black" (`sne` on rgbFgColor's three words ORed; old ports: fgColor != blackColor) and
+-$104 = "the background is not white" (the three words ANDed, high byte + 1; old ports: bkColor !=
+whiteColor), after clearing the word; the pixel values go to -$A0 (foreground, replicated to a long) and
+-$A4 (background). BitBlt's dispatch ($2A84E) tests the WORD at -$104 for the source modes and takes
+the table entry +$28 - the colourising copy - when it is nonzero. The hilite copy's frame: -$104 word
+$0001, -$A0 0, -$A4 $FFFFFFFF (white on black at 8 bit); the icon copies: $0000, $FFFFFFFF, 0. Version
+27: the hook's copies are refused when `FR_W(fp, -260) != 0`, PortPlain stays for PatchBits (StdBits
+runs under the application's port). PatCheck prints the word for the hilite and the plain copy. Expected
+on the board: the CopyBits ROP lines back to 16 on the blitter, the GWorld copies on the blitter, the
+menu hilite still left to the ROM with its word $0001. The odd-y gray pixel: "+92,9 got $00 ROM $FF"
+with NO "STALE READ" - the screen byte really is $00 after the blitter's pass; open.

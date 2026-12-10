@@ -637,7 +637,15 @@ verbatim so upstream merges stay easy:
   under the hook that is the ROM's port, and v22..26 refused every copy from a colour port (CopyBits 0 of 16 on
   the blitter). Lesson of the day: three "unknown has unexpectedly quit" crashes blamed on the INIT were
   PatCheck's own stack-line overflow; the block read over serial (`ramdump` for 'MMqd', `ctxdump`) shows where
-  a run stopped - read its `xlog:` ring, not the `log:` one (history 2026-12-10 21:05). v23 (18:46, board-confirmed 18:55): the pattern
+  a run stopped - read its `xlog:` ring, not the `log:` one (history 2026-12-10 21:05). **The one-off pixel of
+  PatCheck's dithers (since M9-pf, 2026-12-08) = pf-coh (84968e1, M9-pfcoh-R6 at +0.242 = the REF, board-
+  confirmed 2026-12-10 23:25, four clean runs):** `mac_vramfp.vhd` validated a line without a write pushed in
+  the clock its fetch was presented (no queue entry yet) or into a presented fetch's line (the mask set, the
+  arrays gated on `dn > 0`) - the ROM's edge RMW read passes the store of the row's last full longword in the
+  island's bus unit (the bytes do not overlap) and reaches the port first. Benches: tb_vchain (e)/(f),
+  tb_vrace (the row end on the island: coherent). The lesson: a one-byte, one-in-N-runs stale read with
+  garbage values = a cache line validated around a write; the tools were PatCheck's flushed re-reads and
+  the repeated case (which side is wrong, which cache), then the geometry of the failing bytes (which line). v23 (18:46, board-confirmed 18:55): the pattern
   rows aligned to the port's LOCAL origin as the ROM's (`EXPAT[MINRECT.top & 15]`), not the device row - one
   row off in every window at an odd y before; PatCheck "window at an odd y" cases. Open: the fixed pixel at
   local (114,130) in PatCheck's dither cases; the region calls v20 refuses. History "2026-12-09 (night) / 2026-12-10" and "2026-12-10 (18:26)".

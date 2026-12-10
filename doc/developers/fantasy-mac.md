@@ -7216,4 +7216,4 @@ The check: PatCheck (the 21:57 build) several runs - the odd-y gray, dkGray and 
 read-back lines at 0. The saved build = `~/megamac-builds/M9-pfcoh-R6` (no `fw/` patch dir yet).
 **PatCheck on M9-pfcoh-R6, first run (23:20): every line ok** - the odd-y gray, dkGray, InvertRect and the ROP
 lines that failed one run in three on pf4 (six bytes in the 21:50 run) are clean, the read-backs 0, the
-copies and the GWorld on the blitter. More runs to call it confirmed.
+copies and the GWorld on the blitter. **Runs 2, 3 and 4 (23:25) clean too: pf-coh board-confirmed, M9-pfcoh-R6 = the REF.**

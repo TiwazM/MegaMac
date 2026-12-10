@@ -48,7 +48,7 @@ extern unsigned long pstack[2048];   /* the entry code's private stack and slots
 /* the entry code below addresses these by offset */
 #define CTX_AT(f, n) typedef char ctx_at_##f[(offsetof(Ctx, f) == (n)) ? 1 : -1]
 CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 788);
-CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(cpyFrm, 19072); CTX_AT(plainSmp, 20096); CTX_AT(cpySmp, 20112); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
+CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(cpyFrm, 19072); CTX_AT(plainSmp, 20096); CTX_AT(rgnHist, 20112); CTX_AT(cpySmp, 20144); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
 CTX_AT(txBlits, 2428); CTX_AT(rcCopies, 2464);     /* PatCheck reads rcCopies by offset */
@@ -70,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 #define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 27, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 28, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -193,6 +193,83 @@ static int SolidPat(PixPatHandle pp, CGrafPtr port, int bpp, unsigned long *pix)
     if (xd[0] == 0x00) { *pix = (unsigned long)port->bkColor; return 1; }
     if (xd[0] == 0xFF) { *pix = (unsigned long)port->fgColor; return 1; }
     return 0;
+}
+
+/* version 28 (2026-12-10 night): the region walker. QuickDraw's region data after the 10-byte header
+   (rgnSize, rgnBBox): scanline entries of a y and the x inversion points, each list ended by $7FFF, the
+   whole by a y of $7FFF; an entry toggles its points for every row from its y to the next entry's, and
+   the rows' runs are the pairs of the points in force. RgnRects lists a region's rectangles clipped to
+   `clip` (a rect region = its box), at most `max`; -1 = more, or more than RG_MAXX points in force, or
+   a handle that is not readable RAM. SectLists intersects two such lists (both non-overlapping) */
+#define RG_MAXX 32
+static int SectR(const Rect *a, const Rect *b, Rect *r)
+{
+    r->left = a->left > b->left ? a->left : b->left;   r->right = a->right < b->right ? a->right : b->right;
+    r->top = a->top > b->top ? a->top : b->top;        r->bottom = a->bottom < b->bottom ? a->bottom : b->bottom;
+    return r->left < r->right && r->top < r->bottom;
+}
+static int RgnOk(RgnHandle h)
+{
+    return (unsigned long)h > 0x1000UL && (unsigned long)h < acc.ramTop && (unsigned long)*h > 0x1000UL && (unsigned long)*h < acc.ramTop;
+}
+static int RgnRects(RgnHandle h, const Rect *clip, Rect *out, int max)
+{
+    const short *p; short size, cur[RG_MAXX], ncur = 0, y, ynext, x, k, j;
+    int n = 0;
+    Rect b;
+    if (!RgnOk(h)) return -1;
+    size = (**h).rgnSize; b = (**h).rgnBBox;
+    if (size == 10) return SectR(&b, clip, &out[0]) ? 1 : 0;
+    if (size < 12 || size > 8192) return -1;
+    p = (const short *)*h + 5;
+    y = *p++;
+    while (y != 0x7FFF) {
+        while ((x = *p++) != 0x7FFF) {                                   /* toggle the entry's points */
+            for (k = 0; k < ncur && cur[k] < x; k++) ;
+            if (k < ncur && cur[k] == x) { for (j = k; j + 1 < ncur; j++) cur[j] = cur[j + 1]; ncur--; }
+            else { if (ncur >= RG_MAXX) return -1; for (j = ncur; j > k; j--) cur[j] = cur[j - 1]; cur[k] = x; ncur++; }
+            if ((const char *)p - (const char *)*h > size) return -1;
+        }
+        ynext = *p;
+        if (ynext == 0x7FFF) break;                                      /* the last entry only closes the shape */
+        if (ynext > clip->top && y < clip->bottom && (ncur & 1) == 0) {
+            short y0 = y > clip->top ? y : clip->top, y1 = ynext < clip->bottom ? ynext : clip->bottom;
+            for (k = 0; k + 1 < ncur; k += 2) {
+                short x0 = cur[k] > clip->left ? cur[k] : clip->left, x1 = cur[k + 1] < clip->right ? cur[k + 1] : clip->right;
+                if (x0 < x1) { if (n >= max) return -1; out[n].left = x0; out[n].right = x1; out[n].top = y0; out[n].bottom = y1; n++; }
+            }
+        }
+        y = *p++;
+        if ((const char *)p - (const char *)*h > size) return -1;
+    }
+    return n;
+}
+static int SectLists(const Rect *a, int na, const Rect *b, int nb, Rect *out, int max)
+{
+    int i, j, n = 0;
+    Rect r;
+    for (i = 0; i < na; i++)
+        for (j = 0; j < nb; j++)
+            if (SectR(&a[i], &b[j], &r)) { if (n >= max) return -1; out[n++] = r; }
+    return n;
+}
+/* the rectangles of the three regions and MINRECT: into `out` (at most `max`), or -1 */
+static int RgnSpans(RgnHandle *hs, const Rect *mr, Rect *out, int max)
+{
+    Rect l1[64], l2[64], lr[64], *a = l1, *b = l2, *t;
+    int na, nb, nr, k;
+    na = 1; a[0] = *mr;
+    for (k = 0; k < 3; k++) {
+        if (!RgnOk(hs[k])) continue;                                     /* as the gate: an unreadable handle constrains nothing */
+        nr = RgnRects(hs[k], mr, lr, 64);
+        if (nr < 0) return -1;
+        nb = SectLists(a, na, lr, nr, b, 64);
+        if (nb < 0) return -1;
+        t = a; a = b; b = t; na = nb;
+    }
+    if (na > max) return -1;
+    for (k = 0; k < na; k++) out[k] = a[k];
+    return na;
 }
 
 static void CopyLongs(unsigned long *dst, const void *src, int n)
@@ -1192,7 +1269,16 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
         }
         for (k = 0; k < 3; k++)
             if ((unsigned long)hs[k] > 0x1000UL && (unsigned long)hs[k] < acc.ramTop && (unsigned long)*hs[k] > 0x1000UL && (unsigned long)*hs[k] < acc.ramTop && (**hs[k]).rgnSize != 10) nonrect = 1;
-        if (why < 0 && nonrect && (acc.opMask & 64)) { acc.bbRgn++; why = B_OFF; }
+        if (why < 0 && nonrect && (acc.opMask & 64)) {
+            {   /* version 28: how simple is the refused call's region? */
+                Rect sp[64]; int ns, nn = 0;
+                for (k = 0; k < 3; k++) if (RgnOk(hs[k]) && (**hs[k]).rgnSize != 10) nn++;
+                if (nn >= 2) acc.rgnHist[6]++;
+                ns = RgnSpans(hs, &mr, sp, 64);
+                acc.rgnHist[ns < 0 ? 5 : ns == 0 ? 0 : ns == 1 ? 1 : ns <= 4 ? 2 : ns <= 16 ? 3 : 4]++;
+            }
+            acc.bbRgn++; why = B_OFF;
+        }
     }
     if (why < 0) {                                       /* version 16: the per-class switches (the bisect) */
         if (mode & 8) { if (!(acc.opMask & (solid ? 1 : 2))) why = B_OFF; }

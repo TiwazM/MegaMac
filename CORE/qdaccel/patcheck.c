@@ -31,7 +31,10 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static volatile unsigned char evict_sink;   /* the eviction reads' sink (SameTo) */
+static volatile unsigned char evict_sink;
+static short mmX = -1, mmY = -1;        /* the last mismatch's place in the kept buffer (bytes, rows) */
+/* _FlushCodeCache ($A0BD): on a 68040 Mac OS pushes and invalidates BOTH caches (CPUSHA BC) */
+static void FlushBoth(void) { __asm__ volatile(".word 0xA0BD" : : : "d0", "d1", "d2", "a0", "a1", "cc", "memory"); }   /* the eviction reads' sink (SameTo) */
 static unsigned char *basel;          /* 2026-12-10: a SECOND keep for a case's baseline - a Keep inside a loop must not
                                          lose it (the region case's and the tiny rects' 'FAIL' were the test's own) */
 static Str255 report[48];
@@ -114,11 +117,20 @@ static int SameTo(const unsigned char *buf, const Rect *r, char *msg)
                     evict_sink = sink;
                     again = ((volatile unsigned char *)p)[x];
                 }
-                q = Cat(msg, again == v ? " STALE READ (right after an eviction) rect " : " rect ");
-                q = CatN(q, r->left); *q++ = ','; q = CatN(q, r->top); q = Cat(q, " at +");
-                q = CatN(q, nib ? x * 2 : x / bpp); *q++ = ','; q = CatN(q, y);
-                q = Cat(q, " got $"); *q++ = hx[got >> 4]; *q++ = hx[got & 15];
-                q = Cat(q, " ROM $"); *q++ = hx[v >> 4]; *q++ = hx[v & 15]; *q = 0;
+                {   unsigned char flushed;
+                    FlushBoth();                                  /* 2026-12-10 21:30: the 64-line eviction above was too small for
+                                                                     the island's L1 (the "no STALE READ" of 21:10 proved nothing);
+                                                                     CPUSHA BC through _FlushCodeCache, then the byte once more */
+                    flushed = ((volatile unsigned char *)p)[x];
+                    mmX = x; mmY = y;
+                    q = Cat(msg, " rect ");
+                    q = CatN(q, r->left); *q++ = ','; q = CatN(q, r->top); q = Cat(q, " at +");
+                    q = CatN(q, nib ? x * 2 : x / bpp); *q++ = ','; q = CatN(q, y);
+                    q = Cat(q, " got $"); *q++ = hx[got >> 4]; *q++ = hx[got & 15];
+                    q = Cat(q, " ROM $"); *q++ = hx[v >> 4]; *q++ = hx[v & 15];
+                    q = Cat(q, " evicted $"); *q++ = hx[again >> 4]; *q++ = hx[again & 15];
+                    q = Cat(q, " flushed $"); *q++ = hx[flushed >> 4]; *q++ = hx[flushed & 15]; *q = 0;
+                }
                 return 0;
             }
     }
@@ -149,7 +161,18 @@ static int CheckOne(const Rect *r, const Pattern *pat, PixPatHandle pp, char *ms
                                                          still off: the "on the blitter" counts must not include it) */
     st->enabled = 1;
     DrawIt(r, pat, pp);
-    return Same(r, msg);
+    if (Same(r, msg)) return 1;
+    {   /* 2026-12-10: the one-off pixel - repeat the case and read the place after each pass with the caches
+           flushed: the ROM's byte, then the blitter's. Agreeing values = the first mismatch was a READ artefact */
+        static const char hx[] = "0123456789ABCDEF";
+        unsigned char a, b; char *q = msg; while (*q) q++;
+        st->enabled = 0; DrawIt(r, pat, pp); FlushBoth(); a = ((volatile unsigned char *)ScreenAt(r->left, r->top + mmY))[mmX];
+        if (verbMode) InvertRect(r); else EraseRect(r);
+        st->enabled = 1; DrawIt(r, pat, pp); FlushBoth(); b = ((volatile unsigned char *)ScreenAt(r->left, r->top + mmY))[mmX];
+        q = Cat(q, " repeat: ROM $"); *q++ = hx[a >> 4]; *q++ = hx[a & 15];
+        q = Cat(q, " blitter $"); *q++ = hx[b >> 4]; *q++ = hx[b & 15]; *q = 0;
+    }
+    return 0;
 }
 
 /* a screen-to-screen CopyBits of the current (old-style) port, the extension off, then on; the
@@ -919,7 +942,7 @@ int main(void)
     bpp = (**(**gd).gdPMap).pixelSize / 8;
     nib = ((**(**gd).gdPMap).pixelSize == 4);
     bounds = (**(**gd).gdPMap).bounds;
-    SetRect(&r, 30, 24, 30 + 600, 24 + 40 + 11 * 48 + 22);   /* 48 report lines at 11 px, ~97 characters (Monaco 9) */
+    SetRect(&r, 20, 24, 20 + 770, 24 + 40 + 11 * 48 + 22);   /* 48 report lines at 11 px, ~125 characters (Monaco 9) on the 800-wide screen */
     win = NewCWindow(NULL, &r, "\pPatCheck", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     worg.h = 0; worg.v = 0; LocalToGlobal(&worg);

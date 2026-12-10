@@ -7210,3 +7210,7 @@ every gap, (f) the pushed write behind the read (k 0..7, `early` when the read w
 tb_vrace.sv + move16_asm/vrace.s = the row end on the island with tb_vinv's VRAM model (64 variants,
 green before and after: the island itself is coherent, the model had no prefetcher); tb_vramfp, tb_vstress
 seeds 1 (depth 01) and 2 (depth 00) green, elab_check OK. Build: M9-pfcoh-R6 from M9-pf4-R6.
+**Build M9-pfcoh-R6 (23:00, incremental from M9-pf4-R6, 85.6 % of the nets reused): +0.242 ns, 88.1k LUTs, 177.5 BRAM
+tiles (pf4: +0.125, 88.0k). On the board 23:12: boots to the "not shut down properly" dialog of the JTAG reload.**
+The check: PatCheck (the 21:57 build) several runs - the odd-y gray, dkGray and the ROP lines must stay clean, the
+read-back lines at 0. The saved build = `~/megamac-builds/M9-pfcoh-R6` (no `fw/` patch dir yet).

@@ -48,7 +48,7 @@ extern unsigned long pstack[2048];   /* the entry code's private stack and slots
 /* the entry code below addresses these by offset */
 #define CTX_AT(f, n) typedef char ctx_at_##f[(offsetof(Ctx, f) == (n)) ? 1 : -1]
 CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 788);
-CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(cpyFrm, 19072); CTX_AT(plainSmp, 20096); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
+CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(cpyFrm, 19072); CTX_AT(plainSmp, 20096); CTX_AT(cpySmp, 20112); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
 CTX_AT(txBlits, 2428); CTX_AT(rcCopies, 2464);     /* PatCheck reads rcCopies by offset */
@@ -70,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 #define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 25, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 26, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -1140,9 +1140,14 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
         }
     }
     if (why < 0 && !(mode & 8)) {                        /* a copy: screen to screen, same depth */
-        CopyLongs(acc.cpyFrm, (const char *)fp - 0x260, 128);   /* version 25: the frame (the ROM's BitBlt uses down to -$250), for
-                                                                   PatCheck's diff; the first version read 0x470 below a6 and PatCheck
-                                                                   died at its launch with an address error (19:20) */
+        acc.cpySmp[0] = (unsigned long)fp; acc.cpySmp[1] = pstack[0] ? pstack[1] : 0;   /* version 26: recorded BEFORE the read */
+        acc.cpySmp[2] = (unsigned long)sp; acc.cpySmp[3] = (unsigned long)dp;
+        if ((unsigned long)fp >= 0x1260UL && (unsigned long)fp < acc.ramTop && ((unsigned long)fp & 1) == 0)
+            CopyLongs(acc.cpyFrm, (const char *)fp - 0x260, 128);   /* version 25: the frame (the ROM's BitBlt uses down to -$250), for
+                                                                       PatCheck's diff. PatCheck died in the first GWorld copy's snapshot
+                                                                       twice (19:20 an address error reading from -0x470, 20:30 a bus
+                                                                       error from -0x260; nothing of that copy was logged): version 26
+                                                                       reads only a frame inside the RAM and keeps the pointer above */
         if (!PortPlain()) { why = B_SRC; acc.bbColor++; }  /* version 22: the ROM colourises the source. WRONG PORT: the hook runs under
                                                               the ROM's own port ($1ADD0, white on black) - PatCheck 19:06; the frame
                                                               snapshot above is the way to the ROM's flag (version 25) */

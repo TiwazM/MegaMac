@@ -24,5 +24,11 @@ if command -v vasmm68k_mot > /dev/null; then
 d = open('vinv.bin', 'rb').read(); d += bytes(-len(d) % 4)
 open('vinv.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') for i in range(0, len(d), 4)) + '\n')" )
 	python3 hoist_iverilog13.py iverilog -g2012 -I $R/rtl_mac/ap040 -o "$W"/tb_vinv.vvp tb_vinv.sv $R/rtl_mac/ap040/ap040_pipe_pkg.sv $(ls work/rtl/*.v) 2>&1 | { grep -E "error" || true; } ; timeout 600 vvp "$W"/tb_vinv.vvp | grep -E "^PASS|^FAIL"
+	# the ROM's row end on the island (pf-coh, 2026-12-10): the last full longword stored, the edge longword of the same
+	# line read and written, the first longword read back - 64 variants (vrace.s, generated; see tb_vrace.sv)
+	( cd move16_asm && vasmm68k_mot -Fbin -m68040 -no-opt -quiet -o vrace.bin vrace.s && python3 -c "
+d = open('vrace.bin', 'rb').read(); d += bytes(-len(d) % 4)
+open('vrace.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') for i in range(0, len(d), 4)) + '\n')" )
+	python3 hoist_iverilog13.py iverilog -g2012 -I $R/rtl_mac/ap040 -o "$W"/tb_vrace.vvp tb_vrace.sv $R/rtl_mac/ap040/ap040_pipe_pkg.sv $(ls work/rtl/*.v) 2>&1 | { grep -E "error" || true; } ; timeout 600 vvp "$W"/tb_vrace.vvp | grep -E "^PASS|^FAIL"
 fi
 rm -rf "$W"

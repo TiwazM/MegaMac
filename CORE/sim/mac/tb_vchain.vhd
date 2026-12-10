@@ -51,6 +51,7 @@ architecture sim of tb_vchain is
    signal lf_addr : std_logic_vector(21 downto 5);
    signal lf_data : std_logic_vector(15 downto 0);
    signal depth : std_logic_vector(1 downto 0) := "00";
+   signal x_idle, vr_idle : std_logic;                         -- (pf-coh) the expander's and the adapter's idle
    -- Avalon: adapter -> fifo (28 MHz side)
    signal a_write, a_read, a_rdv, a_wait : std_logic;
    signal a_addr : std_logic_vector(31 downto 0);
@@ -104,14 +105,14 @@ begin
          c_sel_i => v_sel, c_we_i => v_we, c_addr_i => v_addr, c_lds_n_i => v_lds_n, c_uds_n_i => v_uds_n,
          c_data_i => v_wdata, c_data_o => v_rdata, c_ready_o => v_ready, c_strm_i => v_strm, c_ready_c_o => v_ready_c,
          v_sel_o => x_sel, v_we_o => x_we, v_addr_o => x_addr, v_lds_n_o => x_lds_n, v_uds_n_o => x_uds_n,
-         v_data_o => x_wdata, v_data_i => x_rdata, v_ready_i => x_ready, v_strm_o => x_strm, v_ready_c_i => x_ready_c);
+         v_data_o => x_wdata, v_data_i => x_rdata, v_ready_i => x_ready, v_strm_o => x_strm, v_ready_c_i => x_ready_c, idle_o => x_idle);
 
    vram : entity work.rtg_vram
       generic map (G_BASE_WORD => C_BASE)
       port map (clk_i => clk, rst_i => rst,
          sel_i => x_sel, we_i => x_we, addr_i => x_addr, lds_n_i => x_lds_n, uds_n_i => x_uds_n,
          data_i => x_wdata, data_o => x_rdata, ready_o => x_ready, inval_i => '0', strm_i => x_strm, ready_c_o => x_ready_c,
-         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_half_i => lf_half, lf_a4_i => lf_a4, lf_take_o => lf_take, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done,
+         lf_req_i => lf_req, lf_addr_i => lf_addr, lf_half_i => lf_half, lf_a4_i => lf_a4, lf_take_o => lf_take, lf_data_o => lf_data, lf_valid_o => lf_valid, lf_done_o => lf_done, wr_idle_o => vr_idle,
          avm_write_o => a_write, avm_read_o => a_read, avm_address_o => a_addr, avm_writedata_o => a_wdata,
          avm_byteenable_o => a_be, avm_burstcount_o => a_burst, avm_readdata_i => a_rdata,
          avm_readdatavalid_i => a_rdv, avm_waitrequest_i => a_wait);
@@ -213,6 +214,23 @@ begin
          fp_we <= '0'; fp_line <= line; fp_be <= "1111";
          fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(a, 22)(21 downto 2));
          fp_req <= not fp_req;
+         loop
+            wait until rising_edge(clk); n := n + 1;
+            exit when fp_ack = fp_req or n > 5000;
+         end loop;
+         if n > 5000 then report "FAIL: a read was never answered" severity error; errors <= errors + 1; end if;
+      end procedure;
+      -- the read's request alone (no wait): for a write pushed while the fetch is only presented
+      procedure rd_go(a : natural) is
+      begin
+         fp_we <= '0'; fp_line <= '1'; fp_be <= "1111";
+         fp_addr <= '1' & "000" & std_logic_vector(to_unsigned(a, 22)(21 downto 2));
+         fp_req <= not fp_req;
+         wait until rising_edge(clk);
+      end procedure;
+      procedure rd_wait is
+         variable n : natural := 0;
+      begin
          loop
             wait until rising_edge(clk); n := n + 1;
             exit when fp_ack = fp_req or n > 5000;
@@ -406,6 +424,7 @@ begin
       variable n0 : natural;
       variable base : natural;
       variable sw : std_logic_vector(15 downto 0);
+      variable early : boolean;
    begin
       wait for 200 ns; rst <= '0'; wait for 200 ns;
       -- one cold miss, for the raw latency
@@ -468,6 +487,32 @@ begin
          if sw /= x"ABCD" then report "FAIL: 16-bit port read back " & to_hstring(sw) & " (k " & integer'image(k) & ")" severity error; errors <= errors + 1; end if;
          rd(base + 48, '1');                                                                    -- the prefetched line holds the slow write
          if fp_rline(63 downto 48) /= x"CDAB" then report "FAIL: the slow write missing from the prefetched line (" & to_hstring(fp_rline(63 downto 48)) & ", k " & integer'image(k) & ")" severity error; errors <= errors + 1; end if;
+      end loop;
+      -- (f) 2026-12-10 night, the one-off pixel: a write pushed into the line of a fetch that is PRESENTED
+      -- but not yet taken by the adapter (lf_req up, nothing in flight) - the island's bus unit lets a
+      -- read pass a posted store to other bytes of the same line, so the ROM's edge read reaches the port
+      -- a clock or two before the store of the row's last full longword; the write's bytes must be in
+      -- the line the read is answered with (the mask was set, the arrays were not written: the copy-in
+      -- then skipped bytes holding the index's previous occupant)
+      -- (from k 2 on the write lands while the HIT answer of a line the prefetcher had is being assembled over
+      -- four clocks - an order the island never produces, its bus side pops nothing while a read is
+      -- outstanding, and a write from the 16-bit port waits for the read; the answer starts over then)
+      for k in 0 to 7 loop
+         base := 16#7C000# + k * 64;                           -- (inside the model's 512 KB: 16#A0000# aliased the RMW rows)
+         wait for 3 us;                                       -- the stream idle, nothing queued
+         rd_go(base + 4);                                     -- the edge read: a miss, the fetch presented at once
+         body_wait(k);
+         wait for 1 ns;                                       -- the edge's updates in (an ack in this very clock)
+         early := fp_ack = fp_req;                            -- answered before the push (a hit on a prefetched line): the answer may lack the write
+         wr(base, "1111", x"DEADBEEF");                       -- the row's last full longword, behind the read
+         rd_wait;
+         if not early and fp_rline(127 downto 96) /= x"DEADBEEF" then
+            report "FAIL: a write pushed " & integer'image(k) & " clocks behind the read of its line is missing from the answer (" & to_hstring(fp_rline(127 downto 96)) & ")" severity error; errors <= errors + 1;
+         end if;
+         rd(base, '1');                                       -- and from the cached line
+         if fp_rline(127 downto 96) /= x"DEADBEEF" then
+            report "FAIL: ... and from the line cached (k " & integer'image(k) & ", " & to_hstring(fp_rline(127 downto 96)) & ")" severity error; errors <= errors + 1;
+         end if;
       end loop;
       -- (e) the ROM's fill then PatCheck's read-back (2026-12-10): PatCheck's rects, 97..105 bytes wide at x 2 mod 4
       -- and at 0 mod 4, 61 rows at the 832-byte stride of the 800x600 screen

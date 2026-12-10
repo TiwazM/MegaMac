@@ -340,6 +340,7 @@ begin
       variable v_ci   : natural range 0 to 127;            -- the cache index of a write / a fill word
       variable v_cnt  : unsigned(4 downto 0);
       variable v_push_w : boolean;                         -- queue the write on the data lines
+      variable v_rehit  : boolean;                         -- (pf-coh) the write pushed this clock hits the line whose hit answer is being assembled
       variable v_cwe  : std_logic_vector(3 downto 0);      -- the cache's one write port: lanes ce_lo/ce_hi/co_lo/co_hi
       variable v_cwa  : natural range 0 to 127;            -- ... its index
       variable v_cwd  : std_logic_vector(31 downto 0);     -- ... its data (a byte a lane)
@@ -378,6 +379,7 @@ begin
          skip_rdy <= v_ready_c_i;
          v_take   := false;
          v_push_w := false;
+         v_rehit  := false;
          v_push   := false;
          v_pres   := false;
          v_pop    := false;
@@ -493,7 +495,8 @@ begin
             q_mem(to_integer(q_wp(3 downto 0))) <= fp_addr_i(21 downto 2) & fp_be_i & fp_wdata_i;
             q_wp     <= q_wp + 1;
             acc_wr_r <= '1';
-            if w_hit = '1' or (dn > 0 and tags(w_line) = fp_addr_i(21 downto 4)) then
+            if w_hit = '1' or ((dn > 0 or lf_req = '1') and tags(w_line) = fp_addr_i(21 downto 4)) then   -- (pf-coh: the presented fetch's line too)
+               if rstate = R_HIT and rd_isline = '1' and fp_addr_i(21 downto 4) = rd_addr(21 downto 4) then v_rehit := true; end if;
                v_cwa := w_line * 4 + to_integer(unsigned(fp_addr_i(3 downto 2)));
                v_cwe := fp_be_i;
                v_cwd := fp_wdata_i;
@@ -577,6 +580,16 @@ begin
             if addr_r(21 downto 4) = rd_addr(21 downto 4) then v_qdem := true; end if;
             if addr_r(21 downto 4) = pf_addr or (pf_two = '1' and addr_r(21 downto 5) = pf_addr(21 downto 5)) then v_qpf := true; end if;
          end if;
+         -- pf-coh (2026-12-10, the one-off pixel): the write pushed in THIS clock is in no queue entry yet -
+         -- a fetch of its line presented in this clock would read the VRAM ahead of it and validate the line
+         -- without its bytes (tb_vchain (f): the ROM's edge read reaches the port right behind the store of the
+         -- row's last full longword, the same line - the island's bus unit lets a read pass a posted store to
+         -- other bytes); the push also writes the arrays of a PRESENTED fetch's line (above), and a write into
+         -- the line whose hit answer is being assembled starts that answer over (R_HIT)
+         if v_push_w then
+            if fp_addr_i(21 downto 4) = rd_addr(21 downto 4) then v_qdem := true; end if;
+            if fp_addr_i(21 downto 4) = pf_addr or (pf_two = '1' and fp_addr_i(21 downto 5) = pf_addr(21 downto 5)) then v_qpf := true; end if;
+         end if;
 
          -- the next fetch to present
          if lf_req = '1' then
@@ -638,7 +651,9 @@ begin
                rd_long <= ce_lo(v_ci) & ce_hi(v_ci) & co_lo(v_ci) & co_hi(v_ci);
                rd_lineb(127 - 32 * to_integer(h_k) downto 96 - 32 * to_integer(h_k)) <= ce_lo(v_ci) & ce_hi(v_ci) & co_lo(v_ci) & co_hi(v_ci);
                h_k     <= h_k + 1;
-               if rd_isline = '0' or h_k = 3 then
+               if v_rehit then                                   -- (pf-coh) a write into this line landed in the arrays this clock: the
+                  h_k <= (others => '0');                        -- answer starts over, so it carries the write whole, never half
+               elsif rd_isline = '0' or h_k = 3 then
                   ack     <= req_seen;
                   rd_pend <= '0';
                   rstate  <= R_IDLE;

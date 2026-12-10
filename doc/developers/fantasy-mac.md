@@ -7182,3 +7182,31 @@ the CPU then writes it? the ROM's fill writes rows top-down, Keep reads them top
 with the ROM's fill shape (a 97x61 rect at 832 stride, longwords, then the row-by-row read-back starting
 at once) and the data check - and on the board a CPU-only version of the sequence in BlitTest to see
 whether the blitter must be involved at all.
+
+**2026-12-10 (23:30): pf-coh - the one-off pixel found in the VRAM read prefetcher.** The 21:57 PatCheck
+settled the geometry: the read-back stress with a FIXED rect (1200 iterations, with and without the blitter,
+with a pause) never fails, the moving rects fail six times a run, and every stale byte is the first byte
+of the 16-byte line that holds the rect's right-edge longword together with the row's last full longword
+(rect 36..132: +92 = line 128..143; the ROP rects 180..260: +76 = line 256..271). My stress rect had its
+edge longword starting a new line. The sequence is the ROM's row end: the store of the last full longword,
+then the RMW read of the edge longword in the SAME line - the island's bus unit lets the read pass the
+posted store (the bytes do not overlap), so the port sees the read's line fill request a clock or two
+BEFORE the store's strobe. tb_vchain (f) reproduces it: a write pushed 0..2 clocks behind a line read of its
+line was missing from the answer AND from the cached line (the index's previous occupant's bytes - the
+$15/$DC/$23 garbage of the board). Two holes in mac_vramfp: (1) a write pushed in the clock the fetch is
+presented is in no queue entry yet, so `v_qdem` did not hold the fetch, and the mask/array paths test
+`lf_req`/`dn` of the clock before: the fetch read the VRAM ahead of the write and validated the line without
+its bytes; (2) a write into a PRESENTED fetch's line (lf_req up, dn 0) set its bytes in the written mask
+but the array write was gated on `dn > 0`: the copy-in then skipped bytes that held the previous occupant.
+Fixed: the push of this clock counts as queued for the presentation; the arrays are written for the
+presented line too; and a write into the line whose hit answer is being assembled (four clocks) starts the
+answer over (`v_rehit`) - the island never produces that order (its bus side pops nothing while a read is
+out, the 16-bit port waits for the read), kept for robustness. A fourth change was tried and dropped: a
+fetch of the last streamed write's line waiting for the expander's and the adapter's idle (the downstream
+race is covered by the stream's handshake) - it moved a fetch presentation into the 16-bit port's
+lost-ready window and tb_vstress seed 1 lost a write ("quiet but the write at 316 has not landed"); the
+bisect over the three sub-changes named it. Benches: tb_vchain (e) the ROM's fill then the read-back at
+every gap, (f) the pushed write behind the read (k 0..7, `early` when the read was a hit before the push);
+tb_vrace.sv + move16_asm/vrace.s = the row end on the island with tb_vinv's VRAM model (64 variants,
+green before and after: the island itself is coherent, the model had no prefetcher); tb_vramfp, tb_vstress
+seeds 1 (depth 01) and 2 (depth 00) green, elab_check OK. Build: M9-pfcoh-R6 from M9-pf4-R6.

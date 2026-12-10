@@ -7002,3 +7002,16 @@ the wait and shield states and the classes; `scanheap.py` (scratch) found the bl
 traps too (a wrapper fault is invisible to it); PatCheck's keys and switches do nothing on an older
 INIT than the monitor (check the version line first); the Finder's windows have shifted origins and
 non-rectangular regions, which no PatCheck window had.
+
+**2026-12-10 (evening): the tiny-rect FAIL was the test's, again.** The 00:23 PatCheck on pf4 with
+version 20 printed `gray notPatXor tiny rects (1x1 .. 3x5) through PaintRect: FAIL at rect 1` WITHOUT the
+byte dump before it - so the rect itself matched the ROM and the compare that failed was the AREA after
+the erase. That compare went against `saved`, which the loop's `Keep(&r)` had just overwritten with the
+rect's bytes: the same slip as the region case's (12-09, the in-loop Keeps). PatCheck has a second keep
+buffer now (`basel`, `KeepBase`/`SameBase`), the tiny-rect case keeps its baseline there, the byte dump,
+the frame and the area message are on their own lines (the window is 600x590 with 44 report lines; the
+460-wide window clipped every long line, the L's frame line included). So the reproduction is gone:
+the Finder's tiny gray notPatXor rects through PaintRect match the ROM pixel for pixel, inside and
+around, on the blitter - what the Finder does differently remains (its windows' shifted origins, the
+row phase rule, the regions the hook refuses since v20), the next run is the fixed PatCheck and then a
+drag with the ring (`ctxdump.py`) against the leftover pieces' positions.

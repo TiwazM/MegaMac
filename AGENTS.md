@@ -621,9 +621,10 @@ verbatim so upstream merges stay easy:
 - **Finder marquee pieces (2026-12-09/10, open, isolated):** pieces of the gray XOR selection frame after a
   drag, only with the QDAccel INIT, every core: the class bisect (extension version 16+, the monitor's keys
   1-7) names the hook's PATTERN FILLS alone (key 2 off = clean, the menus' black bars too); reproduced as
-  PatCheck "gray notPatXor tiny rects through PaintRect: FAIL at rect 1" (the system's painter at RAM $20474
-  -> _BitBlt -> PatFill), while the same fill via PaintRgn passes - next: the two frames the 00:23 PatCheck
-  prints. Landed meanwhile: v18 the _BitBlt wrapper keeps A0; v20 refuses calls with a non-rect rgnA/B/C
+  PatCheck "gray notPatXor tiny rects through PaintRect: FAIL at rect 1" - which was the TEST's (12-10 evening:
+  an in-loop Keep overwrote the area baseline, as in the region case; a second keep buffer now), so those
+  rects MATCH the ROM on the blitter and the Finder's difference is still open (shifted origins, the row
+  phase, the regions v20 refuses) - next: a drag with the ring (`ctxdump.py`) against the pieces' positions. Landed meanwhile: v18 the _BitBlt wrapper keeps A0; v20 refuses calls with a non-rect rgnA/B/C
   (the ROM applies the runs); v12+ the 1024-entry blit ring read by `CORE/tools/ctxdump.py` (the block's
   address on the monitor). To fix too: the pattern row phase = MINRECT.top & 15 as the ROM's, not the device
   row (differs in windows with a shifted origin). History "2026-12-09 (night) / 2026-12-10".

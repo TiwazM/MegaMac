@@ -31,7 +31,9 @@ static unsigned char *base;
 static short rb, bpp, nib;           /* nib: a 4-bit screen (2026-11-15), two pixels a byte; the compares take the packed bytes */
 static Rect bounds;
 static unsigned char *saved;          /* 256 KB from the heap: the widest rect at 16 bit */
-static Str255 report[40];
+static unsigned char *basel;          /* 2026-12-10: a SECOND keep for a case's baseline - a Keep inside a loop must not
+                                         lose it (the region case's and the tiny rects' 'FAIL' were the test's own) */
+static Str255 report[44];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -49,7 +51,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 40) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 44) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static void Num(char *p, long v) { Str255 s; NumToString(v, s); BlockMoveData(s + 1, p, s[0]); p[s[0]] = 0; }
 
 static unsigned char *ScreenAt(short lx, short ly)
@@ -75,14 +77,16 @@ static void SayFrame2(const char *label);
 
 /* the screen's bytes under r: copied away (Keep), compared with the copy (Same: 0 and a message
    at the first difference) */
-static void Keep(const Rect *r)
+static void KeepTo(unsigned char *buf, const Rect *r)
 {
     short w = RowBytesOf(r), h = r->bottom - r->top, y, x;
     unsigned char *p;
-    for (y = 0; y < h; y++) { p = ScreenAt(r->left, r->top + y); for (x = 0; x < w; x++) saved[(long)y * w + x] = p[x]; }
+    for (y = 0; y < h; y++) { p = ScreenAt(r->left, r->top + y); for (x = 0; x < w; x++) buf[(long)y * w + x] = p[x]; }
 }
+static void Keep(const Rect *r) { KeepTo(saved, r); }
+static void KeepBase(const Rect *r) { KeepTo(basel, r); }
 
-static int Same(const Rect *r, char *msg)
+static int SameTo(const unsigned char *buf, const Rect *r, char *msg)
 {
     static const char hx[] = "0123456789ABCDEF";
     short w = RowBytesOf(r), h = r->bottom - r->top, y, x;
@@ -90,8 +94,8 @@ static int Same(const Rect *r, char *msg)
     for (y = 0; y < h; y++) {
         p = ScreenAt(r->left, r->top + y);
         for (x = 0; x < w; x++)
-            if (p[x] != saved[(long)y * w + x]) {
-                unsigned char v = saved[(long)y * w + x];
+            if (p[x] != buf[(long)y * w + x]) {
+                unsigned char v = buf[(long)y * w + x];
                 char *q = Cat(msg, " rect ");
                 q = CatN(q, r->left); *q++ = ','; q = CatN(q, r->top); q = Cat(q, " at +");
                 q = CatN(q, nib ? x * 2 : x / bpp); *q++ = ','; q = CatN(q, y);
@@ -102,6 +106,8 @@ static int Same(const Rect *r, char *msg)
     }
     return 1;
 }
+static int Same(const Rect *r, char *msg) { return SameTo(saved, r, msg); }
+static int SameBase(const Rect *r, char *msg) { return SameTo(basel, r, msg); }
 
 static void DrawIt(const Rect *r, const Pattern *pat, PixPatHandle pp)
 {
@@ -641,7 +647,8 @@ static void RunMarquee(void)
     ok = 1; msg[0] = 0; n = 0;
     st->enabled = 0; FillRect(&bg, &qd.ltGray);
     SetRect(&k, 170, 130, 200, 160); PaintRect(&k); SetRect(&k, 300, 200, 390, 230); PaintRect(&k);
-    Keep(&bg); st->enabled = 1;
+    KeepBase(&bg); st->enabled = 1;                           /* the baseline in ITS OWN buffer (the 00:23 run's 'FAIL at rect 1'
+                                                                 compared the area with the rect's keep: the test's bug) */
     PenPat(&qd.gray); PenMode(notPatXor);
     for (i = 0; i < 120 && ok; i++) {
         seed = (unsigned short)(seed * 25173 + 13849);
@@ -656,18 +663,18 @@ static void RunMarquee(void)
             q = Cat(line, "   rect "); q = CatN(q, r.left); *q++ = ','; q = CatN(q, r.top); *q++ = ' '; q = CatN(q, r.right - r.left); *q++ = 'x'; q = CatN(q, r.bottom - r.top);
             q = Cat(q, " blitter:");
             for (yy = 0; yy < r.bottom - r.top; yy++) { unsigned char *p = ScreenAt(r.left, r.top + yy); *q++ = ' '; for (xx = 0; xx < w; xx++) { *q++ = hx[p[xx] >> 4]; *q++ = hx[p[xx] & 15]; } }
-            q = Cat(q, "  ROM:");
+            *q = 0; Say(line);
+            q = Cat(line, "   ROM:");
             for (yy = 0; yy < r.bottom - r.top; yy++) { *q++ = ' '; for (xx = 0; xx < w; xx++) { unsigned char v = saved[(long)yy * w + xx]; *q++ = hx[v >> 4]; *q++ = hx[v & 15]; } }
-            *q = 0;
-            Say(line); line[0] = 0;
+            *q = 0; Say(line); line[0] = 0;
             SayFrame2("the failing call");
         }
         PaintRect(&r);
-        if (ok) ok = Same(&bg, msg) ? 1 : 0;
+        if (ok && !SameBase(&bg, msg)) { ok = 0; q = Cat(line, "   after the erase:"); q = Cat(q, msg); Say(line); line[0] = 0; }
     }
     PenNormal();
     q = Cat(line, "gray notPatXor tiny rects (1x1 .. 3x5) through PaintRect: ");
-    if (ok) { q = CatN(q, n); q = Cat(q, " ok"); } else { q = Cat(q, "FAIL at rect "); q = CatN(q, n); q = Cat(q, msg); }
+    if (ok) { q = CatN(q, n); q = Cat(q, " ok"); } else { q = Cat(q, "FAIL at rect "); q = CatN(q, n); }
     Say(line);
     /* (gg2) the same marquee with the CURSOR SHOWN on its corner, as in the Finder: the hook's blits
        (the corner bits the ROM's region painter hands to _BitBlt) under the pointer. The mouse must
@@ -751,7 +758,9 @@ static void SayFrame2(const char *label)
     q = Cat(line, "  "); q = Cat(q, label); q = Cat(q, ": LOCMODE "); q = CatN(q, (long)(f[0] >> 16));
     q = Cat(q, " PATHPOS "); q = CatN(q, (long)(f[2] >> 16)); q = Cat(q, " PATROW "); q = CatN(q, (long)(f[2] & 0xFFFF));
     q = Cat(q, " PATHMASK "); q = CatN(q, (long)(f[3] >> 16)); q = Cat(q, " PATVMASK "); q = CatN(q, (long)(f[3] & 0xFFFF));
-    q = Cat(q, " DSTSHIFT "); q = CatN(q, (long)(f[8] & 0xFFFF)); q = Cat(q, " exp $");
+    q = Cat(q, " DSTSHIFT "); q = CatN(q, (long)(f[8] & 0xFFFF));
+    *q = 0; Say(line);
+    q = Cat(line, "    its expansion $");
     for (i = 0; i < 16; i++) { *q++ = hx[x[i] >> 4]; *q++ = hx[x[i] & 15]; if ((i & 3) == 3) *q++ = ' '; }
     *q = 0;
     Say(line);
@@ -809,7 +818,7 @@ static void DrawReport(void)
     TextFont(4); TextSize(9);
     for (i = 0; i < nrep; i++) { MoveTo(16, 40 + 12 * i); DrawString(report[i]); }
     TextFont(0); TextSize(12);
-    MoveTo(16, 40 + 12 * (nrep < 32 ? 32 : nrep) + 6); DrawString("\pClick or press a key to quit.");
+    MoveTo(16, 40 + 12 * (nrep < 32 ? 32 : nrep) + 8); DrawString("\pClick or press a key to quit.");
 }
 
 int main(void)
@@ -827,11 +836,12 @@ int main(void)
     bpp = (**(**gd).gdPMap).pixelSize / 8;
     nib = ((**(**gd).gdPMap).pixelSize == 4);
     bounds = (**(**gd).gdPMap).bounds;
-    SetRect(&r, 30, 40, 30 + 460, 40 + 520);
+    SetRect(&r, 30, 24, 30 + 600, 24 + 40 + 12 * 44 + 22);   /* 44 report lines, ~97 characters (Monaco 9) */
     win = NewCWindow(NULL, &r, "\pPatCheck", true, documentProc, (WindowPtr)-1L, true, 0);
     SetPort(win);
     worg.h = 0; worg.v = 0; LocalToGlobal(&worg);
     saved = (unsigned char *)NewPtr(256L * 1024);
+    basel = (unsigned char *)NewPtr(256L * 1024);
     st = (Gestalt(0x4D4D7164UL, &resp) == noErr && resp != 0 && ((QDState *)resp)->magic == 0x4D4D7164UL) ? (QDState *)resp : NULL;
     if (st == NULL) { Say("no QDAccel extension"); if (saved != NULL) { HideCursor(); RunRegionNoExt(); ShowCursor(); } }
     else if (saved == NULL) Say("no memory");

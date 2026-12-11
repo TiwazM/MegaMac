@@ -7350,3 +7350,8 @@ the Mac held the disc (PREVENT MEDIUM REMOVAL, as the menu's `<No disk>`), `key 
 off the desktop and the eject then passed. macmon's answer reader stopped at the mark before the line's end
 ("EJECT O"): it waits for the line now. Still to measure: the cold start's time (a reset with the serial
 log timestamped).
+**The cold start timed (19:50, the reset button; the serial log stamped from its first byte, an HDMI
+capture every ~5 s):** the settings file, the splash, the ROM load, the PRAM and the three mounts are all
+done within 5 s of the firmware's first byte (the splash is on the screen at the 5-s capture), the Mac's
+grey screen with the menu bar at ~16 s, the Finder at ~33 s - the ROM's 11 s of byte streaming are gone
+from every start. Steve: "yeah sure is faster I can tell without timer".

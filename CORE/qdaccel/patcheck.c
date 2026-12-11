@@ -39,7 +39,7 @@ static short mmX = -1, mmY = -1;        /* the last mismatch's place in the kept
 static void FlushBoth(void) { __asm__ volatile(".word 0xA0BD" : : : "d0", "d1", "d2", "a0", "a1", "cc", "memory"); }   /* the eviction reads' sink (SameTo) */
 static unsigned char *basel;          /* 2026-12-10: a SECOND keep for a case's baseline - a Keep inside a loop must not
                                          lose it (the region case's and the tiny rects' 'FAIL' were the test's own) */
-static Str255 report[52];
+static Str255 report[60];
 static int nrep = 0;
 #define OPDONE_R 2276        /* version 4: the old-style port calls the blitter did - rectangles, copies */
 #define OPDONE_C 2280
@@ -64,7 +64,7 @@ static int verbMode = 0;     /* CheckOne draws: 0 FillRect / FillCRect, 1 PaintR
 static const Pattern diag  = {{0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01}};
 static const Pattern cross = {{0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81}};
 
-static void Say(const char *s) { if (nrep < 52) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
+static void Say(const char *s) { if (nrep < 58) { int n = 0; while (s[n] && n < 250) n++; report[nrep][0] = n; BlockMoveData(s, report[nrep] + 1, n); nrep++; } }
 static char *CatH(char *p, unsigned long v) { static const char hx[] = "0123456789ABCDEF"; int k; for (k = 12; k >= 0; k -= 4) *p++ = hx[(v >> k) & 15]; *p = 0; return p; }
 /* the _BitBlt hook's refusal counters (bbWhy, eight reasons) - WhySnap takes them, WhyDelta appends the
    ones that grew (2026-12-10 21:40: the copies went to the ROM with the report window reaching the screen's
@@ -880,13 +880,21 @@ static void RunMarquee(void)
    Each group draws with the extension off, then on, under a clip region, and compares (CheckOne/CheckCopy
    compare the whole rect: outside the clip neither pass draws). The line says how many calls were drawn
    as spans and how many went to the ROM (too many spans, a copy whose source overlaps its destination) */
-static unsigned long RgnDrawn(void) { int i; unsigned long n = 0; for (i = 0; i < 6; i++) n += CTX_L(RGNHIST(i)); return n - CTX_L(BBRGN) + CTX_L(RGNSPANS(2)); }
-static unsigned long RgnRefused(void) { return CTX_L(BBRGN) + CTX_L(RGNSPANS(3)); }
-static void RgnLine(const char *name, int ok, int n, unsigned long d0, unsigned long r0, const char *msg)
+/* the counters: [0] hook calls with a one-span region, [1] with several spans, [2] hook refusals,
+   [3] StdRect/StdBits calls drawn as spans, [4] their refusals */
+static void RgnCount(unsigned long *c)
+{
+    c[0] = CTX_L(RGNHIST(1)); c[1] = CTX_L(RGNHIST(2)) + CTX_L(RGNHIST(3)) + CTX_L(RGNHIST(4)); c[2] = CTX_L(BBRGN);
+    c[3] = CTX_L(RGNSPANS(2)); c[4] = CTX_L(RGNSPANS(3));
+}
+static void RgnLine(const char *name, int ok, int n, const unsigned long *c0, const char *msg)
 {
     char line[250], *q;
+    unsigned long c[5]; int i;
+    RgnCount(c); for (i = 0; i < 5; i++) c[i] -= c0[i];
     q = Cat(line, "regions, "); q = Cat(q, name); q = Cat(q, ": ");
-    if (ok) { q = CatN(q, n); q = Cat(q, " ok, "); q = CatN(q, (long)(RgnDrawn() - d0)); q = Cat(q, " as spans, "); q = CatN(q, (long)(RgnRefused() - r0)); q = Cat(q, " ROM"); }
+    if (ok) { q = CatN(q, n); q = Cat(q, " ok: hook 1 span "); q = CatN(q, (long)c[0]); q = Cat(q, ", several "); q = CatN(q, (long)c[1]);
+              q = Cat(q, ", ROM "); q = CatN(q, (long)c[2]); q = Cat(q, "; StdRect/Bits spans "); q = CatN(q, (long)c[3]); q = Cat(q, ", ROM "); q = CatN(q, (long)c[4]); }
     else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
     *q = 0; Say(line);
 }
@@ -896,8 +904,8 @@ static void RunRegions(void)
     RgnHandle clip = NewRgn(), t = NewRgn(), keep = NewRgn();
     int ok, i, n, g;
     char msg[200];
-    unsigned long d0, r0;
-    static const char *gn[4] = { "frame clip (4 spans)", "round clip, straight part (1 span) + corner (ROM)", "L clip (3 spans)", "comb clip (ROM)" };
+    unsigned long c0[5];
+    static const char *gn[4] = { "frame clip (4 spans)", "round clip, straight part (1 span) + corner", "L clip (3 spans)", "comb clip (40 points a row)" };
     if (st->version < 29) { Say("regions: the extension is older than version 29"); DisposeRgn(clip); DisposeRgn(t); DisposeRgn(keep); return; }
     SetPort(win);
     GetClip(keep);
@@ -908,7 +916,7 @@ static void RunRegions(void)
         else if (g == 2) { SetRect(&k, 20, 120, 200, 200); RectRgn(clip, &k); SetRect(&k, 120, 180, 320, 280); RectRgn(t, &k); UnionRgn(clip, t, clip); }
         else { SetEmptyRgn(clip); for (i = 0; i < 20; i++) { SetRect(&k, 20 + 12 * i, 120, 24 + 12 * i, 280); RectRgn(t, &k); UnionRgn(clip, t, clip); } }
         SetClip(clip);
-        ok = 1; n = 0; msg[0] = 0; d0 = RgnDrawn(); r0 = RgnRefused();
+        ok = 1; n = 0; msg[0] = 0; RgnCount(c0);
         for (i = 0; i < 6 && ok; i++) {
             const Pattern *pat = (i == 0) ? &qd.gray : (i == 1) ? &qd.dkGray : &cross;
             verbMode = (i < 3) ? 0 : i - 2;                      /* fills, then PaintRect, EraseRect, InvertRect */
@@ -919,7 +927,7 @@ static void RunRegions(void)
         }
         verbMode = 0;
         SetClip(keep);
-        RgnLine(gn[g], ok, n, d0, r0, msg);
+        RgnLine(gn[g], ok, n, c0, msg);
     }
     /* the copies: the old-style port (global coordinates), its clip = the source rect plus an L over the destination */
     SetPort(&oldPort);
@@ -934,10 +942,10 @@ static void RunRegions(void)
         else { k = d; k.right = d.left + 60; RectRgn(t, &k); UnionRgn(clip, t, clip);
                k = d; k.left = d.left + 30; k.top = d.top + 20; k.bottom = d.bottom - 10; RectRgn(t, &k); UnionRgn(clip, t, clip); }
         SetClip(clip);
-        msg[0] = 0; d0 = RgnDrawn(); r0 = RgnRefused();
+        msg[0] = 0; RgnCount(c0);
         ok = CheckCopy(&s, &d, msg);
         SetClip(keep);
-        RgnLine(cn[g], ok, 1, d0, r0, msg);
+        RgnLine(cn[g], ok, 1, c0, msg);
     }
     SetPort(win);
     DisposeRgn(clip); DisposeRgn(t); DisposeRgn(keep);
@@ -1062,9 +1070,10 @@ static void DrawReport(void)
     TextFont(0); TextSize(12);
     MoveTo(16, 16); DrawString("\pMegaMac PatCheck - pattern fills: the blitter against the ROM");
     TextFont(4); TextSize(9);
-    for (i = 0; i < nrep; i++) { MoveTo(16, 30 + 10 * i); DrawString(report[i]); }
-    TextFont(0); TextSize(12);
-    MoveTo(16, 30 + 10 * (nrep < 32 ? 32 : nrep) + 10); DrawString("\pClick or press a key to quit.");
+    { int dy = (nrep > 52) ? 9 : 10;                      /* 2026-12-11: 53+ lines (the GWorld line fell off the 52-line cap) */
+      for (i = 0; i < nrep; i++) { MoveTo(16, 30 + dy * i); DrawString(report[i]); }
+      TextFont(0); TextSize(12);
+      MoveTo(16, 30 + dy * (nrep < 32 ? 32 : nrep) + 10); DrawString("\pClick or press a key to quit."); }
 }
 
 int main(void)

@@ -902,6 +902,8 @@ static int CheckRgn(RgnHandle h, const Pattern *pat, char *msg)
 {
     Rect b = (**h).rgnBBox;
     st->enabled = 0;
+    EraseRect(&b);                      /* the holes of the region must hold the same before both passes (the 15:23 run:
+                                           FAIL in every hole - the ROM pass had the previous group's bytes there) */
     if (pat) FillRgn(h, pat); else PaintRgn(h);
     Keep(&b);
     EraseRect(&b);

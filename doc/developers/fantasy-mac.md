@@ -7336,3 +7336,17 @@ node overlaps that never cleared - the reused routes of romrc conflicting with t
 after 1 h 40. Lesson for the REF chain: when a build's router ends at iteration 0 and the incremental child
 starts ripping up, take the parent's reference instead of the parent. Saved with a `fw/` patch set. Not on the
 board yet.
+
+**M9-romrc2-R6 on the board (19:45) = the REF: the ROM by hardware boots, the remote control drives the
+machine.** The first run after the load stayed black with "Config file not found" and "PRAM: no file" on the
+serial log: no card in the MEGA65 held /megamac (the tray had the system card, the back slot the games card -
+the cards had been swapped for another core), which the remote control itself showed - the help menu opened
+by `macmon.py keys HELP`, the ROM: line's browser walked to the card list and into both roots, every step on
+an HDMI capture. With the MegaMac card back: the Finder in under a minute from the card swap. Then on the
+running Mac: `mouse 300 250` moved the pointer (about 0.55 pixels a count at 640x480), `type QDBench`
+selected the icon in the front Finder window, `mouse click` deselected it, `mount cd
+/megamac/megamac-tools.iso` put the tools CD on the desktop (MOUNT OK), `eject cd` answered EJECT ERR while
+the Mac held the disc (PREVENT MEDIUM REMOVAL, as the menu's `<No disk>`), `key CMD+Y` (Put Away) took it
+off the desktop and the eject then passed. macmon's answer reader stopped at the mark before the line's end
+("EJECT O"): it waits for the line now. Still to measure: the cold start's time (a reset with the serial
+log timestamped).

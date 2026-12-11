@@ -15,7 +15,9 @@ mega65.vhd; after z486MEGA65's / MegaPPC's remote control, 2026-12-11).
     macmon.py mouse click|double|down|up
     macmon.py mount UNIT PATH       mount the image file PATH (from the card's root, e.g.
                                     /megamac/games/x.img) as UNIT: disk, cd, floppy or 0..2
-    macmon.py eject UNIT            eject it (cd or floppy)
+    macmon.py eject UNIT            eject it (cd or floppy). A CD the Mac has mounted is locked
+                                    (PREVENT MEDIUM REMOVAL): put it away from the Finder first
+                                    (the volume selected, {CMD+Y}), then eject
     macmon.py keys KEY...           the help menu's keys: UP DOWN LEFT RIGHT RETURN SPACE RUNSTOP
                                     HELP F1 F3 (HELP opens and closes the menu)
     macmon.py hdmi FILE.png         the HDMI picture through MEGA65 Studio (CORE/tools/hdmigrab.sh:
@@ -76,8 +78,8 @@ class Serial:
                     buf += os.read(self.fd, 4096)
                 except BlockingIOError:
                     pass
-            if mark and mark in buf:
-                break
+            if mark and mark in buf and b"\n" in buf[buf.find(mark):]:
+                break                          # the mark and the rest of its line
         return buf.decode("latin1", "replace")
 
 
@@ -167,6 +169,8 @@ def eject(ser, u):
     out = ser.read_until(b"EJECT ", 10)
     out = out[out.find("EJECT "):] if "EJECT " in out else out
     print(out.strip() or "no answer (an older firmware?)")
+    if "EJECT ERR" in out and u == 1:
+        print("(the Mac holds the disc: put it away from the Finder first - the volume selected, key CMD+Y)")
 
 
 def menu_keys(ser, names):

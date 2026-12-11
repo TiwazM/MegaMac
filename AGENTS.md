@@ -660,7 +660,7 @@ verbatim so upstream merges stay easy:
   the hook's region calls come from other painters (mask-region copies, painting behind windows). PatCheck:
   six "regions" groups + three clipped copies, counters per line (hook 1/several/ROM, patch spans/ROM); its
   report is 58 lines now. History: fantasy-mac.md "2026-12-11".
-- **ROM by hardware + remote control (2026-12-11, not yet built/board-confirmed):** `mac_romload.vhd` =
+- **ROM by hardware + remote control (2026-12-11; M9-romrc2-R6 at +0.263 = the REF, board-confirmed: boots, `macmon.py` typing/mouse/menu keys/mount/eject/HDMI capture all work; the first build M9-romrc-R6 did not boot - the hold resets the IDE board and the RIPPLE board drops its first write after a reset, so the loader writes the device register twice and reads it back; a locked CD needs the Finder's Put Away, Cmd+Y, before `eject`):** `mac_romload.vhd` =
   a second ATA host on the IDE board's bus (mega65.vhd's mux while it is busy; the board's reset masked)
   reads the ROM file - mounted as engine unit 1 by the firmware's `B3_ROM_LOAD` (bank 3), started through
   the ROM device's window 0xFFFD - straight into mac_sdram's writer (`ld_*`): 1 MB in ~0.3 s instead of

@@ -17,7 +17,7 @@ ap.add_argument('-p', '--port', default='/dev/cu.usbserial-101')
 ap.add_argument('-r', '--rowbytes', type=int, default=832, help='the screen row stride for the XOR coverage (832 = 832x624 at 8 bit)')
 a = ap.parse_args()
 base = int(a.addr, 16)
-SIZE = 2496 + 4 + 1024 * 16 + 48 + 8 + 128 + 4 + 1024 + 16 + 32 + 16   # version 22: bbColor; 25: cpyFrm[256]; 24/25: plainSmp[4]   # version 12: the xlog ring behind textMax; 13..19: syncEnd, bbShield, opMask, bbRetN, bbRet[8]
+SIZE = 2496 + 4 + 1024 * 16 + 48 + 8 + 128 + 4 + 1024 + 16 + 32 + 16 + 16   # version 29: rgnSpans[4]; 22: bbColor; 25: cpyFrm[256]; 24/25: plainSmp[4]   # version 12: the xlog ring behind textMax; 13..19: syncEnd, bbShield, opMask, bbRetN, bbRet[8]
 def read_board():
     fd = os.open(a.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     attr = termios.tcgetattr(fd)
@@ -76,7 +76,8 @@ if L(4) >= 19:
 if L(4) >= 20:
     print('  bbRgn (non-rect regions refused):', L(18932))
     if L(4) >= 22: print('  bbColor (copies refused for colourising colours):', L(19068))
-    if L(4) >= 28: print('  rgnHist (region refusals by rectangles of rgnA^rgnB^rgnC^MINRECT): none %d, 1: %d, 2-4: %d, 5-16: %d, 17-64: %d, more/too big: %d; two+ non-rect regions %d' % tuple(L(20112 + 4 * i) for i in range(7)))
+    if L(4) >= 28: print('  rgnHist (region refusals by rectangles of rgnA^rgnB^rgnC^MINRECT): none %d, 1: %d, 2-4: %d, 5-16: %d, 17-64: %d, more/too big: %d; two+ non-rect regions %d; overlapping multi-span copies %d' % tuple(L(20112 + 4 * i) for i in range(8)))
+    if L(4) >= 29: print('  rgnSpans (version 29): _BitBlt calls drawn as several spans %d (spans %d); StdRect/StdBits calls drawn as spans %d, refused %d' % tuple(L(20160 + 4 * i) for i in range(4)))
     if L(4) >= 28: print('  cpySmp (the last copy, before its snapshot: fp, the caller SP, source PixMap, destination PixMap): %08X %08X %08X %08X' % (L(20144), L(20148), L(20152), L(20156)))
     elif L(4) >= 26: print('  cpySmp (the last copy, before its snapshot: fp, the caller SP, source PixMap, destination PixMap): %08X %08X %08X %08X' % (L(20112), L(20116), L(20120), L(20124)))
     if L(4) >= 25: print('  plainSmp (the last port judged not plain: port, portVersion:fgColor, rgbFg r:g, rgbBk r:g): %08X %08X %08X %08X' % (L(20096), L(20100), L(20104), L(20108)))

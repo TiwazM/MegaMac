@@ -160,7 +160,7 @@ static void DrawContent(void)
     }
     TextFont(0); TextSize(12);
     if (ctx != NULL && ctx->version >= 16) {
-        static const char *cls[7] = { "\p1 fills", "\p2 patterns", "\p3 copies", "\p4 RAM copies", "\p5 StdRect", "\p6 StdBits", "\p7 region check" };
+        static const char *cls[7] = { "\p1 fills", "\p2 patterns", "\p3 copies", "\p4 RAM copies", "\p5 StdRect", "\p6 StdBits", "\p7 regions" };
         MoveTo(16, 416); DrawString("\pkeys 1-6: ");
         for (i = 0; i < 3; i++) { DrawString((ConstStr255Param)cls[i]); DrawString((ctx->opMask & (1UL << i)) ? "\p ON  " : "\p off  "); }
         MoveTo(260, 416);

@@ -5,7 +5,7 @@
  * addresses some by offset (asserted there), PatCheck reads 836/840, and an older tool must
  * still find what it knows in a newer extension (`version` says how far the block goes:
  * 2 = up to psm, 3 = the text fields, 4 = the old-style port counters, 5 = the raster
- * operations and the hardware sweep, 6 = the glyph cache's counters, ... 11 = textMax, 12 = xlog, 13/14 = syncEnd, 15 = bbShield, 16 = opMask, 17 = the pattern fills' ring entries carry the coordinate bases, 18 = the _BitBlt wrapper keeps A0, 19 = bbRet, 20 = the regions, 21 = a not- mode's expansion is not inverted again, 22 = bbColor, copies refused under colourising port colours, 23 = the pattern rows aligned to the local origin, 25 = cpyFrm, 26 = cpySmp, 27 = the copies gated on the frame's colourising word -$104, not GetPort, 28 = rgnHist).
+ * operations and the hardware sweep, 6 = the glyph cache's counters, ... 11 = textMax, 12 = xlog, 13/14 = syncEnd, 15 = bbShield, 16 = opMask, 17 = the pattern fills' ring entries carry the coordinate bases, 18 = the _BitBlt wrapper keeps A0, 19 = bbRet, 20 = the regions, 21 = a not- mode's expansion is not inverted again, 22 = bbColor, copies refused under colourising port colours, 23 = the pattern rows aligned to the local origin, 25 = cpyFrm, 26 = cpySmp, 27 = the copies gated on the frame's colourising word -$104, not GetPort, 28 = rgnHist, 29 = regions drawn as spans, rgnSpans).
  */
 #ifndef MEGAMAC_QDCTX_H
 #define MEGAMAC_QDCTX_H
@@ -158,8 +158,9 @@ typedef struct Ctx {
     /* version 20 (2026-12-10): the regions. QuickDraw's painters hand _BitBlt three regions in the
        frame's arguments (rgnA $12(a6), rgnB $e(a6), rgnC $a(a6): the port's clip and visible regions
        and the shape) and the ROM's BitBlt walks their runs through the mask machinery (SEEKMASK, the
-       STATE records); the hook filled MINRECT whole. opMask bit 6 (key 7): a call with a region that is
-       not a rectangle is refused (bbRgn counts them). bbFrm: the last 8 pattern-fill calls' frame
+       STATE records); the hook filled MINRECT whole. opMask bit 6 (key 7): versions 20..28 refused a call
+       with a region that is not a rectangle while it was set (bbRgn counts them); since version 29 it means
+       the regions' spans are drawn (rgnSpans), off = refused as before. bbFrm: the last 8 pattern-fill calls' frame
        words - [0] RECTFLAG (-2) and the three handles' rgnSize, [1..3] the handles */
     unsigned long bbRgn;
     unsigned long bbFrmN;
@@ -171,11 +172,16 @@ typedef struct Ctx {
                                       rgbFgColor red:green, rgbBkColor red:green (PatCheck 18:58 refused every copy of its own port) */
     unsigned long rgnHist[8];      /* version 28: the region refusals by the rectangles of rgnA ∩ rgnB ∩ rgnC ∩ MINRECT - [0] none (disjoint:
                                       the coordinates do not match), [1] 1, [2] 2..4, [3] 5..16, [4] 17..64, [5] more or a region too big,
-                                      [6] calls with two or three non-rect regions, [7] calls whose regions are all rect but one is not
-                                      readable (sizing the region walk, 2026-12-10 night) */
+                                      [6] calls with two or three non-rect regions, [7] version 29: screen copies of more than one span
+                                      whose source overlaps MINRECT (refused: the spans' order would matter). Version 28 (counting only,
+                                      a Finder session 2026-12-11): 407 region calls of 1064, 361 one span, 44 two to four, 2 five to
+                                      sixteen, none more, none disjoint, none with two non-rect regions */
     unsigned long cpySmp[4];       /* version 26: the last copy's frame pointer, the caller's SP, the source and destination PixMaps -
                                       written BEFORE the snapshot (PatCheck died in the first GWorld copy's snapshot twice, 2026-12-10),
                                       and the snapshot is taken only for a frame pointer inside the RAM */
+    unsigned long rgnSpans[4];     /* version 29 (2026-12-11): the regions drawn as spans - [0] _BitBlt calls drawn as more than one span,
+                                      [1] their spans, [2] StdRect/StdBits calls on a non-rect clip or visible region drawn as spans,
+                                      [3] StdRect/StdBits region refusals (too many spans, an overlapping copy) */
 } Ctx;
 
 /* why a StdText call went to the ROM (textWhy). T_NOTCOLOR: an old-style port; T_EMPTY: nothing

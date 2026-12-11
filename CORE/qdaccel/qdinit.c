@@ -48,7 +48,7 @@ extern unsigned long pstack[2048];   /* the entry code's private stack and slots
 /* the entry code below addresses these by offset */
 #define CTX_AT(f, n) typedef char ctx_at_##f[(offsetof(Ctx, f) == (n)) ? 1 : -1]
 CTX_AT(enabled, 8); CTX_AT(oldRect, 16); CTX_AT(oldBits, 20); CTX_AT(oldBitBlt, 788);
-CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(cpyFrm, 19072); CTX_AT(plainSmp, 20096); CTX_AT(rgnHist, 20112); CTX_AT(cpySmp, 20144); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
+CTX_AT(bbPatFill, 836); CTX_AT(bbColor, 19068); CTX_AT(cpyFrm, 19072); CTX_AT(plainSmp, 20096); CTX_AT(rgnHist, 20112); CTX_AT(cpySmp, 20144); CTX_AT(rgnSpans, 20160); CTX_AT(oldText, 1588); CTX_AT(textOn, 1592);
 CTX_AT(opDone, 2276); CTX_AT(ramTop, 2336);              /* PatCheck reads opDone[0], [1] by offset */
 CTX_AT(hwRop, 2408); CTX_AT(bbRop, 2412);                /* PatCheck reads bbRop[1..3] by offset */
 CTX_AT(txBlits, 2428); CTX_AT(rcCopies, 2464);     /* PatCheck reads rcCopies by offset */
@@ -70,7 +70,7 @@ enum { X_BUTTON = 1, X_NOT32, X_NOBLITTER, X_NOFLUSH, X_INSTALLED };
 #define LOGOP(kind, dst, w, h, x) LOGOPR(kind, 0, 0, dst, w, h, x)
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx acc = { QD_MAGIC, 28, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
+Ctx acc = { QD_MAGIC, 29, 1, 0, NULL, NULL, 0, 0, 0, 0, {0}, {0}, {{0}}, 0, 0, 0, {{0}}, 0, 0, 0, 0, {0},
                    0, 0, {0}, 0, 0, 0, 0, {0}, {{0}},
                    NULL, 0, 1 };      /* oldText, textOn (set at install), textMin */
 
@@ -202,6 +202,7 @@ static int SolidPat(PixPatHandle pp, CGrafPtr port, int bpp, unsigned long *pix)
    `clip` (a rect region = its box), at most `max`; -1 = more, or more than RG_MAXX points in force, or
    a handle that is not readable RAM. SectLists intersects two such lists (both non-overlapping) */
 #define RG_MAXX 32
+#define RG_SPANS 16    /* version 29: the most spans a call is drawn as (the Finder session of 2026-12-11: 2 of 407 region calls above 4, none above 16) */
 static int SectR(const Rect *a, const Rect *b, Rect *r)
 {
     r->left = a->left > b->left ? a->left : b->left;   r->right = a->right < b->right ? a->right : b->right;
@@ -448,9 +449,9 @@ static pascal void PatchRect0(GrafVerb verb, const Rect *r, long *rom)
     CGrafPtr port;
     Scr scr;
     PixPatHandle pp;
-    Rect d;
+    Rect d, sp[RG_SPANS];
     unsigned long pix, pat, dst;
-    int why = -1, old;
+    int why = -1, old, ns = 1, si;
 
     acc.rectCalls++;
     acc.verbs[(unsigned char)verb & 7]++;
@@ -464,7 +465,7 @@ static pascal void PatchRect0(GrafVerb verb, const Rect *r, long *rom)
     else if (port->picSave != NULL || port->rgnSave != NULL || port->polySave != NULL) why = W_RECORD;
     else if (verb != paint && verb != erase && verb != fill && !(verb == invert && acc.hwRop)) why = W_VERB;
     else if (verb == paint && (port->pnMode != patCopy || port->pnVis < 0)) why = W_MODE;
-    else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = W_REGION;
+    else if (!RgnOk(port->clipRgn) || !RgnOk(port->visRgn)) why = W_REGION;   /* version 29: a non-rect region is drawn as spans below */
     if (why >= 0) { acc.why[why]++; *rom = 1; return; }
 
     if (verb == invert) {                                   /* 2026-11-14: every pixel value complemented - an XOR fill of all
@@ -486,18 +487,29 @@ static pascal void PatchRect0(GrafVerb verb, const Rect *r, long *rom)
     if (!SectRect(&d, &(**port->clipRgn).rgnBBox, &d) || !SectRect(&d, &(**port->visRgn).rgnBBox, &d) ||
         !SectRect(&d, &scr.bounds, &d)) { acc.why[W_EMPTY]++; acc.rectDone++; acc.opDone[0] += old; return; }
     if (d.right - d.left > 4000) { acc.why[W_BIG]++; *rom = 1; return; }
+    sp[0] = d;
+    if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) {   /* version 29: the port's regions as spans (an overlapped window) */
+        RgnHandle hs[3]; hs[0] = port->clipRgn; hs[1] = port->visRgn; hs[2] = NULL;
+        ns = RgnSpans(hs, &d, sp, RG_SPANS);
+        if (ns < 0) { acc.why[W_REGION]++; acc.rgnSpans[3]++; *rom = 1; return; }
+        if (ns == 0) { acc.why[W_EMPTY]++; acc.rectDone++; acc.opDone[0] += old; return; }
+        acc.rgnSpans[2]++;
+    }
 
     ShieldRect(&d, &scr);
-    if (scr.nib) {
-        LOGOPR(1, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY, 0, Shadow(&scr, d.left, d.top), d.right - d.left, d.bottom - d.top, pix);
-        NibFill(&scr, d.left, d.top, d.right, d.bottom, (verb == invert) ? 15 : pix, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
-    } else {
-        pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
-        dst = scr.off + (unsigned long)(d.top - scr.bounds.top) * scr.rowBytes
-              + (unsigned long)(d.left - scr.bounds.left) * scr.bpp;
-        LOGOPR(1, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY, 0, dst, (d.right - d.left) * scr.bpp, d.bottom - d.top, pat);
-        BltFillR(dst, scr.rowBytes, (unsigned short)((d.right - d.left) * scr.bpp), (unsigned short)(d.bottom - d.top), pat, scr.bpp,
-                 (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
+    for (si = 0; si < ns; si++) {
+        Rect e = sp[si];
+        if (scr.nib) {
+            LOGOPR(1, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY, 0, Shadow(&scr, e.left, e.top), e.right - e.left, e.bottom - e.top, pix);
+            NibFill(&scr, e.left, e.top, e.right, e.bottom, (verb == invert) ? 15 : pix, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
+        } else {
+            pat = (scr.bpp == 1) ? ((pix & 0xFF) << 24) : ((pix & 0xFFFF) << 16);
+            dst = scr.off + (unsigned long)(e.top - scr.bounds.top) * scr.rowBytes
+                  + (unsigned long)(e.left - scr.bounds.left) * scr.bpp;
+            LOGOPR(1, (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY, 0, dst, (e.right - e.left) * scr.bpp, e.bottom - e.top, pat);
+            BltFillR(dst, scr.rowBytes, (unsigned short)((e.right - e.left) * scr.bpp), (unsigned short)(e.bottom - e.top), pat, scr.bpp,
+                     (verb == invert) ? BLT_ROP_XOR : BLT_ROP_COPY);
+        }
     }
     BltWait();
     FlushBy(acc.flushSel - 1);
@@ -519,10 +531,10 @@ static pascal void PatchBits0(const BitMap *src, const Rect *srcR, const Rect *d
     GrafPtr gp;
     CGrafPtr port;
     Scr ds, ss;
-    Rect d, s;
+    Rect d, s, sp[RG_SPANS];
     unsigned long so, dof;
     short h, w;
-    int why = -1, old;
+    int why = -1, old, ns = 1, si;
 
     acc.bitsCalls++;
     GetPort(&gp);
@@ -534,7 +546,7 @@ static pascal void PatchBits0(const BitMap *src, const Rect *srcR, const Rect *d
     else if (mode != srcCopy) why = W_MODE;
     else if (!PortScreen(gp, &ds)) { why = W_NOTSCREEN; if (old) OldOff(gp, 1); }
     else if (port->picSave != NULL) why = W_RECORD;
-    else if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) why = W_REGION;
+    else if (!RgnOk(port->clipRgn) || !RgnOk(port->visRgn)) why = W_REGION;   /* version 29: a non-rect region is drawn as spans below */
     else if (!PortPlain()) { why = W_NOTCOLOR; acc.opColor++; }   /* srcCopy colourises with other colours (version 22: colour ports too) */
     else {
         int sok;
@@ -563,20 +575,36 @@ static pascal void PatchBits0(const BitMap *src, const Rect *srcR, const Rect *d
     w = (short)(ds.nib ? (d.right - d.left) : (d.right - d.left) * ds.bpp);
     h = (short)(d.bottom - d.top);
     if (w > 8000 || w <= 0 || h <= 0) { acc.why[W_BIG]++; *rom = 1; return; }
+    sp[0] = d;
+    if (!rgnRect(port->clipRgn) || !rgnRect(port->visRgn)) {   /* version 29: the port's regions as spans; a copy of more than one
+                                                                  span whose source overlaps the destination stays with the ROM */
+        RgnHandle hs[3]; Rect ov; hs[0] = port->clipRgn; hs[1] = port->visRgn; hs[2] = NULL;
+        ns = RgnSpans(hs, &d, sp, RG_SPANS);
+        if (ns > 1 && SectR(&s, &d, &ov)) ns = -1;
+        if (ns < 0) { acc.why[W_REGION]++; acc.rgnSpans[3]++; *rom = 1; return; }
+        if (ns == 0) { acc.why[W_EMPTY]++; acc.bitsDone++; acc.opDone[1] += old; return; }
+        acc.rgnSpans[2]++;
+    }
     ShieldRect(&d, &ds);
     ShieldRect(&s, &ss);
-    if (ds.nib) {
-        LOGOP(2, Shadow(&ds, d.left, d.top), w, h, Shadow(&ss, s.left, s.top));
-        NibCopy(&ss, s.left, s.top, &ds, d.left, d.top, w, h, BLT_ROP_COPY);
-    } else {
-        so = ss.off + (unsigned long)(s.top - ss.bounds.top) * ss.rowBytes + (unsigned long)(s.left - ss.bounds.left) * ss.bpp;
-        dof = ds.off + (unsigned long)(d.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(d.left - ds.bounds.left) * ds.bpp;
-        LOGOP(2, dof, w, h, so);
-        if (dof > so)
-            BltCopy(so + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
-                    dof + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h);
-        else
-            BltCopy(so, ss.rowBytes, dof, ds.rowBytes, (unsigned short)w, (unsigned short)h);
+    for (si = 0; si < ns; si++) {
+        Rect e = sp[si];
+        short ex = (short)(srcR->left + (e.left - dstR->left)), ey = (short)(srcR->top + (e.top - dstR->top));
+        w = (short)(ds.nib ? (e.right - e.left) : (e.right - e.left) * ds.bpp);
+        h = (short)(e.bottom - e.top);
+        if (ds.nib) {
+            LOGOP(2, Shadow(&ds, e.left, e.top), w, h, Shadow(&ss, ex, ey));
+            NibCopy(&ss, ex, ey, &ds, e.left, e.top, w, h, BLT_ROP_COPY);
+        } else {
+            so = ss.off + (unsigned long)(ey - ss.bounds.top) * ss.rowBytes + (unsigned long)(ex - ss.bounds.left) * ss.bpp;
+            dof = ds.off + (unsigned long)(e.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(e.left - ds.bounds.left) * ds.bpp;
+            LOGOP(2, dof, w, h, so);
+            if (dof > so)
+                BltCopy(so + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
+                        dof + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h);
+            else
+                BltCopy(so, ss.rowBytes, dof, ds.rowBytes, (unsigned short)w, (unsigned short)h);
+        }
     }
     BltWait();
     FlushBy(acc.flushSel - 1);
@@ -1171,14 +1199,16 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
     Scr ds, ss;
     Rect mr;
     short mode, dshift, w, h, st, sl;
-    int i, n = 0, why = -1, prow = 0, solid = 1, pwhy = 0, g, rop, inv, ramsrc = 0;
+    int i, n = 0, why = -1, prow = 0, solid = 1, pwhy = 0, g, rop, inv, ramsrc = 0, ns = 1, si;
     unsigned long pix = 0, pat = 0, dst, src;
     const unsigned char *xp = NULL;
+    Rect spn[RG_SPANS];                                   /* version 29: the rectangles drawn - MINRECT, or the regions' spans */
 
     acc.bbCalls++;
     mode = FR_W(fp, FR_LOCMODE);
     dshift = FR_W(fp, FR_DSTSHIFT);
     mr = *(const Rect *)((const char *)fp + FR_MINRECT);
+    spn[0] = mr;
     /* 2026-11-14: the transfer mode's parts - bit 3 pattern (else the source), bit 2 "not"
        (the pattern or source inverted first: the board's inverts are notPatXor, mode 14),
        bits 1:0 the operation (copy, Or, Xor, Bic) = the blitter's ROP on a core that has it.
@@ -1269,15 +1299,29 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
         }
         for (k = 0; k < 3; k++)
             if ((unsigned long)hs[k] > 0x1000UL && (unsigned long)hs[k] < acc.ramTop && (unsigned long)*hs[k] > 0x1000UL && (unsigned long)*hs[k] < acc.ramTop && (**hs[k]).rgnSize != 10) nonrect = 1;
-        if (why < 0 && nonrect && (acc.opMask & 64)) {
-            {   /* version 28: how simple is the refused call's region? */
-                Rect sp[64]; int ns, nn = 0;
-                for (k = 0; k < 3; k++) if (RgnOk(hs[k]) && (**hs[k]).rgnSize != 10) nn++;
-                if (nn >= 2) acc.rgnHist[6]++;
-                ns = RgnSpans(hs, &mr, sp, 64);
-                acc.rgnHist[ns < 0 ? 5 : ns == 0 ? 0 : ns == 1 ? 1 : ns <= 4 ? 2 : ns <= 16 ? 3 : 4]++;
+        if (why < 0 && nonrect) {
+            /* version 29 (2026-12-11): the call's rectangles - rgnA, rgnB, rgnC and MINRECT intersected, as a list of
+               spans drawn one by one below. Version 28 counted them over a Finder session: 407 of 1064 _BitBlt calls
+               carried a region, 361 of those were ONE rectangle (a window's visRgn trimmed by a neighbour or the
+               desktop's rounded corner), 44 two to four, 2 five to sixteen, none more, none with two non-rect regions,
+               and none disjoint (the walker's coordinates are the frame's). Refused (bbRgn, why B_OFF): more than
+               RG_SPANS spans, an unreadable or oversized region or more than RG_MAXX points in a row (rgnHist[5]),
+               the class off (opMask bit 6, the monitor's key 7: off = versions 20..28's refusal), nothing left (the
+               ROM finds nothing either), and a screen copy of more than one span whose source overlaps MINRECT (the
+               spans' order would matter; rgnHist[7]). The widest span goes first for a pattern fill (below) */
+            int nn = 0;
+            for (k = 0; k < 3; k++) if (RgnOk(hs[k]) && (**hs[k]).rgnSize != 10) nn++;
+            if (nn >= 2) acc.rgnHist[6]++;
+            ns = RgnSpans(hs, &mr, spn, RG_SPANS);
+            acc.rgnHist[ns < 0 ? 5 : ns == 0 ? 0 : ns == 1 ? 1 : ns <= 4 ? 2 : ns <= 16 ? 3 : 4]++;
+            if (ns <= 0 || !(acc.opMask & 64)) { acc.bbRgn++; why = B_OFF; }
+            else if (ns > 1 && !(mode & 8) && !ramsrc) {
+                Rect so, ov;
+                so.left = (short)(mr.left + (srcR->left - dstR->left));   so.right = (short)(mr.right + (srcR->left - dstR->left));
+                so.top = (short)(mr.top + (srcR->top - dstR->top));       so.bottom = (short)(mr.bottom + (srcR->top - dstR->top));
+                if (SectR(&so, &mr, &ov)) { acc.rgnHist[7]++; acc.bbRgn++; why = B_OFF; }
             }
-            acc.bbRgn++; why = B_OFF;
+            if (why >= 0) ns = 1;
         }
     }
     if (why < 0) {                                       /* version 16: the per-class switches (the bisect) */
@@ -1311,48 +1355,64 @@ static unsigned long BitBltC0(void *fp, const Rect *srcR, const Rect *dstR, cons
         return acc.oldBitBlt;
     }
 
-    w = (short)((mr.right - mr.left) * ds.bpp);
-    h = (short)(mr.bottom - mr.top);
-    dst = ds.off + (unsigned long)(mr.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(mr.left - ds.bounds.left) * ds.bpp;
-    if ((mode & 8) && !solid) {
-        /* version 21 (2026-12-10): the expansion is taken AS IT IS for a not- mode too. The ROM's expander
-           inverts the pattern into EXPAT for notPatCopy..notPatBic (INVERTFLAG is read at ROM $2A86A and
-           used by the SOURCE path only; the pattern path at $2A89E takes EXPAT[MINRECT.top & 15] unchanged),
-           so the hook's own inversion since 2026-11-14 (hwRop) made every not- pattern fill the pattern's
-           complement: the Finder's gray notPatXor marquee was drawn by the hook and erased by the ROM
-           (or the other way round) wherever one of the two calls was refused, and the two XORs did not
-           cancel - the 'marquee pieces' of 2026-12-09. PatCheck 18:17: the tiny rect's bytes 00 FF 00
-           against the ROM's FF 00 FF, the frame's expansion $00FF00FF... with LOCMODE 14. */
-        int ok = PatFill(&ds, &mr, xp, n, prow, &pwhy, rop, 0);
-        CopyLongs(acc.psm[ok], (const char *)fp - 152, 9);
-        CopyLongs(acc.psm[ok] + 9, xp, n >= 64 ? 16 : (n + 3) / 4);   /* never past the expansion (review 2026-11-07) */
-        if (!ok) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }
-        acc.bbRet[acc.bbRetN++ & 7] = pstack[0] ? *(unsigned long *)pstack[1] : 0;   /* version 19: the caller (the trap's return) */
-    } else if (mode & 8) {
-        LOGOPR(3, rop, inv, dst, w, h, pat);
-        if (ds.nib) NibFill(&ds, mr.left, mr.top, mr.right, mr.bottom, pix, (unsigned short)rop);
-        else BltFillR(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp, (unsigned short)rop);
-        acc.bbFill++;
-    } else {
-        st = (short)(mr.top + (srcR->top - dstR->top));   /* the source rect, clipped like the destination */
+    if (!(mode & 8)) {                                   /* a copy: the source rect, clipped like the destination (every span's source lies inside it) */
+        st = (short)(mr.top + (srcR->top - dstR->top));
         sl = (short)(mr.left + (srcR->left - dstR->left));
-        if (sl < ss.bounds.left || st < ss.bounds.top || sl + (mr.right - mr.left) > ss.bounds.right || st + h > ss.bounds.bottom) {
+        if (sl < ss.bounds.left || st < ss.bounds.top || sl + (mr.right - mr.left) > ss.bounds.right || st + (mr.bottom - mr.top) > ss.bounds.bottom) {
             acc.bbWhy[B_SRC]++; return acc.oldBitBlt;
         }
-        src = ss.off + (unsigned long)(st - ss.bounds.top) * ss.rowBytes + (unsigned long)(sl - ss.bounds.left) * ss.bpp;
-        LOGOPR(ramsrc ? 8 : 4, rop, 0, dst, w, h, src);
-        if (ramsrc) {                                    /* ram-copy: the RAM address is the source, top-down (no overlap) */
-            BltRamCopy(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop, (int)acc.hwRamPush);
-            acc.rcCopies++;
-        } else if (ds.nib)
-            NibCopy(&ss, sl, st, &ds, mr.left, mr.top, (short)(mr.right - mr.left), h, (unsigned short)rop);
-        else if (dst > src)
-            BltCopyR(src + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
-                    dst + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop);
-        else
-            BltCopyR(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop);
-        acc.bbCopy++;
     }
+    if (ns > 1 && (mode & 8) && !solid) {                /* version 29: the widest span first - PatFill's room and width checks are then the
+                                                            widest one's and a refusal happens before anything is drawn; the scratch rows it
+                                                            lays out serve every narrower span (the cache keeps the widest) */
+        int wide = 0; Rect t;
+        for (si = 1; si < ns; si++) if (spn[si].right - spn[si].left > spn[wide].right - spn[wide].left) wide = si;
+        t = spn[0]; spn[0] = spn[wide]; spn[wide] = t;
+    }
+    for (si = 0; si < ns; si++) {
+        Rect r = spn[si];
+        w = (short)((r.right - r.left) * ds.bpp);
+        h = (short)(r.bottom - r.top);
+        dst = ds.off + (unsigned long)(r.top - ds.bounds.top) * ds.rowBytes + (unsigned long)(r.left - ds.bounds.left) * ds.bpp;
+        if ((mode & 8) && !solid) {
+            /* version 21 (2026-12-10): the expansion is taken AS IT IS for a not- mode too. The ROM's expander
+               inverts the pattern into EXPAT for notPatCopy..notPatBic (INVERTFLAG is read at ROM $2A86A and
+               used by the SOURCE path only; the pattern path at $2A89E takes EXPAT[MINRECT.top & 15] unchanged),
+               so the hook's own inversion since 2026-11-14 (hwRop) made every not- pattern fill the pattern's
+               complement: the Finder's gray notPatXor marquee was drawn by the hook and erased by the ROM
+               (or the other way round) wherever one of the two calls was refused, and the two XORs did not
+               cancel - the 'marquee pieces' of 2026-12-09. PatCheck 18:17: the tiny rect's bytes 00 FF 00
+               against the ROM's FF 00 FF, the frame's expansion $00FF00FF... with LOCMODE 14. */
+            int ok = PatFill(&ds, &r, xp, n, prow, &pwhy, rop, 0);
+            if (si == 0) {
+                CopyLongs(acc.psm[ok], (const char *)fp - 152, 9);
+                CopyLongs(acc.psm[ok] + 9, xp, n >= 64 ? 16 : (n + 3) / 4);   /* never past the expansion (review 2026-11-07) */
+                if (!ok) { acc.bbWhy[B_PATTERN]++; acc.bbWhy2[pwhy & 3]++; return acc.oldBitBlt; }
+                acc.bbRet[acc.bbRetN++ & 7] = pstack[0] ? *(unsigned long *)pstack[1] : 0;   /* version 19: the caller (the trap's return) */
+            }
+        } else if (mode & 8) {
+            LOGOPR(3, rop, inv, dst, w, h, pat);
+            if (ds.nib) NibFill(&ds, r.left, r.top, r.right, r.bottom, pix, (unsigned short)rop);
+            else BltFillR(dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, pat, ds.bpp, (unsigned short)rop);
+        } else {
+            st = (short)(r.top + (srcR->top - dstR->top));
+            sl = (short)(r.left + (srcR->left - dstR->left));
+            src = ss.off + (unsigned long)(st - ss.bounds.top) * ss.rowBytes + (unsigned long)(sl - ss.bounds.left) * ss.bpp;
+            LOGOPR(ramsrc ? 8 : 4, rop, 0, dst, w, h, src);
+            if (ramsrc)                                  /* ram-copy: the RAM address is the source, top-down (no overlap) */
+                BltRamCopy(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop, (int)acc.hwRamPush);
+            else if (ds.nib)
+                NibCopy(&ss, sl, st, &ds, r.left, r.top, (short)(r.right - r.left), h, (unsigned short)rop);
+            else if (dst > src)
+                BltCopyR(src + (unsigned long)(h - 1) * ss.rowBytes, (short)-ss.rowBytes,
+                        dst + (unsigned long)(h - 1) * ds.rowBytes, (short)-ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop);
+            else
+                BltCopyR(src, ss.rowBytes, dst, ds.rowBytes, (unsigned short)w, (unsigned short)h, (unsigned short)rop);
+        }
+    }
+    if ((mode & 8) && solid) acc.bbFill++;
+    else if (!(mode & 8)) { acc.bbCopy++; if (ramsrc) acc.rcCopies++; }
+    if (ns > 1) { acc.rgnSpans[0]++; acc.rgnSpans[1] += (unsigned long)ns; }
     if (rop) acc.bbRop[rop]++;
     BltWait();
     FlushBy(acc.flushSel - 1);
@@ -1723,7 +1783,7 @@ void _start(void)
     acc.textOn = (acc.tplTest == 1);                     /* on from the start since the glyph cache wins at
                                                             every length (QDBench 2026-11-15: 1 char 317 -> 164 us,
                                                             43 chars 1980 -> 749); the monitor's t switches it */
-    acc.opMask = 127;                                    /* version 16: every class on; bit 6 (version 20): the region check */
+    acc.opMask = 127;                                    /* version 16: every class on; bit 6: regions drawn as spans (version 29; versions 20..28 refused them with the bit set) */
     acc.bbShield = 1;                                    /* version 15: the hook shields the cursor itself */
     acc.syncEnd = 2;                                     /* version 14: wait before a call goes to the ROM (1: at the end of every blit, 0: never) */
     acc.textMax = 12;                                    /* version 11 (2026-12-08): on the M9 cores the ROM's own

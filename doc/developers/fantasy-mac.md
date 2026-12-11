@@ -7217,3 +7217,37 @@ read-back lines at 0. The saved build = `~/megamac-builds/M9-pfcoh-R6` (no `fw/`
 **PatCheck on M9-pfcoh-R6, first run (23:20): every line ok** - the odd-y gray, dkGray, InvertRect and the ROP
 lines that failed one run in three on pf4 (six bytes in the 21:50 run) are clean, the read-backs 0, the
 copies and the GWorld on the blitter. **Runs 2, 3 and 4 (23:25) clean too: pf-coh board-confirmed, M9-pfcoh-R6 = the REF.**
+
+### 2026-12-11: regions - the walker's count, then the spans (QDAccel 28 and 29)
+
+Since version 20 the `_BitBlt` hook refused every call whose rgnA/rgnB/rgnC was not a plain rectangle
+(the ROM walks the regions' runs through its mask machinery), and PatchRect/PatchBits/PatchText refused
+a port whose clipRgn or visRgn was not one: every overlapped window, every window over a desktop corner
+(the GrayRgn's rounded corner in its visRgn) drew with the ROM. Version 28 (63be84f, 2026-12-10 night)
+added the region walker and only COUNTED: `RgnRects` reads a region's scanline entries (a y and its x
+inversion points, each list ended by $7FFF; an entry's points toggle the runs in force until the next
+entry), clipped to a rect; `RgnSpans` intersects the three regions' lists and MINRECT (at most 64 rects,
+RG_MAXX 32 points a row). The block's `rgnHist` binned every refused call.
+
+**The measurement (M9-pfcoh-R6, a Finder session with overlapping windows, drags, menus, a window in a
+corner; the block read over serial, 14:40):** 1064 `_BitBlt` calls, 407 refused for a region; of those
+361 are ONE rectangle, 44 two to four, 2 five to sixteen, none more, none with two or more non-rect
+regions, and NONE disjoint (the walker's coordinates are the frame's - the one assumption that could not
+be checked from the ROM). PatchRect: 536 calls, 149 refused for a region (W_REGION), 210 for the verb;
+PatchBits 57 calls (36 W_NOTSCREEN); text 2951 calls, 2763 to offscreen ports, 96 T_REGION.
+
+**Version 29:** the spans are drawn. The hook takes `RgnSpans(.., RG_SPANS = 16)` for a non-rect call
+and draws each span as it drew MINRECT (pattern fills through `PatFill` per span, the WIDEST span first
+so PatFill's room/width refusal comes before anything is drawn and its scratch rows serve the narrower
+spans; solid fills and copies per span, the source offset from the span). Refused as before (bbRgn,
+B_OFF): more than 16 spans or an unreadable/oversized region (`rgnHist[5]`), the class off (opMask bit
+6 now means "spans on"; off = the old refusal, the monitor's key 7 "regions"), nothing left, and a screen
+copy of several spans whose source overlaps MINRECT (`rgnHist[7]`: the spans' order would matter).
+PatchRect and PatchBits take a readable non-rect clipRgn/visRgn the same way (hs = clip, vis; the copy
+with an overlapping source refused), counted in the new `rgnSpans[4]` (hook calls drawn as several spans
+and their spans; patch calls drawn as spans; patch refusals). PatchText keeps T_REGION. PatCheck
+"regions, ..." lines: a frame clip (4 spans), a rounded-rect clip (one span in the straight part, the
+corner's ~30 spans to the ROM), an L (3 spans), a 20-bar comb (40 points a row: the ROM), each with
+gray/dkGray/cross fills, PaintRect, EraseRect, InvertRect; copies on the old port under a two-rects clip
+(1 span), an L (3 spans) and an overlapping copy under the L (the ROM); each line says how many calls
+were drawn as spans and how many went to the ROM. ISO 14:55 (INIT 29 + PatCheck); unverified on the board.

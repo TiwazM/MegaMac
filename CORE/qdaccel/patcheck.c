@@ -51,6 +51,9 @@ static int nrep = 0;
 #define TEXTMIN  1596        /* version 3: the shortest string the glyph cache takes */
 #define TEXTMAX  2492        /* version 11: the longest (0 = no cap) */
 #define BBCOLOR  19068       /* version 22: copies refused for colourising port colours */
+#define BBRGN    18932       /* version 20: _BitBlt calls refused for a non-rect region */
+#define RGNHIST(i)  (20112 + 4 * (i))   /* version 28: the region calls by their span count */
+#define RGNSPANS(i) (20160 + 4 * (i))   /* version 29: [0] _BitBlt calls drawn as several spans, [2] StdRect/StdBits calls drawn as spans, [3] their refusals */
 #define PLAINSMP(i) (20096 + 4 * (i))   /* version 24/25: the last port the hook judged not plain */
 #define CPYFRM(i)   (19072 + 4 * (i))   /* version 25: the BitBlt frame fp-0x470.. at the last copy */
 static unsigned long frmPlain[256];      /* the frame of PatCheck's own plain copy (RunRop's last) */
@@ -872,6 +875,76 @@ static void RunMarquee(void)
    low word of long 2), PATVMASK (-138, the low word of long 3), 16 bytes of the expansion */
 /* the same, every time, with a label and the mode words: LOCMODE (the high word of long 0), PATHPOS (the
    high word of long 2), PATHMASK (the high word of long 3), DSTSHIFT (the low word of long 8) */
+/* version 29 (2026-12-11): non-rectangular clip regions - the hook, StdRect and StdBits draw the regions'
+   spans (rgnA, rgnB, rgnC and MINRECT intersected; the port's clip and visible regions for the patches).
+   Each group draws with the extension off, then on, under a clip region, and compares (CheckOne/CheckCopy
+   compare the whole rect: outside the clip neither pass draws). The line says how many calls were drawn
+   as spans and how many went to the ROM (too many spans, a copy whose source overlaps its destination) */
+static unsigned long RgnDrawn(void) { int i; unsigned long n = 0; for (i = 0; i < 6; i++) n += CTX_L(RGNHIST(i)); return n - CTX_L(BBRGN) + CTX_L(RGNSPANS(2)); }
+static unsigned long RgnRefused(void) { return CTX_L(BBRGN) + CTX_L(RGNSPANS(3)); }
+static void RgnLine(const char *name, int ok, int n, unsigned long d0, unsigned long r0, const char *msg)
+{
+    char line[250], *q;
+    q = Cat(line, "regions, "); q = Cat(q, name); q = Cat(q, ": ");
+    if (ok) { q = CatN(q, n); q = Cat(q, " ok, "); q = CatN(q, (long)(RgnDrawn() - d0)); q = Cat(q, " as spans, "); q = CatN(q, (long)(RgnRefused() - r0)); q = Cat(q, " ROM"); }
+    else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
+    *q = 0; Say(line);
+}
+static void RunRegions(void)
+{
+    Rect r, k, s, d;
+    RgnHandle clip = NewRgn(), t = NewRgn(), keep = NewRgn();
+    int ok, i, n, g;
+    char msg[200];
+    unsigned long d0, r0;
+    static const char *gn[4] = { "frame clip (4 spans)", "round clip, straight part (1 span) + corner (ROM)", "L clip (3 spans)", "comb clip (ROM)" };
+    if (st->version < 29) { Say("regions: the extension is older than version 29"); DisposeRgn(clip); DisposeRgn(t); DisposeRgn(keep); return; }
+    SetPort(win);
+    GetClip(keep);
+    for (g = 0; g < 4; g++) {
+        SetRect(&k, 20, 120, 320, 280);
+        if (g == 0) { RectRgn(clip, &k); InsetRect(&k, 20, 20); RectRgn(t, &k); DiffRgn(clip, t, clip); }
+        else if (g == 1) { OpenRgn(); FrameRoundRect(&k, 60, 60); CloseRgn(clip); }
+        else if (g == 2) { SetRect(&k, 20, 120, 200, 200); RectRgn(clip, &k); SetRect(&k, 120, 180, 320, 280); RectRgn(t, &k); UnionRgn(clip, t, clip); }
+        else { SetEmptyRgn(clip); for (i = 0; i < 20; i++) { SetRect(&k, 20 + 12 * i, 120, 24 + 12 * i, 280); RectRgn(t, &k); UnionRgn(clip, t, clip); } }
+        SetClip(clip);
+        ok = 1; n = 0; msg[0] = 0; d0 = RgnDrawn(); r0 = RgnRefused();
+        for (i = 0; i < 6 && ok; i++) {
+            const Pattern *pat = (i == 0) ? &qd.gray : (i == 1) ? &qd.dkGray : &cross;
+            verbMode = (i < 3) ? 0 : i - 2;                      /* fills, then PaintRect, EraseRect, InvertRect */
+            if (g == 1) SetRect(&r, 30 + i, 160 + i, 300 - i, 250 - i);            /* inside the straight band: one span */
+            else SetRect(&r, 20 + i, 120 + i, 20 + i + 200 + 2 * i, 120 + i + 100 + i);
+            ok = CheckOne(&r, pat, NULL, msg); n++;
+            if (ok && g == 1) { SetRect(&r, 20 + i, 120 + i, 200, 200); ok = CheckOne(&r, pat, NULL, msg); n++; }   /* over the corner */
+        }
+        verbMode = 0;
+        SetClip(keep);
+        RgnLine(gn[g], ok, n, d0, r0, msg);
+    }
+    /* the copies: the old-style port (global coordinates), its clip = the source rect plus an L over the destination */
+    SetPort(&oldPort);
+    GetClip(keep);
+    SetRect(&s, worg.h + 20, worg.v + 300, worg.h + 120, worg.v + 360);
+    for (g = 0; g < 3; g++) {
+        static const char *cn[3] = { "copy, two rects clip (1 span)", "copy, L clip (3 spans)", "overlapping copy, L clip (ROM)" };
+        if (g < 2) SetRect(&d, worg.h + 200, worg.v + 300, worg.h + 300, worg.v + 360);
+        else { d = s; OffsetRect(&d, 30, 10); }
+        RectRgn(clip, &s);
+        if (g == 0) { RectRgn(t, &d); UnionRgn(clip, t, clip); }
+        else { k = d; k.right = d.left + 60; RectRgn(t, &k); UnionRgn(clip, t, clip);
+               k = d; k.left = d.left + 30; k.top = d.top + 20; k.bottom = d.bottom - 10; RectRgn(t, &k); UnionRgn(clip, t, clip); }
+        SetClip(clip);
+        msg[0] = 0; d0 = RgnDrawn(); r0 = RgnRefused();
+        ok = CheckCopy(&s, &d, msg);
+        SetClip(keep);
+        RgnLine(cn[g], ok, 1, d0, r0, msg);
+    }
+    SetPort(win);
+    DisposeRgn(clip); DisposeRgn(t); DisposeRgn(keep);
+    SetRect(&r, 20, 120, 320, 280); FillRect(&r, &qd.white);
+    SetRect(&r, 20, 300, 300, 360); FillRect(&r, &qd.white);
+}
+
 static void SayFrame2(const char *label)
 {
     static const char hx[] = "0123456789ABCDEF";
@@ -1047,6 +1120,7 @@ int main(void)
         DisposePixPat(pp);
         OpenPort(&oldPort);
         RunOld();
+        RunRegions();
         ClosePort(&oldPort);
         RunRop();
         RunMarquee();

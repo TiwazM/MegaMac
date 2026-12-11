@@ -7327,3 +7327,12 @@ reads it back (a mismatch fails at once); tb_scsi's ATA model got the enabling w
 on in tb_romload, off in tb_scsi) and answers the device register - the bench now fails the old loader
 and passes the new one. The earlier partial content (the ROM's first 128 KB with sector 0 shifted by
 three words) came from an older run and stays unexplained until the fixed build runs.
+
+**Build M9-romrc2-R6 (19:15): +0.263 ns, 89.1k LUTs, 177.5 BRAM tiles, Shell ROM 32759/32768** - incremental
+from M9-pfcoh-R6 (romrc's own reference), built in the spare worktree `~/megamac-wt2`. The incremental build
+from M9-romrc-R6 (99.4 % of the cells reused, +0.324 placed, +0.265 at the router's iteration 0) did NOT
+close: every rip-up iteration got worse (-0.12, -0.32, -0.34, -0.33, -0.78 at iteration 6) around a handful of
+node overlaps that never cleared - the reused routes of romrc conflicting with the loader's new cells; stopped
+after 1 h 40. Lesson for the REF chain: when a build's router ends at iteration 0 and the incremental child
+starts ripping up, take the parent's reference instead of the parent. Saved with a `fw/` patch set. Not on the
+board yet.

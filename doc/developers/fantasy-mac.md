@@ -7266,3 +7266,45 @@ other painters - CopyBits through mask regions (icon drags), the Window Manager'
 PatCheck's marquee region drags exercise the several-span path (the 34 calls of the first block). Two test
 faults on the way: CheckRgn compared the region's holes against the previous group's bytes (15:23, FAIL in every
 hole; erased before both passes now), and the 52-line report cap had dropped the GWorld line (58 lines at 9 px).
+
+### 2026-12-11 (afternoon): the ROM by hardware, and the machine driven from outside
+
+**The ROM loader (after MegaPPC's `megappc_romload.sv`):** a cold start spent ~11 s in the firmware's
+byte-wise `f32_fread` stream of the 1 MB ROM into mac_sdram's ROM port (decided 2026-12-10: "we might
+just port the loader fix"). Now `CORE/vhdl/mac_romload.vhd` is a second ATA host on the IDE board's
+core-side bus (mac_scsi's place; mega65.vhd switches the bus over while the loader is busy and masks
+the board's reset, which follows the Macintosh's, since the Mac is held in reset for the load): READ
+SECTORS of up to 256 sectors from LBA 0 on, every data word straight into a new word port of
+mac_sdram's maintenance writer (`ld_*`, taken when the FIFO path has nothing), 2048 sectors for the
+megabyte. The firmware side (`B3_ROM_LOAD`, bank 3): the ROM file mounted as engine unit 1 by
+`DISK_PREP` (its extent map and size, the handle at its end so the Shell streams nothing), the sector
+count written to the ROM device's new window 0xFFFD (word 0: a write starts; read = busy/ok/failed,
+word 1 = sectors done), ok/failed polled, `DISK_EJECT` frees unit 1 for the CD. `B3_PREP_START`
+(PREP_START's body, moved into bank 3: the fixed ROM was at 32737/32768) holds the Mac, loads the
+ROM, mounts the images, releases; the framework's auto-load entry is gone (`C_CRTROMS_AUTO_NUM` 0),
+the "ROM:" line's manual load holds, loads and releases the same way (a mounted CD is gone after it:
+the load borrows unit 1). Bench `CORE/sim/mac/tb_romload.vhd` (the loader against tb_scsi's ATA
+model and a model of the writer's pace): 1 MB in 8,388,845 clocks = 16 a word = the writer's pace
+= 0.30 s at 28.375 MHz; a 3-sector load; 0 sectors fails. Open: the writer's C_HOLD (8) is the
+pace now - the SD read itself would take ~0.1 s.
+
+**The remote control (after MegaPPC's / z486's, Steve: "so you can use the machine"):** the serial
+monitor's new commands `k hhhh` (a key event: bits 6..0 the MEGA65 key number as the matrix scan
+numbers it, bit 8 down), `c hhhh` (mouse motion dx/dy, up +), `b hhhh` (the button), `K hhhh` (the
+help menu's keys, KEYB_NEWKEYS), `N uuuu path<CR>` (mount unit 0/1/2 at a path from the card's root,
+as the start-up mounts: DISK_AUTO + DISK_AUTO_NAME, "MOUNT OK/ERR"), `n uuuu` (eject the CD or the
+floppy, the line back to <Load>) - all in bank 3 (`B3_RC_CMD`, `SER_CHAR`/`SER_HEX4`), with the 'h'
+PC sampler moved there too (`B3_PCPROF`) to make room. The core: QNICE device `C_DEV_MAC_RC` 0x010F
+(window 0: words 0/1/2 written, 0/1 read = the FIFO levels), two 16-deep xpm FIFOs into main_clk;
+the key events set/clear bits of an 80-bit register of keys held from outside, OR-ed over the
+MEGA65 keyboard's matrix scan into main (`main_kb_pressed_n_m`), so mac_keyboard.vhd sees them as
+pressed with its own label table and Shift synthesis; the mouse entries go into mac_mouse.vhd's new
+`ext_*` port (MegaPPC's: a store that runs into dx/dy a count a clock within the report's 63; bench
+`tb_mouse_ext.vhd`, MegaPPC's, green). The client `CORE/tools/macmon.py`: `type TEXT` ({RETURN},
+{CMD+Q}, {HELP} = the menu key...), `key`, `mouse DX DY | to X Y | click|double|down|up`, `mount UNIT
+PATH`, `eject UNIT`, `keys` (the menu's), `hdmi FILE.png` (hdmigrab's capture, squeezed to 4:3),
+`raw`. A key is held ~100 ms (the matrix is scanned at 1 kHz over 80 keys), so typing runs at ~5
+characters a second. Not ported: MegaPPC's `menu` text readout (no device-dump command here; the
+HDMI capture shows the menu) and its SD controller's `sd-stop-after-block` fix (MegaMac's sdhost is
+the older Megamiga one, 305 lines apart from MegaPPC's z486-hardened one: a separate port, noted).
+Firmware: the fixed ROM 32750/32768 after the moves, HEAP_SIZE -192 (the remote mounts' names).

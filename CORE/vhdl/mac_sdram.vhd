@@ -72,6 +72,12 @@ entity mac_sdram is
       qnice_we_i     : in    std_logic;
       qnice_wait_o   : out   std_logic;
       rom_busy_o     : out   std_logic;                      -- core clock: words still in flight
+      -- 2026-12-11: the hardware ROM loader's words (mac_romload.vhd, core clock): a word with
+      -- its ROM word address, taken into the writer when ld_rdy_o (one at a time)
+      ld_we_i        : in    std_logic := '0';
+      ld_addr_i      : in    std_logic_vector(18 downto 0) := (others => '0');
+      ld_data_i      : in    std_logic_vector(15 downto 0) := (others => '0');
+      ld_rdy_o       : out   std_logic;
       -- MegaMac 2026-10-27 (ramrd): the firmware reads the SDRAM a word at a time through
       -- the chipset port - window 0xFFFE of the ROM device: word 0 = the SDRAM byte address
       -- bits 15..0 (a Macintosh address + 1 MB; bit 0 ignored), word 1 = bits 24..16, a
@@ -184,6 +190,9 @@ architecture synthesis of mac_sdram is
    signal f_dout    : std_logic_vector(34 downto 0);
    signal f_empty   : std_logic;
    signal f_rd_rst_busy : std_logic;
+   signal ld_v      : std_logic := '0';                                   -- the loader's word waits
+   signal ld_addr   : std_logic_vector(18 downto 0) := (others => '0');
+   signal ld_data   : std_logic_vector(15 downto 0) := (others => '0');
 
    signal reset_n    : std_logic;
    signal fram_ready : std_logic;
@@ -220,7 +229,8 @@ begin
    -- microsecond - the "restarts by itself" of the flood runs and the ROM-init hangs
    -- after them (the reset pulses hit the ROM's startup, which then polls a device that
    -- was reset under it). A read needs no hold: it only takes chipset slots.
-   rom_busy_o   <= '1' when f_empty = '0' or m_state = M_WRITE or m_state = M_GAP else '0';
+   rom_busy_o   <= '1' when f_empty = '0' or ld_v = '1' or m_state = M_WRITE or m_state = M_GAP else '0';
+   ld_rdy_o     <= not ld_v;
 
    -- ROM loader, QNICE side: pair the bytes, push the words. The QNICE writes a byte every
    -- few of its clocks; the FIFO (drained at one word per 16 core clocks) never fills,
@@ -285,6 +295,13 @@ begin
                   m_active <= '1';
                   m_cnt    <= C_HOLD - 1;
                   m_state  <= M_WRITE;
+               elsif ld_v = '1' then                                   -- the hardware loader's word (2026-12-11)
+                  m_addr   <= ld_addr;
+                  m_data   <= ld_data;
+                  ld_v     <= '0';
+                  m_active <= '1';
+                  m_cnt    <= C_HOLD - 1;
+                  m_state  <= M_WRITE;
                elsif rq_go_s(2) /= rd_seen and f_empty = '1' then      -- ramrd: a read
                   rd_seen   <= rq_go_s(2);
                   rd_addr_c <= rq_addr;
@@ -322,9 +339,15 @@ begin
                end if;
          end case;
          rq_go_s <= rq_go_s(1 downto 0) & rq_go;
+         if ld_we_i = '1' and ld_v = '0' then                          -- (ld_v is cleared only in M_IDLE above)
+            ld_v    <= '1';
+            ld_addr <= ld_addr_i;
+            ld_data <= ld_data_i;
+         end if;
          if rst_i = '1' then
             m_state  <= M_IDLE;
             m_active <= '0';
+            ld_v     <= '0';
             rd_seen  <= rq_go_s(2);
          end if;
       end if;

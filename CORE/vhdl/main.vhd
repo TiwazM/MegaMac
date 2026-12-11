@@ -197,6 +197,11 @@ entity main is
       -- MEGA65 keyboard and ports (unused until M2)
       kb_key_num_i            : in  integer range 0 to 79;
       kb_key_pressed_n_i      : in  std_logic;
+      -- 2026-12-11: the mouse from outside (the remote control, mega65.vhd's C_DEV_MAC_RC) into mac_mouse
+      mouse_ext_stb_i         : in  std_logic := '0';
+      mouse_ext_dx_i          : in  std_logic_vector(7 downto 0) := x"00";
+      mouse_ext_dy_i          : in  std_logic_vector(7 downto 0) := x"00";
+      mouse_ext_btn_i         : in  std_logic := '0';
       joy_1_up_n_i            : in  std_logic;
       joy_1_down_n_i          : in  std_logic;
       joy_1_left_n_i          : in  std_logic;
@@ -738,6 +743,10 @@ begin
          right_n_i=> joy_1_right_n_i,
          fire_n_i => joy_1_fire_n_i,
          take_i   => mouse_take,
+         ext_stb_i=> mouse_ext_stb_i,
+         ext_dx_i => mouse_ext_dx_i,
+         ext_dy_i => mouse_ext_dy_i,
+         ext_btn_i=> mouse_ext_btn_i,
          dx_o     => mouse_dx,
          dy_o     => mouse_dy,
          btn_o    => mouse_btn

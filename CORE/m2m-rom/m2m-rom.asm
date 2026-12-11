@@ -64,9 +64,16 @@ PREP_LOAD_IMAGE INCRB
                 RBRA    _PLI_CD, Z
                 CMP     MAC_OPTM_G_FLP, R10
                 RBRA    _PLI_FLP, Z
+                CMP     MAC_OPTM_G_ROM, R10
+                RBRA    _PLI_ROM, Z
                 XOR     R8, R8
                 XOR     R9, R9
                 DECRB
+                RET
+_PLI_ROM        RSUB    MAC_HOLD, 1             ; the "ROM:" line (2026-12-11): the Macintosh held, the file into
+                RSUB    ROM_LOAD, 1             ; the SDRAM by hardware (the handle is at its end after it: the
+                RSUB    MAC_RELEASE, 1          ; Shell streams nothing), released = it boots the new ROM. A
+                DECRB                           ; mounted CD is gone after it (the load borrows engine unit 1)
                 RET
 _PLI_DISK       XOR     R9, R9                  ; unit 0: the hard disk
 _PLI_MOUNT      RSUB    DISK_PREP, 1
@@ -1035,6 +1042,8 @@ SCSI_RBASE      .EQU    0x8010                  ; 1 MODE1/2352, 2 MODE2/2352, 3 
 DISK_E_SIZE     .EQU    0x0E01
 DISK_E_FRAG     .EQU    0x0E02
 DISK_E_LOCK     .EQU    0x0E03                  ; M5: the Mac holds the CD (PREVENT MEDIUM REMOVAL)
+ROM_E_LOAD      .EQU    0x0E04                  ; 2026-12-11: the hardware ROM loader failed
+ROM_ERR_LOAD    .ASCII_W "The ROM did not load.\n"
 ; the error screen is 38 columns wide inside at 640x480 (2026-11-15: the CD line wrapped mid-word at 800x600): every line under 37
 DISK_ERR_SIZE   .ASCII_W "The image is not a whole number of\n512-byte sectors.\n"
 DISK_ERR_FRAG   .ASCII_W "The image is too fragmented (more\nthan 511 extents): copy it to a\nfreshly formatted card.\n"
@@ -1081,54 +1090,8 @@ PREP_AUTOLOAD   RSUB    SPLASH_LOAD, 1
 ; /megamac/disk.img and /megamac/cd.iso on the card of the settings file are
 ; mounted (DISK_PREP), so that a card with them boots without the menu; the
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
-PREP_START      INCRB
-                MOVE    AUTO_NAMES, R0          ; no names for the lines yet
-                MOVE    0, @R0++
-                MOVE    0, @R0++
-                MOVE    0, @R0++
-                MOVE    0, @R0
-                MOVE    ROM_LOADED, R1          ; did the framework auto-load the ROM? It
-                MOVE    0, @R1                  ; did when the file is on the home card
-                RSUB    SDC$HOMEDEV, 1          ; (CRTROM_AUTOLOAD loads it or goes fatal;
-                CMP     0, R9                   ; it never writes the loader's CSR STATUS,
-                RBRA    _PS_HOLD, !Z            ; which the first version of this read and
-                MOVE    PRAM_FDH, R9            ; held the Mac for ever, 2026-11-15 evening)
-                MOVE    ROM_AUTO_NAME, R10
-                XOR     R11, R11
-                SYSCALL(f32_fopen, 1)
-                CMP     0, R10
-                RBRA    _PS_HOLD, !Z
-                MOVE    1, @R1
-_PS_HOLD        RSUB    MAC_HOLD, 1             ; the Mac waits for the mounts: one start
-                MOVE    1, R8                   ; M5: the CD drive is always there, with or
-                RSUB    SCSI_UNIT, 1            ; without a disc (sectors 0 = no medium), so
-                MOVE    SCSI_FL_PRESENT, R0     ; that the Mac loads its CD-ROM driver at boot
-                OR      SCSI_FL_CDROM, R0       ; and a later mount is a disc inserted, no
-                MOVE    R0, @R8                 ; restart (mac_scsi.vhd, 2026-10-25)
-                RSUB    CFG_SIGWARN, 1          ; a settings file was reset
-                RSUB    PRAM_LOAD, 1            ; the PRAM from the card, the clock
-                MOVE    DISK_AUTO_DISK, R8
-                XOR     R9, R9
-                RSUB    DISK_AUTO, 1
-                MOVE    DISK_AUTO_CD, R8
-                MOVE    1, R9
-                RSUB    DISK_AUTO, 1
-                MOVE    DISK_AUTO_FLP, R8       ; the floppy image (2026-11-07)
-                MOVE    2, R9
-                RSUB    DISK_AUTO, 1
-                MOVE    ROM_LOADED, R0
-                CMP     1, @R0
-                RBRA    _PS_REL, !Z
-                MOVE    AUTO_NAMES, R0          ; the ROM: line shows the auto-loaded ROM
-                MOVE    ROM_AUTO_NAME, @R0      ; (manual load 0) once the menu has its
-                                                ; buffers (OSM_HEAP_READY), as the disk lines
-_PS_REL         RSUB    MAC_RELEASE, 1          ; and now the Macintosh starts
-                MOVE    SHR_INSW, R0            ; M5: the shared folder mounts from
-                MOVE    0, @R0                  ; now on (SHARE_STEP, ~1 s)
-                XOR     R8, R8
-                XOR     R9, R9
-                DECRB
-                RET
+; (2026-12-11: the body is B3_PREP_START in bank 3, the stub is next to SPLASH_LOAD; the
+; ROM file is loaded by hardware there, ROM_LOAD, before the mounts)
 
 ; DISK_AUTO: open the file R8 (a path) on the home card and mount it as unit R9;
 ; silently nothing when it is not there. Registers preserved.
@@ -1670,39 +1633,32 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_H, Z
                 CMP     0x0052, R1              ; 'R': 8 hex digits, a Macintosh byte address: 128 words of RAM
                 RBRA    _HCIO_F, Z              ;      (collected like the filters, acted on in _HCIO_HEX)
+                CMP     0x006B, R1              ; the remote control (2026-12-11, bank 3 B3_RC_CMD): 'k' a key
+                RBRA    _HCIO_F, Z              ; event, 'c' mouse motion, 'b' the button, 'K' the menu's keys -
+                CMP     0x0063, R1              ; 4 hex digits each (collected like the filters);
+                RBRA    _HCIO_F, Z
+                CMP     0x0062, R1
+                RBRA    _HCIO_F, Z
+                CMP     0x004B, R1
+                RBRA    _HCIO_F, Z
+                CMP     0x004E, R1              ; 'N' mount unit u at a path, 'n' eject unit u: the bank reads
+                RBRA    _HCIO_RC, Z             ; the digits and the path from the serial port itself
+                CMP     0x006E, R1
+                RBRA    _HCIO_RC, Z
+                RBRA    _HCIO_RET, 1
+_HCIO_RC        MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    R1, R9
+                RSUB    RC_CMD, 1
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
                 RBRA    _HCIO_RET, 1
 
                 ; 'h': the PC sampled 256 times, 8 hex digits and a space each, one line -
                 ; each sample freezes the ring (the trace snapshots the PC at the freeze edge,
                 ; status words 8/9), waits for the words to cross, prints, unfreezes; the UART
                 ; paces the samples (~0.8 ms each). CORE/tools/pcprof.py sends it in a loop.
-_HCIO_H         MOVE    R8, @--SP
-                MOVE    M2M$RAMROM_DEV, R0
-                MOVE    MAC_DEV_TRACE, @R0
-                MOVE    M2M$RAMROM_4KWIN, R1
-                MOVE    1, @R1
-                MOVE    M2M$RAMROM_DATA, R2
-                ADD     7, R2                   ; R2: the freeze word
-                MOVE    M2M$RAMROM_DATA, R3
-                ADD     8, R3                   ; R3: pc hi, R3 + 1: pc lo
-                MOVE    256, R4
-_HCIO_H1        MOVE    1, @R2                  ; freeze: the snapshot
-                MOVE    16, R5
-_HCIO_H2        SUB     1, R5                   ; ~2.5 us for the words to cross
-                RBRA    _HCIO_H2, !Z
-                MOVE    @R3, R8
-                SYSCALL(puthex, 1)
-                MOVE    R3, R6
-                ADD     1, R6
-                MOVE    @R6, R8
-                SYSCALL(puthex, 1)
-                MOVE    0, @R2                  ; unfreeze
-                MOVE    0x0020, R8
-                SYSCALL(putc, 1)
-                SUB     1, R4
-                RBRA    _HCIO_H1, !Z
-                SYSCALL(crlf, 1)
-                MOVE    @SP++, R8
+_HCIO_H         RSUB    PCPROF, 1               ; (bank 3 B3_PCPROF since 2026-12-11: the fixed ROM is full)
                 RBRA    _HCIO_RET, 1
 
 _HCIO_PP        MOVE    R8, @--SP
@@ -2131,11 +2087,31 @@ _HX_NGM         CMP     0x0077, @R4             ; 'w' takes 12 digits
                 MOVE    1, @R0                  ; of the value during an init does not freeze it
                 RBRA    _HCIO_RET, 1
 _HX_NW          CMP     0x0052, @R4             ; 'R' takes 8 digits: a Macintosh byte address
-                RBRA    _HX_NR, !Z
+                RBRA    _HX_RC, !Z
                 CMP     8, @R3
                 RBRA    _HCIO_RET, !Z
                 MOVE    0, @R4
                 RBRA    _HCIO_RDUMP, 1
+_HX_RC          CMP     0x006B, @R4             ; 'k', 'c', 'b', 'K' take 4 digits: the remote control (bank 3)
+                RBRA    _HX_RC4, Z
+                CMP     0x0063, @R4
+                RBRA    _HX_RC4, Z
+                CMP     0x0062, @R4
+                RBRA    _HX_RC4, Z
+                CMP     0x004B, @R4
+                RBRA    _HX_NR, !Z
+_HX_RC4         CMP     4, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    @R4, R9                 ; the letter
+                MOVE    0, @R4
+                MOVE    TRF_BUF, R0
+                MOVE    @R0, R8                 ; the word
+                RSUB    RC_CMD, 1
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
+                RBRA    _HCIO_RET, 1
 _HX_NR          CMP     16, @R3
                 RBRA    _HCIO_RET, !Z
                 MOVE    TRF_STATE, R3           ; all 16: write words 11.. ('f') / 15.. ('x')
@@ -2585,8 +2561,26 @@ SPLASH_LOAD     RSUB    FAR_CALL, 1
                 .DW     BANK_MAC, B3_SPLASH_LOAD
 CD_PREP         RSUB    FAR_CALL, 1             ; cue/bin: the CD: line's mount (code bank BANK_CD)
                 .DW     BANK_CD, B4_CD_PREP
+; 2026-12-11 (the fixed ROM is full): the hardware ROM loader, the remote control's serial
+; commands, the 'h' PC sampler and PREP_START's body live in bank 3 too
+ROM_LOAD        RSUB    FAR_CALL, 1             ; the ROM file R8 into the SDRAM by hardware
+                .DW     BANK_MAC, B3_ROM_LOAD
+RC_CMD          RSUB    FAR_CALL, 1             ; a remote-control command: R9 the letter, R8 its word
+                .DW     BANK_MAC, B3_RC_CMD
+PCPROF          RSUB    FAR_CALL, 1             ; 'h': 256 samples of the PC
+                .DW     BANK_MAC, B3_PCPROF
+PREP_START      RSUB    FAR_CALL, 1             ; right before the core starts
+                .DW     BANK_MAC, B3_PREP_START
 #else
 SPLASH_LOAD     RET
+ROM_LOAD        MOVE    ROM_E_LOAD, R8          ; (a develop build has no banks: no ROM, no mounts)
+                MOVE    ROM_ERR_LOAD, R9
+                RET
+RC_CMD          RET
+PCPROF          RET
+PREP_START      XOR     R8, R8
+                XOR     R9, R9
+                RET
 #endif
 
 ; ----------------------------------------------------------------------------
@@ -6077,6 +6071,355 @@ SPL_FILE        .ASCII_W "/megamac/splash.bin"
 SPL_LOG_OK      .ASCII_W "Splash: /megamac/splash.bin shown, "
 SPL_LOG_X       .ASCII_W " x "
 SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or too short (CORE/tools/make_splash.py)\n"
+
+; ----------------------------------------------------------------------------
+; 2026-12-11: PREP_START's body (the fixed ROM is full). Right before the core
+; starts: the Macintosh is held, the ROM file /megamac/quadra800.rom is loaded by
+; hardware (ROM_LOAD), the images with the fixed names are mounted (DISK_AUTO),
+; the Mac is released: ONE start. Without the file, or when the load fails
+; (the serial log says so), the Mac starts without a ROM, as before.
+; R8 = R9 = 0: OK.
+; ----------------------------------------------------------------------------
+B3_PREP_START   INCRB
+                MOVE    AUTO_NAMES, R0          ; no names for the lines yet
+                MOVE    0, @R0++
+                MOVE    0, @R0++
+                MOVE    0, @R0++
+                MOVE    0, @R0
+                MOVE    ROM_LOADED, R0
+                MOVE    0, @R0
+                RSUB    MAC_HOLD, 1             ; the Mac waits for the ROM and the mounts
+                RSUB    SDC$HOMEDEV, 1          ; R8: the home card's device handle
+                CMP     0, R9
+                RBRA    _BPS_NOROM, !Z
+                MOVE    DISK_FDH, R9            ; (the start-up mounts' handle: free until DISK_AUTO)
+                MOVE    ROM_AUTO_NAME, R10
+                XOR     R11, R11
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10
+                RBRA    _BPS_NOROM, !Z          ; no ROM file on the card
+                MOVE    DISK_FDH, R8
+                RSUB    ROM_LOAD, 1             ; the ROM into the SDRAM: a third of a second
+                CMP     0, R8
+                RBRA    _BPS_ROMOK, Z
+                MOVE    R9, R8                  ; the error on the serial log
+                SYSCALL(puts, 1)
+                RBRA    _BPS_NOROM, 1
+_BPS_ROMOK      MOVE    ROM_LOADED, R0
+                MOVE    1, @R0
+_BPS_NOROM      MOVE    1, R8                   ; M5: the CD drive is always there, with or
+                RSUB    SCSI_UNIT, 1            ; without a disc (sectors 0 = no medium), so
+                MOVE    SCSI_FL_PRESENT, R0     ; that the Mac loads its CD-ROM driver at boot
+                OR      SCSI_FL_CDROM, R0       ; and a later mount is a disc inserted, no
+                MOVE    R0, @R8                 ; restart (mac_scsi.vhd, 2026-10-25)
+                RSUB    CFG_SIGWARN, 1          ; a settings file was reset
+                RSUB    PRAM_LOAD, 1            ; the PRAM from the card, the clock
+                MOVE    DISK_AUTO_DISK, R8
+                XOR     R9, R9
+                RSUB    DISK_AUTO, 1
+                MOVE    DISK_AUTO_CD, R8
+                MOVE    1, R9
+                RSUB    DISK_AUTO, 1
+                MOVE    DISK_AUTO_FLP, R8       ; the floppy image (2026-11-07)
+                MOVE    2, R9
+                RSUB    DISK_AUTO, 1
+                MOVE    ROM_LOADED, R0
+                CMP     1, @R0
+                RBRA    _BPS_REL, !Z
+                MOVE    AUTO_NAMES, R0          ; the ROM: line shows the ROM's name (manual
+                MOVE    ROM_AUTO_NAME, @R0      ; load 0) once the menu has its buffers
+_BPS_REL        RSUB    MAC_RELEASE, 1          ; and now the Macintosh starts
+                MOVE    SHR_INSW, R0            ; M5: the shared folder mounts from
+                MOVE    0, @R0                  ; now on (SHARE_STEP, ~1 s)
+                XOR     R8, R8
+                XOR     R9, R9
+                DECRB
+                RET
+
+; ----------------------------------------------------------------------------
+; B3_ROM_LOAD (2026-12-11, after MegaPPC): the ROM file R8 (an open handle) into
+; the SDRAM by hardware. The file is mounted as the sector engine's unit 1
+; (DISK_PREP, as a CD image: the extent map, the size, the handle moved to its
+; end so that the Shell streams nothing), the sector count (at most 2048 = 1 MB)
+; is written to the ROM device's window 0xFFFD - mac_romload.vhd then reads the
+; sectors through the IDE board straight into mac_sdram's writer - its ok/failed
+; is polled (some 10 s at most), and unit 1 is freed again (DISK_EJECT) for the
+; CD. The Macintosh must be held (MAC_HOLD) meanwhile. A mounted CD is gone
+; after it. Output as DISK_PREP: R8 = 0 or an error code with R9 = the message;
+; R10..R12 kept.
+; ----------------------------------------------------------------------------
+B3_ROM_LOAD     INCRB
+                MOVE    R8, R0                  ; R0: the handle
+                MOVE    CD_RAW, R1              ; a ROM file: plain sectors, no cue sheet
+                MOVE    0, @R1
+                MOVE    CD_XFRM, R1
+                MOVE    0, @R1++
+                MOVE    0, @R1
+                MOVE    1, R9                   ; unit 1
+                RSUB    DISK_PREP, 1
+                CMP     0, R8
+                RBRA    _BRL_RET, !Z            ; (its error code and message)
+                MOVE    R0, R1                  ; the sectors: the size >> 9, at most 2048
+                ADD     FAT32$FDH_SIZE_HI, R1
+                MOVE    @R1, R2                 ; R2: the size's high word
+                MOVE    R0, R1
+                ADD     FAT32$FDH_SIZE_LO, R1
+                MOVE    @R1, R3                 ; R3: its low word
+                AND     0xFFFB, SR              ; (C = 0: shift in zeros)
+                SHR     9, R3
+                CMP     0x0010, R2              ; a megabyte or more: 2048
+                RBRA    _BRL_CAP, !N
+                AND     0xFFFD, SR              ; (X = 0)
+                SHL     7, R2
+                OR      R3, R2                  ; R2: the sectors
+                RBRA    _BRL_GO, 1
+_BRL_CAP        MOVE    2048, R2
+_BRL_GO         MOVE    M2M$RAMROM_DEV, R1
+                MOVE    MAC_DEV_ROM, @R1
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    0xFFFD, @R1
+                MOVE    M2M$RAMROM_DATA, R1     ; R1: the loader's word 0
+                MOVE    R2, @R1                 ; the count: the load starts
+                MOVE    4000, R4                ; at most about 10 s
+_BRL_W1         MOVE    0x2000, R5
+_BRL_W2         MOVE    @R1, R6
+                AND     0x0006, R6              ; ok or failed?
+                RBRA    _BRL_DONE, !Z
+                SUB     1, R5
+                RBRA    _BRL_W2, !Z
+                SUB     1, R4
+                RBRA    _BRL_W1, !Z
+_BRL_DONE       RSUB    DISK_EJECT, 1           ; unit 1 is the CD's again (no medium, the engine off)
+                CMP     0x0002, R6
+                RBRA    _BRL_OK, Z
+                MOVE    ROM_E_LOAD, R8
+                MOVE    ROM_ERR_LOAD, R9
+                RBRA    _BRL_RET, 1
+_BRL_OK         XOR     R8, R8
+                XOR     R9, R9
+_BRL_RET        DECRB
+                RET
+
+; ----------------------------------------------------------------------------
+; B3_RC_CMD (2026-12-11, after MegaPPC's / z486's remote control): the serial
+; monitor's commands for driving the machine from outside (CORE/tools/macmon.py):
+;   k hhhh   a key event: bits 6..0 the MEGA65 key number (the matrix scan's
+;            numbering, mac_keyboard.vhd's table), bit 8 = down   -> MAC_DEV_RC word 0
+;   c hhhh   mouse motion: bits 7..0 dx (right +), 15..8 dy (up +), signed -> word 1
+;   b hhhh   bit 0 = the mouse button held                              -> word 2
+;   K hhhh   the help menu's keys (KEYB_NEWKEYS's bits) as pressed
+;   N uuuu path<CR>  mount the image file at path (on the settings file's card) as
+;            unit u (0 Disk, 1 CD, 2 Floppy), as the start-up mounts (DISK_AUTO):
+;            the line shows the name; prints "MOUNT OK" or "MOUNT ERR"
+;   n uuuu   eject unit u (1 the CD, 2 the floppy): "EJECT OK" / "EJECT ERR"
+; In: R9 = the letter, R8 = the word (k, c, b, K); N and n read their digits and
+; the path from the serial port themselves (SER_HEX4, SER_CHAR: ~10 ms per
+; character at most). Every register preserved (HANDLE_CORE_IO's contract).
+; ----------------------------------------------------------------------------
+B3_RC_CMD       INCRB
+                MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    R10, @--SP
+                MOVE    R11, @--SP
+                MOVE    R12, @--SP
+                MOVE    R8, R0                  ; R0: the word
+                MOVE    R9, R1                  ; R1: the letter
+                CMP     0x004B, R1              ; 'K'
+                RBRA    _RC_KEYS, Z
+                CMP     0x004E, R1              ; 'N'
+                RBRA    _RC_MOUNT, Z
+                CMP     0x006E, R1              ; 'n'
+                RBRA    _RC_EJECT, Z
+                MOVE    M2M$RAMROM_DEV, R5      ; k, c, b: the device's word 0, 1, 2
+                MOVE    MAC_DEV_RC, @R5
+                MOVE    M2M$RAMROM_4KWIN, R5
+                MOVE    0, @R5
+                MOVE    M2M$RAMROM_DATA, R5
+                CMP     0x006B, R1              ; 'k'
+                RBRA    _RC_PUT, Z
+                ADD     1, R5
+                CMP     0x0063, R1              ; 'c'
+                RBRA    _RC_PUT, Z
+                ADD     1, R5                   ; 'b'
+_RC_PUT         MOVE    R0, @R5
+                RBRA    _RC_RET, 1
+_RC_KEYS        MOVE    KEYB_NEWKEYS, R5
+                OR      R0, @R5
+                RBRA    _RC_RET, 1
+
+_RC_EJECT       RSUB    SER_HEX4, 1             ; the unit
+                RBRA    _RC_EJERR, !C
+                CMP     1, R8
+                RBRA    _RC_EJCD, Z
+                CMP     2, R8
+                RBRA    _RC_EJERR, !Z
+                MOVE    2, R5
+                RSUB    FLOP_EJECT, 1
+                RBRA    _RC_EJ2, 1
+_RC_EJCD        MOVE    1, R5
+                RSUB    DISK_EJECT, 1
+                CMP     0, R8
+                RBRA    _RC_EJERR, !Z           ; (the Mac holds the disc)
+_RC_EJ2         MOVE    R5, R8                  ; the line: not loaded, no name pending
+                RSUB    DISK_DEV, 1
+                MOVE    CRTROM_CSR_STATUS, R9
+                MOVE    CRTROM_CSR_ST_IDLE, R10
+                RSUB    CRTROM_CSR_W, 1
+                MOVE    AUTO_NAMES, R8
+                ADD     R5, R8
+                ADD     1, R8
+                MOVE    0, @R8
+                MOVE    RC_STR_EJOK, R8
+                SYSCALL(puts, 1)
+                RBRA    _RC_RET, 1
+_RC_EJERR       MOVE    RC_STR_EJERR, R8
+                SYSCALL(puts, 1)
+                RBRA    _RC_RET, 1
+
+_RC_MOUNT       RSUB    SER_HEX4, 1             ; the unit
+                RBRA    _RC_MERR, !C
+                CMP     R8, 2                   ; N: R8 > 2
+                RBRA    _RC_MERR, N
+                MOVE    R8, R5                  ; R5: the unit
+                MOVE    R8, R6
+                AND     0xFFFD, SR              ; (X = 0)
+                SHL     6, R6
+                ADD     SER_NAMES, R6           ; R6: its name buffer (SER_NAME_LEN words)
+                MOVE    R6, R7
+                ADD     SER_NAME_LEN, R7
+                SUB     1, R7                   ; R7: the last place (the zero)
+                MOVE    R6, R0                  ; R0: the write pointer
+_RC_MCH         RSUB    SER_CHAR, 1
+                RBRA    _RC_MERR, !C
+                CMP     0x000D, R8              ; CR or LF: the end
+                RBRA    _RC_MGO, Z
+                CMP     0x000A, R8
+                RBRA    _RC_MGO, Z
+                CMP     R0, R7
+                RBRA    _RC_MERR, Z             ; too long
+                MOVE    R8, @R0++
+                RBRA    _RC_MCH, 1
+_RC_MGO         MOVE    0, @R0
+                CMP     R0, R6
+                RBRA    _RC_MERR, Z             ; an empty path
+                MOVE    AUTO_NAMES, R0          ; DISK_AUTO leaves the line's name here when it mounts
+                ADD     R5, R0
+                ADD     1, R0
+                MOVE    0, @R0
+                MOVE    R6, R8
+                MOVE    R5, R9
+                RSUB    DISK_AUTO, 1            ; as at the start (its errors go to the serial log)
+                CMP     0, @R0
+                RBRA    _RC_MERR, Z
+                MOVE    R6, R8                  ; the name into its line now, if the menu has its
+                MOVE    R5, R9                  ; buffers (else at the next menu open: OSM_HEAP_READY)
+                ADD     1, R9
+                RSUB    DISK_AUTO_NAME, 1
+                MOVE    RC_STR_MOK, R8
+                SYSCALL(puts, 1)
+                RBRA    _RC_RET, 1
+_RC_MERR        MOVE    RC_STR_MERR, R8
+                SYSCALL(puts, 1)
+_RC_RET         MOVE    @SP++, R12
+                MOVE    @SP++, R11
+                MOVE    @SP++, R10
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
+                DECRB
+                RET
+
+RC_STR_MOK      .ASCII_W "MOUNT OK\n"
+RC_STR_MERR     .ASCII_W "MOUNT ERR\n"
+RC_STR_EJOK     .ASCII_W "EJECT OK\n"
+RC_STR_EJERR    .ASCII_W "EJECT ERR\n"
+
+; SER_CHAR: a character from the serial port within about 10 ms -> R8.
+; C = 1: OK; C = 0: a timeout. R9..R12 kept. (MegaPPC's)
+SER_CHAR        INCRB
+                MOVE    0xFFFF, R1              ; R1: the timeout
+_SCH_WAIT       MOVE    IO$UART_SRA, R2
+                MOVE    @R2, R2
+                AND     0x0001, R2
+                RBRA    _SCH_GOT, !Z
+                SUB     1, R1
+                RBRA    _SCH_WAIT, !Z
+                DECRB
+                AND     0xFFFB, SR              ; C = 0
+                RET
+_SCH_GOT        MOVE    IO$UART_RHRA, R2
+                MOVE    @R2, R8
+                DECRB
+                OR      0x0004, SR              ; C = 1
+                RET
+
+; SER_HEX4: four hex digits from the serial port -> R8. C = 1: OK; C = 0: a
+; timeout or no digit (as _HCIO_HEX, a character below '0' passes as a digit:
+; the sender is macmon.py). R9..R12 kept.
+SER_HEX4        INCRB
+                XOR     R3, R3                  ; R3: the value
+                MOVE    4, R4
+_SH4_NEXT       RSUB    SER_CHAR, 1
+                RBRA    _SH4_BAD, !C
+                MOVE    R8, R5
+                SUB     0x0030, R5              ; '0'..'9'
+                CMP     R5, 9
+                RBRA    _SH4_DIG, !N            ; R5 <= 9
+                MOVE    R8, R5
+                AND     0xFFDF, R5              ; upper case
+                SUB     0x0037, R5              ; 'A' -> 10
+                CMP     R5, 9
+                RBRA    _SH4_BAD, !N            ; R5 <= 9: not a letter A..F
+                CMP     R5, 15
+                RBRA    _SH4_BAD, N             ; R5 > 15
+_SH4_DIG        AND     0xFFFD, SR
+                SHL     4, R3
+                OR      R5, R3
+                SUB     1, R4
+                RBRA    _SH4_NEXT, !Z
+                MOVE    R3, R8
+                DECRB
+                OR      0x0004, SR              ; C = 1
+                RET
+_SH4_BAD        DECRB
+                AND     0xFFFB, SR
+                RET
+
+; B3_PCPROF (2026-12-11: was HANDLE_CORE_IO's 'h'): the PC sampled 256 times, 8 hex
+; digits and a space each, one line - each sample freezes the ring (the trace
+; snapshots the PC at the freeze edge, status words 8/9), waits for the words to
+; cross, prints, unfreezes; the UART paces the samples (~0.8 ms each).
+; CORE/tools/pcprof.py sends it in a loop. Registers preserved.
+B3_PCPROF       INCRB
+                MOVE    R8, @--SP
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_TRACE, @R0
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    1, @R1
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     7, R2                   ; R2: the freeze word
+                MOVE    M2M$RAMROM_DATA, R3
+                ADD     8, R3                   ; R3: pc hi, R3 + 1: pc lo
+                MOVE    256, R4
+_HCIO_H1        MOVE    1, @R2                  ; freeze: the snapshot
+                MOVE    16, R5
+_HCIO_H2        SUB     1, R5                   ; ~2.5 us for the words to cross
+                RBRA    _HCIO_H2, !Z
+                MOVE    @R3, R8
+                SYSCALL(puthex, 1)
+                MOVE    R3, R6
+                ADD     1, R6
+                MOVE    @R6, R8
+                SYSCALL(puthex, 1)
+                MOVE    0, @R2                  ; unfreeze
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                SUB     1, R4
+                RBRA    _HCIO_H1, !Z
+                SYSCALL(crlf, 1)
+                MOVE    @SP++, R8
+                DECRB
+                RET
+
 ; End of MegaMac's bank
 
                 .ORG    0x9000                  ; M2M$CODE_WIN
@@ -6609,7 +6952,9 @@ ATA_UNIT        .BLOCK 1                        ; the ATA server's command: unit
 PRAM_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; /megamac/pram.bin
 PRAM_PB         .BLOCK FAT32$PB_SIZE            ; its creation
 MAC_HELD        .BLOCK 1                        ; the Mac is held by MAC_HOLD: MAC_RESET does nothing
-ROM_LOADED      .BLOCK 1                        ; PREP_START: the framework auto-loaded the ROM
+ROM_LOADED      .BLOCK 1                        ; PREP_START: the ROM file is in (ROM_LOAD, 2026-12-11)
+SER_NAME_LEN    .EQU    64                      ; the remote control's mounts (2026-12-11, B3_RC_CMD 'N'):
+SER_NAMES       .BLOCK  192                     ; the path per unit (DISK_AUTO keeps a pointer for the menu line)
 AUTO_NAMES      .BLOCK 4                        ; the start-up mounts' paths for the lines (OSM_HEAP_READY)
 PRAM_ARMED      .BLOCK 1                        ; a write happened: save after PRAM_QUIET
 PRAM_MARK       .BLOCK 1                        ; IO$CYC_MID at the last write
@@ -6676,7 +7021,7 @@ SHR_RNOBJ       .BLOCK 8                        ; RENAME: the object
 MENU_HEAP_SIZE  .EQU 768                        ; 34 items, 4 manual loads (Floppy:, 2026-11-07): demand 756 (33 items: 716)
 
 #ifndef RELEASE
-HEAP_SIZE       .EQU 5216                       ; 7168 - 768 - 1152 - 32 (M5: the shared folder's variables, ~960 words; the floppy's 31, 2026-11-07)
+HEAP_SIZE       .EQU 5024                       ; 7168 - 768 - 1152 - 32 - 192 (the remote mounts' names, 2026-12-11) (M5: the shared folder's variables, ~960 words; the floppy's 31, 2026-11-07)
 HEAP            .BLOCK 1
 #else
 ; The combined total (MENU_HEAP_SIZE + HEAP_SIZE) must leave STACK_SIZE words
@@ -6684,7 +7029,7 @@ HEAP            .BLOCK 1
 ; variables end around 0xA5xx, so 0xFED0 - 0x600 (stack) - 0xA600 = 0x58D0 =
 ; 22736 words would fit; 20480 keeps 2000 words of margin. Recheck HEAP in
 ; m2m-rom.lis whenever variables are added.
-HEAP_SIZE       .EQU 18528                      ; 20480 - 768 - 1152 - 32 (M5: the shared folder's variables, ~960 words; the floppy's 31 words, 2026-11-07: recheck HEAP in m2m-rom.lis)
+HEAP_SIZE       .EQU 18336                      ; 20480 - 768 - 1152 - 32 - 192 (the remote mounts' names, 2026-12-11) (M5: the shared folder's variables, ~960 words; the floppy's 31 words, 2026-11-07: recheck HEAP in m2m-rom.lis)
 HEAP            .BLOCK 1
 
 ; Megamiga: 0xFED0 since the FAT32 write layer grew the device handle

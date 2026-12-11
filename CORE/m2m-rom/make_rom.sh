@@ -71,7 +71,7 @@ awk '/constant OPTM_G_/ && !/16#/ {gsub("OPTM_G_", "MAC_OPTM_G_"); gsub(";", "")
 
 # MegaMac: MAC_DEV_ROM (the ROM loader, C_DEV_MAC_ROM) and MAC_DEV_IDE (the IDE board's
 # firmware interface, C_DEV_MAC_IDE); the name is derived from the constant.
-awk '/constant C_DEV_MAC_(ROM|IDE|TRACE|SCSI|IDE1|IDE2|PRAM|SHARE|SPLASH) / {name=$2; sub(/^C_DEV_MAC_/, "", name); gsub(/.*x"/, ""); gsub(/".*/, ""); printf("%-31s .EQU 0x%s\n", "MAC_DEV_" name, $0)}' ../vhdl/globals.vhd >> osm_const.asm
+awk '/constant C_DEV_MAC_(ROM|IDE|TRACE|SCSI|IDE1|IDE2|PRAM|SHARE|SPLASH|RC) / {name=$2; sub(/^C_DEV_MAC_/, "", name); gsub(/.*x"/, ""); gsub(/".*/, ""); printf("%-31s .EQU 0x%s\n", "MAC_DEV_" name, $0)}' ../vhdl/globals.vhd >> osm_const.asm
 
 ##############################################################################
 # M2M framework: Generate globals.asm

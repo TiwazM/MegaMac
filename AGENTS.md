@@ -660,6 +660,16 @@ verbatim so upstream merges stay easy:
   the hook's region calls come from other painters (mask-region copies, painting behind windows). PatCheck:
   six "regions" groups + three clipped copies, counters per line (hook 1/several/ROM, patch spans/ROM); its
   report is 58 lines now. History: fantasy-mac.md "2026-12-11".
+- **ROM by hardware + remote control (2026-12-11, not yet built/board-confirmed):** `mac_romload.vhd` =
+  a second ATA host on the IDE board's bus (mega65.vhd's mux while it is busy; the board's reset masked)
+  reads the ROM file - mounted as engine unit 1 by the firmware's `B3_ROM_LOAD` (bank 3), started through
+  the ROM device's window 0xFFFD - straight into mac_sdram's writer (`ld_*`): 1 MB in ~0.3 s instead of
+  the byte-wise ~11 s; `C_CRTROMS_AUTO_NUM` is 0 (PREP_START's body is `B3_PREP_START`, the "ROM:" line
+  loads the same way). Bench `tb_romload`. The remote control: QNICE device `C_DEV_MAC_RC` 0x010F (key
+  events into an 80-bit "held from outside" register OR-ed over the keyboard's matrix scan; mouse motion
+  and the button into mac_mouse's `ext_*` port), serial commands `k c b K N n` (bank 3 `B3_RC_CMD`), the
+  client `CORE/tools/macmon.py` (type, key, mouse, mount, eject, keys, hdmi). The 'h' PC sampler moved
+  to bank 3 (`B3_PCPROF`). History: fantasy-mac.md "2026-12-11 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

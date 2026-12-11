@@ -7,6 +7,10 @@
 -- joyport path (M2M exception 6) hands the lines over undebounced, as the pulse
 -- trains need. This decoder counts the transitions into signed deltas that the ADB
 -- mouse device (mac_adb.vhd) takes and clears with take_i at every Talk register 0.
+-- 2026-12-11 (from MegaPPC, the remote control): motion and the button from outside (ext_*,
+-- mega65.vhd's C_DEV_MAC_RC words 1/2, CORE/tools/macmon.py mouse): a strobe adds its counts
+-- (right and up +) to a store of its own, which runs into dx/dy a count a clock as far as the
+-- report's range of 63 has room, so a long move goes out over several reports.
 ----------------------------------------------------------------------------------
 
 library ieee;
@@ -23,6 +27,10 @@ entity mac_mouse is
       right_n_i      : in  std_logic;        -- pin 4: HQ
       fire_n_i       : in  std_logic;        -- pin 6: the button
       take_i         : in  std_logic;        -- the device took dx/dy: start over
+      ext_stb_i      : in  std_logic := '0'; -- from outside: add ext_dx_i/ext_dy_i
+      ext_dx_i       : in  std_logic_vector(7 downto 0) := x"00";   -- right +
+      ext_dy_i       : in  std_logic_vector(7 downto 0) := x"00";   -- up +
+      ext_btn_i      : in  std_logic := '0'; -- the button held from outside
       dx_o           : out signed(7 downto 0);
       dy_o           : out signed(7 downto 0);
       btn_o          : out std_logic         -- '1' = pressed
@@ -33,6 +41,17 @@ architecture synthesis of mac_mouse is
    signal s1, s2     : std_logic_vector(4 downto 0) := (others => '1');   -- synchronisers
    signal hq, vq     : std_logic_vector(1 downto 0) := "11";              -- the last states
    signal dx, dy     : signed(7 downto 0) := (others => '0');
+   signal ex, ey     : signed(12 downto 0) := (others => '0');            -- from outside, to go
+
+   function sat13(v : signed(12 downto 0); d : std_logic_vector(7 downto 0)) return signed is
+      variable t : signed(13 downto 0);
+   begin
+      t := resize(v, 14) + resize(signed(d), 14);
+      if t > 4095 then return to_signed(4095, 13);
+      elsif t < -4095 then return to_signed(-4095, 13);
+      else return t(12 downto 0);
+      end if;
+   end function;
 
    -- +1 / -1 / 0 for a Gray-code step from p to n (00 -> 01 -> 11 -> 10 -> 00 counts up)
    function step(p, n : std_logic_vector(1 downto 0)) return integer is
@@ -48,11 +67,12 @@ architecture synthesis of mac_mouse is
 begin
    dx_o  <= dx;
    dy_o  <= dy;
-   btn_o <= not s2(4);
+   btn_o <= not s2(4) or ext_btn_i;
 
    p_dec : process (clk_i)
       variable v_h, v_v : std_logic_vector(1 downto 0);
       variable v_dx, v_dy : signed(7 downto 0);
+      variable v_ex, v_ey : signed(12 downto 0);
    begin
       if rising_edge(clk_i) then
          s1 <= fire_n_i & right_n_i & left_n_i & down_n_i & up_n_i;
@@ -69,10 +89,22 @@ begin
          elsif step(hq, v_h) = -1 and v_dx < 63 then v_dx := v_dx + 1; end if;
          if step(vq, v_v) = 1 and v_dy > -63 then v_dy := v_dy - 1;
          elsif step(vq, v_v) = -1 and v_dy < 63 then v_dy := v_dy + 1; end if;
+         -- from outside: dx counts to the right, dy down (ADB's way), ext_dy_i up
+         v_ex := ex; v_ey := ey;
+         if ext_stb_i = '1' then
+            v_ex := sat13(v_ex, ext_dx_i);
+            v_ey := sat13(v_ey, ext_dy_i);
+         end if;
+         if v_ex > 0 and v_dx < 63 then v_dx := v_dx + 1; v_ex := v_ex - 1;
+         elsif v_ex < 0 and v_dx > -63 then v_dx := v_dx - 1; v_ex := v_ex + 1; end if;
+         if v_ey > 0 and v_dy > -63 then v_dy := v_dy - 1; v_ey := v_ey - 1;
+         elsif v_ey < 0 and v_dy < 63 then v_dy := v_dy + 1; v_ey := v_ey + 1; end if;
+         ex <= v_ex; ey <= v_ey;
          hq <= v_h; vq <= v_v;
          dx <= v_dx; dy <= v_dy;
          if rst_i = '1' then
             dx <= (others => '0'); dy <= (others => '0');
+            ex <= (others => '0'); ey <= (others => '0');
          end if;
       end if;
    end process p_dec;

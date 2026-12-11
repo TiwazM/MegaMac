@@ -69,6 +69,7 @@ constant C_DEV_MAC_PRAM       : std_logic_vector(15 downto 0) := x"010B";     --
 constant C_DEV_MAC_SHARE      : std_logic_vector(15 downto 0) := x"010C";     -- the shared memory of the SD card folder (share_buf.vhd)
 constant C_DEV_MAC_SPLASH     : std_logic_vector(15 downto 0) := x"010D";     -- the boot picture's register (mega65.vhd -> mac_dafb.vhd)
 constant C_DEV_MAC_IDE2       : std_logic_vector(15 downto 0) := x"010E";     -- the IDE board a third time: the device of the "Floppy:" menu line (2026-11-07)
+constant C_DEV_MAC_RC         : std_logic_vector(15 downto 0) := x"010F";     -- the remote control: keys and the mouse from the serial monitor (mega65.vhd, 2026-12-11)
 
 ----------------------------------------------------------------------------------------------------------
 -- Virtual drives: none (disks are IDE images handled by the firmware's ATA server)
@@ -105,10 +106,12 @@ constant C_CRTROMS_MAN           : crtrom_buf_array := ( C_CRTROMTYPE_DEVICE, C_
 constant MAC_ROM_NAME            : string := "/megamac/quadra800.rom" & ENDSTR;
 constant MAC_ROM_NAME_START      : std_logic_vector(15 downto 0) := x"0000";
 
-constant C_CRTROMS_AUTO_NUM      : natural := 1;                                       -- Amount of automatically loadable ROMs and carts, maximum is 16
-constant C_CRTROMS_AUTO_NAMES    : string  := MAC_ROM_NAME;
-constant C_CRTROMS_AUTO          : crtrom_buf_array := ( C_CRTROMTYPE_DEVICE, C_DEV_MAC_ROM,
-                                                         C_CRTROMTYPE_OPTIONAL, MAC_ROM_NAME_START,
+-- 2026-12-11: no framework auto-load any more - the firmware's PREP_START loads the ROM file by
+-- hardware (mac_romload.vhd: the IDE board's sector engine straight into the SDRAM, a third of a
+-- second instead of the byte-wise ~11 s); the "ROM:" line's manual load goes the same way
+constant C_CRTROMS_AUTO_NUM      : natural := 0;                                       -- Amount of automatically loadable ROMs and carts, maximum is 16
+constant C_CRTROMS_AUTO_NAMES    : string  := "" & ENDSTR;                            -- (an empty string indexes null in qnice_wrapper: MegaPPC's form)
+constant C_CRTROMS_AUTO          : crtrom_buf_array := ( x"EEEE", x"EEEE", x"EEEE", x"EEEE",
                                                          x"EEEE");                     -- Always finish the array using x"EEEE"
 
 ----------------------------------------------------------------------------------------------------------

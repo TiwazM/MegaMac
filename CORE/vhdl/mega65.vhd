@@ -16,6 +16,9 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
+library xpm;
+use xpm.vcomponents.all;                        -- (the remote control's FIFOs, 2026-12-11)
+
 library work;
 use work.globals.all;
 use work.types_pkg.all;
@@ -457,6 +460,59 @@ signal main_ide_wrdata        : std_logic_vector(15 downto 0);
 signal main_ide_rddata        : std_logic_vector(15 downto 0);
 signal main_ide_ready         : std_logic;
 signal main_ide_rst           : std_logic;
+-- 2026-12-11: the hardware ROM loader (mac_romload.vhd) owns the IDE board's core-side bus while
+-- it runs (the Macintosh is held in reset then; the board's reset, which follows the Macintosh's,
+-- is masked meanwhile); its request from the ROM device's window 0xFFFD, its state back
+signal main_rld_busy          : std_logic;
+signal main_rld_ok            : std_logic;
+signal main_rld_failed        : std_logic;
+signal main_rld_count         : std_logic_vector(15 downto 0);
+signal main_rld_sel           : std_logic;
+signal main_rld_rw            : std_logic;
+signal main_rld_addr          : std_logic_vector(18 downto 1);
+signal main_rld_wrdata        : std_logic_vector(15 downto 0);
+signal main_ideb_sel          : std_logic;                       -- the board's bus: the loader's or main's
+signal main_ideb_rw           : std_logic;
+signal main_ideb_addr         : std_logic_vector(18 downto 1);
+signal main_ideb_uds_n        : std_logic;
+signal main_ideb_lds_n        : std_logic;
+signal main_ideb_wrdata       : std_logic_vector(15 downto 0);
+signal main_ideb_rst          : std_logic;
+signal main_ide_ready_m       : std_logic;
+signal main_rld_ld_we         : std_logic;
+signal main_rld_ld_addr       : std_logic_vector(18 downto 0);
+signal main_rld_ld_data       : std_logic_vector(15 downto 0);
+signal main_rld_ld_rdy        : std_logic;
+signal qnice_rld_go           : std_logic := '0';
+signal qnice_rld_sectors      : std_logic_vector(15 downto 0) := (others => '0');
+signal qnice_rld_state        : std_logic_vector(18 downto 0);  -- busy, ok, failed, count
+signal qnice_rld_data         : std_logic_vector(15 downto 0);
+-- 2026-12-11: the remote control (QNICE device C_DEV_MAC_RC, the serial monitor's k/c/b commands,
+-- CORE/tools/macmon.py; after MegaPPC's / z486's): key events into a register of keys held from
+-- outside, which is OR-ed over the MEGA65 keyboard's matrix scan (mac_keyboard sees the key as
+-- pressed), and mouse motion / the button into mac_mouse's ext port; two FIFOs cross the clocks
+signal qnice_rck_push         : std_logic := '0';
+signal qnice_rck_we_d         : std_logic := '0';
+signal qnice_rck_din          : std_logic_vector(8 downto 0) := (others => '0');   -- down & key
+signal qnice_rck_count        : std_logic_vector(4 downto 0);
+signal main_rck_empty         : std_logic;
+signal main_rck_take          : std_logic;
+signal main_rck_dout          : std_logic_vector(8 downto 0);
+signal main_vkeys             : std_logic_vector(79 downto 0) := (others => '0');
+signal main_kb_pressed_n_m    : std_logic;
+signal qnice_rcm_push         : std_logic := '0';
+signal qnice_rcm_we_d         : std_logic := '0';
+signal qnice_rcm_din          : std_logic_vector(16 downto 0) := (others => '0');
+signal qnice_rcm_btn          : std_logic := '0';
+signal qnice_rcm_count        : std_logic_vector(4 downto 0);
+signal main_rcm_empty         : std_logic;
+signal main_rcm_take          : std_logic;
+signal main_rcm_dout          : std_logic_vector(16 downto 0);
+signal main_mouse_ext_stb     : std_logic := '0';
+signal main_mouse_ext_dx      : std_logic_vector(7 downto 0) := x"00";
+signal main_mouse_ext_dy      : std_logic_vector(7 downto 0) := x"00";
+signal main_mouse_ext_btn     : std_logic := '0';
+signal qnice_rc_data          : std_logic_vector(15 downto 0);
 signal main_ide_irq           : std_logic;
 signal main_ide_activity      : std_logic;
 -- M5: the shared memory of the SD card folder (share_buf.vhd) on the Macintosh bus
@@ -860,7 +916,7 @@ begin
          ide_lds_n_o          => main_ide_lds_n,
          ide_data_o           => main_ide_wrdata,
          ide_data_i           => main_ide_rddata,
-         ide_ready_i          => main_ide_ready,
+         ide_ready_i          => main_ide_ready_m,
          ide_rst_o            => main_ide_rst,
          ide_irq_i            => main_ide_irq,
          shr_sel_o            => main_shr_sel,
@@ -936,12 +992,16 @@ begin
          pram_secs_o          => main_pram_secs,
          pram_dirty_o         => main_pram_dirty,
          kb_key_num_i         => main_kb_key_num_i,
-         kb_key_pressed_n_i   => main_kb_key_pressed_n_i,
+         kb_key_pressed_n_i   => main_kb_pressed_n_m,         -- (the remote control's keys OR-ed in, 2026-12-11)
          joy_1_up_n_i         => main_joy_1_up_n_i,
          joy_1_down_n_i       => main_joy_1_down_n_i,
          joy_1_left_n_i       => main_joy_1_left_n_i,
          joy_1_right_n_i      => main_joy_1_right_n_i,
          joy_1_fire_n_i       => main_joy_1_fire_n_i,
+         mouse_ext_stb_i      => main_mouse_ext_stb,
+         mouse_ext_dx_i       => main_mouse_ext_dx,
+         mouse_ext_dy_i       => main_mouse_ext_dy,
+         mouse_ext_btn_i      => main_mouse_ext_btn,
          joy_2_up_n_i         => main_joy_2_up_n_i,
          joy_2_down_n_i       => main_joy_2_down_n_i,
          joy_2_left_n_i       => main_joy_2_left_n_i,
@@ -1265,6 +1325,10 @@ begin
          qnice_we_i     => qnice_dev_we_i,
          qnice_wait_o   => qnice_rom_wait,
          rom_busy_o     => main_rom_busy,
+         ld_we_i        => main_rld_ld_we,
+         ld_addr_i      => main_rld_ld_addr,
+         ld_data_i      => main_rld_ld_data,
+         ld_rdy_o       => main_rld_ld_rdy,
          qnice_rd_ce_i  => qnice_ramrd_ce,
          qnice_rd_data_o => qnice_ramrd_data,
          sdram_clk_o    => sdram_clk_o,
@@ -1300,15 +1364,15 @@ begin
       )
       port map (
          clk_i                   => main_clk,
-         rst_i                   => main_ide_rst,
-         sel_i                   => main_ide_sel,
-         rw_i                    => main_ide_rw,
-         uds_n_i                 => main_ide_uds_n,
-         lds_n_i                 => main_ide_lds_n,
+         rst_i                   => main_ideb_rst,
+         sel_i                   => main_ideb_sel,
+         rw_i                    => main_ideb_rw,
+         uds_n_i                 => main_ideb_uds_n,
+         lds_n_i                 => main_ideb_lds_n,
          gayle_i                 => '0',
          dbg_cpu_i               => main_dbg_cpu_addr & main_dbg_cpu_state & "0" & x"0000000" & "0",
-         addr_i                  => main_ide_addr,
-         data_i                  => main_ide_wrdata,
+         addr_i                  => main_ideb_addr,
+         data_i                  => main_ideb_wrdata,
          data_o                  => main_ide_rddata,
          ready_o                 => main_ide_ready,
          board_ena_o             => open,
@@ -1798,6 +1862,213 @@ begin
 
    main_rom_hold <= main_rom_ldng or main_rom_busy;
 
+   ---------------------------------------------------------------------------------------------
+   -- 2026-12-11: the hardware ROM loader. The ROM device's window 0xFFFD: word 0 written = the
+   -- sector count, which starts a load (the firmware mounted the ROM file as engine unit 1
+   -- first: ROM_LOAD in m2m-rom.asm); word 0 read = bit 0 busy, bit 1 ok, bit 2 failed; word 1
+   -- = sectors done. The loader is the ATA host on the IDE board's core-side bus while it runs
+   -- (mac_scsi's cycles are idle: the Macintosh is held in reset), and the board's reset - the
+   -- Macintosh's - is masked for it.
+   ---------------------------------------------------------------------------------------------
+
+   p_rld_qnice : process (qnice_clk_i)
+   begin
+      if falling_edge(qnice_clk_i) then
+         if qnice_dev_ce_i = '1' and qnice_dev_we_i = '1' and qnice_dev_id_i = C_DEV_MAC_ROM and
+            qnice_dev_addr_i(27 downto 12) = x"FFFD" and qnice_dev_addr_i(11 downto 0) = x"000" then
+            qnice_rld_sectors <= qnice_dev_data_i;
+            qnice_rld_go      <= not qnice_rld_go;
+         end if;
+         if qnice_rst_i = '1' then
+            qnice_rld_go <= '0';
+         end if;
+      end if;
+   end process p_rld_qnice;
+
+   qnice_rld_data <= x"000" & "0" & qnice_rld_state(2 downto 0) when qnice_dev_addr_i(3 downto 0) = x"0" else
+                     qnice_rld_state(18 downto 3) when qnice_dev_addr_i(3 downto 0) = x"1" else
+                     (others => '0');
+
+   i_cdc_rld_state : entity work.cdc_stable
+      generic map (
+         G_DATA_SIZE    => 19,
+         G_REGISTER_SRC => true
+      )
+      port map (
+         src_clk_i                => main_clk,
+         src_data_i(0)            => main_rld_busy,
+         src_data_i(1)            => main_rld_ok,
+         src_data_i(2)            => main_rld_failed,
+         src_data_i(18 downto 3)  => main_rld_count,
+         dst_clk_i                => qnice_clk_i,
+         dst_data_o               => qnice_rld_state
+      ); -- i_cdc_rld_state
+
+   i_romload : entity work.mac_romload
+      port map (
+         clk_i          => main_clk,
+         rst_i          => main_rst,
+         start_i        => qnice_rld_go,                   -- (a toggle, synchronised inside)
+         sectors_i      => qnice_rld_sectors,              -- (quasi-static before the toggle)
+         busy_o         => main_rld_busy,
+         ok_o           => main_rld_ok,
+         failed_o       => main_rld_failed,
+         count_o        => main_rld_count,
+         ata_sel_o      => main_rld_sel,
+         ata_rw_o       => main_rld_rw,
+         ata_addr_o     => main_rld_addr,
+         ata_data_o     => main_rld_wrdata,
+         ata_data_i     => main_ide_rddata,
+         ata_ready_i    => main_ide_ready,
+         ld_we_o        => main_rld_ld_we,
+         ld_addr_o      => main_rld_ld_addr,
+         ld_data_o      => main_rld_ld_data,
+         ld_rdy_i       => main_rld_ld_rdy
+      ); -- i_romload
+
+   main_ideb_sel    <= main_rld_sel    when main_rld_busy = '1' else main_ide_sel;
+   main_ideb_rw     <= main_rld_rw     when main_rld_busy = '1' else main_ide_rw;
+   main_ideb_addr   <= main_rld_addr   when main_rld_busy = '1' else main_ide_addr;
+   main_ideb_wrdata <= main_rld_wrdata when main_rld_busy = '1' else main_ide_wrdata;
+   main_ideb_uds_n  <= '0'             when main_rld_busy = '1' else main_ide_uds_n;
+   main_ideb_lds_n  <= '0'             when main_rld_busy = '1' else main_ide_lds_n;
+   main_ideb_rst    <= main_ide_rst and not main_rld_busy;
+   main_ide_ready_m <= main_ide_ready and not main_rld_busy;
+
+   ---------------------------------------------------------------------------------------------
+   -- 2026-12-11: the remote control, QNICE device C_DEV_MAC_RC (window 0, word addresses): word 0
+   -- written = a key event (bits 6..0 the MEGA65 key number as the matrix scan numbers it, bit 8
+   -- = down), word 1 = mouse motion (bits 7..0 dx right +, 15..8 dy up +, signed counts), word 2
+   -- = bit 0 the button held; words 0/1 read = the entries still in the FIFOs (16 hold). The keys
+   -- held from outside are OR-ed over the keyboard's scan: mac_keyboard.vhd sees them as pressed
+   -- (and typed keys release themselves only when the sender says so: macmon.py presses, waits a
+   -- scan, releases). The mouse entries go into mac_mouse.vhd's ext port one a clock.
+   ---------------------------------------------------------------------------------------------
+
+   p_rc_qnice : process (qnice_clk_i)
+   begin
+      if falling_edge(qnice_clk_i) then
+         qnice_rck_push <= '0';
+         qnice_rcm_push <= '0';
+         if qnice_dev_ce_i = '1' and qnice_dev_we_i = '1' and qnice_dev_id_i = C_DEV_MAC_RC and
+            qnice_dev_addr_i(27 downto 12) = x"0000" then
+            case qnice_dev_addr_i(3 downto 0) is
+               when x"0" =>
+                  qnice_rck_din  <= qnice_dev_data_i(8) & qnice_dev_data_i(7 downto 0);
+                  qnice_rck_we_d <= '1';
+                  qnice_rck_push <= not qnice_rck_we_d;       -- one push per write, however long it holds
+               when x"1" =>
+                  qnice_rcm_din  <= qnice_rcm_btn & qnice_dev_data_i;
+                  qnice_rcm_we_d <= '1';
+                  qnice_rcm_push <= not qnice_rcm_we_d;
+               when x"2" =>
+                  qnice_rcm_btn  <= qnice_dev_data_i(0);
+                  qnice_rcm_din  <= qnice_dev_data_i(0) & x"0000";
+                  qnice_rcm_we_d <= '1';
+                  qnice_rcm_push <= not qnice_rcm_we_d;
+               when others => null;
+            end case;
+         else
+            qnice_rck_we_d <= '0';
+            qnice_rcm_we_d <= '0';
+         end if;
+         if qnice_rst_i = '1' then
+            qnice_rcm_btn <= '0';
+         end if;
+      end if;
+   end process p_rc_qnice;
+
+   qnice_rc_data <= x"00" & "000" & qnice_rck_count when qnice_dev_addr_i(3 downto 0) = x"0" else
+                    x"00" & "000" & qnice_rcm_count when qnice_dev_addr_i(3 downto 0) = x"1" else
+                    (others => '0');
+
+   i_rck_fifo : xpm_fifo_async
+      generic map (
+         FIFO_MEMORY_TYPE    => "distributed",
+         FIFO_WRITE_DEPTH    => 16,
+         WRITE_DATA_WIDTH    => 9,
+         READ_DATA_WIDTH     => 9,
+         READ_MODE           => "fwft",
+         FIFO_READ_LATENCY   => 0,
+         WR_DATA_COUNT_WIDTH => 5,
+         CDC_SYNC_STAGES     => 2,
+         USE_ADV_FEATURES    => "0004"     -- wr_data_count only
+      )
+      port map (
+         rst           => qnice_rst_i,
+         wr_clk        => qnice_clk_i,
+         wr_en         => qnice_rck_push,
+         din           => qnice_rck_din,
+         wr_data_count => qnice_rck_count,
+         rd_clk        => main_clk,
+         rd_en         => main_rck_take,
+         dout          => main_rck_dout,
+         empty         => main_rck_empty,
+         sleep         => '0',
+         injectsbiterr => '0',
+         injectdbiterr => '0'
+      ); -- i_rck_fifo
+
+   main_rck_take <= not main_rck_empty;
+   main_rcm_take <= not main_rcm_empty;
+
+   p_main_rck : process (main_clk)
+   begin
+      if rising_edge(main_clk) then
+         if main_rck_empty = '0' and to_integer(unsigned(main_rck_dout(6 downto 0))) < 80 then
+            main_vkeys(to_integer(unsigned(main_rck_dout(6 downto 0)))) <= main_rck_dout(8);
+         end if;
+         if main_rst = '1' then
+            main_vkeys <= (others => '0');
+         end if;
+      end if;
+   end process p_main_rck;
+
+   main_kb_pressed_n_m <= main_kb_key_pressed_n_i and not main_vkeys(main_kb_key_num_i);
+
+   i_rcm_fifo : xpm_fifo_async
+      generic map (
+         FIFO_MEMORY_TYPE    => "distributed",
+         FIFO_WRITE_DEPTH    => 16,
+         WRITE_DATA_WIDTH    => 17,
+         READ_DATA_WIDTH     => 17,
+         READ_MODE           => "fwft",
+         FIFO_READ_LATENCY   => 0,
+         WR_DATA_COUNT_WIDTH => 5,
+         CDC_SYNC_STAGES     => 2,
+         USE_ADV_FEATURES    => "0004"     -- wr_data_count only
+      )
+      port map (
+         rst           => qnice_rst_i,
+         wr_clk        => qnice_clk_i,
+         wr_en         => qnice_rcm_push,
+         din           => qnice_rcm_din,
+         wr_data_count => qnice_rcm_count,
+         rd_clk        => main_clk,
+         rd_en         => main_rcm_take,
+         dout          => main_rcm_dout,
+         empty         => main_rcm_empty,
+         sleep         => '0',
+         injectsbiterr => '0',
+         injectdbiterr => '0'
+      ); -- i_rcm_fifo
+
+   p_main_rcm : process (main_clk)
+   begin
+      if rising_edge(main_clk) then
+         main_mouse_ext_stb <= '0';
+         if main_rcm_empty = '0' then
+            main_mouse_ext_stb <= '1';
+            main_mouse_ext_dx  <= main_rcm_dout(7 downto 0);
+            main_mouse_ext_dy  <= main_rcm_dout(15 downto 8);
+            main_mouse_ext_btn <= main_rcm_dout(16);
+         end if;
+         if main_rst = '1' then
+            main_mouse_ext_btn <= '0';
+         end if;
+      end if;
+   end process p_main_rcm;
+
    core_specific_devices : process(all)
    begin
       qnice_dev_data_o <= x"EEEE";
@@ -1818,6 +2089,9 @@ begin
             elsif qnice_dev_addr_i(27 downto 12) = x"FFFE" then      -- the SDRAM read window (ramrd)
                qnice_ramrd_ce   <= qnice_dev_ce_i;
                qnice_dev_data_o <= qnice_ramrd_data;
+               qnice_dev_wait_o <= '0';
+            elsif qnice_dev_addr_i(27 downto 12) = x"FFFD" then      -- the hardware ROM loader (2026-12-11)
+               qnice_dev_data_o <= qnice_rld_data;
                qnice_dev_wait_o <= '0';
             else
                qnice_rom_ce     <= qnice_dev_ce_i;
@@ -1849,6 +2123,10 @@ begin
          -- M5: the boot picture's register
          when C_DEV_MAC_SPLASH =>
             qnice_dev_data_o <= qnice_splash_data;
+
+         -- 2026-12-11: the remote control (the FIFOs' fill levels read back)
+         when C_DEV_MAC_RC =>
+            qnice_dev_data_o <= qnice_rc_data;
 
          -- M5: the shared memory of the SD card folder: registered readout (falling edge)
          when C_DEV_MAC_SHARE =>

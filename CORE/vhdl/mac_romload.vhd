@@ -18,8 +18,15 @@
 -- bit 15 BSY, 11 DRQ, 8 ERR. The Macintosh is held in reset by the firmware for the load
 -- (the board's reset follows the Macintosh's, so mega65.vhd masks it while `busy`).
 --
--- failed: no sectors, an ERR status, ready without DRQ while sectors are left, or no
--- answer within the timeout. ok/failed/count are read back by the firmware (QNICE
+-- The board is in reset until this runs (main.vhd folds the hold into the CPU's reset,
+-- which the board follows), and the RIPPLE board's FIRST write after a reset only maps its
+-- registers in and is dropped (ide_board.vhd "the first write maps the IDE in"): so every
+-- command writes the device register twice and reads it back; a mismatch fails the load at
+-- once. (Found on the board 2026-12-11: the first build's loader talked to unit 0, which
+-- was not present, and every status read answered all ones until the timeout.)
+--
+-- failed: no sectors, the device register not taken, an ERR status, ready without DRQ while
+-- sectors are left, or no answer within the timeout. ok/failed/count are read back by the firmware (QNICE
 -- clock, through cdc_stable in mega65.vhd).
 ----------------------------------------------------------------------------------
 
@@ -86,7 +93,7 @@ architecture synthesis of mac_romload is
    signal total     : unsigned(11 downto 0) := (others => '0');   -- sectors to load (<= 2048)
    signal count     : unsigned(11 downto 0) := (others => '0');   -- sectors done = the next LBA
    signal chunk     : unsigned(8 downto 0) := (others => '0');    -- sectors of the command left
-   signal tf_step   : natural range 0 to 5 := 0;
+   signal tf_step   : natural range 0 to 7 := 0;
    signal polled    : std_logic := '0';                           -- a status read is in ata_rdata
    signal words     : unsigned(8 downto 0) := (others => '0');
    signal tmo       : unsigned(G_TMO_LOG2 downto 0) := (others => '0');
@@ -168,14 +175,22 @@ begin
                      end if;
                   end if;
 
-               -- the task file: the unit in LBA mode, the LBA (= the sector index), the count, the command
+               -- the task file: the unit in LBA mode (twice: the first write after the board's
+               -- reset is its enable, and read back), the LBA (= the sector index), the count, the command
                when S_TF =>
                   case tf_step is
                      when 0 => ata(ATA_DEVH, '0', "111" & G_UNIT & x"0" & x"00", S_TF);
-                     when 1 => ata(ATA_LBA2, '0', x"00" & x"00", S_TF);
-                     when 2 => ata(ATA_LBA1, '0', std_logic_vector(resize(count(11 downto 8), 8)) & x"00", S_TF);
-                     when 3 => ata(ATA_LBA0, '0', std_logic_vector(count(7 downto 0)) & x"00", S_TF);
-                     when 4 =>
+                     when 1 => ata(ATA_DEVH, '0', "111" & G_UNIT & x"0" & x"00", S_TF);
+                     when 2 => ata(ATA_DEVH, '1', x"0000", S_TF);
+                     when 3 =>
+                        if ata_rdata(15 downto 8) /= "111" & G_UNIT & x"0" then
+                           fail;
+                        else
+                           ata(ATA_LBA2, '0', x"00" & x"00", S_TF);
+                        end if;
+                     when 4 => ata(ATA_LBA1, '0', std_logic_vector(resize(count(11 downto 8), 8)) & x"00", S_TF);
+                     when 5 => ata(ATA_LBA0, '0', std_logic_vector(count(7 downto 0)) & x"00", S_TF);
+                     when 6 =>
                         if v_left >= 256 then
                            chunk <= to_unsigned(256, 9);
                            ata(ATA_SCNT, '0', x"0000", S_TF);                        -- 0 = 256 sectors
@@ -183,10 +198,10 @@ begin
                            chunk <= v_left(8 downto 0);
                            ata(ATA_SCNT, '0', std_logic_vector(v_left(7 downto 0)) & x"00", S_TF);
                         end if;
-                     when 5 => ata(ATA_CMD, '0', x"2000", S_POLL);          -- READ SECTORS
+                     when 7 => ata(ATA_CMD, '0', x"2000", S_POLL);          -- READ SECTORS
                   end case;
-                  if tf_step = 5 then tmo <= (others => '0'); polled <= '0'; end if;
-                  if tf_step < 5 then tf_step <= tf_step + 1; end if;
+                  if tf_step = 7 then tmo <= (others => '0'); polled <= '0'; end if;
+                  if tf_step < 7 then tf_step <= tf_step + 1; end if;
 
                -- the status: BSY -> again; ERR -> fail; DRQ -> a sector; else the command is over
                when S_POLL =>

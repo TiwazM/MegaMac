@@ -7312,3 +7312,18 @@ Firmware: the fixed ROM 32750/32768 after the moves, HEAP_SIZE -192 (the remote 
 tiles, the Shell ROM 32751/32768 words, the three expected Synth 8-4767 hits only; saved with a `fw/` patch
 set (`patch_firmware.sh save`: firmware-only changes to the remote control need no synthesis). Not on the
 board yet.**
+**On the board (17:00): M9-romrc-R6 does NOT boot.** The SDRAM's ROM area read over serial ('R' at
+FFF00000 + the offset, the Mac dead): nothing of the ROM beyond old content; the trace shows the CPU writing
+garbage addresses. The firmware-only diagnostic `L hhhh` (patched.bit: the loader by hand with the Mac held,
+its state and count, the engine's taken/forwarded/failed counters at the IDE device's words $31..$33)
+showed every run failing after 6.3 s with ZERO sectors and the engine never taking a command. The cause:
+main.vhd folds the hold into the CPU's reset (`mac_rst <= ... or rom_hold_i`), the IDE board follows the
+CPU's reset, so the board comes out of reset the moment the loader starts - and the RIPPLE board's FIRST
+write after a reset only maps its registers in and is dropped (`ide_board.vhd` "the first write maps the
+IDE in"). That first write was the loader's device register: it stayed at the reset value (unit 0, not
+present), every status read answered all ones, the poll timed out. mac_scsi never met it because the Mac's
+first command after a reset is for unit 0 anyway. Fix: the loader writes the device register twice and
+reads it back (a mismatch fails at once); tb_scsi's ATA model got the enabling write (`G_RIPPLE_ENABLE`,
+on in tb_romload, off in tb_scsi) and answers the device register - the bench now fails the old loader
+and passes the new one. The earlier partial content (the ROM's first 128 KB with sector 0 shifted by
+three words) came from an older run and stays unexplained until the fixed build runs.

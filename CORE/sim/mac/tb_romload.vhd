@@ -50,6 +50,7 @@ begin
          ld_we_o => ld_we, ld_addr_o => ld_addr, ld_data_o => ld_data, ld_rdy_i => ld_rdy);
 
    ata : entity work.tb_ata_model
+      generic map (G_RIPPLE_ENABLE => true)
       port map (clk_i => clk, sel_i => a_sel, rw_i => a_rw, addr_i => a_addr, data_i => a_dout,
                 data_o => a_din, ready_o => a_ready, wr_lba_o => wr_lba, wr_w0_o => wr_w0,
                 wr_w255_o => wr_w255, wr_cnt_o => wr_cnt, cmds_o => cmds);

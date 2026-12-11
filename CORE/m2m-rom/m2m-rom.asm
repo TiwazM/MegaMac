@@ -1641,6 +1641,8 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_F, Z
                 CMP     0x004B, R1
                 RBRA    _HCIO_F, Z
+                CMP     0x004C, R1              ; 'L' hhhh: the ROM loader run by hand, h sectors (a diagnostic)
+                RBRA    _HCIO_F, Z
                 CMP     0x004E, R1              ; 'N' mount unit u at a path, 'n' eject unit u: the bank reads
                 RBRA    _HCIO_RC, Z             ; the digits and the path from the serial port itself
                 CMP     0x006E, R1
@@ -2099,6 +2101,8 @@ _HX_RC          CMP     0x006B, @R4             ; 'k', 'c', 'b', 'K' take 4 digi
                 CMP     0x0062, @R4
                 RBRA    _HX_RC4, Z
                 CMP     0x004B, @R4
+                RBRA    _HX_RC4, Z
+                CMP     0x004C, @R4
                 RBRA    _HX_NR, !Z
 _HX_RC4         CMP     4, @R3
                 RBRA    _HCIO_RET, !Z
@@ -6230,6 +6234,8 @@ B3_RC_CMD       INCRB
                 RBRA    _RC_MOUNT, Z
                 CMP     0x006E, R1              ; 'n'
                 RBRA    _RC_EJECT, Z
+                CMP     0x004C, R1              ; 'L'
+                RBRA    _RC_LOAD, Z
                 MOVE    M2M$RAMROM_DEV, R5      ; k, c, b: the device's word 0, 1, 2
                 MOVE    MAC_DEV_RC, @R5
                 MOVE    M2M$RAMROM_4KWIN, R5
@@ -6320,6 +6326,74 @@ _RC_MGO         MOVE    0, @R0
                 RBRA    _RC_RET, 1
 _RC_MERR        MOVE    RC_STR_MERR, R8
                 SYSCALL(puts, 1)
+                RBRA    _RC_RET, 1
+
+                ; 'L' hhhh (a diagnostic, 2026-12-11): the ROM loader by hand - the Mac held, the
+                ; ROM file mounted as unit 1, h sectors asked of mac_romload, the loader's state
+                ; and count polled for ~16 s, the engine's taken/forwarded/failed counters (IDE
+                ; device window 0 words $31..$33) printed, unit 1 freed; the Mac STAYS HELD so
+                ; that the SDRAM can be read ('R' at FFF00000 + the ROM offset)
+_RC_LOAD        RSUB    MAC_HOLD, 1
+                RSUB    SDC$HOMEDEV, 1
+                CMP     0, R9
+                RBRA    _RC_LERR, !Z
+                MOVE    DISK_FDH, R9
+                MOVE    ROM_AUTO_NAME, R10
+                XOR     R11, R11
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10
+                RBRA    _RC_LERR, !Z
+                MOVE    CD_RAW, R1
+                MOVE    0, @R1
+                MOVE    CD_XFRM, R1
+                MOVE    0, @R1++
+                MOVE    0, @R1
+                MOVE    DISK_FDH, R8
+                MOVE    1, R9
+                RSUB    DISK_PREP, 1
+                CMP     0, R8
+                RBRA    _RC_LERR, !Z
+                MOVE    M2M$RAMROM_DEV, R1
+                MOVE    MAC_DEV_ROM, @R1
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    0xFFFD, @R1
+                MOVE    M2M$RAMROM_DATA, R1     ; R1: the loader's word 0
+                MOVE    R0, @R1                 ; the count: the load starts
+                MOVE    4000, R4
+_RC_LW1         MOVE    0x2000, R5
+_RC_LW2         MOVE    @R1, R6
+                AND     0x0006, R6
+                RBRA    _RC_LDONE, !Z
+                SUB     1, R5
+                RBRA    _RC_LW2, !Z
+                SUB     1, R4
+                RBRA    _RC_LW1, !Z
+_RC_LDONE       MOVE    RC_STR_LOAD, R8
+                SYSCALL(puts, 1)
+                MOVE    @R1++, R8               ; st
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    @R1, R8                 ; cnt
+                SYSCALL(puthex, 1)
+                MOVE    M2M$RAMROM_DEV, R1
+                MOVE    MAC_DEV_IDE, @R1
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    0, @R1
+                MOVE    M2M$RAMROM_DATA, R1
+                ADD     0x0031, R1
+                MOVE    3, R2
+_RC_LST         MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    @R1++, R8
+                SYSCALL(puthex, 1)
+                SUB     1, R2
+                RBRA    _RC_LST, !Z
+                SYSCALL(crlf, 1)
+                RSUB    DISK_EJECT, 1
+                RBRA    _RC_RET, 1
+_RC_LERR        MOVE    RC_STR_LERR, R8
+                SYSCALL(puts, 1)
 _RC_RET         MOVE    @SP++, R12
                 MOVE    @SP++, R11
                 MOVE    @SP++, R10
@@ -6332,6 +6406,8 @@ RC_STR_MOK      .ASCII_W "MOUNT OK\n"
 RC_STR_MERR     .ASCII_W "MOUNT ERR\n"
 RC_STR_EJOK     .ASCII_W "EJECT OK\n"
 RC_STR_EJERR    .ASCII_W "EJECT ERR\n"
+RC_STR_LOAD     .ASCII_W "LOAD st cnt acc fwd err: "
+RC_STR_LERR     .ASCII_W "LOAD ERR\n"
 
 ; SER_CHAR: a character from the serial port within about 10 ms -> R8.
 ; C = 1: OK; C = 0: a timeout. R9..R12 kept. (MegaPPC's)

@@ -8,6 +8,9 @@ use ieee.numeric_std.all;
 -- pattern per sector (word w of sector l of unit u = (l * 256 + w + u * 0x1000) mod 2^16),
 -- BSY between sectors, ERR for a sector above 0xFFFF
 entity tb_ata_model is
+   generic (
+      G_RIPPLE_ENABLE : boolean := false   -- 2026-12-11: the first write only maps the registers in (ide_board.vhd)
+   );
    port (
       clk_i      : in  std_logic;
       sel_i      : in  std_logic;
@@ -37,6 +40,7 @@ architecture sim of tb_ata_model is
    signal acked   : std_logic := '0';
    signal wr_cnt  : natural := 0;
    signal cmds    : natural := 0;
+   signal enabled : std_logic := '0';
    function pat(l : unsigned(27 downto 0); w : natural; u : std_logic) return std_logic_vector is
       variable v : unsigned(15 downto 0);
    begin
@@ -76,6 +80,10 @@ begin
             reg   := to_integer(unsigned(addr_i(11 downto 9)));
             is_tf := addr_i(18 downto 12) = "0000001";
             rdata <= x"FFFF";
+            if G_RIPPLE_ENABLE and enabled = '0' then
+               if rw_i = '0' then enabled <= '1'; end if;      -- the enabling write: dropped
+               is_tf := false;
+            end if;
             if is_tf then
                if rw_i = '1' then
                   case reg is
@@ -93,6 +101,7 @@ begin
                         else
                            rdata <= x"0000";
                         end if;
+                     when 6 => rdata <= devh & x"FF";          -- (2026-12-11: the loader reads it back)
                      when 7 => rdata <= status & x"FF";
                      when others => rdata <= x"00FF";
                   end case;

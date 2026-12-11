@@ -7308,3 +7308,7 @@ characters a second. Not ported: MegaPPC's `menu` text readout (no device-dump c
 HDMI capture shows the menu) and its SD controller's `sd-stop-after-block` fix (MegaMac's sdhost is
 the older Megamiga one, 305 lines apart from MegaPPC's z486-hardened one: a separate port, noted).
 Firmware: the fixed ROM 32750/32768 after the moves, HEAP_SIZE -192 (the remote mounts' names).
+**Build M9-romrc-R6 (16:53, incremental from M9-pfcoh-R6): +0.265 ns, 89.1k LUTs (pfcoh 88.1k), 177.5 BRAM
+tiles, the Shell ROM 32751/32768 words, the three expected Synth 8-4767 hits only; saved with a `fw/` patch
+set (`patch_firmware.sh save`: firmware-only changes to the remote control need no synthesis). Not on the
+board yet.**

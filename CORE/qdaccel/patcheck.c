@@ -887,16 +887,27 @@ static void RgnCount(unsigned long *c)
     c[0] = CTX_L(RGNHIST(1)); c[1] = CTX_L(RGNHIST(2)) + CTX_L(RGNHIST(3)) + CTX_L(RGNHIST(4)); c[2] = CTX_L(BBRGN);
     c[3] = CTX_L(RGNSPANS(2)); c[4] = CTX_L(RGNSPANS(3));
 }
-static void RgnLine(const char *name, int ok, int n, const unsigned long *c0, const char *msg)
+/* "N ok (hook a/b/c, patch d/e)": hook calls with one span / several / refused, StdRect-StdBits calls drawn as spans / refused */
+static char *RgnCat(char *q, int ok, int n, const unsigned long *c0, const char *msg)
 {
-    char line[250], *q;
     unsigned long c[5]; int i;
     RgnCount(c); for (i = 0; i < 5; i++) c[i] -= c0[i];
-    q = Cat(line, "regions, "); q = Cat(q, name); q = Cat(q, ": ");
-    if (ok) { q = CatN(q, n); q = Cat(q, " ok: hook 1 span "); q = CatN(q, (long)c[0]); q = Cat(q, ", several "); q = CatN(q, (long)c[1]);
-              q = Cat(q, ", ROM "); q = CatN(q, (long)c[2]); q = Cat(q, "; StdRect/Bits spans "); q = CatN(q, (long)c[3]); q = Cat(q, ", ROM "); q = CatN(q, (long)c[4]); }
-    else { q = Cat(q, "FAIL"); q = Cat(q, msg); }
-    *q = 0; Say(line);
+    if (!ok) { q = Cat(q, "FAIL"); return Cat(q, msg); }
+    q = CatN(q, n); q = Cat(q, " ok (hook "); q = CatN(q, (long)c[0]); *q++ = '/'; q = CatN(q, (long)c[1]); *q++ = '/'; q = CatN(q, (long)c[2]);
+    q = Cat(q, ", patch "); q = CatN(q, (long)c[3]); *q++ = '/'; q = CatN(q, (long)c[4]); return Cat(q, ")");
+}
+/* the region itself drawn (FillRgn with a pattern, PaintRgn): the ROM's region painter hands the hook the
+   whole region, so these are the hook's several-span calls (a rect under a clip reaches it band by band) */
+static int CheckRgn(RgnHandle h, const Pattern *pat, char *msg)
+{
+    Rect b = (**h).rgnBBox;
+    st->enabled = 0;
+    if (pat) FillRgn(h, pat); else PaintRgn(h);
+    Keep(&b);
+    EraseRect(&b);
+    st->enabled = 1;
+    if (pat) FillRgn(h, pat); else PaintRgn(h);
+    return Same(&b, msg);
 }
 static void RunRegions(void)
 {
@@ -905,7 +916,8 @@ static void RunRegions(void)
     int ok, i, n, g;
     char msg[200];
     unsigned long c0[5];
-    static const char *gn[4] = { "frame clip (4 spans)", "round clip, straight part (1 span) + corner", "L clip (3 spans)", "comb clip (40 points a row)" };
+    static const char *gn[4] = { "frame", "round (straight part + corner)", "L", "comb (40 points a row)" };
+    char line[250], *q;
     if (st->version < 29) { Say("regions: the extension is older than version 29"); DisposeRgn(clip); DisposeRgn(t); DisposeRgn(keep); return; }
     SetPort(win);
     GetClip(keep);
@@ -927,14 +939,20 @@ static void RunRegions(void)
         }
         verbMode = 0;
         SetClip(keep);
-        RgnLine(gn[g], ok, n, c0, msg);
+        q = Cat(line, "regions, "); q = Cat(q, gn[g]); q = Cat(q, ": rects under the clip "); q = RgnCat(q, ok, n, c0, msg);
+        if (ok) {                                                 /* the region itself: FillRgn gray, cross, PaintRgn */
+            int ok2 = 1, n2 = 0; msg[0] = 0; RgnCount(c0);
+            for (i = 0; i < 3 && ok2; i++) { ok2 = CheckRgn(clip, (i == 0) ? &qd.gray : (i == 1) ? &cross : NULL, msg); n2++; }
+            q = Cat(q, "; FillRgn/PaintRgn "); q = RgnCat(q, ok2, n2, c0, msg);
+        }
+        *q = 0; Say(line);
     }
     /* the copies: the old-style port (global coordinates), its clip = the source rect plus an L over the destination */
     SetPort(&oldPort);
     GetClip(keep);
     SetRect(&s, worg.h + 20, worg.v + 300, worg.h + 120, worg.v + 360);
     for (g = 0; g < 3; g++) {
-        static const char *cn[3] = { "copy, two rects clip (1 span)", "copy, L clip (3 spans)", "overlapping copy, L clip (ROM)" };
+        static const char *cn[3] = { "copy under a two-rects clip", "copy under an L clip", "overlapping copy under an L clip (the ROM)" };
         if (g < 2) SetRect(&d, worg.h + 200, worg.v + 300, worg.h + 300, worg.v + 360);
         else { d = s; OffsetRect(&d, 30, 10); }
         RectRgn(clip, &s);
@@ -945,7 +963,7 @@ static void RunRegions(void)
         msg[0] = 0; RgnCount(c0);
         ok = CheckCopy(&s, &d, msg);
         SetClip(keep);
-        RgnLine(cn[g], ok, 1, c0, msg);
+        q = Cat(line, "regions, "); q = Cat(q, cn[g]); q = Cat(q, ": "); q = RgnCat(q, ok, 1, c0, msg); *q = 0; Say(line);
     }
     SetPort(win);
     DisposeRgn(clip); DisposeRgn(t); DisposeRgn(keep);

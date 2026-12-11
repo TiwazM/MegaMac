@@ -7251,3 +7251,18 @@ corner's ~30 spans to the ROM), an L (3 spans), a 20-bar comb (40 points a row: 
 gray/dkGray/cross fills, PaintRect, EraseRect, InvertRect; copies on the old port under a two-rects clip
 (1 span), an L (3 spans) and an overlapping copy under the L (the ROM); each line says how many calls
 were drawn as spans and how many went to the ROM. ISO 14:55 (INIT 29 + PatCheck); unverified on the board.
+
+**On the board (2026-12-11, 14:58..15:45, M9-pfcoh-R6, INIT 29): board-confirmed.** Five PatCheck runs, every
+line ok each time; the region lines in their final form: frame / round / L / comb clips and a window in front
+of the area, each with gray, dkGray, cross, PaintRect, EraseRect, InvertRect under the region and the region
+itself through FillRgn gray/cross and PaintRgn, plus three clipped copies (the overlapping one to the ROM). The
+block after the first run: no hook refusal since boot, 34 `_BitBlt` calls drawn as several spans (81 spans), 74
+StdRect/StdBits calls drawn as spans, 4 refused as designed (the comb's three solid fills, the overlapping copy).
+What the per-group counters taught (15:09..15:40): the ROM's StdRect, FillRgn and PaintRgn hand the hook PLAIN
+RECTANGLES for these shapes, band by band or run by run, even with a window in front (hook 0/0/0 everywhere, the
+solids drawn as spans by PatchRect/PatchBits: patch 3/0, 6/0, 1/0); only the round clip's corner gave the hook
+three one-span region calls. So the hook's region calls of the Finder session (407, 361 one span) come from
+other painters - CopyBits through mask regions (icon drags), the Window Manager's painting behind windows - and
+PatCheck's marquee region drags exercise the several-span path (the 34 calls of the first block). Two test
+faults on the way: CheckRgn compared the region's holes against the previous group's bytes (15:23, FAIL in every
+hole; erased before both passes now), and the 52-line report cap had dropped the GWorld line (58 lines at 9 px).

@@ -649,6 +649,17 @@ verbatim so upstream merges stay easy:
   rows aligned to the port's LOCAL origin as the ROM's (`EXPAT[MINRECT.top & 15]`), not the device row - one
   row off in every window at an odd y before; PatCheck "window at an odd y" cases. Open: the fixed pixel at
   local (114,130) in PatCheck's dither cases; the region calls v20 refuses. History "2026-12-09 (night) / 2026-12-10" and "2026-12-10 (18:26)".
+- **Regions as spans (QDAccel 29, 2026-12-11, board-confirmed on M9-pfcoh-R6, no core change):** the `_BitBlt`
+  hook, PatchRect and PatchBits draw a non-rect region (rgnA/B/C and MINRECT; the port's clipRgn/visRgn) as at
+  most 16 rectangles (`RgnRects`/`RgnSpans` in `qdinit.c`: the region's scanline inversion points) instead of
+  refusing the call; the widest span first for a pattern fill, more than 16 spans / an unreadable region / a
+  screen copy of several spans whose source overlaps the destination stay with the ROM; opMask bit 6 = spans on
+  (the monitor's key 7; off = the version 20..28 refusal); `rgnSpans[4]` in the block, PatchText keeps T_REGION.
+  Version 28's count on a Finder session: 407 of 1064 calls carried a region, 361 one rectangle, none disjoint.
+  The ROM's StdRect/FillRgn/PaintRgn hand the hook plain rectangles band by band even under a window in front;
+  the hook's region calls come from other painters (mask-region copies, painting behind windows). PatCheck:
+  six "regions" groups + three clipped copies, counters per line (hook 1/several/ROM, patch spans/ROM); its
+  report is 58 lines now. History: fantasy-mac.md "2026-12-11".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

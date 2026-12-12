@@ -690,8 +690,8 @@ verbatim so upstream merges stay easy:
   battery at 16 KB green: run.sh, dmastress 6/6, misalign, pfstress 6/6, stale 5 programs x 2 configurations + race, upstream
   86/86, funimp, rand 4 seeds, fwd.s; **on the board 2026-12-12 = the REF: boots, Speedometer flat (integer average 3.05
   = l1k16, CPU 2.45, FPU 1.18; colour 8 bit 1.67 -> 1.74, 16 bit 2.00 -> 2.03, Color Ave. 1.24 -> 1.27, Disk 3.06 -> 3.25),
-  Quake demo1 8.1 -> 8.4 fps (~119 ms a frame, -3 %): Speedometer's loops fit the 16 KB caches, so the miss latency shows
-  only where the data streams**):** round 1 (2026-12-11 late night) measured every clock of a miss
+  Quake demo1 8.1 -> 8.4 fps (~119 ms a frame, -3 %), the unstuff 4:54 -> ~4:49: Speedometer's loops fit the 16 KB
+  caches, so the miss latency shows only where the data streams**):** round 1 (2026-12-11 late night) measured every clock of a miss
   on `CORE/sim/mac/run_lat.sh` (`move16_asm/lat.s` = nine windows on tb_move16, `tb_lat_trace.sv` = the chain clock by clock,
   `lat_events.py`): an L1 miss that hits the L2 was 15 CPU clocks request-to-answer, a strided SDRAM load 39, a prefetched
   sequential load 26. Round 2 = the proposal's first three items: **cwf** (`ap040_cache.v`: C_FILLC answers the request from the

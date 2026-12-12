@@ -7714,5 +7714,5 @@ integer average 3.05 = 3.05; FPU FFT 1.02, KWhet 1.31, Matrix 1.19, average 1.18
 4 bit 1.05 (1.02), 8 bit 1.74 (1.67), 16 bit 2.03 (2.00), Color Ave. 1.27 (1.24). Quake demo1 8.1 -> 8.4 fps (122.9 -> ~119 ms
 a frame, -3 %). Steve: "minimal". The reading: Speedometer's loops and data fit the 16 KB caches since l1-size, so the miss
 path is hardly exercised there; the rows that stream (the colour drawing through the VRAM, the disk copy) and Quake's
-sequential walks show the round. The unstuff (4:54) is still to be run. The lat windows promised 13-35 % per MISS; Quake's
+sequential walks show the round. The unstuff 4:54 -> ~4:49 (-2 %; its time is the C++ decoder's call frames, which hit the 16 KB caches). The lat windows promised 13-35 % per MISS; Quake's
 frame is the renderer's arithmetic with ~1 miss per 10-20 instructions, so 3 % of the frame is consistent with that.

@@ -72,6 +72,8 @@ module ap040_island
 	parameter BTFN        = 0,
 	parameter LDX         = 0,
 	parameter BTB         = 0,   // MegaMac M8 round 2 (2026-12-04): the fetch unit's branch target buffer (ap040_inst_fetch.v)
+	parameter BP          = 1,   // MegaMac M9 bp (2026-12-12): the branch direction predictor (ap040_inst_fetch.v BP; CPU040_OPTS bit 10); on in every bench by default
+	parameter BP_GH       = 8,   // ... its global history bits hashed into the index (0 = bimodal; 8 = the board: the alternating and period patterns of bp.s)
 	// MegaMac 2026-10-26: 1 = a longword at 2 mod 4 (and a word at an odd address) is
 	// split into pieces the cache serves and the store buffer posts (ap040_pipe_bcu
 	// MISPLIT); 0 = it goes to the bus as a whole, unposted and uncached. Mac OS keeps
@@ -804,6 +806,7 @@ ap040_pipe_tg68k_compat #(
 	.AP040_BTFN(BTFN),
 	.AP040_LDX(LDX),
 	.AP040_BTB(BTB),
+	.AP040_BP(BP), .AP040_BP_GH(BP_GH),
 	.AP040_MISPLIT(MISPLIT),
 	.AP040_COPYBACK(COPYBACK),
 	.AP040_MACBUS(MACBUS),

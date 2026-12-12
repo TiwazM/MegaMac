@@ -84,6 +84,10 @@ module ap040_pipe_tg68k_compat
 	// findings/loadstore/plan.md section 11: forward conditional branches
 	// guessed not taken.  0: every Bcc guessed taken.
 	parameter AP040_BTFN         = 0,
+	// MegaMac M9 bp (2026-12-12): the branch direction predictor (ap040_inst_fetch.v BP), and
+	// its global history bits (0 = bimodal)
+	parameter AP040_BP           = 0,
+	parameter AP040_BP_GH        = 0,
 	// MegaMac 2026-10-21: 1 = the Macintosh address map instead of the Amiga windows:
 	// RAM $00000000-$03FFFFFF and the ROM at $4xxxxxxx are the cacheable, fast-path,
 	// fill-channel memory (copyback: RAM only); no chip RAM bypass, no motherboard windows.
@@ -475,6 +479,7 @@ ap040_pipe_core #(
 	.BTB(AP040_BTB),
 	.LDX(AP040_LDX),
 	.BTFN(AP040_BTFN),
+	.BP(AP040_BP), .BP_GH(AP040_BP_GH),
 	.PRECISE(AP040_PRECISE),
 	.MISPLIT(AP040_MISPLIT),
 	.SB_MMU(AP040_SB_MMU),

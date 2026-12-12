@@ -705,6 +705,22 @@ verbatim so upstream merges stay easy:
   unchanged. Next (fantasy-mac.md "round 1" proposal): the L2 store a clock + a line store (4), a MOVE16 line write as two SDRAM
   slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
   slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
+- **Branch direction predictor (bp, 2026-12-12 evening; build M9-bp-R6 from M9-lat2-R6 at +0.111, 86.6k LUTs, 187 BRAM,
+  battery at 16 KB green; NOT on the board yet):** `ap040_inst_fetch.v` parameter `BP` (CPU040_OPTS bit 10 -> `main.vhd`
+  1983; island default 1, `BP_GH` 8) - an 8K-entry x two-slot table of 2-bit AGREE counters in block RAM (two
+  `ap040_dpram` 8K x 2; 0/1 = the static guess backward-taken/forward-not, 2/3 = against it; gshare with 8 history bits),
+  read every clock with the `fpc` REGISTER (never fa/redirect_pc: that path is the critical band), the counters ride in
+  the queue with their words (`qc/qv/qh`) and in `id_t` (`bfw/bpv/bpc/bph`) to EA-fetch, which reports every conditional
+  Bcc's resolution (`bp_res_v/taken`) for a twice-registered update; a redirect's fetch carries no lookup (the static
+  guess). ID guesses a predicted-not-taken Bcc through the BTFN plumbing `bnt` (no redirect; EA-fetch corrects a taken
+  one, a BTB-marked word guessed not taken redirects to next_pc and loses its entry). The carried counter is corrected
+  against the last four writes at the update (a short loop's previous turn resolves after this turn's fetch: without it
+  the alternating pattern was wrong every time). Before, EVERY conditional Bcc was guessed taken; a fall-through cost ~4
+  clocks. `move16_asm/bp.s` + `run_bp.sh` (fifteen windows): never-taken skip 9.07 -> 5.58 clocks a turn, taken 1 of 8
+  10.58 -> 7.45, span body with two skips 18.08 -> 10.09, bsr/rts + skip 18.08 -> 11.08, alternating 7.59 -> 5.60,
+  period-32 6.57 -> 5.60; pipe.s identical, pipe4c's Byte sieve 235 -> 194 (-18 %); `BP=0` clock-identical to the old
+  RTL. Budget for the board: ~4-5 % of a Quake frame, the Sieve row. Next on the BTB: a second outstanding prediction
+  (a tight loop's bne is predicted only every other turn, ~0.5 a turn). History: fantasy-mac.md "2026-12-12 (evening)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

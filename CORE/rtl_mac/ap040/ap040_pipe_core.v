@@ -103,7 +103,11 @@ module ap040_pipe_core
 	parameter         LDX                = 0,
 	// findings/loadstore/plan.md section 11: ID guesses a forward conditional
 	// Bcc not taken (backward taken, forward not taken).  0: all taken.
-	parameter         BTFN               = 0
+	parameter         BTFN               = 0,
+	// MegaMac M9 bp (2026-12-12): the branch direction predictor (ap040_inst_fetch.v BP,
+	// decode's guess, EA-fetch's resolution); BP_GH = global history bits (0 = bimodal)
+	parameter         BP                 = 0,
+	parameter         BP_GH              = 0
 )
 (
 	input  clk,
@@ -300,6 +304,9 @@ wire        q_m0, q_m1, q_s0, q_s1;
 wire [31:1] bt_mtgt, bt_mfa, bt_fa, bt_tgt;
 wire        bt_wr, bt_val, bt_slot;
 wire        id_g_v, smc_hit, wb_smc;
+// (BP) the head words' direction counters and the resolution
+wire  [1:0] q_bc0, q_bc1; wire q_bv0, q_bv1; wire [7:0] q_bh0, q_bh1;
+wire        bp_res_v, bp_res_taken;
 wire        id_valid;  id_t id_o;
 wire        eac_valid; eac_t eac_o;
 wire        eaf_valid; ex_t eaf_o;
@@ -905,7 +912,7 @@ end endgenerate
 //--------------------------------------------------------------- stages
 ap040_inst_fetch #(
 	.PC_RESET(PC_RESET), .PROG_WORDS(PROG_WORDS), .L1_AW(L1_AW),
-	.FETCH_AT_RESET(RESET_FROM_VECTORS ? 0 : 1), .LONG_ANY(BUS ? 0 : 1), .BTB(BTB)
+	.FETCH_AT_RESET(RESET_FROM_VECTORS ? 0 : 1), .LONG_ANY(BUS ? 0 : 1), .BTB(BTB), .BP(BP), .BP_GH(BP_GH)
 ) u_if
 (
 	.clk(clk), .nreset(nreset), .ce(ce),
@@ -922,10 +929,14 @@ ap040_inst_fetch #(
 	.f_req(f_req), .f_addr(f_addr), .f_long(f_long), .f_gnt(f_gnt), .f_ack(f_ack), .f_data(f_data),
 	.f_err(f_err), .f_atc(f_atc),
 	.q_e0(q_e0), .q_e1(q_e1), .pf_addr(iff_addr), .pf_long(iff_long), .pf_atc(iff_atc),
-	.q_v0(q_v0), .q_v1(q_v1), .q_pc0(q_pc0), .q_w0(q_w0), .q_w1(q_w1)
+	.q_v0(q_v0), .q_v1(q_v1), .q_pc0(q_pc0), .q_w0(q_w0), .q_w1(q_w1),
+	.q_bc0(q_bc0), .q_bc1(q_bc1), .q_bv0(q_bv0), .q_bv1(q_bv1), .q_bh0(q_bh0), .q_bh1(q_bh1),
+	// (BP) the update: EA-fetch's resolution with the fields the branch carried
+	.bp_wr(bp_res_v), .bp_taken(bp_res_taken), .bp_npc(eac_o.i.next_pc), .bp_fw(eac_o.i.bfw),
+	.bp_cv(eac_o.i.bpv), .bp_ctr(eac_o.i.bpc), .bp_gh(eac_o.i.bph)
 );
 
-ap040_decode #(.HAS_FPU(HAS_FPU), .RAS(RAS), .BTB(BTB), .BTFN(BTFN)) u_id
+ap040_decode #(.HAS_FPU(HAS_FPU), .RAS(RAS), .BTB(BTB), .BTFN(BTFN), .BP(BP)) u_id
 (
 	.clk(clk), .nreset(nreset), .ce(ce), .stall_in(ea_stall), .flush(flush_id),
 	.q_v0(q_v0), .q_v1(q_v1), .q_pc0(q_pc0), .q_w0(q_w0), .q_w1(q_w1),
@@ -934,6 +945,7 @@ ap040_decode #(.HAS_FPU(HAS_FPU), .RAS(RAS), .BTB(BTB), .BTFN(BTFN)) u_id
 	.id_redirect_valid(id_redirect_valid), .id_redirect_pc(id_redirect_pc),
 	.id_valid(id_valid), .id_o(id_o), .g_lo(id_g_lo), .g_hi(id_g_hi), .g_v(id_g_v),
 	.q_m0(q_m0), .q_m1(q_m1), .q_s0(q_s0), .q_s1(q_s1), .m_tgt(bt_mtgt), .m_fa(bt_mfa),
+	.q_bc0(q_bc0), .q_bc1(q_bc1), .q_bv0(q_bv0), .q_bv1(q_bv1), .q_bh0(q_bh0), .q_bh1(q_bh1),
 	.btb_wr(bt_wr), .btb_val(bt_val), .btb_fa(bt_fa), .btb_slot(bt_slot), .btb_tgt(bt_tgt)
 );
 
@@ -1061,7 +1073,7 @@ ap040_ea_fetch #(.STFWD(BUS ? 0 : 1), .CAS2_DC_ORDER_020(CAS2_DC_ORDER_020), .HA
 	.stopped(eaf_stopped), .rsto(eaf_rsto),
 	.cinv_req(cinv_req), .cinv_ic(cinv_ic), .cinv_dc(cinv_dc),
 	.cinv_done((CINV != 0) ? cinv_done : 1'b1),
-	.eaf_redir_v(eaf_redir_v), .eaf_redir_pc(eaf_redir_pc), .eaf_redir_soon(eaf_redir_soon)
+	.eaf_redir_v(eaf_redir_v), .eaf_redir_pc(eaf_redir_pc), .eaf_redir_soon(eaf_redir_soon), .bp_res_v(bp_res_v), .bp_res_taken(bp_res_taken)
 );
 
 // Self-modifying code (t_integer.s "store into the fetch queue", PLAN D10):

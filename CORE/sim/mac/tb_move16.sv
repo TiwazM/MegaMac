@@ -30,6 +30,8 @@ module tb_move16;
 	parameter        TB_LDX = 1;           // (M8 round 5 item B) the island with LDX on = the board's OPTS 959; 0 = 831
 	parameter        TB_WALLOC = 2;        // (walloc) the island's write-allocate: 0 drain, 1 every miss, 2 second touch (the board)
 	parameter        P_L1_KB = 4;          // (l1-size, 2026-12-11) each first-level cache in KB: 4 = the lifted 64 sets, 16 = the board
+	parameter        TB_BP = 1;            // (bp, 2026-12-12) the branch direction predictor (CPU040_OPTS bit 10): 1 = the board's 1983, 0 = 959
+	parameter        TB_BPGH = 8;          // ... its global history bits (the island's default)
 	parameter        TRACE  = 0;           // 1: every fast-port event of pass 2's first iterations
 
 	// clocks: 113.5 MHz (SDRAM), 28.375 MHz (bus) = 1/4 of it, 42.037 MHz (CPU), all from 0
@@ -52,7 +54,7 @@ module tb_move16;
 		// bench ran pipe.s with them off and reported the pre-round-2 clocks)
 		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(1), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(TB_LDX), .WALLOC(TB_WALLOC), .BTB(1),   // (rdq2: TB_LDX = 1 tries the late-operand dispatch, CPU040_OPTS bit 7)
 		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(14),
-		.L1_KB(P_L1_KB)
+		.L1_KB(P_L1_KB), .BP(TB_BP), .BP_GH(TB_BPGH)
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(1'b1), .berr(1'b0),
 		.data_in(16'd0), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),

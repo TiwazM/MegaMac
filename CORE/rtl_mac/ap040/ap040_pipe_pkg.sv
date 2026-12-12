@@ -146,6 +146,11 @@ typedef struct packed {
 	logic [31:0] btarget;      // CL_BCC/BSR/DBCC: branch target; CL_RTS with rpred: the predicted return address
 	logic        rpred;        // CL_RTS: ID redirected IF to btarget (the return-address stack's top)
 	logic        bnt;          // CL_BCC: ID guessed it NOT taken (BTFN: a forward conditional branch)
+	// MegaMac M9 bp (2026-12-12): the direction predictor's view of a conditional Bcc
+	logic        bfw;          // CL_BCC: a forward branch (the displacement is not negative): the static guess is NOT taken
+	logic        bpv;          // the direction table was looked up for the word (a sequential fetch's)
+	logic [1:0]  bpc;          // ... its counter: 0/1 agree with the static guess, 2/3 disagree
+	logic [7:0]  bph;          // ... and the global history the index was hashed with
 	logic [1:0]  size2;        // the destination EA's operand size (PACK/UNPK, RTR)
 	logic [4:0]  reg_c;        // a third register operand (CAS Du, DIV.L Dr, MUL.L Dh, BF offset)
 	logic [4:0]  reg_d;        // a fourth (bitfield width)

@@ -51,7 +51,14 @@ module ap040_decode
 	// Bcc NOT taken (no redirect; EA-fetch redirects to the target if it is
 	// taken) and every other branch taken -- backward taken, forward not
 	// taken.  0: every Bcc guessed taken, as before.  Only without the BTB.
-	parameter BTFN = 0
+	parameter BTFN = 0,
+	// MegaMac M9 bp (2026-12-12): IF's direction table (ap040_inst_fetch.v BP). A conditional
+	// Bcc is guessed by its word's counter: the static guess (backward taken, forward not),
+	// flipped when the counter says the branch goes against it; a word without a lookup (a
+	// redirect's fetch) gets the static guess. A guess of NOT taken is the BTFN plumbing (bnt):
+	// no redirect, EA-fetch corrects to the target when it is taken; a BTB-marked word guessed
+	// not taken redirects to next_pc and loses its entry (the fix path). 0: as before.
+	parameter BP = 0
 )
 (
 	input             clk,
@@ -74,6 +81,12 @@ module ap040_decode
 	input             q_s1,
 	input      [31:1] m_tgt,        // (BTB) the prediction's target
 	input      [31:1] m_fa,         // (BTB) the fetch it was learned for
+	input       [1:0] q_bc0,        // (BP) the head words' direction counters ...
+	input       [1:0] q_bc1,
+	input             q_bv0,        // ... looked up ...
+	input             q_bv1,
+	input       [7:0] q_bh0,        // ... with this history
+	input       [7:0] q_bh1,
 	output            btb_wr,       // (BTB) write (btb_val) or invalidate an entry
 	output            btb_val,
 	output     [31:1] btb_fa,
@@ -1118,6 +1131,8 @@ function automatic id_t decf(input logic [10:0][15:0] vbuf, input logic [31:0] v
 				d.cls = (op[11:8] == 4'h1) ? CL_BSR : CL_BCC;
 				d.btarget = vpc + 32'd2 + ((op[7:0] == 8'h00) ? sext16(x1) :
 				                           (op[7:0] == 8'hFF) ? {x1, vbuf[2]} : sext8(op[7:0]));
+				// (BP) forward = the displacement's sign (no comparator on the emit path)
+				d.bfw = (op[7:0] == 8'h00 || op[7:0] == 8'hFF) ? !x1[15] : !op[7];
 				if (op[11:8] == 4'h1) begin      // BSR: the push is a store to -(A7)
 					d.size = SZ_L;
 					d.dst = ea_sp(UPD_PRE, 32'd0);
@@ -1708,11 +1723,21 @@ reg   [2:0] ras_sp;          // the next free entry
 reg   [3:0] ras_n;           // entries held (0..8)
 wire [31:0] ras_top = ras[ras_sp - 3'd1];
 wire        ras_hit = (RAS != 0) && (d.cls == CL_RTS) && (ras_n != 4'd0);
+// (BP) the last word's counter (the word ID takes last for this instruction: q[1] when it
+// completes with two words this clock, else q[0] - from the length, not from consume)
+wire        bp_sel1 = (need[1:0] == 2'd2);
+wire  [1:0] bp_lc   = bp_sel1 ? q_bc1 : q_bc0;
+wire        bp_lv   = bp_sel1 ? q_bv1 : q_bv0;
+wire  [7:0] bp_lh   = bp_sel1 ? q_bh1 : q_bh0;
+wire        bp_tk   = (!d.bfw) ^ (bp_lv && bp_lc[1]);   // the static guess, flipped when the table disagrees
 id_t d_ras;
 always @* begin
 	d_ras = d;
 	d_ras.rpred = ras_hit;
 	d_ras.bnt   = bnt;
+	d_ras.bpv   = (BP != 0) && bp_lv;
+	d_ras.bpc   = (BP != 0) ? bp_lc : 2'b00;
+	d_ras.bph   = (BP != 0) ? bp_lh : 8'd0;
 	if (ras_hit) d_ras.btarget = ras_top;
 end
 always @(posedge clk)
@@ -1729,7 +1754,9 @@ always @(posedge clk)
 // guess taken: Bcc/BRA/BSR redirect IF the clock they are emitted; so does
 // an RTS the return-address stack predicts
 // (BTFN) a forward conditional Bcc is guessed not taken: ID does not redirect
-wire   bnt    = (BTFN != 0) && (BTB == 0) && (d.cls == CL_BCC) && (d.cond != 4'h0) &&
+// (BP) ... or by the direction table's counter (an odd target is CL_EXC here, never bnt)
+wire   bnt    = (BP != 0) ? ((d.cls == CL_BCC) && (d.cond != 4'h0) && !bp_tk) :
+                (BTFN != 0) && (BTB == 0) && (d.cls == CL_BCC) && (d.cond != 4'h0) &&
                 (d.btarget > d.pc);
 wire   is_br  = ((d.cls == CL_BCC) && !bnt) || d.cls == CL_BSR || d.cls == CL_DBCC;
 wire   std_rd = emit && (is_br || ras_hit);

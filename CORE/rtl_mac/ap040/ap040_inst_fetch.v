@@ -48,7 +48,22 @@ module ap040_inst_fetch
 	// still there, so a fetch waits a clock when the queue is within two words of full; the
 	// queue runs ahead by six words, so ID sees no bubble. The pop and the append (nq, ncnt)
 	// keep this clock's consume. 0: as before.
-	parameter         IF_ROOMQ       = 1
+	parameter         IF_ROOMQ       = 1,
+	// MegaMac M9 bp (2026-12-12): the branch DIRECTION predictor. A table of 2-bit counters in
+	// block RAM (two 2^BP_AW x 2 arrays, one per word slot of a longword) says for every
+	// conditional Bcc whether it AGREES with the static guess (backward taken, forward not:
+	// 0/1) or goes against it (2/3); a fresh table (all 0) is the static guess. It is read
+	// with the fetch PC REGISTER (fpc, hashed with BP_GH bits of global history) in the
+	// issue clock, so the answer is there the clock the words can arrive, and the counters
+	// ride in the queue with their words (as the BTB's marks do) into ID, which guesses
+	// a predicted-not-taken Bcc NOT taken (decode's bnt: no redirect; EA-fetch corrects it
+	// when it is taken). A redirect's fetch has no lookup (its address never reaches the
+	// table: redirect_pc is on the critical band) and its words carry the static guess.
+	// The update comes from EA-fetch's resolution (bp_* below), registered twice.
+	// 0: no table, every output 0, ID guesses as before.
+	parameter         BP             = 0,
+	parameter         BP_AW          = 13,   // log2 of the longword entries (8K = 32 KB of code before aliasing)
+	parameter         BP_GH          = 0     // global history bits hashed into the index (0 = bimodal), at most 8
 )
 (
 	input             clk,
@@ -107,7 +122,22 @@ module ap040_inst_fetch
 	input      [31:1] btb_fa,
 	input             btb_slot,
 	input      [31:1] btb_tgt,
-	input             btb_clear     // forget every entry
+	input             btb_clear,    // forget every entry
+	// (BP) the head words' direction counters, their lookup flag and the history hashed in
+	output      [1:0] q_bc0,
+	output      [1:0] q_bc1,
+	output            q_bv0,
+	output            q_bv1,
+	output      [7:0] q_bh0,
+	output      [7:0] q_bh1,
+	// (BP) a conditional Bcc resolved (EA-fetch): the table learns
+	input             bp_wr,
+	input             bp_taken,
+	input      [31:0] bp_npc,        // the branch's next_pc: its last word is at npc - 2
+	input             bp_fw,         // a forward branch (the static guess is not taken)
+	input             bp_cv,         // the word's lookup was valid ...
+	input       [1:0] bp_ctr,        // ... and gave this counter
+	input       [7:0] bp_gh          // ... with this history
 );
 
 localparam QN = 6;
@@ -127,6 +157,9 @@ reg        qerr [0:QN-1]; // poisoned words (M6: a fault is raised only if the w
 reg        pstop;         // a fetch faulted: no more fetches until a redirect
 reg        qm [0:QN-1];   // (BTB) the predicted branch's last word
 reg        qs [0:QN-1];   // (BTB) the second word of its fetch
+reg  [1:0] qc [0:QN-1];   // (BP) the word's direction counter
+reg        qv [0:QN-1];   // (BP) ... looked up
+reg  [7:0] qh [0:QN-1];   // (BP) ... with this history
 
 // (BTB) the buffer: direct mapped on fa[4:1], the full fetch address and
 // the stream's S bit as the key, in flops
@@ -184,6 +217,13 @@ assign q_s0  = qs[0];
 assign q_s1  = qs[1];
 assign m_tgt = m_tg;
 assign m_fa  = m_f;
+assign q_bc0 = qc[0];
+assign q_bc1 = qc[1];
+assign q_bv0 = qv[0];
+assign q_bv1 = qv[1];
+assign q_bh0 = qh[0];
+assign q_bh1 = qh[1];
+
 
 // (BTB) the lookup, on the sequential fetch address only (a redirect's
 // address does not reach the buffer: timing), one prediction at a time
@@ -201,11 +241,89 @@ assign f_addr = fa;
 assign f_long = (want == 2'd2);
 wire        can_issue = f_req && f_gnt;
 
+// (BP) the direction table: read every clock with the fetch PC register (the index is
+// a flop output XOR flops: nothing of fa/redirect_pc reaches the RAM's address), so in
+// the clock after a sequential issue the ports carry the counters of the fetch in
+// flight; held (pdh*) while its answer takes longer; attached to its words when they
+// arrive. The write is the registered resolution, two clocks behind EA-fetch.
+wire  [7:0] gh_m;             // the history, masked to BP_GH bits
+wire  [1:0] pd0, pd1;         // the in-flight fetch's counters (slot 0 / slot 1)
+wire        pd_sv;            // ... looked up (the fetch was a sequential one)
+wire  [7:0] gh_i;             // ... with this history
+generate if (BP != 0) begin : g_bp
+	reg  [7:0] gh;                // the last conditional branches, 1 = taken
+	reg        iss_q;             // a fetch issued last clock
+	reg        sv_q;              // ... a sequential one (fpc was its address)
+	reg  [7:0] gh_iq;             // ... under this history
+	reg  [1:0] pdh0, pdh1;        // the counters held past the clock after the issue
+	wire [1:0] bp_q0, bp_q1;
+	assign gh_m  = gh & ((9'd1 << BP_GH) - 9'd1);
+	wire [BP_AW-1:0] ridx = fpc[BP_AW+1:2] ^ {{(BP_AW-8){1'b0}}, gh_m};
+	// the update: registered inputs (stage 1), then the write (stage 2)
+	reg        u_v, u_tk, u_fw, u_cv; reg [1:0] u_c; reg [7:0] u_h; reg [31:0] u_w;
+	reg        w_v0, w_v1; reg [1:0] w_c; reg [BP_AW-1:0] w_ix;
+	wire [BP_AW-1:0] u_ix = u_w[BP_AW+1:2] ^ {{(BP_AW-8){1'b0}}, u_h};
+	// The counter a branch carries is the table's value at its FETCH; a write to the same
+	// entry since (the previous turn of a short loop resolves after this turn's fetch) would
+	// be lost, and the counter would then step twice on one outcome (the alternating window
+	// oscillated 01 <-> 10, wrong every time). The last four writes are kept, the newest
+	// matching one replaces the carried value.
+	reg [BP_AW-1:0] rw_ix [0:3]; reg rw_sl [0:3]; reg [1:0] rw_c [0:3]; reg rw_v [0:3];
+	reg  [1:0] rw_p;              // the oldest entry (written next)
+	reg  [1:0] u_old; integer rj;
+	always @* begin
+		u_old = u_cv ? u_c : 2'b00;
+		for (rj = 0; rj < 4; rj = rj + 1)          // oldest to newest: the newest wins
+			if (rw_v[rw_p + rj[1:0]] && (rw_ix[rw_p + rj[1:0]] == u_ix) && (rw_sl[rw_p + rj[1:0]] == u_w[1]))
+				u_old = rw_c[rw_p + rj[1:0]];
+	end
+	wire       u_agree = (u_tk == !u_fw);
+	wire [1:0] u_new   = u_agree ? ((u_old == 2'b00) ? 2'b00 : u_old - 2'd1)
+	                             : ((u_old == 2'b11) ? 2'b11 : u_old + 2'd1);
+	ap040_dpram #(.AW(BP_AW), .DW(2)) t0 (
+		.clock(clk), .address_a(ridx), .data_a(2'b00), .wren_a(1'b0), .q_a(bp_q0),
+		.address_b(w_ix), .data_b(w_c), .wren_b(w_v0), .q_b());
+	ap040_dpram #(.AW(BP_AW), .DW(2)) t1 (
+		.clock(clk), .address_a(ridx), .data_a(2'b00), .wren_a(1'b0), .q_a(bp_q1),
+		.address_b(w_ix), .data_b(w_c), .wren_b(w_v1), .q_b());
+	assign pd0   = iss_q ? bp_q0 : pdh0;
+	assign pd1   = iss_q ? bp_q1 : pdh1;
+	assign pd_sv = sv_q;
+	assign gh_i  = gh_iq;
+	always @(posedge clk) begin
+		if (!nreset) begin
+			gh <= 8'd0; iss_q <= 1'b0; sv_q <= 1'b0; gh_iq <= 8'd0; pdh0 <= 2'b00; pdh1 <= 2'b00;
+			u_v <= 1'b0; w_v0 <= 1'b0; w_v1 <= 1'b0; rw_p <= 2'd0;
+			for (rj = 0; rj < 4; rj = rj + 1) rw_v[rj] <= 1'b0;
+		end else if (ce) begin
+			iss_q <= can_issue;
+			if (can_issue) begin sv_q <= !redirect_valid; gh_iq <= gh_m; end
+			if (iss_q) begin pdh0 <= bp_q0; pdh1 <= bp_q1; end
+			// the update (a branch whose word had no lookup teaches nothing: it is
+			// never looked up in that place)
+			u_v <= bp_wr && bp_cv; u_tk <= bp_taken; u_fw <= bp_fw; u_cv <= bp_cv;
+			u_c <= bp_ctr; u_h <= bp_gh; u_w <= bp_npc - 32'd2;
+			w_v0 <= u_v && !u_w[1]; w_v1 <= u_v && u_w[1];
+			w_c  <= u_new; w_ix <= u_ix;
+			if (u_v) begin
+				rw_ix[rw_p] <= u_ix; rw_sl[rw_p] <= u_w[1]; rw_c[rw_p] <= u_new; rw_v[rw_p] <= 1'b1;
+				rw_p <= rw_p + 2'd1;
+			end
+			if (bp_wr) gh <= {gh[6:0], bp_taken};
+		end
+	end
+end else begin : g_nobp
+	assign gh_m = 8'd0; assign pd0 = 2'b00; assign pd1 = 2'b00; assign pd_sv = 1'b0; assign gh_i = 8'd0;
+end endgenerate
+
 integer k;
 reg [15:0] nq [0:QN-1];
 reg        ne [0:QN-1];
 reg        nm [0:QN-1];
 reg        ns [0:QN-1];
+reg  [1:0] nc [0:QN-1];
+reg        nv [0:QN-1];
+reg  [7:0] nh [0:QN-1];
 reg  [2:0] ncnt;
 
 always @(posedge clk) begin
@@ -226,6 +344,7 @@ always @(posedge clk) begin
 		infl_p  <= 1'b0; infl_slot <= 1'b0;
 		for (k = 0; k < QN; k = k + 1) begin
 			q[k] <= 16'h4E71; qerr[k] <= 1'b0; qm[k] <= 1'b0; qs[k] <= 1'b0;
+			qc[k] <= 2'b00; qv[k] <= 1'b0; qh[k] <= 8'd0;
 		end
 	end else if (ce) begin
 		// pop what ID took, append what arrives (not after a redirect)
@@ -234,8 +353,11 @@ always @(posedge clk) begin
 			ne[k] = (k + consume < QN) ? qerr[k + consume] : 1'b0;
 			nm[k] = (k + consume < QN) ? qm[k + consume] : 1'b0;
 			ns[k] = (k + consume < QN) ? qs[k + consume] : 1'b0;
+			nc[k] = (k + consume < QN) ? qc[k + consume] : 2'b00;
+			nv[k] = (k + consume < QN) ? qv[k + consume] : 1'b0;
+			nh[k] = (k + consume < QN) ? qh[k + consume] : 8'd0;
 		end
-		if (redirect_valid) for (k = 0; k < QN; k = k + 1) begin ne[k] = 1'b0; nm[k] = 1'b0; end
+		if (redirect_valid) for (k = 0; k < QN; k = k + 1) begin ne[k] = 1'b0; nm[k] = 1'b0; nv[k] = 1'b0; end
 		ncnt = after_c;
 		if (use_ans) begin
 			// (a poisoned word reads as NOP: ID sizes the instruction from
@@ -244,14 +366,20 @@ always @(posedge clk) begin
 			// word, and marks it
 			nq[ncnt] = f_err ? 16'h4E71 : f_data[31:16]; ne[ncnt] = f_err;
 			nm[ncnt] = infl_p && !infl_slot; ns[ncnt] = 1'b0;
+			// (BP) the words' counters: the first word is slot f_fa[1] of its longword, the
+			// second slot 1 (a two-word fetch at an odd word address - LONG_ANY - spans two
+			// longwords: its second word was not looked up)
+			nc[ncnt] = f_fa[1] ? pd1 : pd0; nv[ncnt] = pd_sv; nh[ncnt] = gh_i;
 			if ((infl_n == 2'd2) && !(infl_p && !infl_slot)) begin
 				nq[ncnt + 1] = f_err ? 16'h4E71 : f_data[15:0]; ne[ncnt + 1] = f_err;
 				nm[ncnt + 1] = infl_p; ns[ncnt + 1] = 1'b1;
+				nc[ncnt + 1] = pd1; nv[ncnt + 1] = pd_sv && !f_fa[1]; nh[ncnt + 1] = gh_i;
 			end
 			ncnt = ncnt + ((infl_p && !infl_slot) ? 3'd1 : {1'b0, infl_n});
 		end
 		for (k = 0; k < QN; k = k + 1) begin
 			q[k] <= nq[k]; qerr[k] <= ne[k]; qm[k] <= nm[k]; qs[k] <= ns[k];
+			qc[k] <= nc[k]; qv[k] <= nv[k]; qh[k] <= nh[k];
 		end
 		// a faulted fetch: remember it, fetch no further until a redirect
 		if (use_ans && f_err) begin

@@ -7716,3 +7716,96 @@ a frame, -3 %). Steve: "minimal". The reading: Speedometer's loops and data fit 
 path is hardly exercised there; the rows that stream (the colour drawing through the VRAM, the disk copy) and Quake's
 sequential walks show the round. The unstuff 4:54 -> ~4:49 (-2 %; its time is the C++ decoder's call frames, which hit the 16 KB caches). The lat windows promised 13-35 % per MISS; Quake's
 frame is the renderer's arithmetic with ~1 miss per 10-20 instructions, so 3 % of the frame is consistent with that.
+
+### 2026-12-12 (evening): the branch DIRECTION predictor (bp) - round 2 of the remaining island rounds
+
+Steve's order after lat2: the direction predictor, then the FPU latencies, then 45 MHz. **What was there:** every
+conditional Bcc was guessed TAKEN by ID at emit (the static BTFN heuristic exists as parameter `BTFN`, off since
+Megamiga and guarded `BTB == 0`); the 16-entry BTB (flops, direct-mapped on fa[4:1], ONE prediction outstanding)
+makes a taken guess cost ~1 clock, ID's redirect at emit ~2 without it; a Bcc is RESOLVED IN EA-FETCH (`redir_now`,
+REDIR_REG: the redirect a clock later), not in EX, so a not-taken Bcc guessed taken costs EA-fetch's correction to
+next_pc. Measured on the new window program `move16_asm/bp.s` (`CORE/sim/mac/run_bp.sh`: fifteen 1024-turn loops, the
+backward bne at the end in the BTB, the conditional branch INSIDE the body is what differs; clocks a turn, warm,
+L1KB=16): a fall-through costs ~4 clocks (window 2 vs 3), the TRACE=4 view: beq consumed -> ID's redirect to the
+target (or the BTB's path) -> EA-fetch's correction two clocks later -> the fall-through words a clock after ->
+consumed the clock after that. Quake's ~67k fall-throughs a frame x ~4 = ~268k clocks = 6.4 ms of 119.4 (5.3 % at
+100 % accuracy, 4-5 % realistic).
+
+**Design.** A table of 2-bit counters in BLOCK RAM (`ap040_inst_fetch.v` parameter `BP`, `BP_AW` 13 = 8K longword
+entries x two word slots = two `ap040_dpram` 8K x 2 arrays, one write statement each, ~1 BRAM tile; `BP_GH` 8 bits of
+global history XORed into the index = gshare) that says for every conditional Bcc whether it AGREES with the static
+guess (backward taken, forward not: 0/1) or goes against it (2/3) - an "agree" predictor: a fresh table (all 0) IS the
+static guess, so cold loops are predicted taken and cold skips not taken, and two branches aliasing on one entry
+rarely fight. The timing constraint decided the read: `redirect_pc -> f_addr -> mem_addr` is one of the ten worst paths
+of M9-lat2-R6 (data ATC -> rdz_pc -> eac_redir_v -> consume -> id_redirect_pc -> IF), so NO RAM address may hang on
+`fa`; the table is read every clock with the fetch PC REGISTER `fpc` (flops XOR flops into the RAM address), so in the
+clock after a sequential issue the ports carry the in-flight fetch's counters - the clock its words can arrive (the
+IFP answers in one) - held in `pdh*` while an answer takes longer; attached to the words at the append (slot f_fa[1]
+for the first word, slot 1 for the second) and riding in the queue with them as the BTB's marks do (`qc/qv/qh`:
+counter, looked-up, history). A redirect's fetch (fa = redirect_pc, which never reaches the table) carries no lookup
+and its words get the static guess. ID (`ap040_decode.v`) takes the LAST word's fields in the emit clock (q[1] when the
+instruction completes with two words this clock, else q[0] - from the length `need`, not from `consume_nf`, which is
+late), computes `bp_tk = !bfw ^ (lv && lc[1])` (`bfw` = the displacement's sign from the opcode/extension word, no
+comparator), and a guess of NOT taken is the existing BTFN plumbing `bnt`: no redirect, no BTB learn; EA-fetch
+corrects to the target when it is taken (`redir_now`), a BTB-marked word guessed not taken redirects to next_pc and
+loses its entry (the `fix` path, `btb_val` 0). The counter, the lookup flag, the history and the direction travel in
+`id_t` (`bfw/bpv/bpc/bph`, 12 bits) to EA-fetch, which reports every conditional Bcc's resolution (`bp_res_v/taken`
+in the dispatch clock, with `br_cc`); the core hands IF the update with the fields from `eac_o.i`; IF registers it
+twice (stage 1 the inputs and `npc - 2`, stage 2 the write at `(npc-2)[14:2] ^ history`, slot `(npc-2)[1]`), and the
+history shifts on every resolution. **The bug on the way:** the counter a branch carries is the table's value at its
+FETCH, and in a short loop the previous turn resolves AFTER this turn's fetch - the write was lost and the counter
+stepped twice on one outcome: the alternating window oscillated 01 <-> 10, wrong EVERY time (9.08 against the
+baseline's 7.59; the `BPUPD` print showed `old 01 new 10` right after a write of 00). Fix: the last four writes are
+kept (`rw_*`, index + slot + value) and the newest matching one replaces the carried value at the update. Switch:
+`CPU040_OPTS` bit 10 (1024) -> `main.vhd` 1983; island parameter `BP` default 1 (every island bench has it on),
+`BP_GH` 8; `BP=0` is clock-identical to the old RTL in every window (checked: bp.s, pipe.s, pipe4c).
+
+**Numbers** (`run_bp.sh`, CPU clocks a turn; off = BP 0 = the old RTL; GH 0 = bimodal, GH 8 = the chosen default):
+
+| window | off | GH 0 | GH 8 |
+|---|---|---|---|
+| 1 the bare subq/bne loop | 3.07 | 3.07 | 3.07 |
+| 2 a forward beq NEVER taken | 9.07 | 5.58 | 5.58 |
+| 3 the same beq ALWAYS taken | 5.07 | 5.06 | 5.10 |
+| 4 alternating (bchg / beq) | 7.59 | 7.08 | **5.60** |
+| 5 a period-32 pattern (rol / bcs, 15 of 32 taken) | 6.57 | 7.01 | **5.60** |
+| 6 taken 1 of 8 | 10.58 | 7.45 | 7.45 |
+| 7 taken 7 of 8 | 7.57 | 7.58 | 7.60 |
+| 8 bsr/rts with a never-taken beq inside | 18.08 | 11.08 | 11.08 |
+| 9 a span body: two never-taken skips around ALU work | 18.08 | 10.09 | 10.10 |
+| 10 dbra | 2.08 | 2.07 | 2.07 |
+| 11 a never-taken beq.W | 9.07 | 5.07 | 5.08 |
+| 12 jsr (a1)/rts with a never-taken beq inside | 19.09 | 12.08 | 12.09 |
+| 13 a never-taken beq as the body's first instruction | 8.07 | 4.57 | 4.57 |
+| 14 if / else-if chain (beq never, bne always) | 11.08 | 7.08 | 7.08 |
+| 15 phases: 64 turns taken, 64 not (every transition) | 9.08 | - | 7.15 |
+
+4 and 6 history bits were tried too: 4 bits made window 14 worse (9.08: the two branches of the body alias through
+the low index bits), 6 left window 5 at 6.03; 8 takes both patterns. pipe.s is clock-identical in all twelve windows
+(7.78 / 8.07 / 21.08 / 13.07 / 2.58 / 10.08 / 2.58 / 6.09 / 10.07 / 10.07 / 149.7 / 131.0), pipe4c windows 1-8 too,
+and **pipe4c window 9, the Byte sieve (Speedometer's Sieve row), 235.2 -> 193.6 (-18 %)** - its data-dependent inner
+branch. Seen on the way and left for a BTB round: a loop whose fetch runs a whole turn ahead of ID (the body fits the
+six-word queue) gets its backward bne predicted only every other turn - the BTB keeps ONE prediction outstanding
+(`m_v`) and the next turn's fetch of the bne issues before ID has taken this turn's marked word - so the short windows
+alternate 5 and 6 clocks (the .57/.58 fractions); a second outstanding prediction would take ~0.5 a turn off every
+tight loop. The old guess hid it: the beq's redirect emptied the queue every turn.
+
+**Battery at 16 KB (`L1KB=16`):** run.sh (mac_rammap, ap040_l2, tb_dmacoh, tb_vinv, tb_vrace), run_dmastress.sh 6/6 (both
+stacks, +nodma / +noirq / DMA + interrupts), misalign.s and misalign_nc.s, run_pfstress.sh 6/6 (the worst coherency
+wait 4406 bus clocks on alt +dma+irq - lat2's 4391, the CPUSHA sweep known since walloc), run_stale.sh p1..p5 on l1k16
+AND board14 + the race on both, upstream 86/86 (the core with BP 0), run_funimp_isl.sh 16/16 (66 F-line pulses each,
+none lost), run_rand_isl.sh seeds 1-4 x three interrupt modes (no mismatch), fwd.s (+tmo=4000). elab_check.tcl R6 OK (the one new warning, `can_issue` used before
+its declaration, moved the block below it).
+
+**Build M9-bp-R6** (`NO_REF_SYNTH=1 REF=M9-lat2-R6 VIVADO_VER=2022.2`: a fresh synthesis, the implementation from
+lat2's routed checkpoint - `~/megamac-builds/M9-lat2-R6` got the `CORE/CORE-R6.runs/impl_1/mega65_r6_routed.dcp` layout
+`build_all.sh` expects, its routed.dcp had been saved flat): 59 minutes next to the battery, **WNS +0.111** (cpu_clk; REF +0.312), WHS +0.036,
+86,641 LUTs (REF 86.4k: +0.2k), 56.0k flip-flops, **187 BRAM tiles** (REF 186: the table's two RAMB18), the Synth 8-4767
+set the REF's four (q_mem_reg, fifo_reg x 2, tags_reg). The worst cpu_clk path moved: it still starts at the data
+ATC's fast-path RAM and runs through rdz_pc / eac_redir_v / consume / id_redirect_pc into IF, but ends at `fpc_reg`
+now (0.111) ahead of the bus unit's `mem_addr` (0.132): no logic was added on fpc's D, its Q fans out to the two
+tables' 26 address pins through the history XOR, and the incremental placement pulled it. Paths 9 and 10 (0.29) end at
+the queue's new `qh`/`qc` flops' enables (the same consume chain as q[]). If a later build fails there: a second copy
+of fpc for the tables' address (32 flops) splits the fan-out. Saved under `~/megamac-builds/M9-bp-R6`
+with the `fw/` set. **NOT on the board** - Steve decides when to load it. For the board: Speedometer (the Sieve row
+first), Quake demo1 (119.4 ms a frame on lat2; the budget says -4..5 %), the unstuff (4:49).

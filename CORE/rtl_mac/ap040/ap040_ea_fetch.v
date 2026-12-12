@@ -294,7 +294,11 @@ module ap040_ea_fetch
 	output     [31:0] eaf_redir_pc,
 	// (REDIR_REG) the clock BEFORE the held redirect goes out: IF must not
 	// start one more fetch down the old stream in it
-	output            eaf_redir_soon
+	output            eaf_redir_soon,
+	// MegaMac M9 bp (2026-12-12): a conditional Bcc resolved here (its dispatch clock), and
+	// how it went - the direction table's update (the core takes the rest from eac_i.i)
+	output            bp_res_v,
+	output            bp_res_taken
 );
 
 wire id_t i = eac_i.i;
@@ -2610,6 +2614,9 @@ wire        redir_now  = st.disp && st.dsel == 3'd0 && !flush &&
                          ((i.cls == CL_JMP || i.cls == CL_JSR) && !eac_i.redirected) ||
                          (i.cls == CL_DBCC && !br_taken) ||
                          (i.cls == CL_BCC && (i.bnt ? br_taken : !br_taken)));
+// (BP) every conditional Bcc resolved here teaches the direction table
+assign bp_res_v     = st.disp && st.dsel == 3'd0 && !flush && (i.cls == CL_BCC) && (i.cond != 4'h0);
+assign bp_res_taken = br_cc;
 // (BTFN) a Bcc ID guessed NOT taken (i.bnt) is corrected to its target
 wire [31:0] redir_pc_now = (i.cls == CL_RTS || i.cls == CL_RTD) ? s_val_c :
                            (i.cls == CL_RTR) ? d_val_c :

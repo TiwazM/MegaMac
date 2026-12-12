@@ -686,6 +686,22 @@ verbatim so upstream merges stay easy:
   valid | dirty), the VRAM sweep one row a clock. Benches: `P_L1_KB` in every island bench, `L1KB=16` for
   the scripts, `run_stale.sh l1k16`. The Quake replay (README) promised 12 % of a frame at 16 KB. Fallback:
   `L1_KB => 4` is the lifted cache, clock-identical in the pipe windows. History: fantasy-mac.md "2026-12-11 (night)".
+- **L2/SDRAM latency, round 2 (lat2, 2026-12-12; build M9-lat2-R6 incremental from M9-l1k16-R6 at +0.312, 86.4k LUTs, 186 BRAM;
+  battery at 16 KB green: run.sh, dmastress 6/6, misalign, pfstress 6/6, stale 5 programs x 2 configurations + race, upstream
+  86/86, funimp, rand 4 seeds, fwd.s; NOT on the board yet):** round 1 (2026-12-11 late night) measured every clock of a miss
+  on `CORE/sim/mac/run_lat.sh` (`move16_asm/lat.s` = nine windows on tb_move16, `tb_lat_trace.sv` = the chain clock by clock,
+  `lat_events.py`): an L1 miss that hits the L2 was 15 CPU clocks request-to-answer, a strided SDRAM load 39, a prefetched
+  sequential load 26. Round 2 = the proposal's first three items: **cwf** (`ap040_cache.v`: C_FILLC answers the request from the
+  channel's payload the clock the line arrives, `r_cwf`; the tag row read `tag_ridx` follows `r_row` through every fill, because
+  the core moves on after the early ack and C_TAGW's row merge read the NEXT access's row - the first version validated three
+  foreign tags in the code line's set, run_stale.sh p1 caught it as an illegal instruction after an RTE), **l2now** (`ap040_l2.v`
+  `l_done`/`l_hit`/`l_data` combinational on the RAM outputs, the island's `l2_hitnow`/`l2_missnow`: a hit handed over and a
+  miss pushed in the verdict clock), **pfhand** (`ap040_island.v` `pf_hitnow`/`pf_cont`: a prefetch's arriving line is the
+  waiting fill's answer at once). lat windows: L2 hit 19.4 -> 12.5 a turn (chain 15 -> 8), SDRAM strided 41.1 -> 37.6
+  (39 -> 32), sequential 29.7 -> 24.9 (26 -> 20), code from the SDRAM 29.7 -> 25.0, from the L2 20.1 -> 18.1; MOVE16 and pipe4c
+  unchanged. Next (fantasy-mac.md "round 1" proposal): the L2 store a clock + a line store (4), a MOVE16 line write as two SDRAM
+  slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
+  slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

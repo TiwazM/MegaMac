@@ -7647,3 +7647,64 @@ windows before and after, a trace of the changed chain), the pipe windows (`pipe
 (`run.sh`, `run_dmastress.sh`, `run_stale.sh`, `run_pfstress.sh`, misalign, upstream, `run_rand_isl.sh`).
 Rule from this round: a bench with a trace on three clocks prints each line with its time - the per-clock
 counters of one domain (tb_move16's `c_cpu`) race with the printing block and mislabel the clocks.
+
+### 2026-12-12: L2 and SDRAM latency, round 2 - items 1 to 3 (cwf, l2now, pfhand)
+
+The first three items of the round-1 proposal, prototyped on a private copy of the sources while the
+l1-size commit was pending, then on the real files; `run_lat.sh`'s nine windows before -> after (CPU
+clocks a turn; the miss chain, read request to answer, in brackets):
+
+| window | before | 1 + 2 | 1 + 2 + 3 |
+|---|---|---|---|
+| 0 the loop, an L1 hit | 4.05 | 4.07 | 4.07 |
+| 1 a load, L2 hit | 19.4 (15) | 12.5 (8) | 12.5 |
+| 2 a load from the SDRAM, strided | 41.1 (39) | 37.6 (32) | 37.6 |
+| 3 sequential loads, the prefetch running | 29.7 (26) | 28.75 | **24.9** (20) |
+| 4 the code stream from the SDRAM | 29.7 a line | 28.7 | **25.0** |
+| 5 the same code from the L2 | 20.1 | 18.1 | 18.1 |
+| 6 / 7 / 8 MOVE16 strided / L2 / sequential | 49.8 / 25.3 / 43.9 | unchanged | unchanged (the destination's four write slots) |
+
+pipe4c's windows (hits only) are clock-identical.
+
+1. **cwf** (`ap040_cache.v`): C_FILLC answers the request from the channel's payload in the clock the
+   line arrives (`rdata_r` through `lw_extract`/`mis_extract` on the line's longword(s), `ack_r`,
+   `r_cwf`); C_FILLW and C_TAGW run as before and C_TAGW no longer acks (`r_cwf`). Walloc fills (`r_wal`)
+   answer nothing, as before. -5 on every data and instruction miss that goes through the channel.
+   **The bug of the first version** (`run_stale.sh` p1 at 16 KB: an illegal instruction at $503AC4 right
+   after an interrupt's RTE, three other programs with STALE/WRONG DATA, pipe4c hung; bisected to the
+   cache file alone, then traced clock by clock with a `$display` on the cache's ports in the bench
+   copy): the tag row read index `tag_ridx` is the live request's row (`a_row`) by default, and C_TAGW's
+   row merge (`tags_next`, `val_next`, `rq`) takes the row at the RAM output - before cwf the core held
+   its request until the ack, so that row was always the fill's own; with the early ack the core had
+   moved on to its next access (a data load, in the trace) and the fill's tag was merged into THAT row's
+   tags and valid bits and written at `r_row`: three foreign tags validated in the code line's set, one
+   of them hit a later fetch. Walloc had met the same thing (its slave port shows the next store) and
+   read `r_row` in the fill states for `r_wal` only; now every fill does
+   (`(cst == C_FILLC || C_FILLW || C_TAGW || C_WALGO) ? r_row : a_row`). Rule: an FSM that answers
+   before it is done must not read anything through the slave port's address afterwards.
+2. **l2now** (`ap040_l2.v`, `ap040_island.v`): the L2's verdict stands in the clock the RAM answers
+   (`l_done` = `l_p1`, `l_hit`/`l_data` combinational on the RAM outputs); the island hands a hit over in
+   that clock (`l2_hitnow` -> the compat's `fill_ack`/`fill_data`, the `f_ack` register no longer used
+   for it) and pushes a miss in that clock (`l2_missnow` in `n_fill` and `n_go`; `l2_miss` is set only
+   when the push could not go). -3 on an L2 hit, -2 on a miss.
+3. **pfhand** (`ap040_island.v`): a prefetch's line arriving while a fill waits on it (`pf_hitnow`:
+   the arrival toggle, `f_addr == pf_paddr`, not poisoned, not blocked) is that fill's answer in the
+   arrival clock; a lookup of it in flight is abandoned (`l2_look` cleared - its verdict is ignored),
+   the allocation runs as before, and the stream's next prefetch is armed at that allocation (`pf_cont`:
+   the L2 hit that used to arm it no longer happens). The 13 clocks between the line's arrival and the
+   answer (the running lookup, the allocation, a fresh lookup, f_ack, the fill) are 1 + the fill.
+   The sequential stream is now bound by the prefetch's round trip: armed at the allocation, pushed,
+   popped ~4.6 later, two slots + the grid wait, the toggle: ~21 clocks a line, of which the consumer
+   waits ~13. Two lines ahead would leave the SDRAM's own pace (two slots + a missed slot start = 48
+   clocks of 113 MHz = 17.7 a line back to back); the floor moves with the controller (items 5a-c).
+
+Battery at 16 KB (`L1KB=16`): run.sh (every bench, tb_dmacoh/tb_vinv/tb_vrace), run_dmastress.sh 6/6, misalign.s + misalign_nc.s,
+run_pfstress.sh 6/6 (the worst coherency wait 4391 bus clocks on alt/push +dma+irq - the same on HEAD, 4388/4392: the CPUSHA
+sweep's wait known since walloc, not this round's), run_stale.sh p1..p5 on l1k16 AND board14 + race, upstream 86/86,
+run_funimp_isl.sh 16/16, run_rand_isl.sh 4 seeds x 3 (no mismatch), fwd.s (+tmo=4000). elab_check.tcl R6 OK.
+
+Build: **M9-lat2-R6**, `NO_REF_SYNTH=1 REF=M9-l1k16-R6` (incremental implementation from the 16 KB REF's routed
+checkpoint, a fresh synthesis), 28 minutes, WNS +0.312 (REF +0.230), 86.4k LUTs (REF 85.9k), 186 BRAM tiles, the Synth 8-4767
+set identical to the REF's; saved under `~/megamac-builds/M9-lat2-R6` (`patch_firmware.sh save`). NOT on the board yet - to run
+there: boots, Speedometer (the integer average 3.05 and the colour rows on l1k16), the Quake timedemo (122.9 ms a frame on
+l1k16: the code stream from the SDRAM and the L2 hits are where these three items pay), the unstuff (4:54).

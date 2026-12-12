@@ -366,7 +366,22 @@ wire [31:0] b_snp_addr;
 // a request to queue: the walker first, then a fill. An entry wants an answer
 // unless it is a write and WRITE_BUF is set; then it is acknowledged when queued.
 wire        n_walk  = wk_req && (wk_we || L2 == 0 || wl_miss);                 // (walk-l2: a read after its lookup missed)
-wire        n_fill  = !wk_req && f_req && FASTRAM != 0 && (L2 == 0 || l2_miss);   // MegaMac: after the L2 missed
+// MegaMac 2026-12-12 (lat2): the L2's verdict used in ITS clock - a hit is the fill's answer at once
+// (l2_hitnow -> fill_ack/fill_data below, no f_ack register), a miss pushes its entry in the same clock
+// (l2_missnow in n_fill, n_go) instead of through the l2_miss register
+wire        l2_hitnow  = L2 != 0 && l2_look && l2_done && l2_hit;
+wire        l2_missnow = L2 != 0 && l2_look && l2_done && !l2_hit && f_req &&
+                         !((pf_pend || pf_alloc) && f_addr == pf_paddr && !pf_poison);
+wire        n_fill  = !wk_req && f_req && FASTRAM != 0 && (L2 == 0 || l2_miss || l2_missnow);   // MegaMac: after the L2 missed
+// MegaMac 2026-12-12 (lat2, item 3): a prefetch's line arriving for the fill that waits on it IS the
+// fill's answer - handed over in the arrival clock (fill_ack/fill_data below), allocated into the L2
+// as before; the stream's next prefetch is armed at that allocation (pf_cont), since the L2 hit that
+// armed it before no longer happens. Before: the running lookup finished, the allocation, a fresh
+// lookup (a hit), f_ack: 13 clocks between the line's arrival and the answer.
+wire        pf_arr    = (c_pf_s[1] != c_pf_p);
+wire        pf_hitnow = L2 != 0 && pf_arr && f_req && FASTRAM != 0 && !wk_req && f_addr == pf_paddr &&
+                        !pf_poison && !l2_blk && !c_busy && !f_ack && !l2_hitnow;
+reg         pf_cont;
 wire        n_write = n_walk ? wk_we : !n_fill && m_write;
 wire        n_ans   = !(n_write && WRITE_BUF != 0);
 wire        n_wln   = n_walk && !wk_we && L2 != 0 && wl_ln;                        // (walk-l2) the walker's read as a line fill
@@ -446,7 +461,7 @@ wire         pf_whits  = (pf_req || pf_pend || pf_alloc) && (l2_waddr[31:4] == p
 // the normal request chain's push (declared ahead of the always block that uses it)
 wire         n_go      = !c_busy && !m_ack && !wk_ack && !wk_berr && !f_ack &&
                          (n_walk || n_fill || m_req) && !c_full &&                 // (walk-l2: n_walk, not wk_req - a walker read waiting for its lookup pushed a phantom entry)
-                         (L2 == 0 || (l2_look == 0 && wl_look == 0)) &&     // MegaMac: not while the L2 looks a fill (or the walker's read) up
+                         (L2 == 0 || ((l2_look == 0 || l2_missnow) && wl_look == 0)) &&     // MegaMac: not while the L2 looks a fill (or the walker's read) up (lat2: unless it misses in this clock)
                          (L2 == 0 || !n_write || n_board || (l2_srdy && !l2_swe));   // MegaMac: the L2 takes a store first
 // (MegaMac 2026-10-31 (l2-store-pace): "takes a store first" means l2_srdy AND no store handed
 // over in the last clock - the L2 sees that store (s_we) only now, its s_rdy still says idle,
@@ -512,7 +527,7 @@ always @(posedge clk_cpu) begin
 		c_vi_pend <= 0;
 		c_vi_done_t <= 0;
 		c_lk      <= 0;
-		pf_req <= 0; pf_pend <= 0; pf_poison <= 0; pf_alloc <= 0; pf_last_v <= 0;
+		pf_req <= 0; pf_pend <= 0; pf_poison <= 0; pf_alloc <= 0; pf_last_v <= 0; pf_cont <= 0;
 		c_pf_p <= c_pf_s[1];
 	end
 	else begin
@@ -550,8 +565,7 @@ always @(posedge clk_cpu) begin
 			if (l2_look && l2_done) begin
 				l2_look <= 0;
 				if (l2_hit) begin
-					f_data <= l2_rdata;
-					f_ack  <= 1;
+					// (lat2: the line is handed over in this clock - l2_hitnow - not registered)
 					// (move16line) the hit is the line the last prefetch brought: the
 					// stream goes on, the next line is prefetched
 					if (f_addr == pf_paddr && !pf_pend && !pf_alloc && !pf_req &&
@@ -562,7 +576,7 @@ always @(posedge clk_cpu) begin
 					end
 				end
 				else if (!((pf_pend || pf_alloc) && f_addr == pf_paddr && !pf_poison))
-					l2_miss <= 1;                 // (move16line: not while this line's prefetch is on its way - look again)
+					l2_miss <= !(n_go && n_fill);  // (move16line: not while this line's prefetch is on its way - look again) (lat2: pushed in this clock = no flag)
 			end
 		end
 		c_ack_p   <= c_ack_s[1];
@@ -573,6 +587,10 @@ always @(posedge clk_cpu) begin
 		if (c_pf_s[1] != c_pf_p) begin
 			pf_pend  <= 0;
 			pf_alloc <= !pf_poison && !l2_blk;
+			if (pf_hitnow) begin               // (lat2) the waiting fill takes the line now
+				l2_look <= 0;                  // a lookup of it in flight is abandoned (its verdict is ignored: l2_look = 0)
+				pf_cont <= 1;
+			end
 		end
 		// MegaMac 2026-11-05 (l2-alloc-race): ... and not while the L2's store machine is at work
 		// (l2_srdy, !l2_swe - the rule a lookup already keeps). A store reads the tag of its index in
@@ -590,6 +608,15 @@ always @(posedge clk_cpu) begin
 				l2_alloc <= 1;
 				l2_aaddr <= pf_paddr;
 				l2_adata <= b_pfdata_w;
+			end
+			// (lat2) the line was handed to a fill: the stream goes on from here (the next line)
+			if (pf_cont) begin
+				pf_cont <= 0;
+				if (!pf_req && l2_ready && !l2_blk && l2_ok(pf_paddr + 1'b1)) begin
+					pf_req    <= 1;
+					pf_paddr  <= pf_paddr + 1'b1;
+					pf_poison <= 0;
+				end
 			end
 		end
 		if (s_stale) begin                     // a stale word at the head: drop it
@@ -825,8 +852,8 @@ ap040_pipe_tg68k_compat #(
 	.fill_ena_chip(1'b0),
 	.fill_req(f_req),
 	.fill_addr(f_addr),
-	.fill_data(f_data),
-	.fill_ack(f_ack),
+	.fill_data(l2_hitnow ? l2_rdata : pf_hitnow ? b_pfdata_w : f_data),   // (lat2) an L2 hit in its own clock, a prefetch's line in its arrival clock
+	.fill_ack(f_ack | l2_hitnow | pf_hitnow),
 	.fill_err(1'b0),
 	.cache_maint_req(c_maint),
 	.cache_maint_ic(),

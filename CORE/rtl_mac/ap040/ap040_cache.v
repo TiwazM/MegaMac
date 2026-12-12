@@ -460,6 +460,7 @@ endfunction
 
 reg   [3:0] cst;
 reg [127:0] fill_line;       // the channel's payload, drained by C_FILLW
+reg         r_cwf;           // (cwf) this fill's request was answered in C_FILLC
 // Decoupled drain (plan X3.4, A1-3a).  A posted store leaves C_PASS the
 // cycle after its merge and drains to memory from these registers while
 // the FSM goes on serving hits; the master side is driven from them for
@@ -1045,8 +1046,12 @@ assign wr_accept_upd = ((cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_r
 assign tag_ridx  = ((cst == C_PUSH) || (cst == C_WLOOK)) ? {1'b0, p_set} :
                    (cst == C_SWEEP) ? (sweep_vram ? vs_next : sweep_cnt) :   // MegaMac (blit-sweep; l1-size: the row the sweep judges or pushes)
                    // (walloc) the slave port shows the NEXT store while the allocated store's
-                   // line is filled: C_TAGW's row merge (tags_next, val_next, rq) reads ITS row
-                   (r_wal && ((cst == C_FILLC) || (cst == C_FILLW) || (cst == C_TAGW) || (cst == C_WALGO))) ? r_row :
+                   // line is filled: C_TAGW's row merge (tags_next, val_next, rq) reads ITS row.
+                   // MegaMac 2026-12-12 (cwf): EVERY fill - the request is answered from C_FILLC
+                   // now, so the slave port may show the core's next access while the beats are
+                   // written and the tag merged (the first version merged the fill's tag into the
+                   // next access's row: run_stale.sh p1, an illegal instruction after an interrupt)
+                   ((cst == C_FILLC) || (cst == C_FILLW) || (cst == C_TAGW) || (cst == C_WALGO)) ? r_row :
                    a_row;
 wire [87:0] tags_next = (r_way == 2'd0) ? {tag_q[87:22], r_tag} :
                         (r_way == 2'd1) ? {tag_q[87:44], r_tag, tag_q[21:0]} :
@@ -1262,7 +1267,7 @@ always @(posedge clk) begin
 		cinv_done <= 0;
 		r_row <= 0; r_tag <= 0; r_word <= 0; r_way <= 0; r_bank <= 0;
 		r_beat <= 0; r_issued <= 0; r_addr <= 0; r_size <= 0; r_off <= 0;
-		fill_hold <= 0; ack_r <= 0; rdata_r <= 0;
+		fill_hold <= 0; ack_r <= 0; rdata_r <= 0; r_cwf <= 0;
 		fill_hold2 <= 0; r_mis <= 0; r_hway <= 0;
 		r_line <= 0; r_noalloc <= 0; r_wline <= 0; rline_r <= 0; lrd_snooped <= 0; dr_line <= 0; dr_wline <= 0;
 		r_wal <= 0;
@@ -1835,6 +1840,16 @@ always @(posedge clk) begin
 					fill_line <= r_wal ? wal_merge(fill_data, r_wdata, r_size, r_addr[3:0]) : fill_data;   // (walloc: the store's bytes in)
 					r_beat <= 0;
 					cst <= C_FILLW;
+					// MegaMac 2026-12-12 (cwf, L2/SDRAM latency round 2): CRITICAL WORD FIRST - the
+					// whole line is here, so the request is answered NOW from the channel's payload;
+					// the four beats into the way and the tag write (C_FILLW, C_TAGW) follow as before
+					// and the next request waits for C_IDLE as before. A walloc fill answers nothing.
+					if (!r_wal) begin
+						rdata_r <= r_mis ? mis_extract(fill_data[127 - 32 * r_addr[3:2] -: 32], fill_data[127 - 32 * (r_addr[3:2] + 2'd1) -: 32], r_size, r_off)
+						                 : lw_extract(fill_data[127 - 32 * r_addr[3:2] -: 32], r_size, r_off);
+						ack_r <= 1;
+						r_cwf <= 1;
+					end
 				end
 			end
 
@@ -1951,7 +1966,8 @@ always @(posedge clk) begin
 						dr_line <= 1'b0; dr_wline <= r_wline;
 					end
 				end
-				else ack_r <= 1;
+				else if (!r_cwf) ack_r <= 1;   // (cwf: the channel fill was answered in C_FILLC)
+				r_cwf <= 0;
 				cst <= C_IDLE;
 			end
 

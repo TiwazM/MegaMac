@@ -45,9 +45,9 @@ module ap040_l2 #(
 	// a lookup: l_req one clock with the line address; l_done two clocks later
 	input              l_req,
 	input      [31:4]  l_addr,
-	output reg         l_done,
-	output reg         l_hit,
-	output reg [127:0] l_data,
+	output             l_done,     // (lat2, 2026-12-12: in the clock after l_req - the RAM's output clock)
+	output             l_hit,
+	output     [127:0] l_data,
 	// an allocation: the whole line, one clock
 	input              a_we,
 	input      [31:4]  a_addr,
@@ -108,21 +108,17 @@ assign ready = sweep_done;
 reg            l_p1;
 reg  [TW-1:0]  l_tag1;
 
+// MegaMac 2026-12-12 (lat2): the verdict in the clock the RAM answers (one clock after l_req)
+// instead of registered once more - an L2 hit was 15 CPU clocks request-to-answer, three of them
+// this lookup (the go clock, the RAM read, the registered compare)
 always @(posedge clk) begin
-	l_done <= 1'b0;
 	l_p1   <= l_req;
 	l_tag1 <= l_addr[31:4+IDX];
-	if (l_p1) begin
-		l_done <= 1'b1;
-		l_hit  <= sweep_done && ta_q[TW] && (ta_q[TW-1:0] == l_tag1);
-		l_data <= da_q;
-	end
-	if (!nreset) begin
-		l_p1   <= 1'b0;
-		l_done <= 1'b0;
-		l_hit  <= 1'b0;
-	end
+	if (!nreset) l_p1 <= 1'b0;
 end
+assign l_done = l_p1;
+assign l_hit  = l_p1 && sweep_done && ta_q[TW] && (ta_q[TW-1:0] == l_tag1);
+assign l_data = da_q;
 
 // ---------------------------------------------------------------- stores (port B) and the sweep
 reg   [2:0]  s_st;                              // 0 idle, 1 tag read, 2 line 1, 3 tag read, 4 line 2

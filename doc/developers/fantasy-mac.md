@@ -7807,5 +7807,42 @@ now (0.111) ahead of the bus unit's `mem_addr` (0.132): no logic was added on fp
 tables' 26 address pins through the history XOR, and the incremental placement pulled it. Paths 9 and 10 (0.29) end at
 the queue's new `qh`/`qc` flops' enables (the same consume chain as q[]). If a later build fails there: a second copy
 of fpc for the tables' address (32 flops) splits the fan-out. Saved under `~/megamac-builds/M9-bp-R6`
-with the `fw/` set. **NOT on the board** - Steve decides when to load it. For the board: Speedometer (the Sieve row
-first), Quake demo1 (119.4 ms a frame on lat2; the budget says -4..5 %), the unstuff (4:49).
+with the `fw/` set.
+
+**On the board (2026-12-12 evening, Steve's loads): M9-bp-R6 does NOT boot the disk.** The ROM runs (the RAM test, the grey
+screen with the pointer for ~60 s instead of seconds, then the flashing "?"), deterministic over cold and warm resets; the same
+card boots on M9-lat2-R6. The hunt, with the parent session on the board (serial trace rings, the firmware's single-shot watch,
+RAM dumps, the PC profiler) and this session on the benches:
+
+- Physical or logic? **M9-bpF-R6** (the same sources, a FRESH placement, +0.194, 86.2k LUTs) fails identically -> the sources.
+  The timing summaries of lat2 and bp agree table for table; no XDC exception covers the island's inside; the SD host's pads
+  are IOB flops with a calibrated sample point.
+- What fails: the ROM's own SCSI dialogue runs - the scan 6..0, INQUIRY, READ CAPACITY, the READ(6)s of block 0 and the
+  partition map, the 19-block blind read of the Apple_Driver43 driver into a `_NewPtr` block (a RAM dump of bpF has it at
+  $C4C0, byte-identical to the image, its checksum accepted: the ROM's `$40807444` loop over pmBootSize bytes against
+  pmBootCksum, $F624), the driver is CALLED and its init runs (its seven `$12345678` vectors patched with ROM addresses,
+  low memory $770/$748 set to a BlockMove'd glue copy at $9450 - the firmware's watch caught those writes with the driver's
+  PCs in THIS boot, so not a stale copy), `_DrvrInstall` (unit 32, refnum -33, dOpened) - and then the driver's OPEN fails
+  without adding a drive (DrvQHdr empty) and WITHOUT any SCSI command of its own reaching mac_scsi's decoder (no READ(10)
+  record in 75 s); the ROM re-scans the removable IDs and shows the "?". The driver's executor ($DEFA) retries SCSIGet
+  forever (the profiler saw 0 % in the driver), so its open failed at `_SCSISelect`/`_SCSICmd` - chip dialogues through
+  the ROM's SCSI Manager ($408D1xxx) via the A-line dispatcher ($408099B0; SCSI Manager 4.3's $A089 is unimplemented in
+  this ROM, the driver takes its old-manager branch $D014). TimeDBRA/TimeSCSIDB equal on lat2 and bpF.
+- Bisection on the board: **M9-bpA-R6** (fresh, +0.316, 86.3k LUTs, 186 BRAM: decode's `bnt` forced 0 - the table, the queue
+  fields and the update in, no not-taken guess; Vivado trims the unused tables) **BOOTS**. So the agent is the not-taken
+  GUESS path (no ID redirect; EA-fetch's correction of a taken one; a BTB-marked word guessed not taken -> ID redirects to
+  next_pc and invalidates the entry). **M9-bpB-R6** (fresh, +0.222, predictor off) closed as the confirmatory build.
+- Every bench passes WITH the guess: the 16 KB battery; the upstream suite with the predictor on (`UPBP=1`, 86/86); the
+  differential random programs (the same island RTL on vs off, 8 seeds x 3 interrupt modes, identical checksums); `bpio.s`
+  with tb_move16's read-sensitive register (no load behind an unresolved branch is issued, red mutant proven), the ROM's
+  data-in shape, the real driver's 19-block load + checksum from a byte stream, the ROM's wait loop against a flipping
+  status, all under I/O wait states (`+iowait`); `bptrap.s` with the ROM's A-line dispatcher shapes (Toolbox: the frame
+  rewritten, RTS; OS: `jsr ([$400,d2.w*4])`, `addq.w #4,a7; rts`), selector-on-stack calls, `jsr ([$1dc,a4])` + dbne
+  polls, the driver's glue, rtd, jump tables, both stack alignments. Not understood yet.
+- **2026-12-13: the board default is SAFE = A's state.** `CPU040_OPTS` bit 11 (`BP_NT`, island/compat/core/decode) is the
+  guess itself; `main.vhd` stays at 1983 (bit 10 = the table on, bit 11 off) - the control flow of lat2 (bp.s/pipe
+  windows at the baseline clocks), the predictor's code in place; 3007 = the full predictor. The island's default
+  `BP_NT = 1` keeps the benches hunting. Next split on the board: **M9-bpC-R6** (wt2: no guess for a BTB-marked word) and
+  **M9-bpD-R6** (wt4: the guess for forward branches only), both building fresh; then a ROM-level reproduction (the ROM
+  image in the bench's first MB, bpF's low memory as RAM, a SystemVerilog port of mac_esp with a disk model, the
+  driver's SCSIDispatch sequence: `esp_model.sv`, `bpscsi.s`, tb_move16 `+esp` - in progress).

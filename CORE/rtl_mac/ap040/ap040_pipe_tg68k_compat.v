@@ -88,6 +88,7 @@ module ap040_pipe_tg68k_compat
 	// its global history bits (0 = bimodal)
 	parameter AP040_BP           = 0,
 	parameter AP040_BP_GH        = 0,
+	parameter AP040_BP_NT        = 0,   // (2026-12-13) the not-taken guess (ap040_decode.v BP_NT)
 	// MegaMac 2026-10-21: 1 = the Macintosh address map instead of the Amiga windows:
 	// RAM $00000000-$03FFFFFF and the ROM at $4xxxxxxx are the cacheable, fast-path,
 	// fill-channel memory (copyback: RAM only); no chip RAM bypass, no motherboard windows.
@@ -479,7 +480,7 @@ ap040_pipe_core #(
 	.BTB(AP040_BTB),
 	.LDX(AP040_LDX),
 	.BTFN(AP040_BTFN),
-	.BP(AP040_BP), .BP_GH(AP040_BP_GH),
+	.BP(AP040_BP), .BP_GH(AP040_BP_GH), .BP_NT(AP040_BP_NT),
 	.PRECISE(AP040_PRECISE),
 	.MISPLIT(AP040_MISPLIT),
 	.SB_MMU(AP040_SB_MMU),

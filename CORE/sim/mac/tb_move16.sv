@@ -32,6 +32,7 @@ module tb_move16;
 	parameter        P_L1_KB = 4;          // (l1-size, 2026-12-11) each first-level cache in KB: 4 = the lifted 64 sets, 16 = the board
 	parameter        TB_BP = 1;            // (bp, 2026-12-12) the branch direction predictor (CPU040_OPTS bit 10): 1 = the board's 1983, 0 = 959
 	parameter        TB_BPGH = 8;          // ... its global history bits (the island's default)
+	parameter        TB_BPNT = 1;          // (2026-12-13) the not-taken guess itself (OPTS bit 11; the board runs with it OFF since the disk-driver failure)
 	parameter        TRACE  = 0;           // 1: every fast-port event of pass 2's first iterations
 
 	// clocks: 113.5 MHz (SDRAM), 28.375 MHz (bus) = 1/4 of it, 42.037 MHz (CPU), all from 0
@@ -43,6 +44,26 @@ module tb_move16;
 
 	// the island
 	wire [31:0] addr_out; wire [15:0] data_write; wire nwr, nuds, nlds, longword; wire [1:0] busstate;
+	// (bp, 2026-12-12) the read-sensitive register's counter and the bus read data (below)
+	// +iowait=N: every 16-bit sub-cycle to the I/O page $50F3xxxx waits N clocks before its
+	// acknowledge, as the board's I/O slice does (mac_bus: clkena_in = ~cpu_req | bus_done); the
+	// bench's registers act in the acknowledge clock only. Default 0 = acknowledged at once.
+	integer iowait = 0; reg [7:0] iow = 8'd0;
+	wire io_acc = (busstate != 2'b01) && (addr_out[31:16] == 16'h50F3);
+	wire bus_ce = !io_acc || (iow == iowait[7:0]);
+	always @(posedge clk) if (io_acc && iow != iowait[7:0]) iow <= iow + 8'd1; else iow <= 8'd0;
+	// a STATUS register at $50F3DFFA: a write sets its value and arms a change to (value ^ 1) after
+	// +stflip=M clocks (the ROM's wait loop polls the 53C96's status for the phase bits to change)
+	reg [15:0] st_val = 16'd0; integer stflip = 200; integer st_cnt = -1;
+	reg [15:0] rdcnt = 16'd0;
+	// (bp) a byte STREAM at $50F3DFFC/$50F3DFFE: every 16-bit read sub-cycle hands out the next word of
+	// move16_asm/driver43.hex (the disk image's Apple_Driver43, 9728 bytes = the ROM's blind read) - the
+	// SCSI pseudo-DMA port's shape with real data; bpio.s check 9 copies it the ROM's way and runs the
+	// ROM's checksum over it (+drv=<file> for another stream)
+	reg [15:0] drv_mem [0:8191]; reg [12:0] drv_ptr = 13'd0; reg [1023:0] drvfile;
+	wire [15:0] bus_din = (addr_out == 32'h50F3DFF4 || addr_out == 32'h50F3DFF6 || addr_out == 32'h50F3DFF8) ? rdcnt :
+	                      (addr_out == 32'h50F3DFFC || addr_out == 32'h50F3DFFE) ? drv_mem[drv_ptr] :
+	                      (addr_out == 32'h50F3DFFA) ? st_val : 16'd0;
 	wire        fp_req, fp_we, fp_line, fp_walk; wire [25:2] fp_addr; wire [3:0] fp_be; wire [31:0] fp_wdata;
 	wire [127:0] fp_rdata; wire fp_ack;
 	wire        fpv_req, fpv_ack, fpv_wr, fpv_wfull; wire [31:0] fpv_rdata; wire [127:0] fpv_rline;
@@ -54,10 +75,10 @@ module tb_move16;
 		// bench ran pipe.s with them off and reported the pre-round-2 clocks)
 		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(1), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(TB_LDX), .WALLOC(TB_WALLOC), .BTB(1),   // (rdq2: TB_LDX = 1 tries the late-operand dispatch, CPU040_OPTS bit 7)
 		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(14),
-		.L1_KB(P_L1_KB), .BP(TB_BP), .BP_GH(TB_BPGH)
+		.L1_KB(P_L1_KB), .BP(TB_BP), .BP_GH(TB_BPGH), .BP_NT(TB_BPNT)
 	) dut (
-		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(1'b1), .berr(1'b0),
-		.data_in(16'd0), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),
+		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(bus_ce), .berr(1'b0),
+		.data_in(bus_din), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),
 		.busstate(busstate), .longword(longword), .ipl(3'b111),
 		.snoop_stb(1'b0), .snoop_addr(32'd0),
 		.dc_req(1'b0), .dc_we(1'b0), .dc_addr(32'd0), .dc_ack(),
@@ -215,6 +236,22 @@ module tb_move16;
 	// ---------------------------------------------------------------------------------
 	// the measured window: the program's word writes to $50F3DFF0 on the 16-bit bus
 	// ---------------------------------------------------------------------------------
+	// (bp, 2026-12-12: speculative reads) a READ-SENSITIVE register on the 16-bit bus: a word
+	// read of $50F3DFF4 (or $50F3DFF6: the second half of a longword) returns a counter and advances
+	// it (a FIFO's shape); $50F3DFF8 reads the counter without touching it. move16_asm/bpio.s puts the read behind predicted branches and
+	// checks the counts; a check that fails writes $BADn to $50F3DFF2.
+	always @(posedge clk) begin
+		if (bus_ce && busstate == 2'b10 && (addr_out == 32'h50F3DFF4 || addr_out == 32'h50F3DFF6)) rdcnt <= rdcnt + 16'd1;   // (both halves of a longword read count: a pDMA port's shape)
+		if (bus_ce && busstate == 2'b10 && (addr_out == 32'h50F3DFFC || addr_out == 32'h50F3DFFE)) drv_ptr <= drv_ptr + 13'd1;
+		if (bus_ce && busstate == 2'b11 && addr_out == 32'h50F3DFFA) begin st_val <= data_write; st_cnt <= stflip; end
+		else if (st_cnt > 0) st_cnt <= st_cnt - 1;
+		else if (st_cnt == 0) begin st_val <= st_val ^ 16'h0001; st_cnt <= -1; end
+		if (bus_ce && busstate == 2'b11 && addr_out == 32'h50F3DFF6) $display("  (program note: word %04X written to $50F3DFF6 - e.g. an exception frame's format/vector word)", data_write);
+		if (bus_ce && busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:4] == 12'hBAD) begin
+			$display("FAIL: speculative read check %0d failed, the counter reads %0d", data_write[3:0], rdcnt);
+			$finish;
+		end
+	end
 	integer pass = 0;
 	reg [1023:0] hexfile;
 	reg     win = 0;
@@ -244,6 +281,7 @@ module tb_move16;
 			end
 		end
 		if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:0] == 16'h600D) begin
+			if (rdcnt != 0) $display("SPECREAD: every check passed, the read-sensitive counter reads %0d", rdcnt);
 			// (move16line) the destination holds the source, longword for longword
 			vfail = 0;
 			for (vi = 0; vi < N * 32; vi = vi + 1) begin
@@ -446,6 +484,11 @@ module tb_move16;
 		for (i = 0; i < (1 << 20); i = i + 1) mem[i] = 32'h00000000;
 		for (i = 0; i < 65536; i = i + 1) vram[i] = i;
 		if (!$value$plusargs("hex=%s", hexfile)) hexfile = "move16_asm/move16.hex";   // (2026-12-04: +hex= another program, e.g. pipe.hex)
+		for (i = 0; i < 8192; i = i + 1) drv_mem[i] = 16'h0000;
+		if (!$value$plusargs("drv=%s", drvfile)) drvfile = "move16_asm/driver43.hex";
+		if (!$value$plusargs("iowait=%d", iowait)) iowait = 0;
+		if (!$value$plusargs("stflip=%d", stflip)) stflip = 200;
+		$readmemh(drvfile, drv_mem);
 		$readmemh(hexfile, mem);
 		mem[32'h200] = SRC; mem[32'h201] = DST; mem[32'h202] = N; mem[32'h203] = PASSES;
 		// the source: distinct longwords (RAM: fp byte 1 MB + address)

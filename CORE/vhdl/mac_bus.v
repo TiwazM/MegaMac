@@ -164,7 +164,8 @@ ap040_island #(
 	.PRECISE(CPU040_OPTS[4]),     .SB_MMU(CPU040_OPTS[5]),
 	.BTFN(CPU040_OPTS[6]),        .LDX(CPU040_OPTS[7]),
 	.COPYBACK(CPU040_OPTS[8]),    .BTB(CPU040_OPTS[9]),       // MegaMac M8 round 2: bit 9 = the branch target buffer (831 = 311 + RAS 8 + BTB 512)
-	.BP(CPU040_OPTS[10]),                                     // MegaMac M9 bp (2026-12-12): bit 10 = the branch direction predictor (1983 = 959 + 1024)
+	.BP(CPU040_OPTS[10]),                                     // MegaMac M9 bp (2026-12-12): bit 10 = the branch direction predictor's table (1983 = 959 + 1024)
+	.BP_NT(CPU040_OPTS[11]),                                  // MegaMac bp (2026-12-13): bit 11 = its not-taken GUESS (3007 = the full predictor; off at 1983: the disk driver's open fails with it, M9-bp/bpF-R6)
 	.MISPLIT(1),                    // MegaMac 2026-10-26: Mac OS's word-aligned stack (every push/pop a longword at 2 mod 4) - reads and stores (the FP hang seen with it was the released-FP-op bug in ap040_ea_fetch.v, fixed)
 	.WRITE_BUF(1),
 	.FASTRAM(1),

@@ -706,7 +706,14 @@ verbatim so upstream merges stay easy:
   slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
   slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
 - **Branch direction predictor (bp, 2026-12-12 evening; build M9-bp-R6 from M9-lat2-R6 at +0.111, 86.6k LUTs, 187 BRAM,
-  battery at 16 KB green; NOT on the board yet):** `ap040_inst_fetch.v` parameter `BP` (CPU040_OPTS bit 10 -> `main.vhd`
+  battery at 16 KB green). ON THE BOARD IT FAILS: M9-bp-R6 and the fresh M9-bpF-R6 (+0.194) boot the ROM but the disk's
+  Apple driver's open fails after its install - the ROM's scan, the 19-block driver load, its checksum and the driver's
+  init all run, then no SCSI command of the driver's own reaches the chip, the "?" follows; M9-bpA-R6 (fresh, +0.316, the
+  not-taken guess forced off) BOOTS = the REF candidate; every bench (the battery, the dispatcher-shape bench bptrap.s,
+  the read-sensitive-register bench bpio.s, the differential random run) passes with the guess on - the agent is the
+  not-taken GUESS path, not understood yet (history "2026-12-13"). **Since 2026-12-13 the guess is OPTS bit 11 (`BP_NT`)
+  and OFF on the board: main.vhd 1983 = the table in, the old control flow (clock-identical to lat2); 3007 = the full
+  predictor. Next split: M9-bpC-R6 (no guess for a BTB-marked word), M9-bpD-R6 (forward branches only).** `ap040_inst_fetch.v` parameter `BP` (CPU040_OPTS bit 10 -> `main.vhd`
   1983; island default 1, `BP_GH` 8) - an 8K-entry x two-slot table of 2-bit AGREE counters in block RAM (two
   `ap040_dpram` 8K x 2; 0/1 = the static guess backward-taken/forward-not, 2/3 = against it; gshare with 8 history bits),
   read every clock with the `fpc` REGISTER (never fa/redirect_pc: that path is the critical band), the counters ride in

@@ -107,7 +107,8 @@ module ap040_pipe_core
 	// MegaMac M9 bp (2026-12-12): the branch direction predictor (ap040_inst_fetch.v BP,
 	// decode's guess, EA-fetch's resolution); BP_GH = global history bits (0 = bimodal)
 	parameter         BP                 = 0,
-	parameter         BP_GH              = 0
+	parameter         BP_GH              = 0,
+	parameter         BP_NT              = 0    // (2026-12-13) the not-taken guess itself, ap040_decode.v BP_NT
 )
 (
 	input  clk,
@@ -936,7 +937,7 @@ ap040_inst_fetch #(
 	.bp_cv(eac_o.i.bpv), .bp_ctr(eac_o.i.bpc), .bp_gh(eac_o.i.bph)
 );
 
-ap040_decode #(.HAS_FPU(HAS_FPU), .RAS(RAS), .BTB(BTB), .BTFN(BTFN), .BP(BP)) u_id
+ap040_decode #(.HAS_FPU(HAS_FPU), .RAS(RAS), .BTB(BTB), .BTFN(BTFN), .BP(BP), .BP_NT(BP_NT)) u_id
 (
 	.clk(clk), .nreset(nreset), .ce(ce), .stall_in(ea_stall), .flush(flush_id),
 	.q_v0(q_v0), .q_v1(q_v1), .q_pc0(q_pc0), .q_w0(q_w0), .q_w1(q_w1),

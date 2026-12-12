@@ -58,7 +58,12 @@ module ap040_decode
 	// redirect's fetch) gets the static guess. A guess of NOT taken is the BTFN plumbing (bnt):
 	// no redirect, EA-fetch corrects to the target when it is taken; a BTB-marked word guessed
 	// not taken redirects to next_pc and loses its entry (the fix path). 0: as before.
-	parameter BP = 0
+	parameter BP = 0,
+	// MegaMac bp (2026-12-13): the not-taken GUESS itself (bnt from the table). 0 = the table is read,
+	// carried and updated but ID guesses every Bcc taken as before - the control flow of the old core
+	// (M9-bpA-R6 boots so; with the guess on, bp/bpF boot the ROM but the disk driver's open fails,
+	// cause open: the hunt is in fantasy-mac.md "2026-12-13"). Only with BP = 1.
+	parameter BP_NT = 0
 )
 (
 	input             clk,
@@ -1755,7 +1760,7 @@ always @(posedge clk)
 // an RTS the return-address stack predicts
 // (BTFN) a forward conditional Bcc is guessed not taken: ID does not redirect
 // (BP) ... or by the direction table's counter (an odd target is CL_EXC here, never bnt)
-wire   bnt    = (BP != 0) ? ((d.cls == CL_BCC) && (d.cond != 4'h0) && !bp_tk) :
+wire   bnt    = (BP != 0) ? ((BP_NT != 0) && (d.cls == CL_BCC) && (d.cond != 4'h0) && !bp_tk) :
                 (BTFN != 0) && (BTB == 0) && (d.cls == CL_BCC) && (d.cond != 4'h0) &&
                 (d.btarget > d.pc);
 wire   is_br  = ((d.cls == CL_BCC) && !bnt) || d.cls == CL_BSR || d.cls == CL_DBCC;

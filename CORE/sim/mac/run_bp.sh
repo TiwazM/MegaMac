@@ -7,6 +7,7 @@
 #   BPW=work/bp2 run_bp.sh         the sources copied under work/bp2 instead (a prototype edited there)
 #   BP=0 run_bp.sh                 the island with the direction predictor off (parameter BP)
 #   BPGH=6 run_bp.sh               ... with 6 bits of global history hashed into the index (default 0 = bimodal)
+#   BPNT=0 run_bp.sh               ... the table in, the not-taken guess off (the board's 1983 since 2026-12-13)
 # A private copy of the sources under work/bp/work/rtl (two benches must not hoist the same copy).
 set -e
 cd "$(dirname "$0")"
@@ -26,6 +27,7 @@ open('bp.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') for
 TR=""; V=$W/tb_bp.vvp
 [ -n "$1" ] && TR="-P tb_move16.TRACE=4 -P tb_move16.TRACE_PASS=$1" && V=$W/tb_bp_t$1.vvp
 BPP=""; [ -n "$BP" ] && BPP="-P tb_move16.TB_BP=$BP" && V=${V%.vvp}_bp$BP.vvp
+[ -n "$BPNT" ] && BPP="$BPP -P tb_move16.TB_BPNT=$BPNT" && V=${V%.vvp}_nt$BPNT.vvp
 [ -n "$BPGH" ] && BPP="$BPP -P tb_move16.TB_BPGH=$BPGH" && V=${V%.vvp}_gh$BPGH.vvp
 python3 hoist_iverilog13.py iverilog -g2012 -I $W/work/rtl -DSRC_ADDR=131072 -DDST_ADDR=131072 \
 	-P tb_move16.P_L1_KB=${L1KB:-16} $TR $BPP -o $V tb_move16.sv $W/work/rtl/ap040_pipe_pkg.sv $W/work/rtl/*.v 2>&1 | grep -v "warning\|hoisted" | head -20

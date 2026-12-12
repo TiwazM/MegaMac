@@ -4,6 +4,7 @@
 #   CORE/sim/mac/run_upstream.sh            everything below
 #   CORE/sim/mac/run_upstream.sh benches    only the benches with inline programs
 #   CORE/sim/mac/run_upstream.sh programs   only the assembled programs
+#   UPBP=1 CORE/sim/mac/run_upstream.sh    with the branch direction predictor on (bp, 2026-12-12)
 # Needs iverilog (13 is fine: the core's sources are copied to work/rtl and
 # hoist_iverilog13.py moves the forward-referenced declarations, see run_fdiv_irq.sh)
 # and, for the programs, vasmm68k_mot (vasm from http://www.ibaug.de/vasm/vasm.tar.gz:
@@ -38,6 +39,14 @@ sed -i.bak \
 	-e "s/d.cls = (sh.form == F_PACK) ? CL_PACK : CL_UNPK;/d.cls = cls_t'((sh.form == F_PACK) ? CL_PACK : CL_UNPK);/" \
 	-e "s/d.cls = (op\[11:8\] == 4'h1) ? CL_BSR : CL_BCC;/d.cls = cls_t'((op[11:8] == 4'h1) ? CL_BSR : CL_BCC);/" \
 	$W/rtl/ap040_decode.v && rm -f $W/rtl/ap040_decode.v.bak
+# UPBP=1 (bp, 2026-12-12): the suite with the branch direction predictor on (the core's default is off;
+# the island benches have it on) - the copy's default parameters flipped, gshare with 8 history bits
+if [ -n "$UPBP" ]; then
+	sed -i.bak -e "s/parameter         BP                 = 0,/parameter         BP                 = 1,/" \
+		-e "s/parameter         BP_GH              = 0/parameter         BP_GH              = 8/" \
+		$W/rtl/ap040_pipe_core.v && rm -f $W/rtl/ap040_pipe_core.v.bak
+	grep -q "BP                 = 1" $W/rtl/ap040_pipe_core.v || { echo "UPBP: the BP default was not flipped"; exit 1; }
+fi
 SRC="$R/ap040_pipe_pkg.sv $(ls $W/rtl/*.v)"
 # the hoisting (idempotent): compile the FDIV bench once, which touches every module
 python3 hoist_iverilog13.py iverilog -g2012 -I $R -o $W/hoist.vvp tb_fdiv_irq.sv $SRC > /dev/null

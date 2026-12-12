@@ -7705,6 +7705,14 @@ run_funimp_isl.sh 16/16, run_rand_isl.sh 4 seeds x 3 (no mismatch), fwd.s (+tmo=
 
 Build: **M9-lat2-R6**, `NO_REF_SYNTH=1 REF=M9-l1k16-R6` (incremental implementation from the 16 KB REF's routed
 checkpoint, a fresh synthesis), 28 minutes, WNS +0.312 (REF +0.230), 86.4k LUTs (REF 85.9k), 186 BRAM tiles, the Synth 8-4767
-set identical to the REF's; saved under `~/megamac-builds/M9-lat2-R6` (`patch_firmware.sh save`). NOT on the board yet - to run
-there: boots, Speedometer (the integer average 3.05 and the colour rows on l1k16), the Quake timedemo (122.9 ms a frame on
-l1k16: the code stream from the SDRAM and the L2 hits are where these three items pay), the unstuff (4:54).
+set identical to the REF's; saved under `~/megamac-builds/M9-lat2-R6` (`patch_firmware.sh save`).
+
+**On the board 2026-12-12 (JTAG-loaded 03:40 with Steve's go) = the REF.** Boots to the Finder. Speedometer against the
+l1k16 record (the saved "Macintosh 1211" column): CPU 2.45 (2.46), Graf 0.81 (0.81), Disk 3.25 (3.06), KWhet 10.30 (10.27),
+Dhry 2.13, Towers 2.24, Quicksort 2.20, Bubble 1.87, Queens 1.71, Puzzle 2.46, Permute 2.04, Int. Matrix 3.18, Sieve 2.41 -
+integer average 3.05 = 3.05; FPU FFT 1.02, KWhet 1.31, Matrix 1.19, average 1.18 (1.17); B&W 0.83 (0.80), 2 bit 0.72 (0.71),
+4 bit 1.05 (1.02), 8 bit 1.74 (1.67), 16 bit 2.03 (2.00), Color Ave. 1.27 (1.24). Quake demo1 8.1 -> 8.4 fps (122.9 -> ~119 ms
+a frame, -3 %). Steve: "minimal". The reading: Speedometer's loops and data fit the 16 KB caches since l1-size, so the miss
+path is hardly exercised there; the rows that stream (the colour drawing through the VRAM, the disk copy) and Quake's
+sequential walks show the round. The unstuff (4:54) is still to be run. The lat windows promised 13-35 % per MISS; Quake's
+frame is the renderer's arithmetic with ~1 miss per 10-20 instructions, so 3 % of the frame is consistent with that.

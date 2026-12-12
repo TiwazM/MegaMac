@@ -10,6 +10,7 @@
 #   CORE/sim/mac/run_dmastress.sh            the four cases
 #   CORE/sim/mac/run_dmastress.sh 2 +seed=3  one case: stack 2|4 (mod 4), extra plusargs
 #     (+nodma, +noirq, +nirq=N, +logirq=N, +seed=N; +latlog=N logs every coherency
+#   L1KB=16 run_dmastress.sh                 the island with 16 KB first-level caches (l1-size, 2026-12-11; default 4)
 #     handshake that waited N bus clocks or more - run vvp directly to see those lines)
 set -e
 cd "$(dirname "$0")"
@@ -22,7 +23,7 @@ R=../../rtl_mac/ap040
 d = open('dmastress$1.bin', 'rb').read(); d += bytes(-len(d) % 4)
 open('dmastress$1.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') for i in range(0, len(d), 4)) + '\n')"
 done; rm -f dmastress2.s dmastress4.s )
-python3 hoist_iverilog13.py iverilog -g2012 -I $R -o work/tb_dmastress.vvp tb_dmastress.sv $R/ap040_pipe_pkg.sv $(ls work/rtl/*.v) 2>&1 | grep -v "warning\|hoisted" | head -5
+python3 hoist_iverilog13.py iverilog -g2012 ${L1KB:+-P tb_dmastress.P_L1_KB=$L1KB} -I $R -o work/tb_dmastress.vvp tb_dmastress.sv $R/ap040_pipe_pkg.sv $(ls work/rtl/*.v) 2>&1 | grep -v "warning\|hoisted" | head -5
 run() { timeout 900 vvp work/tb_dmastress.vvp +hex=move16_asm/dmastress$1.hex "${@:2}" | grep -E "^PASS|^FAIL|interrupts:" | head -3; }
 if [ -n "$1" ]; then run "$@"; exit; fi
 for c in "4 +nodma" "4 +noirq" "4" "2 +nodma" "2 +noirq" "2"; do set -- $c

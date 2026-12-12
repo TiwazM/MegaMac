@@ -89,6 +89,10 @@ module ap040_island
 	// a miss (fetch, merge, dirty) instead of draining the store to the island. 0 = drain, 1 = every
 	// miss, 2 = the second touch of a line (2026-12-07: 1 cost Speedometer's Sieve a third).
 	parameter WALLOC      = 2,
+	// MegaMac 2026-12-11 (l1-size): the size of each first-level cache (instruction, data) in KB:
+	// 4 (64 sets, as lifted), 8 or 16 (256 sets, 4 KB a way - the index stays inside the page).
+	// The Quake replay of 2026-12-08 (CORE/quake/README.md) put 16 KB at 12 % of a frame.
+	parameter L1_KB       = 4,
 	// MegaMac M8 (if-room, 2026-12-07): 0 = the fetch request ignores EA-fetch's redirect-soon hold
 	// (the data answer reached IF's registers through it). Tried and withdrawn the same evening:
 	// tb_dmastress "2 +dma+irq" hung at $BA1C with an interrupt pending (a fetch started in the gap
@@ -778,6 +782,7 @@ ap040_pipe_tg68k_compat #(
 	.AP040_MACBUS(MACBUS),
 	.AP040_ST_ACC(ST_ACC),
 	.AP040_WALLOC(WALLOC),
+	.AP040_L1_KB(L1_KB),
 	.AP040_IF_SOON(IF_SOON),
 	.AP040_RDQ(RDQ)
 ) core (

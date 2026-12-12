@@ -233,7 +233,8 @@ architecture synthesis of main is
 
    component mac_bus is
       generic (
-         CPU040_OPTS : integer := 959
+         CPU040_OPTS : integer := 959;
+         L1_KB       : integer := 4
       );
       port (
          clk          : in  std_logic;
@@ -414,7 +415,8 @@ begin
 
    i_cpu_wrapper : mac_bus
       generic map (
-         CPU040_OPTS => 959   -- M8 round 5 item B (2026-12-06): 831 + LDX (128) = the late-operand dispatch over the read queue; round 2: 311 + RAS (8) + BTB (512)
+         CPU040_OPTS => 959,  -- M8 round 5 item B (2026-12-06): 831 + LDX (128) = the late-operand dispatch over the read queue; round 2: 311 + RAS (8) + BTB (512)
+         L1_KB       => 16    -- l1-size (2026-12-11): 16 KB instruction + 16 KB data first-level caches (4 KB a way, 256 sets; 4 = the lifted size)
       )
       port map (
          clk          => clk_main_i,

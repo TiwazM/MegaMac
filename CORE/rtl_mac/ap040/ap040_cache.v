@@ -5,6 +5,10 @@
 //                                                                          //
 // 4KB per side: 64 sets x 4 ways x 16 byte lines, physically tagged        //
 // (sits between the MMU and the 16-bit bus adapter). Write-through, no    //
+// MegaMac 2026-12-11 (l1-size): L1_KB = 8 / 16 give 128 / 256 sets a side //
+// (the index stays inside the 4 KB page offset; the tags stay [31:10]), and //
+// the per-row state - valid, round-robin, dirty - lives in block RAM for   //
+// every size (see "storage"), with one flop a set for the dirty summary.   //
 // write-allocate: every store goes to memory, so no dirty state ever      //
 // exists and CPUSH degenerates to CINV -- unless COPYBACK is set: then a  //
 // store hit on a copyback page stays in the line (dirty) until the line  //
@@ -22,7 +26,8 @@
 //                                                                          //
 // Storage: line data in one synchronous RAM (2 banks x 1024 longwords),    //
 // tags in one wide synchronous RAM row per {bank, set} (4 ways of 22       //
-// bits), valid bits in flip-flops for single-cycle invalidation.           //
+// bits), valid bits in flip-flops for single-cycle invalidation (MegaMac   //
+// l1-size: in block RAM since 2026-12-11, see "storage" below).            //
 //--------------------------------------------------------------------------//
 
 `include "ap040_defs.svh"
@@ -73,7 +78,14 @@ module ap040_cache
 	// such store fetched a line and evicted a dirty one where the drain took ~5 clocks. The second
 	// push into a frame line allocates (the frames stay cached as with 1); a stride that touches a
 	// line once drains as it always did.
-	parameter WALLOC = 0
+	parameter WALLOC = 0,
+	// MegaMac 2026-12-11 (l1-size): the size of EACH side (instruction and data) in KB: 4 (64
+	// sets, as lifted), 8 (128 sets) or 16 (256 sets = 4 KB a way, the largest index that stays
+	// inside the 4 KB page offset, so the caches stay virtually indexed without aliasing).
+	// Everything keyed on the set index follows SB below; the tags stay address bits [31:10]
+	// (a 16 KB cache carries bits 11:10 in the index and the tag both), so the fast paths'
+	// ptag ports and the push address are unchanged.
+	parameter L1_KB = 4
 )
 (
 	input             clk,
@@ -246,6 +258,10 @@ module ap040_cache
 // can spare the ways that must survive it.
 localparam TAGW = 22;
 localparam ROWW = 2 + 4 + 4*TAGW;
+// MegaMac (l1-size): the set index width, the row index {bank, set} width, the sets a side
+localparam SB    = (L1_KB >= 16) ? 8 : (L1_KB >= 8) ? 7 : 6;
+localparam RB    = SB + 1;
+localparam NSETS = 1 << SB;
 
 // One data RAM per way, each {bank, set, word}: reading all four at once
 // lets the hit be served in the same cycle the tag compare resolves, so a
@@ -258,14 +274,14 @@ localparam ROWW = 2 + 4 + 4*TAGW;
 // store merges both longwords in its first C_PASS clock, two writes, one into each half -
 // the second-word states C_LOOK2 / C_MERGE2 of MISLINE are gone (one clock each, and the
 // store behind a misaligned one waited for it). Same total bits.
-(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata0e [0:255];
-(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata0o [0:255];
-(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata1e [0:255];
-(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata1o [0:255];
-(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata2e [0:255];
-(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata2o [0:255];
-(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata3e [0:255];
-(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata3o [0:255];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata0e [0:(1<<(SB+2))-1];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata0o [0:(1<<(SB+2))-1];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata1e [0:(1<<(SB+2))-1];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata1o [0:(1<<(SB+2))-1];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata2e [0:(1<<(SB+2))-1];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata2o [0:(1<<(SB+2))-1];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata3e [0:(1<<(SB+2))-1];
+(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] cdata3o [0:(1<<(SB+2))-1];
 
 wire [ROWW-1:0] tag_q;
 reg  [31:0] cq0e, cq0o, cq1e, cq1o, cq2e, cq2o, cq3e, cq3o;
@@ -279,13 +295,13 @@ wire [31:0] data_q3 = rd_odd ? cq3o : cq3e, data_h3 = rd_odd ? cq3e : cq3o;
 // RAM control (driven combinationally from the FSM state so the arrays
 // infer as block RAM: no resets, enable-gated synchronous reads)
 wire        tag_we;
-wire  [6:0] tag_ridx, tag_widx;
+wire [SB:0] tag_ridx, tag_widx;
 wire [ROWW-1:0] tag_wdat;
 wire        inv_we;              // port B: store invalidation
 wire        inv_wren;            // port B write strobe (snoops free-run)
-wire  [6:0] inv_idx;
+wire [SB:0] inv_idx;
 wire        cd_rd_en;
-wire  [8:0] cd_ridx, cd_widx;
+wire [SB+2:0] cd_ridx, cd_widx;  // {bank, set, word[1:0]}
 wire  [3:0] cd_we;               // one per way
 wire [31:0] cd_wdat;
 wire  [3:0] cd_we2;              // (mis-one) the misaligned store's second longword, the other half
@@ -293,26 +309,27 @@ wire [31:0] cd_wdat2;
 wire        cd_pair;             // (mis-one) the read wants words k and k + 1 (a lookup)
 // the halves' indices: the odd one of the pair sits at {.., word[1]}, the even one at
 // {.., word[1] | word[0]} when a pair is wanted (k = 1 -> word 2), else at {.., word[1]}
-wire  [7:0] cd_rie = {cd_ridx[8:2], cd_ridx[1] | (cd_ridx[0] & cd_pair)};
-wire  [7:0] cd_rio = cd_ridx[8:1];
-wire  [7:0] cd_wi  = cd_widx[8:1];
-wire  [7:0] cd_wi2 = {cd_widx[8:2], cd_widx[1] | cd_widx[0]};   // word k + 1, in the other half
+wire [SB+1:0] cd_rie = {cd_ridx[SB+2:2], cd_ridx[1] | (cd_ridx[0] & cd_pair)};
+wire [SB+1:0] cd_rio = cd_ridx[SB+2:1];
+wire [SB+1:0] cd_wi  = cd_widx[SB+2:1];
+wire [SB+1:0] cd_wi2 = {cd_widx[SB+2:2], cd_widx[1] | cd_widx[0]};   // word k + 1, in the other half
 // ONE write port per half (two write statements, even to different halves, made Vivado build
 // the arrays out of LUTs: 345k of them, build M8-r4 of 2026-12-05 17:39): the even half takes
 // the first word when it is even, else the second; the odd half the other way round
 wire  [3:0] cd_wee = cd_widx[0] ? cd_we2 : cd_we;
 wire  [3:0] cd_weo = cd_widx[0] ? cd_we  : cd_we2;
-wire  [7:0] cd_wie = cd_widx[0] ? cd_wi2 : cd_wi;
-wire  [7:0] cd_wio = cd_widx[0] ? cd_wi  : cd_wi2;
+wire [SB+1:0] cd_wie = cd_widx[0] ? cd_wi2 : cd_wi;
+wire [SB+1:0] cd_wio = cd_widx[0] ? cd_wi  : cd_wi2;
 wire [31:0] cd_wde = cd_widx[0] ? cd_wdat2 : cd_wdat;
 wire [31:0] cd_wdo = cd_widx[0] ? cd_wdat  : cd_wdat2;
 
 // Reads free-run: the address is held for the whole request, so a stalled
 // ce simply re-reads the same row.  Only the writes are ce-gated.
-ap040_dpram #(7, ROWW) ctag_ram
+wire [SB:0] ta_addr = tag_we ? tag_widx : tag_ridx;   // (l1-size) port A's address: the tag row and the dirty row read together
+ap040_dpram #(RB, ROWW) ctag_ram
 (
 	.clock     (clk),
-	.address_a (tag_we ? tag_widx : tag_ridx),
+	.address_a (ta_addr),
 	.data_a    (tag_wdat),
 	.wren_a    (ce & tag_we),
 	.q_a       (tag_q),
@@ -383,9 +400,9 @@ wire  [2:0] write_tail = (c_size == `AP040_SZ_B) ? 3'd0 :
 wire        write_cross_line = ({1'b0, c_addr[3:0]} +
                                  {2'd0, write_tail}) > 5'd15;
 
-wire  [5:0] a_set  = c_addr[9:4];
+wire [SB-1:0] a_set = c_addr[SB+3:4];
 wire [21:0] a_tag  = c_addr[31:10];
-wire  [6:0] a_row  = {c_instr, a_set};
+wire [SB:0] a_row  = {c_instr, a_set};
 
 // cacheable read acceptance out of idle (shared with the tag RAM read)
 wire rd_accept;
@@ -412,11 +429,10 @@ localparam C_LRD   = 4'd14;  // (move16line) a line read hit: longwords 1..3 are
 localparam C_MERGEL = 4'd15; // (move16line) a line store hit: longwords 1..3 merge
 localparam C_WALGO  = 4'd12; // (walloc) after the victim's push: start the store's line fill
 
-// (COPYBACK) Dirty bits, one per data-bank line.  A row clear spares the
-// dirty ways (vb_keep): a dirty line is only ever dropped after it has been
-// pushed.  Only the DDR3 board's lines can be dirty (the wrapper's window),
-// and nothing but the CPU writes that memory, so a snoop never names one.
-reg   [3:0] db [0:63];
+// (COPYBACK) Dirty bits, one per data-bank line (MegaMac l1-size: in the dirty RAM below, dq_eff;
+// a row clear leaves the dirty ways EFFECTIVELY valid - the lookup takes valid | dirty - so a dirty
+// line is only ever dropped after it has been pushed).  Only the DDR3 board's lines can be dirty
+// (the wrapper's window), and nothing but the CPU writes that memory, so a snoop never names one.
 // The push sequence (C_PUSH): the ways in p_mask of data-bank set p_set,
 // lowest first.  For each: four longwords read from the data RAM into
 // pbuf (p_ph 0), then written to memory one at a time on the master side
@@ -426,9 +442,10 @@ localparam P_IDLE  = 2'd0;   // back to C_IDLE (the held request is re-examined)
 localparam P_LOOK  = 2'd1;   // back to C_LOOK (a miss whose victim was dirty)
 localparam P_SWEEP = 2'd2;   // back to C_SWEEP (CINV/CPUSH, the same row)
 localparam P_WAL   = 2'd3;   // (walloc) on to the store's line fill (C_WALGO)
-reg   [5:0] p_set;
+reg [SB-1:0] p_set;
 reg   [3:0] p_mask;
 reg   [1:0] p_way;
+reg         p_mload;    // (l1-size) p_mask/p_way are loaded from the set's dirty row in the push's first clock
 reg         p_ph;
 reg   [2:0] p_rb;
 reg   [1:0] p_wb;
@@ -454,15 +471,15 @@ reg  [31:0] dr_addr;
 reg  [31:0] dr_wdata;
 reg   [1:0] dr_size;
 reg   [2:0] dr_fc;
-reg   [6:0] sweep_cnt;
+reg  [SB:0] sweep_cnt;
 reg         sweep_all;   // reset sweep clears both banks
 reg         sweep_vram;  // MegaMac (blit-sweep): this sweep drops the VRAM lines only
-reg         vs_ph;       // ... its phase: 0 the row's tags are being read, 1 the clear
+reg         vs_rdy;      // ... (l1-size) the row sweep_cnt's state stands at the RAM outputs: clear it this clock
 reg         winv_pend;   // a store still owes its second-line invalidate
-reg   [5:0] winv_set2;
+reg [SB-1:0] winv_set2;
 reg         store_inv_lost;  // a store invalidate that a snoop displaced
-reg   [5:0] store_inv_set;
-reg   [6:0] r_row;
+reg [SB-1:0] store_inv_set;
+reg  [SB:0] r_row;
 reg  [21:0] r_tag;
 reg   [3:0] r_word;              // {word[1:0]} of the request, plus bank/way
 reg   [1:0] r_way;
@@ -490,57 +507,189 @@ assign c_rline = rline_r;
 
 // Valid bits (findings/copyback/plan.md S1).  The row's valid field is
 // still written, but nothing reads it: the lookup takes the valid bits
-// from these flip-flops, which take exactly the row's writes -- port A's
-// tag write, and port B's row clear, which wins in the same edge as it does
-// in the RAM -- and are read like the row, registered on port A's address
-// and old data on a collision (dpram's rdw_mixed OLD_DATA).  In flops, a
-// clear can spare ways: vb_keep names the ways a row clear leaves valid --
-// the dirty lines (COPYBACK), which are only dropped after a push.
-// (S1b) The round-robin victim pointer lives beside them, since port B no
-// longer zeroes the row: a row clear resets it, as the zero row did.
-reg  [3:0] vb [0:127];
-reg  [3:0] vq;
-reg  [1:0] rrb [0:127];
-reg  [1:0] rq;
-wire [3:0] vb_keep = ((COPYBACK != 0) && !inv_idx[6]) ? db[inv_idx[5:0]] : 4'd0;
-// MegaMac 2026-11-14 (blit-sweep): the VRAM sweep's clear of row sweep_cnt - the ways whose
-// tag lies in the VRAM window (address bits 31:21 = $7C8 = tag bits 21:11) and that are not
-// dirty; port A reads the row in the sweep's first phase (tag_ridx), the clear waits while a
-// snoop has the valid bits (inv_wren)
-wire        vs_we    = ce && (cst == C_SWEEP) && sweep_vram && vs_ph && !inv_wren;
+// from a state RAM of its own (vst_ram: {rr, valid} a row), which takes
+// exactly the row's writes -- port A's tag write, and port B's row clear,
+// which wins in the same edge -- and is read like the row, registered on
+// port A's address and old data on a collision (dpram's rdw_mixed OLD_DATA).
+// MegaMac 2026-12-11 (l1-size): the valid bits, the round-robin pointer and the dirty bits were
+// flop arrays indexed by the row (vb/rrb 128 x 6, db 64 x 4) with read muxes at every site that
+// needs them; at 256 sets that is 4,000 flops behind 512:1 muxes next to the hot lookups - what
+// broke M8-r3's timing (atc-64, history 2026-12-05), hence the atc-rows rule: no flop arrays
+// indexed by the set. Now:
+//   * vst_ram {rr[1:0], valid[3:0]}: port A reads the row the tag RAM reads (ta_addr) and writes
+//     with the tag write (C_TAGW, the sweep's clear) and the VRAM sweep's clear; port B is the row
+//     clear (inv). Both ports writing one row in one edge would be undefined on silicon: the
+//     clear wins as before - port A writes the zero row and port B is held off (vst_coll).
+//   * dst_ram {dirty[3:0]} a data-bank set: port A reads along with the tag row (dq_raw), port B
+//     takes the FSM's ONE dirty write a clock (a merge, a push's clear, C_TAGW, the sweep's zero).
+//     The RAM shows a write a clock after the edge, so dq_eff bypasses the write of the edge
+//     before when it was to the row read (the push's clear in the clock C_LOOK re-judges the
+//     victim; the merge of the store before in the st-acc chain).
+//   * dsum: ONE flop a set, "the set has a dirty way" (|dirty), for the sites that need the dirty
+//     bits in the request's own clock (need_push on the request's set and the next, the walker's
+//     wk_push, sweep_push): the one flop array indexed by the set, a bit wide, read where the
+//     old db read four bits - the same depth. The push loads its mask from the row (p_mload).
+//   * A row clear used to SPARE the dirty ways (vb_keep). Now it clears the raw valid bits, and
+//     the lookup takes valid | dirty (vq_eff): a dirty way stays effectively valid until it is
+//     pushed, and the next tag write of its row re-raises its raw bit (val_next). The fast paths
+//     (g_ifp / g_dfp) read copies of the raw valid bits and so miss such a way: the slow path
+//     serves it. A dirty neighbour in a snooped row is dropped at its push instead of staying
+//     valid and clean - the one behavioural difference, and a rare one.
+//   * The fast paths' copies (ivc, dvc1, dvc2: one write port, one read port each) take the main
+//     RAM's writes in order through one stream (cw_*): a row clear at once, a port-A write at
+//     once when no clear lands in the same clock, else from a two-entry hold in the clock(s)
+//     after (a held fill validation is a safe miss meanwhile; the CINV sweep stalls while a
+//     write is held, the VRAM sweep's writes pause by themselves behind a clear). A clear
+//     zeroes a held write of its row, as it wins in the main RAM.
+//   * The reset sweep zeroes the RAMs (the FPGA starts them zeroed; a warm reset leaves old
+//     rows); the fast paths answer nothing while it runs (sweep_all).
+reg  [SB:0] dq_rowb;   // the row port A read in the edge before: what tag_q, vq and dq_raw show
+wire  [3:0] vq, dq_raw, dq_eff, vq_eff;
+wire  [1:0] rq;
+wire        dw_we;                 // the FSM's dirty write (port B of dst_ram)
+wire [SB-1:0] dw_row;
+wire  [3:0] dw_val;
+reg         dwq_v;                 // ... the one of the edge before, for the bypass
+reg [SB-1:0] dwq_row;
+reg   [3:0] dwq_val;
+wire  [5:0] vst_a_q, vst_b_q;
+wire [SB:0] vst_a_addr, vst_b_addr;
+wire        vst_a_we, vst_b_we;
+wire  [5:0] vst_a_data;
+wire  [3:0] vqB = vst_b_q[3:0];    // (the VRAM sweep's read of the next row, port B)
+wire  [1:0] rqB = vst_b_q[5:4];
+wire  [3:0] val_next;              // declared ahead: the tag write's valid field (defined with tags_next)
+// the VRAM sweep (sweep_vram): one row a clock, pipelined - the tag RAM and the dirty RAM read row
+// vs_next on port A, the valid RAM reads it on port B (when no clear takes the port), and the row
+// whose state stands at the outputs (vs_rdy: sweep_cnt) is written on port A with its VRAM ways
+// cleared; 2^SB + 1 clocks in all (two clocks a row before: 3 us at 64 sets, 12 us at 256)
+wire        vs_act   = (cst == C_SWEEP) && sweep_vram;
+wire [SB:0] vs_next  = vs_rdy ? (sweep_cnt + 1'b1) : sweep_cnt;
+wire        vs_wr    = ce && vs_act && vs_rdy;
+// the ways of row sweep_cnt whose tag lies in the VRAM window (address bits 31:21 = $7C8 = tag bits
+// 21:11) and that are not dirty
 wire  [3:0] vs_match = {tag_q[87:77] == 11'h7C8, tag_q[65:55] == 11'h7C8,
                         tag_q[43:33] == 11'h7C8, tag_q[21:11] == 11'h7C8} &
-                       ~((COPYBACK != 0) ? db[sweep_cnt[5:0]] : 4'd0);
-integer vbk;
+                       ~((COPYBACK != 0) ? dq_eff : 4'd0);
+assign vst_a_addr = vs_act ? sweep_cnt : ta_addr;
+wire        vst_coll = inv_wren && (inv_idx == vst_a_addr);   // the clear wins the row
+assign vst_a_we   = (ce & tag_we) | vs_wr;
+assign vst_a_data = vst_coll ? 6'd0 :
+                    vs_wr ? {rqB, vqB & ~vs_match} :
+                    (cst == C_SWEEP) ? 6'd0 : {rq + 2'd1, val_next};
+assign vst_b_addr = inv_wren ? inv_idx : vs_next;
+assign vst_b_we   = inv_wren && !(vst_a_we && vst_coll);
+ap040_dpram #(RB, 6) vst_ram
+(
+	.clock     (clk),
+	.address_a (vst_a_addr),
+	.data_a    (vst_a_data),
+	.wren_a    (vst_a_we),
+	.q_a       (vst_a_q),
+	.address_b (vst_b_addr),
+	.data_b    (6'd0),
+	.wren_b    (vst_b_we),
+	.q_b       (vst_b_q)
+);
+assign vq = vst_a_q[3:0];
+assign rq = vst_a_q[5:4];
+ap040_dpram #(SB, 4) dst_ram
+(
+	.clock     (clk),
+	.address_a (ta_addr[SB-1:0]),
+	.data_a    (4'd0),
+	.wren_a    (1'b0),
+	.q_a       (dq_raw),
+	.address_b (dw_row),
+	.data_b    (dw_val),
+	.wren_b    (dw_we),
+	.q_b       ()
+);
 always @(posedge clk) begin
 	if (!nreset) begin
-		for (vbk = 0; vbk < 128; vbk = vbk + 1) begin
-			vb[vbk]  <= 4'd0;
-			rrb[vbk] <= 2'd0;
-		end
+		dq_rowb <= 0; dwq_v <= 1'b0; dwq_row <= 0; dwq_val <= 4'd0; vs_rdy <= 1'b0;
 	end else begin
-		if (ce & tag_we) begin
-			vb[tag_widx]  <= tag_wdat[91:88];
-			rrb[tag_widx] <= tag_wdat[93:92];
-		end
-		if (inv_wren) begin
-			vb[inv_idx]  <= vb[inv_idx] & vb_keep;
-			rrb[inv_idx] <= 2'd0;
-		end
-		else if (vs_we) vb[sweep_cnt[5:0]] <= vb[sweep_cnt[5:0]] & ~vs_match;   // MegaMac (blit-sweep)
+		dq_rowb <= ta_addr;
+		dwq_v   <= dw_we; dwq_row <= dw_row; dwq_val <= dw_val;
+		// the VRAM sweep's read of row vs_next landed (port B was free) and still names sweep_cnt
+		// (a clock without ce leaves sweep_cnt where the read ran one on: read again)
+		vs_rdy  <= vs_act && !inv_wren && (ce || !vs_rdy);
 	end
-	vq <= vb[tag_we ? tag_widx : tag_ridx];
-	rq <= rrb[tag_we ? tag_widx : tag_ridx];
 end
+assign dq_eff = (dwq_v && (dwq_row == dq_rowb[SB-1:0])) ? dwq_val : dq_raw;
+wire  [3:0] dq_b = ((COPYBACK != 0) && !dq_rowb[SB]) ? dq_eff : 4'd0;   // the data bank's dirty ways of the row read
+assign vq_eff = vq | dq_b;
+// the dirty summary: one flop a set
+reg [NSETS-1:0] dsum;
+always @(posedge clk) begin
+	if (!nreset) dsum <= {NSETS{1'b0}};
+	else if (dw_we) dsum[dw_row] <= |dw_val;
+end
+// the fast paths' copies of the valid bits: the write stream (see above)
+reg         ch0_v, ch1_v;
+reg  [SB:0] ch0_row, ch1_row;
+reg   [3:0] ch0_val, ch1_val;
+wire        cw_inv   = vst_b_we;
+wire        cw_pa    = vst_a_we;
+wire        cw_stall = ch0_v;
+wire        cw_we    = cw_inv | ch0_v | cw_pa;
+wire [SB:0] cw_row   = cw_inv ? vst_b_addr : ch0_v ? ch0_row : vst_a_addr;
+wire  [3:0] cw_val   = cw_inv ? 4'd0 : ch0_v ? ch0_val : vst_a_data[3:0];
+wire  [3:0] pa_val   = (cw_inv && (vst_a_addr == vst_b_addr)) ? 4'd0 : vst_a_data[3:0];
+always @(posedge clk) begin
+	if (!nreset) begin
+		ch0_v <= 1'b0; ch1_v <= 1'b0; ch0_row <= 0; ch1_row <= 0; ch0_val <= 4'd0; ch1_val <= 4'd0;
+	end
+	else if (cw_inv) begin
+		// the clear went out: the held writes stay (zeroed if of its row), a port-A write queues behind them
+		if (ch0_v && (ch0_row == vst_b_addr)) ch0_val <= 4'd0;
+		if (ch1_v && (ch1_row == vst_b_addr)) ch1_val <= 4'd0;
+		if (cw_pa) begin
+			if (!ch0_v)      begin ch0_v <= 1'b1; ch0_row <= vst_a_addr; ch0_val <= pa_val; end
+			else if (!ch1_v) begin ch1_v <= 1'b1; ch1_row <= vst_a_addr; ch1_val <= pa_val; end
+			// (both held: this one is lost - a fill's validation the copies miss until the row is
+			// written again, a slow-path hit meanwhile; the sweeps never get here, they stall on ch0_v)
+`ifndef SYNTHESIS
+			else $display("%0t ap040_cache: the fast paths' copy write for row %h is dropped (two held)", $time, vst_a_addr);
+`endif
+		end
+	end
+	else begin
+		// the head (if any) went out, else the port-A write did
+		ch0_v <= ch1_v; ch0_row <= ch1_row; ch0_val <= ch1_val;
+		ch1_v <= 1'b0;
+		if (ch0_v && cw_pa) begin
+			if (ch1_v) begin ch1_v <= 1'b1; ch1_row <= vst_a_addr; ch1_val <= vst_a_data[3:0]; end
+			else       begin ch0_v <= 1'b1; ch0_row <= vst_a_addr; ch0_val <= vst_a_data[3:0]; end
+		end
+	end
+end
+`ifndef SYNTHESIS
+// the benches' probes (tb_dmastress, tb_stale, tb_move16, ...): shadows of the raw valid bits and
+// the dirty bits as flop arrays, written with the RAMs
+reg   [3:0] vb [0:(1<<RB)-1];
+reg   [3:0] db [0:NSETS-1];
+wire  [3:0] vb_keep = 4'd0;
+integer shk;
+initial begin
+	for (shk = 0; shk < (1<<RB); shk = shk + 1) vb[shk] = 4'd0;
+	for (shk = 0; shk < NSETS; shk = shk + 1) db[shk] = 4'd0;
+end
+always @(posedge clk) begin
+	if (vst_a_we) vb[vst_a_addr] <= vst_a_data[3:0];
+	if (vst_b_we) vb[vst_b_addr] <= 4'd0;
+	if (dw_we) db[dw_row] <= dw_val;
+end
+`endif
 
 wire [21:0] t_w0 = tag_q[21:0];
 wire [21:0] t_w1 = tag_q[43:22];
 wire [21:0] t_w2 = tag_q[65:44];
 wire [21:0] t_w3 = tag_q[87:66];
-wire v_w0 = vq[0];
-wire v_w1 = vq[1];
-wire v_w2 = vq[2];
-wire v_w3 = vq[3];
+wire v_w0 = vq_eff[0];   // (l1-size) valid | dirty
+wire v_w1 = vq_eff[1];
+wire v_w2 = vq_eff[2];
+wire v_w3 = vq_eff[3];
 wire h0 = v_w0 && (t_w0 == r_tag);
 wire h1 = v_w1 && (t_w1 == r_tag);
 wire h2 = v_w2 && (t_w2 == r_tag);
@@ -683,8 +832,8 @@ reg        st_chk;
 reg        st_flow;
 reg        st_snooped;
 wire       wr_accept_upd;
-wire       snoop_st_row_acc  = s_stb && (s_addr[9:4] == a_set);
-wire       snoop_st_row_pass = s_stb && (s_addr[9:4] == r_row[5:0]);
+wire       snoop_st_row_acc  = s_stb && (s_addr[SB+3:4] == a_set);
+wire       snoop_st_row_pass = s_stb && (s_addr[SB+3:4] == r_row[SB-1:0]);
 // Posted store: the store's operands are latched at acceptance (every
 // store latches them; the merge reads r_wdata too), st_posted marks a
 // C_PASS whose store has already been acknowledged, and the master
@@ -699,7 +848,7 @@ reg        st_lat;     // (st-acc) a store is latched in r_*: the pass uses them
 // (the next store's data read and this merge's write meet at one edge of the arrays)
 reg        mw_v, mw2_v;
 reg  [1:0] mw_way;
-reg  [7:0] mw_a, mw2_a;   // {set, word}
+reg [SB+1:0] mw_a, mw2_a;   // {set, word}
 reg [31:0] mw_d, mw2_d;
 reg        r_cb;       // (COPYBACK) the update-path store is to a copyback page
 reg [31:0] r_wdata;
@@ -719,8 +868,8 @@ assign post_busy = st_posted | dr_active | (cst == C_PUSH) | sweep_push;
 // mid-change (mixed-port read-during-write is DONT_CARE on silicon),
 // and the refill is always safe.  Both flags are set free-running --
 // the snoop is -- and consumed/cleared in the ce domain.
-wire snoop_fill_row = s_stb && !r_bank && (s_addr[9:4] == r_row[5:0]);
-wire snoop_look_row = s_stb && !c_instr && (s_addr[9:4] == a_set);
+wire snoop_fill_row = s_stb && !r_bank && (s_addr[SB+3:4] == r_row[SB-1:0]);
+wire snoop_look_row = s_stb && !c_instr && (s_addr[SB+3:4] == a_set);
 reg  fill_snooped, look_snooped;
 always @(posedge clk) begin
 	if (!nreset) begin
@@ -782,7 +931,7 @@ reg  err_hold;
 // stale line cannot be re-hit in the window.
 reg        pass_ci_chk;   // first C_PASS cycle of a CI read: tags valid
 reg        ci_inv_pend;   // a CI hit awaits its row invalidate
-reg  [6:0] ci_inv_row;
+reg [SB:0] ci_inv_row;
 
 // While a posted store drains, the master side is the latched store:
 // the core has dropped its request and may already present the next
@@ -814,7 +963,7 @@ assign m_size  = dr_active   ? dr_size :
                  push_out    ? `AP040_SZ_L :
                  fill_active ? `AP040_SZ_L : (st_held ? r_size : c_size);
 assign m_addr  = dr_active   ? dr_addr :
-                 push_out    ? {p_tag, p_set, p_wb, 2'b00} :
+                 push_out    ? {p_tag, p_set[5:0], p_wb, 2'b00} :   // (l1-size: the tag carries the set's bits above 9)
                  fill_active ? {r_addr[31:4], r_beat, 2'b00}
                              : (st_held ? r_addr : c_addr);
 assign m_wdata = dr_active ? dr_wdata : push_out ? pbuf_w : (st_held ? r_wdata : c_wdata);
@@ -834,7 +983,7 @@ assign c_rdata = pass_active ? m_rdata : rdata_r;
 // dirty line of its set (or of the next set, crossing the line).  Before it
 // is accepted, the dirty ways of that set are pushed; the request is still
 // held, and C_IDLE looks at it again with the set clean.
-wire  [5:0] c_set2   = c_addr[9:4] + 6'd1;
+wire [SB-1:0] c_set2 = a_set + 1'b1;
 // (COPYBACK) the walker's descriptor in a set with dirty ways: C_WLOOK
 // reads the set's tags, and only a dirty way holding the descriptor's own
 // line is pushed (the 68040 looks the line up; a dirty neighbour stays).
@@ -842,28 +991,30 @@ wire  [5:0] c_set2   = c_addr[9:4] + 6'd1;
 // walker's request goes out (wk_pend falls).
 reg         wk_chk;
 reg         wl_ph;
-wire  [5:0] wk_set   = wk_addr[9:4];
-wire        wk_push  = (COPYBACK != 0) && wk_pend && (db[wk_set] != 4'd0) && !wk_chk;
+wire [SB-1:0] wk_set = wk_addr[SB+3:4];
+// (l1-size) the dirty summary serves the sites that ask in the request's own clock (dsum)
+wire        wk_push  = (COPYBACK != 0) && wk_pend && dsum[wk_set] && !wk_chk;
 assign      wk_wait  = (COPYBACK != 0) && wk_pend &&
-                       (((db[wk_set] != 4'd0) && !wk_chk) || (cst == C_WLOOK) || (cst == C_PUSH));
-wire  [3:0] wl_match = {db[p_set][3] && (t_w3 == wk_addr[31:10]),
-                        db[p_set][2] && (t_w2 == wk_addr[31:10]),
-                        db[p_set][1] && (t_w1 == wk_addr[31:10]),
-                        db[p_set][0] && (t_w0 == wk_addr[31:10])};
+                       ((dsum[wk_set] && !wk_chk) || (cst == C_WLOOK) || (cst == C_PUSH));
+// (C_WLOOK's second clock: the row read at p_set stands at the outputs - tags and dirty bits)
+wire  [3:0] wl_match = {dq_eff[3] && (t_w3 == wk_addr[31:10]),
+                        dq_eff[2] && (t_w2 == wk_addr[31:10]),
+                        dq_eff[1] && (t_w1 == wk_addr[31:10]),
+                        dq_eff[0] && (t_w0 == wk_addr[31:10])};
 assign      sweep_busy = (COPYBACK != 0) && (cst == C_SWEEP);
-wire  [3:0] c_d1     = db[c_addr[9:4]];
-wire  [3:0] c_d2     = db[c_set2];
+wire        c_d1     = dsum[a_set];
+wire        c_d2     = dsum[c_set2];
 wire        bp_acc   = c_write ? !st_upd_ok : (bypass && !c_instr);
 wire        need_push = (COPYBACK != 0) && (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
                         c_req && !ack_r && !err_hold && !dr_active && !walk_busy && bp_acc &&
-                        ((c_d1 != 4'd0) || (write_cross_line && (c_d2 != 4'd0)));
-wire  [5:0] np_set   = (c_d1 != 4'd0) ? c_addr[9:4] : c_set2;
-wire  [3:0] np_mask  = (c_d1 != 4'd0) ? c_d1 : c_d2;
+                        (c_d1 || (write_cross_line && c_d2));
+wire [SB-1:0] np_set = c_d1 ? a_set : c_set2;
+// (the push's mask is loaded from the set's row in its first clock: p_mload)
 // CINV/CPUSH of the data cache: a row with dirty ways is pushed before the
 // sweep clears it (findings/copyback/plan.md revision 3: CINV as well)
 assign      sweep_push = (COPYBACK != 0) && (cst == C_SWEEP) && !sweep_all && !sweep_vram &&
-                         !sweep_cnt[6] && cinv_dc &&
-                         (db[sweep_cnt[5:0]] != 4'd0);
+                         !sweep_cnt[SB] && cinv_dc &&
+                         dsum[sweep_cnt[SB-1:0]];
 
 assign rd_accept = (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
                    c_req && !ack_r && !c_write && !bypass && !ci_inv_pend;
@@ -892,7 +1043,7 @@ assign wr_accept_upd = ((cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_r
 
 // a push reads its set's tags (the way's address) through port A
 assign tag_ridx  = ((cst == C_PUSH) || (cst == C_WLOOK)) ? {1'b0, p_set} :
-                   ((cst == C_SWEEP) && sweep_vram) ? sweep_cnt :         // MegaMac (blit-sweep)
+                   (cst == C_SWEEP) ? (sweep_vram ? vs_next : sweep_cnt) :   // MegaMac (blit-sweep; l1-size: the row the sweep judges or pushes)
                    // (walloc) the slave port shows the NEXT store while the allocated store's
                    // line is filled: C_TAGW's row merge (tags_next, val_next, rq) reads ITS row
                    (r_wal && ((cst == C_FILLC) || (cst == C_FILLW) || (cst == C_TAGW) || (cst == C_WALGO))) ? r_row :
@@ -901,10 +1052,10 @@ wire [87:0] tags_next = (r_way == 2'd0) ? {tag_q[87:22], r_tag} :
                         (r_way == 2'd1) ? {tag_q[87:44], r_tag, tag_q[21:0]} :
                         (r_way == 2'd2) ? {tag_q[87:66], r_tag, tag_q[43:0]} :
                                           {r_tag, tag_q[65:0]};
-wire  [3:0] val_next  = vq | (4'd1 << r_way);
-wire        sweep_hit = !sweep_vram && (sweep_all || (sweep_cnt[6] ? cinv_ic : cinv_dc));   // MegaMac (blit-sweep): no row clear
+assign      val_next  = vq_eff | (4'd1 << r_way);   // (l1-size: a dirty way's raw bit is raised again here)
+wire        sweep_hit = !sweep_vram && (sweep_all || (sweep_cnt[SB] ? cinv_ic : cinv_dc));   // MegaMac (blit-sweep): no row clear
 assign tag_we    = ((cst == C_TAGW) && !fill_snooped && !snoop_fill_row) ||
-                   ((cst == C_SWEEP) && sweep_hit && !sweep_push);
+                   ((cst == C_SWEEP) && sweep_hit && !sweep_push && !cw_stall);   // (l1-size: the copies' hold must be free)
 assign tag_widx  = (cst == C_SWEEP) ? sweep_cnt : r_row;
 assign tag_wdat  = (cst == C_SWEEP) ? {ROWW{1'b0}}
                                     : {rq + 2'd1, val_next, tags_next};
@@ -928,7 +1079,7 @@ wire store_inv = ((cst == C_IDLE) && c_req && c_write && !ack_r &&
 // a sweep zeroing the same row in the same cycle (both write zero; the
 // double write is avoided, the effect is identical).
 wire snoop_wr  = s_stb && !((cst == C_SWEEP) && sweep_hit &&
-                            (sweep_cnt == {1'b0, s_addr[9:4]}));
+                            (sweep_cnt == {1'b0, s_addr[SB+3:4]}));
 // An aborted refill has already written its beats into the victim way's
 // data RAM while that way still carries its PREVIOUS tag and valid bit.
 // Only C_TAGW validates a line, so the incoming line stays unreachable --
@@ -947,11 +1098,11 @@ assign inv_we   = snoop_wr || store_inv || store_inv_lost || fill_err_inv ||
                   ci_inv;
 assign inv_wren = snoop_wr | (ce & (store_inv | store_inv_lost | fill_err_inv |
                                     ci_inv));
-assign inv_idx  = snoop_wr        ? {1'b0, s_addr[9:4]} :
+assign inv_idx  = snoop_wr        ? {1'b0, s_addr[SB+3:4]} :
                   fill_err_inv    ? r_row :   // the fill's own bank and row
                   ci_inv          ? ci_inv_row :
                   store_inv_lost ? {1'b0, store_inv_set} :
-                  (cst == C_IDLE) ? {1'b0, c_addr[9:4]} : {1'b0, winv_set2};
+                  (cst == C_IDLE) ? {1'b0, a_set} : {1'b0, winv_set2};
 // the four ways arrive together; the tag compare picks one
 wire [31:0] data_hit = (hit_way == 2'd0) ? data_q0 :
                        (hit_way == 2'd1) ? data_q1 :
@@ -961,8 +1112,8 @@ wire [31:0] data_hit_h = (hit_way == 2'd0) ? data_h0 :   // (mis-one) the next l
                          (hit_way == 2'd2) ? data_h2 : data_h3;
 // (st-acc) a merge in the clock before this store's accept wrote the array at the edge its data
 // was read: the kept merge data stands in for the pair's longwords it wrote (the same way)
-wire  [7:0] st_lo = {r_row[5:0], r_addr[3:2]};
-wire  [7:0] st_hi = {r_row[5:0], r_addr[3:2] + 2'd1};
+wire [SB+1:0] st_lo = {r_row[SB-1:0], r_addr[3:2]};
+wire [SB+1:0] st_hi = {r_row[SB-1:0], r_addr[3:2] + 2'd1};
 wire [31:0] data_hit_b  = (mw_v  && mw_way == hit_way && mw_a  == st_lo) ? mw_d  :
                           (mw2_v && mw_way == hit_way && mw2_a == st_lo) ? mw2_d : data_hit;
 wire [31:0] data_hit_hb = (mw_v  && mw_way == hit_way && mw_a  == st_hi) ? mw_d  :
@@ -978,7 +1129,7 @@ wire [31:0] data_hit_hb = (mw_v  && mw_way == hit_way && mw_a  == st_hi) ? mw_d 
 // (COPYBACK) A snoop spares a dirty way and no longer changes a tag, so a
 // hit on a dirty way is trusted even in a snooped window: the store must
 // merge there, or the dirty line would later overwrite it in memory.
-wire hit_dirty = (COPYBACK != 0) && !r_row[6] && db[r_row[5:0]][hit_way];
+wire hit_dirty = (COPYBACK != 0) && !r_row[SB] && dq_eff[hit_way];   // (l1-size: the row read with the acceptance)
 // MegaMac 2026-10-30: a snoop that clears THIS row in the merge's own cycle (snoop_wr wins
 // port B in the same edge) is not in st_snooped yet - that is registered from the
 // acceptance window. The merge went ahead, marked the way dirty, and the same edge cleared
@@ -988,7 +1139,7 @@ wire hit_dirty = (COPYBACK != 0) && !r_row[6] && db[r_row[5:0]][hit_way];
 // that cycle is not merged: the store drains to memory, the row is gone anyway, and the
 // registered st_snooped re-issues the row invalidate. A dirty way is spared by the clear
 // (vb_keep) and keeps merging, as in the snooped window.
-wire snoop_st_row_now = (COPYBACK != 0) && snoop_wr && !r_row[6] && (s_addr[9:4] == r_row[5:0]);
+wire snoop_st_row_now = (COPYBACK != 0) && snoop_wr && !r_row[SB] && (s_addr[SB+3:4] == r_row[SB-1:0]);
 wire st_merge = (cst == C_PASS) && st_chk && look_hit && (!st_snooped || hit_dirty) &&
                 !(snoop_st_row_now && !hit_dirty) && !m_err;
 
@@ -1005,7 +1156,7 @@ wire   line_rd   = r_line && (((cst == C_LOOK) && look_take) || ((cst == C_LRD) 
 assign cd_rd_en  = rd_accept | wr_accept_upd | pa_rd | push_rd | line_rd;
 assign cd_pair   = rd_accept | wr_accept_upd | pa_rd;   // (mis-one) a lookup reads the pair
 assign cd_ridx   = push_rd ? {1'b0, p_set, p_rb[1:0]} :
-                   line_rd ? {r_bank, r_row[5:0], r_beat + 2'd1} :
+                   line_rd ? {r_bank, r_row[SB-1:0], r_beat + 2'd1} :
                              {c_instr, a_set, c_addr[3:2]};
 // the pushed way's longword, one clock after its address
 wire [31:0] p_dsel = (p_way == 2'd0) ? data_q0 : (p_way == 2'd1) ? data_q1 :
@@ -1013,14 +1164,14 @@ wire [31:0] p_dsel = (p_way == 2'd0) ? data_q0 : (p_way == 2'd1) ? data_q1 :
 wire [21:0] p_tsel = (p_way == 2'd0) ? t_w0 : (p_way == 2'd1) ? t_w1 :
                      (p_way == 2'd2) ? t_w2 : t_w3;
 // C_LOOK trusts a hit on a dirty way in a snooped window, as st_merge does
-wire look_dirty = (COPYBACK != 0) && !r_row[6] && db[r_row[5:0]][hit_way];
+wire look_dirty = (COPYBACK != 0) && !r_row[SB] && dq_eff[hit_way];
 // (COPYBACK) a miss's round-robin victim is dirty: it is pushed before the fill (a line
 // read allocates nothing: no victim)
-wire look_victim_dirty = (COPYBACK != 0) && !r_noalloc && !r_row[6] && db[r_row[5:0]][rq];
+wire look_victim_dirty = (COPYBACK != 0) && !r_noalloc && !r_row[SB] && dq_eff[rq];
 // (walloc) the first C_PASS clock of a posted copyback store that MISSES: allocate instead of
 // draining - with the channel, no drain in flight (the fill must not overtake a store it may
 // read; the read path's rule), the window not snooped, and the victim (rq) clean or pushable
-wire wal_vdirty = (COPYBACK != 0) && db[r_row[5:0]][rq];
+wire wal_vdirty = (COPYBACK != 0) && dq_eff[rq];
 // (WALLOC 2) the lines of the last four drained copyback store misses
 reg  [27:0] wm_a [0:3];
 reg   [3:0] wm_v;
@@ -1038,19 +1189,23 @@ always @(posedge clk)
 
 // dirty bits: set by a copyback store's merge, cleared when the way is
 // pushed (or its push fails) and when a fill replaces the line
-integer dbk;
-always @(posedge clk) begin
-	if (!nreset) begin
-		for (dbk = 0; dbk < 64; dbk = dbk + 1) db[dbk] <= 4'd0;
-	end else if (ce && (COPYBACK != 0)) begin
-		if (st_merge && r_cb) db[r_row[5:0]][hit_way] <= 1'b1;
-		if ((cst == C_PUSH) && push_out && m_err)
-			db[p_set] <= db[p_set] & ~p_mask;
-		else if ((cst == C_PUSH) && push_out && m_ack && (p_wb == 2'd3))
-			db[p_set][p_way] <= 1'b0;
-		if ((cst == C_TAGW) && !r_row[6]) db[r_row[5:0]][r_way] <= r_wal && !fill_snooped && !snoop_fill_row;   // (walloc: dirty when validated)
-	end
-end
+// (l1-size) ONE row write a clock into dst_ram's port B, the row's other bits from the row read
+// (dq_eff: the merge's and C_TAGW's row is r_row, read with the acceptance / the fill; the push's
+// is p_set, read on every push clock); the sweep's clear zeroes a data row it writes (the reset
+// sweep: old rows of a warm reset; a CINV row was pushed clean first)
+wire        dw_pass  = (COPYBACK != 0) && st_merge && r_cb;
+wire        dw_perr  = (COPYBACK != 0) && (cst == C_PUSH) && push_out && m_err;
+wire        dw_pack  = (COPYBACK != 0) && (cst == C_PUSH) && push_out && m_ack && (p_wb == 2'd3);
+wire        dw_tagw  = (COPYBACK != 0) && (cst == C_TAGW) && !r_row[SB];
+wire        dw_swp   = (cst == C_SWEEP) && tag_we && !sweep_cnt[SB];
+assign dw_we  = ce && (dw_pass | dw_perr | dw_pack | dw_tagw | dw_swp);
+assign dw_row = (cst == C_PUSH) ? p_set : (cst == C_SWEEP) ? sweep_cnt[SB-1:0] : r_row[SB-1:0];
+assign dw_val = dw_pass ? (dq_eff | (4'd1 << hit_way)) :
+                dw_perr ? (dq_eff & ~p_mask) :
+                dw_pack ? (dq_eff & ~(4'd1 << p_way)) :
+                dw_tagw ? ((dq_eff & ~(4'd1 << r_way)) |
+                           ({3'd0, r_wal && !fill_snooped && !snoop_fill_row} << r_way)) :   // (walloc: dirty when validated)
+                          4'd0;
 wire   st_mergel = (cst == C_MERGEL);                                   // (move16line)
 wire [31:0] wline_beat = (r_beat == 2'd1) ? r_wline[95:64] : (r_beat == 2'd2) ? r_wline[63:32] : r_wline[31:0];
 assign cd_we     = ((cst == C_FILL) && r_issued && m_ack && !r_noalloc) ? (4'd1 << r_way) :
@@ -1058,9 +1213,9 @@ assign cd_we     = ((cst == C_FILL) && r_issued && m_ack && !r_noalloc) ? (4'd1 
                    st_merge                                ? (4'd1 << hit_way) :
                    st_mergel                               ? (4'd1 << r_hway) :
                                                              4'd0;
-assign cd_widx   = st_merge  ? {1'b0, r_row[5:0], r_addr[3:2]} :
-                   st_mergel ? {1'b0, r_row[5:0], r_beat} :
-                               {r_bank, r_row[5:0], r_beat};
+assign cd_widx   = st_merge  ? {1'b0, r_row[SB-1:0], r_addr[3:2]} :
+                   st_mergel ? {1'b0, r_row[SB-1:0], r_beat} :
+                               {r_bank, r_row[SB-1:0], r_beat};
 assign cd_wdat   = st_merge         ? (r_mis ? mis_merge_lo(data_hit_b, r_wdata, r_size, r_off)
                                              : lw_merge(data_hit_b, r_wdata, r_size, r_off)) :
                    st_mergel        ? wline_beat :
@@ -1079,7 +1234,7 @@ always @(posedge clk) begin
 		cst <= C_SWEEP;
 		sweep_cnt <= 0;
 		sweep_all <= 1;
-		sweep_vram <= 0; vs_ph <= 0; vinv_done <= 0;   // MegaMac (blit-sweep)
+		sweep_vram <= 0; vinv_done <= 0;   // MegaMac (blit-sweep)
 		winv_pend <= 0;
 		winv_set2 <= 0;
 		err_hold <= 0;
@@ -1091,7 +1246,7 @@ always @(posedge clk) begin
 		st_posted <= 0;
 		st_lat <= 0; mw_v <= 0; mw2_v <= 0; mw_way <= 0; mw_a <= 0; mw2_a <= 0; mw_d <= 0; mw2_d <= 0;
 		r_cb <= 0;
-		p_set <= 0; p_mask <= 0; p_way <= 0; p_ph <= 0; p_rb <= 0; p_wb <= 0;
+		p_set <= 0; p_mask <= 0; p_way <= 0; p_ph <= 0; p_rb <= 0; p_wb <= 0; p_mload <= 0;
 		p_req <= 0; p_tag <= 0; p_ret <= P_IDLE;
 		wk_chk <= 0; wl_ph <= 0;
 		pbuf0 <= 0; pbuf1 <= 0; pbuf2 <= 0; pbuf3 <= 0;
@@ -1119,8 +1274,8 @@ always @(posedge clk) begin
 		post_err <= 0;
 		// (st-acc) this clock's merge, for the next store's bypass
 		mw_v  <= st_merge;           mw_way <= hit_way;
-		mw_a  <= {r_row[5:0], r_addr[3:2]};           mw_d  <= cd_wdat;
-		mw2_v <= st_merge && r_mis;  mw2_a <= {r_row[5:0], r_addr[3:2] + 2'd1}; mw2_d <= cd_wdat2;
+		mw_a  <= {r_row[SB-1:0], r_addr[3:2]};           mw_d  <= cd_wdat;
+		mw2_v <= st_merge && r_mis;  mw2_a <= {r_row[SB-1:0], r_addr[3:2] + 2'd1}; mw2_d <= cd_wdat2;
 		if (!wk_pend) wk_chk <= 1'b0;
 		if (ci_inv) ci_inv_pend <= 0;
 
@@ -1142,7 +1297,7 @@ always @(posedge clk) begin
 		if (snoop_wr && (cst == C_IDLE) && c_req && c_write && !ack_r &&
 		    !store_inv_lost && !st_upd_ok && !dr_active && !need_push) begin
 			store_inv_lost <= 1;
-			store_inv_set  <= c_addr[9:4];
+			store_inv_set  <= a_set;
 		end
 		else if (store_inv_lost && !s_stb)
 			store_inv_lost <= 0;
@@ -1172,15 +1327,13 @@ always @(posedge clk) begin
 					sweep_cnt <= 0;
 					sweep_all <= 0;
 					sweep_vram <= 1;
-					vs_ph <= 0;
 					cst <= C_SWEEP;
 				end
 				// (COPYBACK) a bypassing access over a dirty set: push the
 				// set's dirty ways first, then look at the request again
 				else if (need_push) begin
 					p_set  <= np_set;
-					p_mask <= np_mask;
-					p_way  <= low_way(np_mask);
+					p_mload <= 1'b1;   // (l1-size) the mask from the set's row, in the push's first clock
 					p_ph   <= 1'b0;
 					p_rb   <= 3'd0;
 					p_req  <= 1'b0;
@@ -1261,7 +1414,7 @@ always @(posedge clk) begin
 						// wait or in C_WINV.  The transfer itself is issued
 						// from C_PASS (see pass_active); a posted store is
 						// acknowledged from ack_r in the next cycle.
-						winv_set2 <= c_addr[9:4] + 6'd1;
+						winv_set2 <= a_set + 1'b1;
 						winv_pend <= write_cross_line;
 						r_mis <= 0;
 						r_addr <= c_addr;
@@ -1339,7 +1492,7 @@ always @(posedge clk) begin
 					st_chk <= 0;
 					if (st_snooped) begin
 						store_inv_lost <= 1;
-						store_inv_set  <= r_row[5:0];
+						store_inv_set  <= r_row[SB-1:0];
 					end
 				end
 				if (st_merge) r_hway <= hit_way;      // (move16line) for C_MERGEL
@@ -1359,9 +1512,10 @@ always @(posedge clk) begin
 					r_cb <= 0; r_wal <= 1; r_noalloc <= 0; r_way <= rq; r_beat <= 0; r_issued <= 0; r_bank <= 1'b0;
 					st_posted <= 0; st_flow <= 0; st_lat <= 0;
 					if (wal_vdirty) begin
-						p_set  <= r_row[5:0];
+						p_set  <= r_row[SB-1:0];
 						p_mask <= 4'd1 << rq;
 						p_way  <= rq;
+						p_mload <= 1'b0;
 						p_ph   <= 1'b0;
 						p_rb   <= 3'd0;
 						p_req  <= 1'b0;
@@ -1403,7 +1557,7 @@ always @(posedge clk) begin
 						// the line may hold a store memory never took:
 						// drop the row, the store restarts and re-merges
 						store_inv_lost <= 1;
-						store_inv_set  <= r_row[5:0];
+						store_inv_set  <= r_row[SB-1:0];
 					end
 					// a posted store cannot restart: the core has already
 					// been acknowledged and has moved on.  Report it as
@@ -1466,14 +1620,13 @@ always @(posedge clk) begin
 
 			C_SWEEP: begin
 				if (sweep_vram) begin
-					// MegaMac (blit-sweep): two clocks a row - the tags are read (port A at
-					// sweep_cnt), then the valid bits of the VRAM-tagged ways are cleared
-					// (vs_we; it waits while a snoop has the valid bits)
-					if (!vs_ph) vs_ph <= 1'b1;
-					else if (!inv_wren) begin
-						vs_ph <= 1'b0;
-						sweep_cnt <= sweep_cnt + 7'd1;
-						if (sweep_cnt == 7'd63) begin
+					// MegaMac (blit-sweep; l1-size): one row a clock - row sweep_cnt's tags, dirty
+					// and valid bits stand at the RAM outputs (vs_rdy) and its VRAM ways are
+					// cleared (vs_wr, port A) while the next row is read; a clock whose port B a
+					// clear took reads the row again (vs_rdy falls)
+					if (vs_rdy) begin
+						sweep_cnt <= sweep_cnt + 1'b1;
+						if (sweep_cnt == {1'b0, {SB{1'b1}}}) begin
 							sweep_vram <= 0;
 							vinv_done <= 1;
 							cst <= C_IDLE;
@@ -1484,9 +1637,8 @@ always @(posedge clk) begin
 					// (COPYBACK) the row has dirty ways: push them (once the
 					// drain is idle), then clear the row on the way back
 					if (!dr_active && !walk_busy) begin
-						p_set  <= sweep_cnt[5:0];
-						p_mask <= db[sweep_cnt[5:0]];
-						p_way  <= low_way(db[sweep_cnt[5:0]]);
+						p_set  <= sweep_cnt[SB-1:0];
+						p_mload <= 1'b1;   // (l1-size) the mask from the row (read at sweep_cnt here)
 						p_ph   <= 1'b0;
 						p_rb   <= 3'd0;
 						p_req  <= 1'b0;
@@ -1494,10 +1646,11 @@ always @(posedge clk) begin
 						cst    <= C_PUSH;
 					end
 				end
-				else begin
-				// one row per cycle; port A writes it (see sweep_hit)
-				sweep_cnt <= sweep_cnt + 7'd1;
-				if (sweep_cnt == 7'd127) begin
+				else if (!cw_stall) begin
+				// one row per cycle; port A writes it (see sweep_hit); (l1-size) not while the
+				// fast paths' copies hold a displaced write
+				sweep_cnt <= sweep_cnt + 1'b1;
+				if (sweep_cnt == {(SB+1){1'b1}}) begin
 					if (!sweep_all) cinv_done <= 1;
 					sweep_all <= 0;
 					cst <= C_IDLE;
@@ -1514,6 +1667,7 @@ always @(posedge clk) begin
 					if (wl_match != 4'd0) begin
 						p_mask <= wl_match;
 						p_way  <= low_way(wl_match);
+						p_mload <= 1'b0;
 						p_ph   <= 1'b0;
 						p_rb   <= 3'd0;
 						p_req  <= 1'b0;
@@ -1526,7 +1680,20 @@ always @(posedge clk) begin
 			end
 
 			C_PUSH: begin
-				if (!p_ph) begin
+				if (p_mload) begin
+					// (l1-size) the set's dirty ways come with the row read at p_set (the clock
+					// before read it - C_IDLE's request row, the sweep's row - or this one does);
+					// the first longword's address goes out meanwhile, as without the load
+					if (dq_rowb == {1'b0, p_set}) begin
+						p_mload <= 1'b0;
+						p_mask  <= dq_eff;
+						p_way   <= low_way(dq_eff);
+						if (dq_eff == 4'd0)   // (cannot happen: dsum said so and only a push clears; be safe)
+							cst <= (p_ret == P_LOOK) ? C_LOOK : (p_ret == P_SWEEP) ? C_SWEEP : (p_ret == P_WAL) ? C_WALGO : C_IDLE;
+						else p_rb <= p_rb + 3'd1;
+					end
+				end
+				else if (!p_ph) begin
 					// read the way's four longwords: the address of
 					// longword p_rb goes out, the one before arrives
 					p_rb <= p_rb + 3'd1;
@@ -1615,9 +1782,10 @@ always @(posedge clk) begin
 						// not while a table walk owns the master port
 						// (move16line: a line read allocates nothing - no victim)
 						if (!walk_busy) begin
-						p_set  <= r_row[5:0];
+						p_set  <= r_row[SB-1:0];
 						p_mask <= 4'd1 << rq;
 						p_way  <= rq;
+						p_mload <= 1'b0;
 						p_ph   <= 1'b0;
 						p_rb   <= 3'd0;
 						p_req  <= 1'b0;
@@ -1742,7 +1910,7 @@ always @(posedge clk) begin
 				endcase
 				if (snoop_fill_row) lrd_snooped <= 1;
 				if (r_beat != 2'd3) r_beat <= r_beat + 2'd1;
-				else if ((lrd_snooped || snoop_fill_row) && !((COPYBACK != 0) && !r_row[6] && db[r_row[5:0]][r_hway])) begin
+				else if ((lrd_snooped || snoop_fill_row) && !((COPYBACK != 0) && !r_row[SB] && dq_eff[r_hway])) begin
 					// a snoop (a DMA write) hit the row meanwhile: the line as read may
 					// predate it - take it from memory instead (no allocation).
 					// MegaMac 2026-12-07 (lrd-dirty): NOT when the hit way is DIRTY - its copy is the
@@ -1819,27 +1987,34 @@ end
 // are its only writers.
 generate
 if (IFP != 0) begin : g_ifp
-	(* ramstyle = "no_rw_check" *) reg [87:0] itag  [0:63];
-	(* ramstyle = "no_rw_check" *) reg [31:0] idat0 [0:255];
-	(* ramstyle = "no_rw_check" *) reg [31:0] idat1 [0:255];
-	(* ramstyle = "no_rw_check" *) reg [31:0] idat2 [0:255];
-	(* ramstyle = "no_rw_check" *) reg [31:0] idat3 [0:255];
+	(* ramstyle = "no_rw_check" *) reg [87:0] itag  [0:NSETS-1];
+	(* ramstyle = "no_rw_check" *) reg [31:0] idat0 [0:(1<<(SB+2))-1];
+	(* ramstyle = "no_rw_check" *) reg [31:0] idat1 [0:(1<<(SB+2))-1];
+	(* ramstyle = "no_rw_check" *) reg [31:0] idat2 [0:(1<<(SB+2))-1];
+	(* ramstyle = "no_rw_check" *) reg [31:0] idat3 [0:(1<<(SB+2))-1];
+	// (l1-size) the copy of the instruction rows' valid bits: the main RAM's writes in order (cw_*)
+	(* ramstyle = "no_rw_check" *) reg  [3:0] ivc   [0:NSETS-1];
 	reg  [87:0] itag_q;
 	reg  [31:0] idat_q0, idat_q1, idat_q2, idat_q3;
-	reg   [5:0] f_set;
+	reg   [3:0] ivc_q;
+	reg [SB-1:0] f_set;
+	reg         icol;      // a write of the copy's row in the launch edge (its read-during-write): no answer
 	always @(posedge clk) begin
-		if (ce & tag_we & tag_widx[6]) itag[tag_widx[5:0]] <= tag_wdat[87:0];
-		if (ce & cd_we[0] & cd_widx[8]) idat0[cd_widx[7:0]] <= cd_wdat;
-		if (ce & cd_we[1] & cd_widx[8]) idat1[cd_widx[7:0]] <= cd_wdat;
-		if (ce & cd_we[2] & cd_widx[8]) idat2[cd_widx[7:0]] <= cd_wdat;
-		if (ce & cd_we[3] & cd_widx[8]) idat3[cd_widx[7:0]] <= cd_wdat;
+		if (ce & tag_we & tag_widx[SB]) itag[tag_widx[SB-1:0]] <= tag_wdat[87:0];
+		if (ce & cd_we[0] & cd_widx[SB+2]) idat0[cd_widx[SB+1:0]] <= cd_wdat;
+		if (ce & cd_we[1] & cd_widx[SB+2]) idat1[cd_widx[SB+1:0]] <= cd_wdat;
+		if (ce & cd_we[2] & cd_widx[SB+2]) idat2[cd_widx[SB+1:0]] <= cd_wdat;
+		if (ce & cd_we[3] & cd_widx[SB+2]) idat3[cd_widx[SB+1:0]] <= cd_wdat;
+		if (cw_we & cw_row[SB]) ivc[cw_row[SB-1:0]] <= cw_val;
 		if (ce & ifp_en) begin
-			itag_q  <= itag[ifp_addr[9:4]];
-			idat_q0 <= idat0[ifp_addr[9:2]];
-			idat_q1 <= idat1[ifp_addr[9:2]];
-			idat_q2 <= idat2[ifp_addr[9:2]];
-			idat_q3 <= idat3[ifp_addr[9:2]];
-			f_set   <= ifp_addr[9:4];
+			itag_q  <= itag[ifp_addr[SB+3:4]];
+			idat_q0 <= idat0[ifp_addr[SB+3:2]];
+			idat_q1 <= idat1[ifp_addr[SB+3:2]];
+			idat_q2 <= idat2[ifp_addr[SB+3:2]];
+			idat_q3 <= idat3[ifp_addr[SB+3:2]];
+			ivc_q   <= ivc[ifp_addr[SB+3:4]];
+			f_set   <= ifp_addr[SB+3:4];
+			icol    <= cw_we && (cw_row == {1'b1, ifp_addr[SB+3:4]});
 		end
 	end
 	// the valid bits are the main lookup's (vb): the same writes
@@ -1847,19 +2022,22 @@ if (IFP != 0) begin : g_ifp
 	wire fill_st = (cst == C_FILL) || (cst == C_FILLC) || (cst == C_FILLW) ||
 	               (cst == C_TAGW) || (cst == C_FERR);
 	reg        fm_v;
-	reg  [5:0] fm_set;
+	reg [SB-1:0] fm_set;
 	reg  [1:0] fm_way;
 	always @(posedge clk) begin
 		if (!nreset) fm_v <= 1'b0;
 		else begin
-			fm_v   <= fill_st && r_row[6];
-			fm_set <= r_row[5:0];
+			fm_v   <= fill_st && r_row[SB];
+			fm_set <= r_row[SB-1:0];
 			fm_way <= r_way;
 		end
 	end
-	wire [3:0] mask_now  = (fill_st && r_row[6] && r_row[5:0] == f_set) ? (4'd1 << r_way) : 4'd0;
+	wire [3:0] mask_now  = (fill_st && r_row[SB] && r_row[SB-1:0] == f_set) ? (4'd1 << r_way) : 4'd0;
 	wire [3:0] mask_prev = (fm_v && fm_set == f_set) ? (4'd1 << fm_way) : 4'd0;
-	wire [3:0] vv = vb[{1'b1, f_set}] & ~mask_now & ~mask_prev;
+	// (l1-size) the copy as read with the lookup, raw valid bits: a way the copy has not yet seen
+	// validated is a miss (the slow path serves it); not while the copy's row was written in the
+	// launch edge, and nothing while the reset sweep still zeroes the rows (a warm reset's old bits)
+	wire [3:0] vv = ivc_q & ~mask_now & ~mask_prev & {4{!icol && !sweep_all}};
 	wire g0 = vv[0] && (itag_q[21:0]  == ifp_ptag);
 	wire g1 = vv[1] && (itag_q[43:22] == ifp_ptag);
 	wire g2 = vv[2] && (itag_q[65:44] == ifp_ptag);
@@ -1886,7 +2064,7 @@ endgenerate
 // core takes an answer only with no older store in flight.
 generate
 if (IFP != 0) begin : g_dfp
-	(* ramstyle = "no_rw_check" *) reg [87:0] dtag  [0:63];
+	(* ramstyle = "no_rw_check" *) reg [87:0] dtag  [0:NSETS-1];
 	// MegaMac M8 round 4 (2026-12-05, dfp-mis): each way's copy in two halves, the EVEN
 	// longwords of a line (0, 2) and the ODD ones (1, 3), both indexed {set, word[1]}: an
 	// access that spans two longwords of one line reads one from each half in the same
@@ -1899,25 +2077,29 @@ if (IFP != 0) begin : g_dfp
 	// both lines must hit (in any ways); before, the bus unit split such a read into two
 	// words through the FSM, ten clocks, one pop in four on a 2-mod-4 stack. ram_style:
 	// Vivado would make a 128 x 32 array distributed RAM.
-	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat0e [0:127];
-	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat0o [0:127];
-	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat1e [0:127];
-	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat1o [0:127];
-	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat2e [0:127];
-	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat2o [0:127];
-	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat3e [0:127];
-	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat3o [0:127];
-	(* ramstyle = "no_rw_check" *) reg [87:0] dtag2 [0:63];   // (dfp-cross) the same tags, read at the next set
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat0e [0:(1<<(SB+1))-1];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat0o [0:(1<<(SB+1))-1];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat1e [0:(1<<(SB+1))-1];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat1o [0:(1<<(SB+1))-1];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat2e [0:(1<<(SB+1))-1];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat2o [0:(1<<(SB+1))-1];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat3e [0:(1<<(SB+1))-1];
+	(* ramstyle = "no_rw_check", ram_style = "block" *) reg [31:0] ddat3o [0:(1<<(SB+1))-1];
+	(* ramstyle = "no_rw_check" *) reg [87:0] dtag2 [0:NSETS-1];   // (dfp-cross) the same tags, read at the next set
+	// (l1-size) two copies of the data rows' valid bits, read at the set and at the next one
+	(* ramstyle = "no_rw_check" *) reg  [3:0] dvc1  [0:NSETS-1];
+	(* ramstyle = "no_rw_check" *) reg  [3:0] dvc2  [0:NSETS-1];
 	reg  [87:0] dtag_q, dtag2_q;
 	reg  [31:0] dq0e, dq0o, dq1e, dq1o, dq2e, dq2o, dq3e, dq3o;
-	reg   [5:0] g_set, g_set2;
+	reg   [3:0] dvc1_q, dvc2_q;
+	reg [SB-1:0] g_set, g_set2;
 	reg   [1:0] g_size, g_off;
 	reg         g_col, g_col2;
 	reg         g_odd;     // (dfp-mis) the access starts in an odd longword of its line
 	reg         g_two;     // ... and spans two longwords
 	reg         g_x;       // ... the second of which is word 0 of the next line (dfp-cross)
-	wire  [5:0] l_set  = dfp_addr[9:4];
-	wire  [5:0] l_set2 = l_set + 6'd1;
+	wire [SB-1:0] l_set  = dfp_addr[SB+3:4];
+	wire [SB-1:0] l_set2 = l_set + 1'b1;
 	wire  [1:0] l_wd   = dfp_addr[3:2];
 	wire        l_two  = ((dfp_size == `AP040_SZ_L) && (dfp_addr[1:0] != 2'b00)) ||
 	                     ((dfp_size == `AP040_SZ_W) && (dfp_addr[1:0] == 2'b11));
@@ -1925,11 +2107,12 @@ if (IFP != 0) begin : g_dfp
 	// longwords k and k + 1 of the set: the even half holds the even one of the pair at
 	// {set, k[1] | k[0]} (k = 0 -> 0, k = 1 -> 2, k = 2 -> 2), the odd half the odd one at
 	// {set, k[1]}; a crossing pairs word 3 with word 0 of the next set
-	wire  [6:0] l_ie  = l_x ? {l_set2, 1'b0} : {l_set, l_wd[1] | l_wd[0]};
-	wire  [6:0] l_io  = {l_set, l_wd[1]};
+	wire [SB:0] l_ie  = l_x ? {l_set2, 1'b0} : {l_set, l_wd[1] | l_wd[0]};
+	wire [SB:0] l_io  = {l_set, l_wd[1]};
 	// a write of the data bank's set l_set in this edge
-	wire w_tag = ce & tag_we & !tag_widx[6];
-	wire w_inv = inv_wren & !inv_idx[6];
+	wire w_tag = ce & tag_we & !tag_widx[SB];
+	// (l1-size) the valid copies' write this edge (the stream: a clear, a tag write, the VRAM sweep)
+	wire w_vc  = cw_we & !cw_row[SB];
 	// MegaMac M8 round 4 (dfp-col, 2026-12-05): a DATA write collides with a lookup only when it
 	// writes the very index the lookup reads, in the launch edge (the copy's read-during-write
 	// of one address); a write to another longword of the set leaves the captured data right, and
@@ -1938,23 +2121,26 @@ if (IFP != 0) begin : g_dfp
 	// the read was never fast). The set-wide test refused the read after a chained store's merge
 	// (Speedometer's CPU test: cmpm.w / swap / cmpm.w, four clocks a swap, the board's 1.73 ->
 	// 1.56). Tag writes, invalidates and the VRAM sweep stay set-wide: they change what hits.
-	wire w_dat_e = ce & (|cd_wee) & !cd_widx[8];   // the even half's write this edge (cd_wie) ...
-	wire w_dat_o = ce & (|cd_weo) & !cd_widx[8];   // ... and the odd half's (cd_wio)
+	wire w_dat_e = ce & (|cd_wee) & !cd_widx[SB+2];   // the even half's write this edge (cd_wie) ...
+	wire w_dat_o = ce & (|cd_weo) & !cd_widx[SB+2];   // ... and the odd half's (cd_wio)
 	always @(posedge clk) begin
-		if (w_tag) begin dtag[tag_widx[5:0]] <= tag_wdat[87:0]; dtag2[tag_widx[5:0]] <= tag_wdat[87:0]; end
+		if (w_tag) begin dtag[tag_widx[SB-1:0]] <= tag_wdat[87:0]; dtag2[tag_widx[SB-1:0]] <= tag_wdat[87:0]; end
+		if (w_vc)  begin dvc1[cw_row[SB-1:0]] <= cw_val; dvc2[cw_row[SB-1:0]] <= cw_val; end
 		// the data bank's writes, the misaligned store's second longword included (mis-one: cd_wee/cd_weo
-		// are the muxed single write ports; a store is the data bank's, cd_widx[8] = 0)
-		if (ce & cd_wee[0] & !cd_widx[8]) ddat0e[cd_wie[6:0]] <= cd_wde;
-		if (ce & cd_weo[0] & !cd_widx[8]) ddat0o[cd_wio[6:0]] <= cd_wdo;
-		if (ce & cd_wee[1] & !cd_widx[8]) ddat1e[cd_wie[6:0]] <= cd_wde;
-		if (ce & cd_weo[1] & !cd_widx[8]) ddat1o[cd_wio[6:0]] <= cd_wdo;
-		if (ce & cd_wee[2] & !cd_widx[8]) ddat2e[cd_wie[6:0]] <= cd_wde;
-		if (ce & cd_weo[2] & !cd_widx[8]) ddat2o[cd_wio[6:0]] <= cd_wdo;
-		if (ce & cd_wee[3] & !cd_widx[8]) ddat3e[cd_wie[6:0]] <= cd_wde;
-		if (ce & cd_weo[3] & !cd_widx[8]) ddat3o[cd_wio[6:0]] <= cd_wdo;
+		// are the muxed single write ports; a store is the data bank's, cd_widx[SB+2] = 0)
+		if (ce & cd_wee[0] & !cd_widx[SB+2]) ddat0e[cd_wie[SB:0]] <= cd_wde;
+		if (ce & cd_weo[0] & !cd_widx[SB+2]) ddat0o[cd_wio[SB:0]] <= cd_wdo;
+		if (ce & cd_wee[1] & !cd_widx[SB+2]) ddat1e[cd_wie[SB:0]] <= cd_wde;
+		if (ce & cd_weo[1] & !cd_widx[SB+2]) ddat1o[cd_wio[SB:0]] <= cd_wdo;
+		if (ce & cd_wee[2] & !cd_widx[SB+2]) ddat2e[cd_wie[SB:0]] <= cd_wde;
+		if (ce & cd_weo[2] & !cd_widx[SB+2]) ddat2o[cd_wio[SB:0]] <= cd_wdo;
+		if (ce & cd_wee[3] & !cd_widx[SB+2]) ddat3e[cd_wie[SB:0]] <= cd_wde;
+		if (ce & cd_weo[3] & !cd_widx[SB+2]) ddat3o[cd_wio[SB:0]] <= cd_wdo;
 		if (ce & dfp_en) begin
 			dtag_q  <= dtag[l_set];
 			dtag2_q <= dtag2[l_set2];
+			dvc1_q  <= dvc1[l_set];
+			dvc2_q  <= dvc2[l_set2];
 			dq0e <= ddat0e[l_ie]; dq0o <= ddat0o[l_io];
 			dq1e <= ddat1e[l_ie]; dq1o <= ddat1o[l_io];
 			dq2e <= ddat2e[l_ie]; dq2o <= ddat2o[l_io];
@@ -1966,49 +2152,48 @@ if (IFP != 0) begin : g_dfp
 			g_odd   <= l_wd[0];
 			g_two   <= l_two;
 			g_x     <= l_x;
-			g_col   <= (w_tag && tag_widx[5:0] == l_set) ||
-			           (w_inv && inv_idx[5:0] == l_set) ||
-			           (w_dat_e && cd_wie[6:0] == l_ie) ||       // (dfp-col) the lookup's own two indices
-			           (w_dat_o && cd_wio[6:0] == l_io) ||
-			           (vs_we && sweep_cnt[5:0] == l_set);   // MegaMac (blit-sweep)
-			g_col2  <= (w_tag && tag_widx[5:0] == l_set2) ||
-			           (w_inv && inv_idx[5:0] == l_set2) ||
-			           (vs_we && sweep_cnt[5:0] == l_set2);   // (the data indices are in g_col)
+			g_col   <= (w_tag && tag_widx[SB-1:0] == l_set) ||
+			           (w_vc && cw_row[SB-1:0] == l_set) ||        // (l1-size) a clear, a validation, the VRAM sweep
+			           (w_dat_e && cd_wie[SB:0] == l_ie) ||        // (dfp-col) the lookup's own two indices
+			           (w_dat_o && cd_wio[SB:0] == l_io);
+			g_col2  <= (w_tag && tag_widx[SB-1:0] == l_set2) ||
+			           (w_vc && cw_row[SB-1:0] == l_set2);         // (the data indices are in g_col)
 		end
 	end
 	// the valid bits are the main lookup's (vb): the same writes
 	wire fill_d = ((cst == C_FILL) || (cst == C_FILLC) || (cst == C_FILLW) ||
-	               (cst == C_TAGW) || (cst == C_FERR)) && !r_row[6];
+	               (cst == C_TAGW) || (cst == C_FERR)) && !r_row[SB];
 	reg        dm_v;
-	reg  [5:0] dm_set;
+	reg [SB-1:0] dm_set;
 	reg  [1:0] dm_way;
 	always @(posedge clk) begin
 		if (!nreset) dm_v <= 1'b0;
 		else begin
 			dm_v   <= fill_d;
-			dm_set <= r_row[5:0];
+			dm_set <= r_row[SB-1:0];
 			dm_way <= r_way;
 		end
 	end
-	wire [3:0] dmask_now  = (fill_d && r_row[5:0] == g_set) ? (4'd1 << r_way) : 4'd0;
+	wire [3:0] dmask_now  = (fill_d && r_row[SB-1:0] == g_set) ? (4'd1 << r_way) : 4'd0;
 	wire [3:0] dmask_prev = (dm_v && dm_set == g_set) ? (4'd1 << dm_way) : 4'd0;
-	wire       d_busy_now = (w_inv && inv_idx[5:0] == g_set) ||
-	                        (w_tag && tag_widx[5:0] == g_set) ||
-	                        (vs_we && sweep_cnt[5:0] == g_set);   // MegaMac (blit-sweep); (dfp-col: no data term)
-	wire [3:0] dvv = vb[{1'b0, g_set}] & ~dmask_now & ~dmask_prev;
+	wire       d_busy_now = (w_vc && cw_row[SB-1:0] == g_set) ||     // (l1-size) the copies' write; (dfp-col: no data term)
+	                        (w_tag && tag_widx[SB-1:0] == g_set);
+	// (l1-size) the copy as read with the lookup, raw valid bits (a dirty way whose row a clear hit is
+	// the slow path's until its row is written again); nothing while the reset sweep runs
+	wire [3:0] dvv = dvc1_q & ~dmask_now & ~dmask_prev & {4{!sweep_all}};
 	wire e0 = dvv[0] && (dtag_q[21:0]  == dfp_ptag);
 	wire e1 = dvv[1] && (dtag_q[43:22] == dfp_ptag);
 	wire e2 = dvv[2] && (dtag_q[65:44] == dfp_ptag);
 	wire e3 = dvv[3] && (dtag_q[87:66] == dfp_ptag);
 	// (dfp-cross) the next line, in the same page: its tag is the first's, plus one when
 	// the set wrapped (address bit 10 is in the tag); the same masks and collisions for its set
-	wire [21:0] ptag2 = dfp_ptag + {21'd0, (g_set == 6'd63)};
-	wire [3:0] dmask_now2  = (fill_d && r_row[5:0] == g_set2) ? (4'd1 << r_way) : 4'd0;
+	// (l1-size: the tag is [31:10] whatever the index width, so the carry into it is address bits 9:4 wrapping)
+	wire [21:0] ptag2 = dfp_ptag + {21'd0, (g_set[5:0] == 6'd63)};
+	wire [3:0] dmask_now2  = (fill_d && r_row[SB-1:0] == g_set2) ? (4'd1 << r_way) : 4'd0;
 	wire [3:0] dmask_prev2 = (dm_v && dm_set == g_set2) ? (4'd1 << dm_way) : 4'd0;
-	wire       d_busy_now2 = (w_inv && inv_idx[5:0] == g_set2) ||
-	                         (w_tag && tag_widx[5:0] == g_set2) ||
-	                         (vs_we && sweep_cnt[5:0] == g_set2);
-	wire [3:0] dvv2 = vb[{1'b0, g_set2}] & ~dmask_now2 & ~dmask_prev2;
+	wire       d_busy_now2 = (w_vc && cw_row[SB-1:0] == g_set2) ||
+	                         (w_tag && tag_widx[SB-1:0] == g_set2);
+	wire [3:0] dvv2 = dvc2_q & ~dmask_now2 & ~dmask_prev2 & {4{!sweep_all}};
 	wire f0 = dvv2[0] && (dtag2_q[21:0]  == ptag2);
 	wire f1 = dvv2[1] && (dtag2_q[43:22] == ptag2);
 	wire f2 = dvv2[2] && (dtag2_q[65:44] == ptag2);

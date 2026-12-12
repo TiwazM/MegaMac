@@ -25,7 +25,7 @@ done
 [ "$1" = prep ] && exit 0          # (run.sh: the sources copied and the programs assembled, nothing run)
 SRC_LIST="$R/ap040_pipe_pkg.sv $(ls work/rtl/*.v)"
 build() {   # SRC DST LF_LAT
-	python3 hoist_iverilog13.py iverilog -g2012 -I $R -DSRC_ADDR=$1 -DDST_ADDR=$2 -P tb_move16.LF_LAT=${3:-24} \
+	python3 hoist_iverilog13.py iverilog -g2012 -I $R -DSRC_ADDR=$1 -DDST_ADDR=$2 -P tb_move16.LF_LAT=${3:-24} ${L1KB:+-P tb_move16.P_L1_KB=$L1KB} \
 		-o work/tb_move16.vvp tb_move16.sv $SRC_LIST 2>&1 | grep -v "warning\|hoisted" | head -20
 }
 if [ -n "$1" ]; then

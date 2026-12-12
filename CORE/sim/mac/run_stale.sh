@@ -5,7 +5,7 @@
 #   run_stale.sh prep                  the bench's RTL copy (work/stale/rtl/work/rtl, hoisted for Icarus 13;
 #                                      the prefetch gets a bench-only switch: +nopf) and the reference build
 #   run_stale.sh gen "<seeds>" [N] [gen options]     programs work/stale/p<seed>[_tag].hex  (TAG=..., e.g. nc with --cacr=0)
-#   run_stale.sh build <cfg>           work/stale/tb_<cfg>.vvp; cfg = board14 board15 l2s6 l2s8 l2s10 nol2 cb0 ms0
+#   run_stale.sh build <cfg>           work/stale/tb_<cfg>.vvp; cfg = board14 board15 l2s6 l2s8 l2s10 nol2 cb0 ms0 l1k16 l1k8
 #   run_stale.sh run <cfg> <prog> [plusargs]         one run in the foreground (prints PASS/FAIL)
 #   run_stale.sh race [cfg ...]        the L2 allocation race's minimal program (red without the fix, green with it)
 #   run_stale.sh prepfix               the FIXED copy (work/stalefix/applyfix.py); configurations <cfg>fix build from it
@@ -25,6 +25,8 @@ cfgp() {   # the island parameters of a configuration
 		nol2)    echo "-Ptb_stale.P_L2=0" ;;
 		cb0)     echo "-Ptb_stale.P_COPYBACK=0" ;;
 		ms0)     echo "-Ptb_stale.P_MISPLIT=0" ;;
+		l1k16)   echo "-Ptb_stale.P_L2_IDX=14 -Ptb_stale.P_L1_KB=16" ;;   # (l1-size, 2026-12-11) the board's 16 KB first-level caches
+		l1k8)    echo "-Ptb_stale.P_L2_IDX=14 -Ptb_stale.P_L1_KB=8" ;;
 		*) echo "unknown configuration $1" >&2; exit 1 ;;
 	esac
 }

@@ -7355,3 +7355,295 @@ capture every ~5 s):** the settings file, the splash, the ROM load, the PRAM and
 done within 5 s of the firmware's first byte (the splash is on the screen at the 5-s capture), the Mac's
 grey screen with the menu bar at ~16 s, the Finder at ~33 s - the ROM's 11 s of byte streaming are gone
 from every start. Steve: "yeah sure is faster I can tell without timer".
+
+### 2026-12-11 (night): the first-level caches to 16 KB a side (l1-size)
+
+**Why:** the Quake replay of 2026-12-08 (CORE/quake/README.md "What the core could do") measured the
+renderer's pixel loops waiting ~9 of every 15 clocks for texel lines through the 4 KB L1 data cache,
+and an L1 of 16 KB at 12 % of the frame (8 KB 8..9 %). The 68040's caches are virtually indexed and
+physically tagged: a 4-way cache of 16 KB keeps its index inside the 4 KB page offset (4 KB a way, 256
+sets of 16-byte lines, address bits 11..4), so nothing aliases. Block RAM had room (177.5 of 365 tiles).
+
+**What stood in the way:** the per-row state of `ap040_cache.v` - the valid bits and the round-robin
+pointer (`vb`/`rrb`, 128 rows x 6 bits) and the dirty bits (`db`, 64 x 4) - were FLOP ARRAYS indexed
+by the row, with a read mux at every site that needs them (the lookup, the fast paths, the snoop's
+read-modify-write, `need_push` on the request's set and the next, the walker's `wk_push`, the sweeps,
+the push, `look_dirty`, ...). At 256 sets that is ~4,000 flops behind 512:1 muxes next to the hot
+lookups: exactly what broke M8-r3's timing by 5.8 ns (atc-64, 2026-12-05) and gave the atc-rows rule.
+`l1big.py` (the replay's widening, simulation only) said as much.
+
+**The design (one implementation for every size, `L1_KB` = 4 / 8 / 16; SB = 6 / 7 / 8 set bits):**
+- The tags stay address bits [31:10] whatever the index width (a 16 KB cache carries bits 11:10 in the
+  index AND the tag), so the compat's `ptag` ports, the fast paths' compare width, the VRAM window test
+  in `vs_match` and the line-crossing `ptag2` rule (`g_set[5:0] == 63`: the carry into bit 10) are
+  unchanged; the push address takes `p_set[5:0]`. Every other site keyed on the index follows SB: the
+  data arrays ({bank, set, word[1]}), the tag RAM (`ap040_dpram #(RB, ROWW)`), the fast paths' tag
+  and data copies (`itag`/`idat*`, `dtag`/`dtag2`/`ddat*`), the snoop compares, the line-crossing
+  second set, the sweeps' counts, the st-acc merge bypass (`mw_a`, `st_lo/hi`).
+- **The state in block RAM.** `vst_ram` {rr, valid} a row: port A reads with the tag row (`ta_addr`)
+  and writes with the tag write (C_TAGW, the CINV sweep's clear) and the VRAM sweep's clear; port B is
+  the row clear (the snoop, a store's invalidate). Both ports writing one row in one edge is undefined
+  on silicon, so the clear wins as before: port A writes the zero row and port B is held off
+  (`vst_coll`). `dst_ram` {dirty} a data set: port A reads along with the tag row (`dq_raw`), port B
+  takes the FSM's ONE dirty write a clock (a merge, a push's clear, C_TAGW's validation, the sweep's
+  zero) as a whole row computed from the row read. The RAM shows a write a clock after its edge, so
+  `dq_eff` bypasses the write of the edge before when it was to the row read - the push's clear in the
+  clock C_LOOK re-judges the victim (an infinite push loop without it), the merge of the store before
+  in the st-acc chain.
+- **The dirty summary `dsum`: ONE flop a set** ("the set has a dirty way"), for the sites that need
+  the dirty bits in the request's own clock - `need_push` on the request's set and the next (the
+  cache sees the MMU's request in the clock the bus unit issues it: no early address exists), the
+  walker's `wk_push`/`wk_wait`, `sweep_push`. It is the one flop array indexed by the set, a bit wide
+  where the old `db` read four bits, so the mux on the accept path is as deep as before (a 1-bit 256:1
+  against a 4-bit 64:1 + OR). The push loads its mask from the row instead (`p_mload`: the row was
+  read in the clock before - C_IDLE's request row, the sweep's row - so no clock is lost; a crossing
+  store's second set waits one clock for its read).
+- **A row clear no longer spares the dirty ways** (`vb_keep` is gone): it clears the raw valid bits,
+  and the lookup takes valid | dirty (`vq_eff`) - a dirty way stays effectively valid until it is
+  pushed, the next tag write of its row raises its raw bit again (`val_next`). The one behavioural
+  difference: a dirty neighbour in a snooped row is dropped at its push instead of staying valid and
+  clean (a DMA snoop clears a whole row; the DMA's own line was pushed by the coherency handshake and
+  is clean). It also closes a latent case: a validation (C_TAGW) and a row clear in one edge left an
+  invalid DIRTY way whose bytes were nowhere else; now the dirty bit keeps it.
+- **The fast paths read copies of the raw valid bits** (`ivc` for the instruction rows, `dvc1`/`dvc2`
+  for the data rows at the set and the next: one write port, one read port each - a dpram has two
+  ports and the main RAM's two writers take both). The copies take the main RAM's writes in order
+  through one stream (`cw_*`): a row clear at once (coherence), a port-A write at once when no clear
+  lands in the same clock, else from a two-entry hold in the clock(s) after - a held fill validation
+  is a safe miss meanwhile, a clear zeroes a held write of its row (it wins in the main RAM too), the
+  CINV sweep stalls while a write is held (`cw_stall`; the core holds the CINV until `cinv_done`, so
+  a copy's zero a clock late is seen by nobody), the VRAM sweep's writes pause behind a clear by
+  themselves. A third write meeting two held ones is dropped with a simulation message - only a fill's
+  validation can get there (a slow-path hit until the row is written again). The instruction path got
+  the data path's collision rule (`icol`: the copy's row written in the launch edge), and both paths
+  answer nothing during the reset sweep (`sweep_all`: a warm reset leaves old rows until it has passed).
+- **The VRAM sweep (blit-sweep) runs one row a clock**, pipelined: the tag and dirty RAMs read row
+  `vs_next` on port A, the valid RAM reads it on port B (a clear taking the port makes the sweep read
+  the row again, `vs_rdy`), and the row at the outputs is written with its VRAM ways cleared;
+  2^SB + 1 clocks: 65 at 4 KB (129 before), 257 at 16 KB (513 with the two-clock sweep: 12 us held on
+  the blitter's busy bit after every command, against 3 us today - the README's cost note).
+- The parameter chain: `ap040_cache.v L1_KB` <- `ap040_pipe_tg68k_compat.v AP040_L1_KB` <-
+  `ap040_island.v L1_KB` <- `mac_bus.v L1_KB` <- `main.vhd` generic `L1_KB => 16`. The benches have
+  `P_L1_KB` (tb_move16 too) and the scripts an `L1KB=16` hook (`run_dmastress.sh`, `run_pfstress.sh`,
+  `run_funimp_isl.sh`, `run_move16.sh`, `run.sh`; `run_stale.sh` configurations `l1k16`/`l1k8`). The
+  benches' probes into `vb`/`db` read simulation-only shadows.
+
+**The battery (4 KB = the lifted configuration, 16 KB = the board's):** tb_move16 RAM-RAM at both sizes
+clock-identical to the pre-change RTL (43.9 / 25.3 CPU clocks a MOVE16 cold / warm); `pipe4c.s` windows 1-8
+identical to the old RTL at 4 KB (orig vs new, every window), at 16 KB the same within 2 clocks a window and
+window 9 (the bubble sort of 2048 words, its 4 KB working set beside the code) 132.9 -> 117.6 CPU clocks a
+turn; `run_dmastress.sh` 6/6 at 4 KB and 6/6 at 16 KB (both stacks, DMA + interrupts); `run_stale.sh` 8/8 on `board14` and 8/8 on `l1k16` (the race program and p1..p5/p10/p11, every program against the byte model); `misalign.s` and `misalign_nc.s` at both sizes (caches on and off); `run.sh` whole at 4 KB (every core bench, tb_dmacoh/tb_vinv/tb_vrace included) and tb_dmacoh/tb_vinv/tb_vrace at 16 KB; `run_pfstress.sh` all six cases (alt/nopush/push, each +nodma +noirq and with DMA + interrupts) at 4 KB AND at 16 KB, no FAIL, no dropped copy write - the 16 KB runs' worst DMA coherency wait 4,392 bus clocks against 1,346 at 4 KB (a CPUSHA sweep of four times the lines; the walloc note of 2026-12-07 predicted the growth); `run_upstream.sh` 86/86; `run_funimp_isl.sh` 16/16 at 4 KB and 16/16 at 16 KB (66 F-line pulses, none lost, every configuration); `run_rand_isl.sh` seeds 1-4 x three interrupt modes at both sizes, no MISMATCH (the 16 KB run used the 16 KB `isl_head.vvp` the funimp script had just built - the rand script has no `L1KB` hook of its own, it runs whatever `run_funimp_isl.sh` built last). Eleven hours of simulation on the Mac in two lanes (the hoist compiles and one vvp in lane A, the stale programs in lane B).
+
+**Build M9-l1k16-R6 (21:14, FRESH placement, `NO_REF_SYNTH=1`, no re-roll, 33 minutes): WNS +0.230 ns
+(cpu_clk +0.230, hr_clk +0.702, hdmi_clk +1.634; WHS +0.036), 85,938 LUTs (M9-romrc2-R6 89.1k: the flop
+arrays and their 128:1 muxes are gone), 55,910 flip-flops, 186 block RAM tiles (177.5 before: the data
+arrays and the fast paths' copies at four times the depth, the tag copies in block RAM, the state RAMs),
+166 RAMB36 + 40 RAMB18; the four expected Synth 8-4767 hits only (q_mem_reg, fifo_reg x2, tags_reg).**
+Saved under `~/megamac-builds/M9-l1k16-R6` (the .bit, the runs, `fw/` by `patch_firmware.sh save`).
+**On the board (22:02, Steve's OK, loaded by the parent session): boots to the Finder in two minutes; Quake
+demo1 timedemo 139.42 -> 122.94 ms a frame, 7.2 -> 8.1 fps (-11.8 %; the replay predicted -12 %), stock
+settings, the same ISO and card.** **Speedometer 4.02 (22:18; r5h/pf2's 4 KB figures in brackets):
+integer average 3.05 (2.78) - KWhet 10.27 (7.12), Int. Matrix 3.17, Sieve 2.43 (2.09), Puzzle 2.45,
+Towers 2.23 (1.95), Quicksort 2.20, Dhrystone 2.13 (2.01), Permute 2.04 (2.00), Bubble 1.86, Queens 1.71;
+CPU 2.46 (2.45, flat); FPU average 1.17 (1.14: FFT 1.02, KWhet 1.31, Matrix 1.19); colour 8 bit 1.67 (1.56),
+16 bit 2.00 (1.77), B&W 0.80 (0.77), 2 bit 0.71 (0.68), 4 bit 1.02 (0.98), Color Ave. 1.24 (1.15); Disk
+3.06, Math 30.38, PR 1.66. Every integer row is above the Quadra 840AV's record (2.26) now; only FPU FFT
+(1.21) and the 1/2/4-bit drawing rows stay below it. The drawing rows gained, so the VRAM sweep's 6 us a
+blit (257 clocks against 129 before) costs less than the larger cache gives.** **The unstuff (22:30): 4:54
+against 4:58 on r5h/r5i - one percent, as expected: the 2026-12-05 midday profile had it 98 % in the call
+frames of StuffIt's C++ decoder, whose working set already sat in the 4 KB cache.** The three board
+measurements are in: Quake -11.8 %, Speedometer's integer average 2.78 -> 3.05, the unstuff flat.
+A scare on the board (22:45): after starting A-10 Attack the Finder could no longer open the Marathon
+folder or the mounted CD, the Mac otherwise alive - the MEGA65's SHIFT LOCK key was engaged (electrically
+the left Shift on the matrix: the Mac saw Shift held, and a shift-double-click toggles the selection
+instead of opening). Not the core. **M9-l1k16-R6 is board-confirmed = the REF: boots, Quake 122.9 ms a
+frame, Speedometer's integer average 3.05, the unstuff 4:54, the Finder and the games fine.** What grows
+at 16 KB and is worth remembering: the CPUSHA sweep (512 rows, up to four times the dirty lines pushed)
+and with it the SONIC's coherency wait under receive traffic. A bench scare on the way: run_pfstress.sh regenerates its program's .hex on
+every call, and a second lane reading the file while the first rewrote it ran a half-written program
+(PC off in the void, "timeout, marker 0") - the case passes from the stable file. Rule: pfstress cases
+one lane at a time, or copy the .hex first. Fallback: `main.vhd` `L1_KB => 4` (the lifted size, bit-identical in the
+benches' windows) or 8 (128 sets) - a one-generic change, a fresh build.
+
+### 2026-12-11 (late night): L2 and SDRAM latency, round 1 - every clock of a miss accounted for
+
+**Why:** Steve's order for the next core rounds (2026-12-11 night): the L2/SDRAM latency first, then a
+branch direction predictor, then the FPU. The Quake replay had the renderer's pixel loop waiting ~14
+clocks for a line from the L2 and 35 to more than 63 for one from the SDRAM; with the 16 KB L1 (l1-size)
+the misses are fewer, each one as long as before. Before changing anything, this round measures where
+the clocks go, on the island bench, with the RTL of the M9-l1k16-R6 build (16 KB L1, L2 256 KB).
+
+**The bench.** `CORE/sim/mac/move16_asm/lat.s` runs nine windows of 2048 turns each on `tb_move16.sv`
+(`run_lat.sh`; the PERF line's "a MOVE16" is a turn), one L1 miss a turn: 0 the loop with a load that
+hits the L1 (the baseline), 1 a load missing the L1 and hitting the L2 (64 KB at stride 32: the L1's 4
+ways cycle 16 lines through each set they use, every load misses), 2 a load from the SDRAM at stride
+512 over 1 MB (each L2 index holds one of four lines: every load misses it; no prefetch at that stride),
+3 sequential loads from the SDRAM (the next-line prefetch runs), 4 the code stream from the SDRAM (32 KB
+of NOPs, 8 a line, its lines displaced from the L2 first - write-allocate had fetched them when the
+program wrote the block, which cost a first run), 5 the same code from the L2, 6 MOVE16 with a strided
+SDRAM source, 7 with the L2's lines (a quarter hit the L1: a line read allocates nothing, so the warm-up's
+tail stays), 8 the sequential cold copy (= tb_move16's RAM-RAM pass). RAM mapped to 2 MB (page tables
+at $1F0000), 8 KB pages, copyback; the loops run from RAM at $9D00. `tb_lat_trace.sv` is a second
+top-level module beside tb_move16 (hierarchical references, nothing in tb_move16.sv changes) printing
+the whole chain on all THREE clocks - the pipe's read port, the bus unit, the data cache's state and fill
+channel, the island's L2 lookup, queue push, busy flag and answer synchroniser, the bus side's pointer
+stages, pop and fast-port toggles, the SDRAM model's slot states - each line with its time, so the clocks
+interleave (`run_lat.sh PASS FROM LEN`; `lat_events.py` condenses a trace to the clocks in which something
+changed, in CPU clocks from the first line). The bench's SDRAM model has sdram_ctrl.v's timing: a 16-state
+slot aligned to the 7 MHz grid, a line = two slots acknowledged at the second's state 15, a write one slot.
+
+**The windows (16 KB L1, CPU clocks at 42.04 MHz; a bus clock = 1.48, a 113.5 MHz clock = 0.37):**
+
+| window | a turn | the miss itself (read request -> answer) |
+|---|---|---|
+| 0 the loop, the load hits the L1 | 4.05 | 2 (the fast data path) |
+| 1 a load, L1 miss, L2 hit | 19.4 | **15** |
+| 2 a load from the SDRAM, strided | 41.1 | **39** (36..42 with the slot phase) |
+| 3 a load from the SDRAM, sequential, the prefetch running | 29.7 | 26 (the prefetched line arrives 13 clocks before the answer) |
+| 4 the code stream from the SDRAM, sequential | 29.7 a line | 18 from the fetch unit's slow request to its answer, + 7 for the 8 NOPs, + 2 at the front |
+| 5 the same code from the L2 | 20.1 a line | 13 + 7 |
+| 6 MOVE16, strided SDRAM source, 4 destination writes | 49.8 | |
+| 7 MOVE16, L2 source | 25.3 | the four writes' slots (23.6) are the floor |
+| 8 MOVE16 sequential, cold | 43.9 | the SDRAM is busy 35.4 of the 43.9 (4 write slots + 2 read slots) |
+
+**(b) A longword load from the SDRAM, 39 clocks, stage by stage** (window 2's second miss; "A" is the
+edge at which EA-fetch raises the read; the kinds: H = a handshake or synchroniser, R = a RAM read cycle,
+Q = a queue or arbitration wait, S = the SDRAM's own, F = the L1's fill):
+
+| # | from A | stage | clocks | kind |
+|---|---|---|---|---|
+| 1 | 0 | the fast data path looks the L1 up (its tag/data copies and the ATC copy, one edge) and refuses in the next clock | 2 | R |
+| 2 | 2 | the bus unit's `mem_req` -> the MMU's lookup pipe (the ATC row) | 1 | R |
+| 3 | 3 | the cache accepts in C_IDLE (the tag row read launched) | 1 | R |
+| 4 | 4 | C_LOOK: the four ways judged, a miss, `fill_req` raised | 1 | R |
+| 5 | 5 | the L2 lookup: `l2_go` (the island sees f_req), the RAM read (`l_p1`), `l_done`/`l_hit` registered | 3 | R (1) + 2 registers |
+| 6 | 8 | `l2_miss` registered, `n_go`, the entry written and `c_wpg` advanced | 1 | Q |
+| 7 | 9 | the write pointer crosses: two bus-clock stages (the first edge 0..1.5 away, then one bus clock) | 2.2..3.7 (2.8) | H |
+| 8 | 11.8 | the pop: the entry registered, `fp_req` toggled | 1.5 | H |
+| 9 | 13.3 | the controller's front end register (`p_req`, one 113 MHz clock) | 0.1..0.4 | H |
+| 10 | 13.4 | the wait for `sdram_state` 0 - the 7 MHz slot grid (0..15 clocks of 113 MHz) | 0..5.9 (3.8; ~3 on average) | Q |
+| 11 | 16.7 | two 16-state slots: RAS, CAS at state 2 (CL 2, burst 4), the words at 8/10/12/14, twice; `fpAck` at the second's state 15 | 11.8 | S |
+| 12 | 28.5 | the bus side samples `fp_ack` (0..1.5) and registers the line + the answer toggle in that edge | 0.9 | H |
+| 13 | 29.1 | the toggle's two CPU-clock stages (`c_ack_s`) | 2 | H |
+| 14 | 31 | the island's `f_ack`/`f_data` register (and the L2 allocation, in parallel) | 1 | H |
+| 15 | 32 | C_FILLC takes the line (`fill_line`) | 1 | F |
+| 16 | 33 | C_FILLW: four beats into the way | 4 | F |
+| 17 | 37 | C_TAGW: the tag written, `rdata_r` + `ack_r` | 1 | F |
+| 18 | 38 | `mem_ack` -> the bus unit's `rd_ack` to EA-fetch | 1 | core |
+| | **39** | | | |
+
+By kind: handshakes and synchronisers 8.3 (stages 7, 8, 9, 12, 13, 14); RAM read cycles 8 (1-5); queue and
+arbitration 4.8 (6, 10; ~4 on average); the SDRAM's slots 11.8, of which the chip itself needs about 8 at
+its 56.75 MHz clock (RAS to CAS 1, CL 2, 8 words = 11 SDRAM clocks of 2 x 8.8 ns; sdram_ctrl.v runs the
+SDRAM at HALF the 113.5 MHz, `sd_clk <= sdram_state[0]`, so a 16-state slot is 8 SDRAM clocks and a line's
+8 words alone fill one slot's data time); the L1's fill and tag write 6 (15-17), the core 1 (18). A load
+whose line needs the fill has its data on the CPU side at A+32 and in its register at A+39: seven clocks go
+into writing the way and the tag BEFORE the load is answered.
+
+**(a) A load that hits the L2, 15 clocks:** stages 1-4 (5 clocks), the L2 lookup 3 (`l_req` in the go
+clock, the RAM read, the compare registered: `f_ack` at A+8), C_FILLC takes the line 1, C_FILLW 4,
+C_TAGW 1, `rd_ack` 1. The data stands at the L2's RAM output at A+7 and reaches the register at A+15: the
+lookup's registering and the fill's seven clocks are 8 of the 15.
+
+**The sequential miss with the prefetch (window 3, 26):** the prefetched line arrives on the CPU side
+(`pf_alloc`) at A+13, then: the lookup in flight for the SAME line runs out (2), the allocation (1), a
+fresh lookup that now hits (3), `f_ack` (1), C_FILLC/FILLW/TAGW (6), `rd_ack` (1) = 13 clocks between the
+line's arrival and the answer. The prefetch of line N+1 is pushed when line N's fill hits the L2 (the
+stream rule) and takes 21 clocks push-to-arrival (pop 3, slot wait, two slots 11.8, the bus side, the
+toggle's stages); the consumer asks for it 12 clocks after the push, so it waits 8 for the data and 13
+for the handling. The code stream (window 4) is the same picture: the prefetch arrives before the fetch
+unit's slow request even reaches the island (the 8 NOPs take 7 clocks), and the handling still costs 13
+(the allocation's wait for the running lookup, the allocation, a lookup, f_ack, the fill, the acks): 30
+a line = 7 + 23.
+
+**A MOVE16 line (window 8, 43.9):** the source line read goes as the load does but is answered in
+C_FILLC at once (`r_noalloc`: no beats, no tag write - a line read saves the fill's 6 clocks already).
+The destination line store (the update path, acknowledged at once) is unrolled into FOUR queue entries,
+and they go in one every FOUR clocks: `n_go` waits for `l2_srdy && !l2_swe` and the L2's store machine
+takes two clocks a store (the tag read, the lane write) plus the hand-over clock (l2-store-pace) - 16
+clocks of pushing a line. On the SDRAM side each longword write is ONE slot (16 clocks of 113 MHz = 5.9
+CPU clocks; the two 16-bit halves as two CAS into the open row), so a line costs four slots = 23.6 CPU
+clocks, and the next line's read waits behind them in the queue: the SDRAM is busy 35.4 of the 43.9
+clocks, 24 of them writing. The same four slots are paid by every dirty line the data cache pushes
+(copyback, walloc: 5..6 % of a Quake frame per the replay), and a load miss behind a push waits for them.
+
+**Where the clocks can go - the proposal, with an estimate each (CPU clocks per event):**
+
+1. **Critical word first in the L1 (`ap040_cache.v`): -5 on every data and instruction miss.** C_FILLC
+   has the whole line in the clock `fill_ack` arrives; answer the request from `fill_data` there (`rdata_r`
+   through the same `lw_extract`/`mis_extract`, `ack_r`) and run C_FILLW/C_TAGW afterwards as today - the
+   next request waits for C_IDLE as before, the fast paths see the line only after C_TAGW as before, a
+   snooped fill is not validated as before (the old path answered from `fill_hold` in C_TAGW whether
+   snooped or not, so the data is the same). The L2 hit 15 -> 10, the SDRAM miss 39 -> 34, the code line
+   from the L2 13 -> 8. Walloc's fills (`r_wal`) answer nothing and are unchanged. Small, contained.
+2. **The L2 lookup three clocks shorter (`ap040_l2.v`, `ap040_island.v`): -3 on an L2 hit, -2 on a miss.**
+   (a) judge `l_hit` in the RAM's output clock (`l_done` = `l_p1`, the compare on `ta_q` against the held
+   tag); (b) the island hands the hit over combinationally (`fill_ack` = look && done && hit, `fill_data` =
+   `l_data`) instead of through the `f_ack` register - the cache samples it in C_FILLC anyway; (c) a miss
+   pushes in the `l_done` clock (`n_fill` from the combinational verdict, not from the `l2_miss` register);
+   (d) later, launch the lookup when the cache ACCEPTS a cacheable read (its physical address is on the
+   compat's port one clock before `fill_req`) - speculative on the L1 hit, harmless (port A is free then).
+   With 1: an L2 hit at 7 clocks (the 68040's own L1 hit is 2). The compare moves into the RAM output's
+   clock: watch the band (the L2's tag RAM is in the island's clock, 23.79 ns, a 14-bit compare and a
+   mux after a block RAM read should fit; measure in the build).
+3. **The prefetch hands over directly (`ap040_island.v`): -7 on a sequential miss (-12 with 1).** When the
+   prefetch's answer arrives for the line a fill is waiting on (`pf_paddr == f_addr` and the lookup
+   repeating), give it to the fill at once (`f_data <= b_pfdata_w`, `f_ack`) and allocate it in parallel,
+   instead of allocate -> lookup -> hit: window 3's 26 -> 19 (-> 14 with 1), the code line 30 -> 23 (-> 18).
+   Then two lines ahead (a second prefetch entry, `pf0`/`pf1` with their poisons): the data is there before
+   the request and the stream becomes SDRAM-rate bound - a line every 11.8 + the slot wait, so ~14..16 a
+   turn/line against 29.7 today; the floor itself moves only with 5.
+4. **The L2's store pace (`ap040_l2.v`): a store a clock.** A two-stage pipeline (the tag read of store
+   n+1 in the lane-write clock of store n; the island's `l2_swe`/`l2_srdy` rule becomes "one store a clock")
+   and a line store as ONE update (16 lanes, one tag read): a MOVE16 line or a push goes into the queue in
+   4 clocks instead of 16, every write-through store 3 clocks sooner at the queue. Needed for 5a to show.
+5. **The SDRAM controller (`sdram_ctrl.v`, `mac_sdram.vhd`) - the floor:**
+   (a) **a line write in two slots**: a burst of four words per slot into the open row, as the line read
+   does, instead of four single-longword slots: 64 -> 32 clocks of 113 MHz = **-11.8 per MOVE16 destination
+   line and per dirty push** (MOVE16 warm 25 -> ~14, cold 44 -> ~32; a load miss behind a push -12). The
+   port grows a line flag for writes (`fpLine` with `fpWE`, 128 bits of data: the island's four entries
+   coalesced on the bus side, or a line entry with the 96 extra bits as the prefetch flag was added).
+   (b) **free-running slots**: a fast-port access starts at the next RAS opportunity instead of the 7 MHz
+   grid's state 0 - the alignment (`c_7m` re-sync) is Amiga chipset legacy that nothing in MegaMac needs
+   (the chipset port serves only the maintenance writer/reader): **-3 on average, -5.9 worst**, per access.
+   (c) **open-row policy**: today every access ends with auto precharge (`sd_addr[10]` at CAS); keeping the
+   row open per bank and precharging only on a row change (and before a refresh) makes the next line of the
+   same 2 KB row a CAS-only access: 8 SDRAM clocks = 16 of 113 MHz = **5.9 CPU clocks a line in a sequential
+   stream** (half of today's two slots), random lines ~26 of 113 MHz with the second CAS at edge 5 and the
+   precharge overlapped. (b) and (c) are a rewrite of the slot machine around the same IOB timing (the
+   `sd_clk` cadence, the sampling one period after launch, stay) - medium risk, the ghdl SDRAM model of the
+   Megamiga history (tRCD/tRP/tRAS/tRC checks) is the proof.
+   (d) **critical longword first at the port**: fetch the half holding the requested longword first
+   (`fp_blk` from `p_addr[3]` for a line too) and toggle an early answer after the first slot: **-5.9 for the
+   load** (the line completes 16 clocks of 113 MHz later for the L1/L2). Needs an early toggle through the bus
+   side, the island (a second answer toggle, as the prefetch has) and the cache (an answer before the fill):
+   four modules, the most complex item; with 1 it makes a strided SDRAM load ~26.
+   (e) **the SDRAM clock itself**: the chip (IS42S16320F-7) is rated 143 MHz at CL 3 and runs at 56.75 MHz
+   CL 2 here; at 113.5 MHz CL 3 every slot's data time halves (**-5.9 per line read, -5.9 per two writes**).
+   The MiSTer half-rate scheme (command one period before the SDRAM edge, data sampled one period after)
+   is what makes the current IOB timing robust without input/output delay constraints; a full-rate scheme
+   needs a DQ capture design of its own (the MEGA65 project's own controller runs the chip at 162 MHz with
+   a calibrated capture). A project of its own, after (a)-(c).
+6. **The crossings (8.3 of the 39):** the bus clock and the 113.5 MHz clock share an MMCM, so the fast
+   port's `fp_req`/`fp_ack` are already synchronous paths (one register, the ack used live: 1 clock); the
+   CPU clock (42.04 MHz) is another MMCM, so the Gray pointer and the answer toggle need their two stages
+   each. (a) **the pop in the pointer's second stage**: `fp_req` toggled from the entry the first stage
+   already points at (the entry is written before the pointer moves): **-1.5**; (b) `f_ack` combinational
+   (item 2b): **-1**; (c) **the island's bus side on the 113.5 MHz clock** for the fast port: the pointer's
+   two stages and the pop in three clocks of 113 MHz (1.1) instead of 4.3, the ack sampled in 0.1 instead
+   of 0.9: **-4 per SDRAM access**; the 16-bit adapter keeps its 28 MHz cycles behind a synchronous
+   hand-over (the two clocks share the MMCM). Medium-high: the bus side is one always block today.
+   (d) **a CPU clock from the SDRAM's MMCM** (e.g. 113.5 x 3/8 = 42.56 MHz) makes every crossing a timed
+   path with no synchroniser at all: **-5 per SDRAM miss, -1 per L2 hit** - the item for round 6 ("the
+   clock"), not this one.
+
+**The order for round 2, by value for the effort:** 1 (every miss -5, one file), 2a-c (-3/-2, two files),
+3 (the sequential miss -7, the island), then 4 + 5a together (the line write: -12 per pushed/copied line,
+the queue pace), then 5b (-3 average), 6a (-1.5); 5c, 5d, 6c, 5e, 6d are the next rounds' candidates.
+After 1 + 2 + 3 + 4 + 5a + 5b the budget reads: L2 hit 15 -> 7, a strided SDRAM load 39 -> 29, a
+sequential stream (loads or code) ~30 -> ~16 a line (SDRAM-rate bound), MOVE16 warm 25 -> ~14 and cold
+44 -> ~28, a load miss behind a dirty push ~63 -> ~40. Each item is proven on `run_lat.sh` (the nine
+windows before and after, a trace of the changed chain), the pipe windows (`pipe4c.s`) and the battery
+(`run.sh`, `run_dmastress.sh`, `run_stale.sh`, `run_pfstress.sh`, misalign, upstream, `run_rand_isl.sh`).
+Rule from this round: a bench with a trace on three clocks prints each line with its time - the per-clock
+counters of one domain (tb_move16's `c_cpu`) race with the printing block and mislabel the clocks.

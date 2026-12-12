@@ -9,6 +9,7 @@
 # dropped the second (l2-store-pace) - check 5 failed in the second turn.
 #   CORE/sim/mac/run_pfstress.sh              the six cases
 #   CORE/sim/mac/run_pfstress.sh push +seed=3 one case: alt | nopush | push, extra plusargs
+#   L1KB=16 CORE/sim/mac/run_pfstress.sh      the island with 16 KB first-level caches (l1-size, 2026-12-11)
 set -e
 cd "$(dirname "$0")"
 R=../../rtl_mac/ap040
@@ -25,7 +26,7 @@ d = open('pfstress_$v.bin', 'rb').read(); d += bytes(-len(d) % 4)
 open('pfstress_$v.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') for i in range(0, len(d), 4)) + '\n')"
 	rm -f pfstress_$v.s pfstress_$v.bin
 done )
-python3 hoist_iverilog13.py iverilog -g2012 -I $R -o work/tb_pfstress.vvp tb_dmastress.sv $R/ap040_pipe_pkg.sv $(ls work/rtl/*.v) 2>&1 | grep -v "warning\|hoisted" | head -5
+python3 hoist_iverilog13.py iverilog -g2012 ${L1KB:+-P tb_dmastress.P_L1_KB=$L1KB} -I $R -o work/tb_pfstress.vvp tb_dmastress.sv $R/ap040_pipe_pkg.sv $(ls work/rtl/*.v) 2>&1 | grep -v "warning\|hoisted" | head -5
 run() { timeout 1800 vvp work/tb_pfstress.vvp +hex=move16_asm/pfstress_$1.hex +tmo=400 "${@:2}" | grep -E "^PASS|^FAIL" | head -2 | sed "s/^/$1 ${2:-+dma+irq}: /"; }
 if [ -n "$1" ]; then run "$@"; exit; fi
 for c in "alt +nodma +noirq" "nopush +nodma +noirq" "push +nodma +noirq" "alt" "nopush" "push"; do set -- $c

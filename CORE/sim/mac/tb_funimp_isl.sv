@@ -35,9 +35,12 @@ module tb_funimp_isl;
 		if (!nlds) begin if (addr_out[1]) mem[fpi(addr_out)][7:0]   <= data_write[7:0];  else mem[fpi(addr_out)][23:16] <= data_write[7:0];  end
 	end
 
+	parameter P_L1_KB = 4;   // (l1-size) each first-level cache's size in KB: 4 = the lifted 64 sets, 16 = the board since 2026-12-11
+
 	ap040_island #(
 		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(0), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(1),   // (M8 round 5 item B, rdq2: LDX on = the board's CPU040_OPTS 959)
-		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(14)
+		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(14),
+		.L1_KB(P_L1_KB)   // (l1-size, 2026-12-11: -P tb_funimp_isl.P_L1_KB=16 runs the 16 KB caches)
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(1'b1), .berr(1'b0),
 		.data_in(data_in), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),

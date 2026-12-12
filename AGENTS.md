@@ -670,6 +670,22 @@ verbatim so upstream merges stay easy:
   and the button into mac_mouse's `ext_*` port), serial commands `k c b K N n` (bank 3 `B3_RC_CMD`), the
   client `CORE/tools/macmon.py` (type, key, mouse, mount, eject, keys, hdmi). The 'h' PC sampler moved
   to bank 3 (`B3_PCPROF`). History: fantasy-mac.md "2026-12-11 (afternoon)".
+- **L1 caches to 16 KB a side (l1-size, 2026-12-11 night; build M9-l1k16-R6 fresh at +0.230, 85.9k LUTs, 186 BRAM
+  tiles; bench battery at 4 and 16 KB green (dmastress 6/6, stale 8/8, misalign, dmacoh/vinv/vrace, pfstress 6/6, upstream 86/86, funimp 16/16, rand 4 seeds x 3 at both sizes; `run_rand_isl.sh` runs whatever `run_funimp_isl.sh` built last); **board-confirmed 22:02: boots, Quake demo1 139.4 -> 122.9
+  ms a frame, 7.2 -> 8.1 fps, -11.8 % = the replay's prediction; Speedometer integer average 2.78 -> 3.05 (KWhet 7.12 ->
+  10.27, Sieve 2.09 -> 2.43, Towers 1.95 -> 2.23), CPU 2.46 flat, FPU 1.17, colour 8 bit 1.56 -> 1.67, 16 bit 1.77 -> 2.00,
+  Color Ave. 1.15 -> 1.24 - every integer row above the Quadra 840AV now; the unstuff 4:58 -> 4:54, flat as its profile
+  said**; the "Finder cannot open folders after A-10" scare was the MEGA65's SHIFT LOCK key = a held Shift, not the
+  core; **M9-l1k16-R6 = the REF**):** `ap040_cache.v` parameter `L1_KB` (4 / 8 / 16: 64 / 128 / 256 sets a side, 4 ways, the index inside
+  the 4 KB page offset, the tags [31:10] whatever the size) through `AP040_L1_KB` (compat), `L1_KB` (island,
+  mac_bus.v) and `main.vhd`'s generic `L1_KB => 16`. The per-row state (valid, round-robin, dirty) moved from
+  flop arrays into block RAM for EVERY size (the atc-rows rule): `vst_ram`/`dst_ram` read with the tag row,
+  a one-edge bypass `dq_eff`, ONE flop a set `dsum` for the sites that need the dirty bits in the request's
+  clock (need_push, wk_push, sweep_push), the fast paths on copies of the raw valid bits fed by an ordered
+  write stream (`cw_*`, a two-entry hold), a row clear no longer spares dirty ways (the lookup takes
+  valid | dirty), the VRAM sweep one row a clock. Benches: `P_L1_KB` in every island bench, `L1KB=16` for
+  the scripts, `run_stale.sh l1k16`. The Quake replay (README) promised 12 % of a frame at 16 KB. Fallback:
+  `L1_KB => 4` is the lifted cache, clock-identical in the pipe windows. History: fantasy-mac.md "2026-12-11 (night)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

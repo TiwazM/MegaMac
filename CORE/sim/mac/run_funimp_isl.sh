@@ -40,7 +40,7 @@ prep() {   # $1 = rtl dir (must end in work/rtl), $2 = commit or ""
 		$D/ap040_decode.v && rm -f $D/ap040_decode.v.bak
 }
 build() {  # $1 = rtl dir, $2 = tag
-	python3 hoist_iverilog13.py iverilog -g2012 -I $R -o $W/funimp/isl_$2.vvp tb_funimp_isl.sv $R/ap040_pipe_pkg.sv $(ls $1/*.v) 2>&1 | grep -v "warning\|hoisted" | head -5
+	python3 hoist_iverilog13.py iverilog -g2012 ${L1KB:+-P tb_funimp_isl.P_L1_KB=$L1KB} -I $R -o $W/funimp/isl_$2.vvp tb_funimp_isl.sv $R/ap040_pipe_pkg.sv $(ls $1/*.v) 2>&1 | grep -v "warning\|hoisted" | head -5
 }
 run() {    # $1 = tag
 	local S K M out args

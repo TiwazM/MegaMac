@@ -2040,6 +2040,29 @@ wire        fp_blast = (fp_k == fp_beats - 2'd1);
 // opclass 011 stores the FPU's answer, so it waits for `done`; everything
 // else leaves the unit running and is released at `accepted`
 wire        fp_need_res = fp_gen && (i.ext[15:13] == 3'b011);
+// MegaMac 2026-12-12 (fp-post): an ENABLED exception on a store (opclass 011, FMOVE FPn,<ea>).
+// The 68040 reports it POST-instruction with the format $3 frame -- SR, the next PC, $3xxx,
+// the destination's effective address (M68040UM 9.7; the FPSP's x_operr/x_snan/x_ovfl/x_unfl
+// read the EA from that frame, and the Quadra 800 ROM's handlers ARE the FPSP) -- and whether
+// the destination holds the result when the handler runs depends on the class:
+//   OPERR, SNAN with an integer destination (b/w/l): NOT written, the handler stores the
+//       default (x_operr store_max: $7FFFFFFF / $80000000 by the source's sign, the top
+//       bytes for .W/.B; x_snan sto_long: ETEMP_HI with bit 30 set);
+//   OVFL, UNFL, INEX, SNAN with an s/d/x destination: the rounded/default result is written
+//       FIRST, then the trap (the FPSP corrects or leaves it).
+// The EA stacked is the destination's; 0 for a Dn destination (x_snan move_out: "check if
+// <ea> is 0 ... destination is a data register").  The (An)+/-(An) update stands in every
+// class: the instruction completed, only the data write was suppressed (lib/AP68040
+// ap040_core.v S_FPU_GO/S_FPU_WR do the same).  With the exception DISABLED the unit stores
+// the default itself and nothing is reported (ap040_fpu.v F_STDONE).
+// Infini-D 3.5 (2026-12-12): an FMOVE.B of an out-of-range value with OPERR enabled got no
+// trap at all here; a register destination's got a format $0 frame at the NEXT FP instruction
+// through the pend term below, and the ROM's x_operr then read stack garbage as the EA.
+wire        fp_aexc  = (HAS_FPU != 0) && (fp_ae || (fp_live && fp_exc_req));
+wire  [7:0] fp_xvec  = fp_ae ? fp_avec : fp_exc_vec;
+wire        fp_ifmt  = (i.ext[12:10] == 3'd0) || (i.ext[12:10] == 3'd4) || (i.ext[12:10] == 3'd6);
+wire        fp_xnw   = fp_need_res && fp_ifmt && ((fp_xvec == 8'd52) || (fp_xvec == 8'd54));   // the destination is NOT written
+wire [31:0] fp_xea   = fp_mem_dst ? fp_addr : 32'd0;
 // (M10.2) a control-register move sends the unit no command, so what stands
 // in for the interlock is `every selected register has been transferred`
 // (perf 2026-09-28) released on the unit's `accepted` in the clock it rises,
@@ -2165,7 +2188,8 @@ function automatic stp_t fp_st(input stp_t t0, input logic inph, input logic sta
                                input logic got, input logic mem_dst,
                                input logic pend, input logic [7:0] pvec, input logic [31:0] ipc,
                                input logic aexc, input logic [7:0] avec, input logic st_dst,
-                               input logic fmte, input logic bsun, input logic trapc);
+                               input logic fmte, input logic bsun, input logic trapc,
+                               input logic nowr, input logic [31:0] ea3);
 	stp_t t;
 	t = t0;
 	if (inph) begin
@@ -2185,13 +2209,14 @@ function automatic stp_t fp_st(input stp_t t0, input logic inph, input logic sta
 		// (ap040_core.v:4217, whose condition is `fpu_exc_req && !fp_st`).
 		// A STORE with an enabled exception is the reference's other three
 		// arms -- format $3, the operand's EA, and the destination written
-		// first or not depending on the class -- and is NOT built here: the
-		// unit pulses `done` on that path (`ap040_fpu.v:2156`), so the store
-		// completes and the trap is dropped rather than hanging.  Recorded as
-		// the remaining gap of M10.3.  No (An)+ / -(An) update rides it: the reference
-		// commits one on every other arm of that state and not on this one,
-		// which in this pipeline happens by itself, because the update rides a
-		// dispatch micro-op that never goes out.
+		// first or not depending on the class: built 2026-12-12 (fp-post) in
+		// the wr_go/got arms below, where the store's own dispatch is.  Until
+		// then the unit pulsed `done` on that path and the store completed
+		// with the trap dropped (the "remaining gap of M10.3").  No (An)+ /
+		// -(An) update rides THIS arm: the reference commits one on every other
+		// arm of that state and not on this one, which in this pipeline happens
+		// by itself, because the update rides a dispatch micro-op that never
+		// goes out.
 		else if (live && aexc && !mem_dst && !st_dst) begin
 			t.exc_go = 1'b1; t.ev = avec; t.ef = 4'd0; t.epc = npc; t.eaddr = 32'd0;
 		end
@@ -2229,9 +2254,30 @@ function automatic stp_t fp_st(input stp_t t0, input logic inph, input logic sta
 		end else if (rd_go) begin
 			t.issue = 1'b1; t.it = T_SLD; t.ia = ra; t.isz = rsz;
 		end else if (wr_go) begin
-			if (!stall) begin t.disp = 1'b1; t.dsel = 3'd4; t.fin = wr_fin; end
+			if (!stall) begin
+				t.disp = 1'b1; t.dsel = 3'd4;
+				// (fp-post) a memory destination WRITTEN first: the beats go out as
+				// ever, the trap rides the trailing update micro-op -- format $3,
+				// the next PC, the destination's EA; no `fin`, the exception takes over
+				if (wr_fin && aexc && st_dst) begin
+					t.exc_go = 1'b1; t.ev = avec; t.ef = 4'd3; t.epc = npc; t.eaddr = ea3;
+				end else t.fin = wr_fin;
+			end
+		end else if (got && aexc && st_dst && nowr) begin
+			// (fp-post) the destination NOT written (OPERR/SNAN, an integer format):
+			// the (An)+ / -(An) update alone (dsel 6, the unimp arm's micro-op) and
+			// the trap; FS_WR is never entered (the P_FPU state machine gates it on
+			// the same term), so no beat goes out
+			if (!stall) begin
+				t.disp = 1'b1; t.dsel = 3'd6;
+				t.exc_go = 1'b1; t.ev = avec; t.ef = 4'd3; t.epc = npc; t.eaddr = ea3;
+			end
 		end else if (got && !mem_dst && !stall) begin
-			t.disp = 1'b1; t.dsel = 3'd4; t.fin = 1'b1;
+			t.disp = 1'b1; t.dsel = 3'd4;
+			// (fp-post) a Dn destination written, then the trap with EA 0
+			if (aexc && st_dst) begin
+				t.exc_go = 1'b1; t.ev = avec; t.ef = 4'd3; t.epc = npc; t.eaddr = ea3;
+			end else t.fin = 1'b1;
 		end
 	end
 	return t;
@@ -2385,11 +2431,12 @@ wire stp_t st_i = aerr_st(irq_st(fp_st(pm_st(st1, ph == P_PMMU || ph == P_CINV, 
                                      (fp_mvm || fp_sv || fp_scc) ? (fp_crd && fp_k == 2'd3) : (fp_k == fp_beats),
                                      fp_ok, fp_mem_dst,
                                      (HAS_FPU != 0) && fp_pend && !fp_pex, fp_pvec, i.pc,
-                                     (HAS_FPU != 0) && (fp_ae || (fp_live && fp_exc_req)),
-                                     fp_ae ? fp_avec : fp_exc_vec, fp_need_res,
+                                     fp_aexc,
+                                     fp_xvec, fp_need_res,
                                      (HAS_FPU != 0) && fp_fmte,
                                      (HAS_FPU != 0) && fp_bsun_go && (ph == P_FPU) && !fp_crd,
-                                     (HAS_FPU != 0) && fp_trapcc && fp_ctk && !fp_bsun_go),
+                                     (HAS_FPU != 0) && fp_trapcc && fp_ctk && !fp_bsun_go,
+                                     fp_xnw, fp_xea),
                                irq_go, irq_take_lvl, irq_take_pc), aerr_go || ldx_err_go,
                      with_pc(i, ldx_err_go, ldx_pc), rd_a_q);
 // (M9.T step 4) A TRACE AND AN INTERRUPT PENDING AT THE SAME BOUNDARY: the
@@ -3229,7 +3276,9 @@ always @(posedge clk) begin
 							end
 						end
 					// the answer is in and the destination is memory: store it
-					if (!fp_mvm && !fp_sv && !fp_rs && fp_stt == FS_REQ && fp_ok && fp_mem_dst) begin fp_stt <= FS_WR; fp_k <= 2'd0; end
+					// (fp-post: unless an enabled OPERR/SNAN leaves an integer destination
+					// unwritten - fp_st raises the trap from FS_REQ then)
+					if (!fp_mvm && !fp_sv && !fp_rs && fp_stt == FS_REQ && fp_ok && fp_mem_dst && !(fp_aexc && fp_xnw)) begin fp_stt <= FS_WR; fp_k <= 2'd0; end
 					if (!fp_mvm && !fp_sv && !fp_rs && fp_stt == FS_WR && st.disp) fp_k <= fp_k + 2'd1;
 				end
 				P_PMMU: begin
@@ -3382,8 +3431,13 @@ always @(posedge clk) begin
 			// M10.2 found for a different reason.  The second term catches an
 			// exception that arrives in the very clock of the release, when
 			// fp_bg is not set yet.
+			// (fp-post 2026-12-12) ... and never a STORE's: a store waits for `done`
+			// and is never released, its exception is taken post-instruction with
+			// its own frame (fp_st).  Before, a Dn store's exception, arriving in the
+			// clock of its dispatch, came through here and became a format $0 frame
+			// in front of the NEXT FP instruction.
 			fp_pcap <= 1'b0;
-			if (HAS_FPU != 0 && fp_exc_req &&
+			if (HAS_FPU != 0 && fp_exc_req && !fp_need_res &&
 			    (fp_bg || (ph == P_FPU && st.disp && st.fin && !fp_cr && !fp_mvm && !fp_sv && !fp_rs && !fp_cnd && !fp_ae))) begin
 				fp_bg   <= 1'b0;
 				fp_pend <= 1'b1;

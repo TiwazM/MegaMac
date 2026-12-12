@@ -7716,3 +7716,103 @@ a frame, -3 %). Steve: "minimal". The reading: Speedometer's loops and data fit 
 path is hardly exercised there; the rows that stream (the colour drawing through the VRAM, the disk copy) and Quake's
 sequential walks show the round. The unstuff 4:54 -> ~4:49 (-2 %; its time is the C++ decoder's call frames, which hit the 16 KB caches). The lat windows promised 13-35 % per MISS; Quake's
 frame is the renderer's arithmetic with ~1 miss per 10-20 instructions, so 3 % of the frame is consistent with that.
+
+### 2026-12-12 (evening): fp-post - the FMOVE OUT exception is post-instruction, format $3 (Infini-D's type 1)
+
+**Why.** Infini-D 3.5 died with "unknown has unexpectedly quit, type 1" on M9-lat2-R6, extensions on and
+off (`~/megamac-builds/infinid/`: README.txt, the frozen trace ring, the stack dump). The stack held two
+frames: the island's at $039D9BCE - SR 2004, PC 03930BAE, format/vector $00D0 = FORMAT $0, vector 52
+OPERR - and above it an access-error frame at $039D9AC2 for a byte write to $40060000 from PC $4088D24C,
+which is the ROM's FP support package copying a default result to the EA it had read from the frame below
+at +8: on a FORMAT $3 frame that word is the destination's effective address, on the format $0 frame the
+island had pushed it was stack garbage. The Quadra 800 ROM installs the FPSP's handlers ($4088D200:
+$2C -> $4088D9FE, $C0 BSUN $4088D252, $CC UNFL $4088D856, $D0 OPERR $4088D28C, $D4 OVFL $4088D544,
+$D8 SNAN $4088D68E, $DC $4088DAB0; readable with capstone at file offset = address - $40800000), and
+`fp_st`'s own comment in `ap040_ea_fetch.v` recorded the gap since M10.3: "A STORE with an enabled
+exception is the reference's other three arms -- format $3, the operand's EA, and the destination written
+first or not depending on the class -- and is NOT built here".
+
+**What the 68040 does (M68040UM 9.7, the FPSP's x_operr/x_snan/x_ovfl/x_unfl - NetBSD's
+`sys/arch/m68k/fpsp/*.sa` are the Motorola sources - and the ROM's handler, disassembled).** An FMOVE
+FPn,<ea> (opclass 011) whose conversion raises an exception that FPCR enables is reported AFTER the
+instruction: the format $3 frame = SR, the NEXT instruction's PC, $3xxx, the destination's effective
+address (0 for a Dn destination: x_snan's move_out tests "<ea> is 0 -> destination is a data register",
+and then writes the saved register instead), FPIAR = the FMOVE itself (the FPSP reads the opcode word there
+to tell a Dn destination: `movea.l FPIAR,a0; move.w (a0),d0; bftst d0{26:3}`), and the FPU's state frame
+is the $4130 E1 frame with the T bit set (opclass 011; x_operr's first test is `btst #TFLAG,T_BYTE(a6)`),
+CMDREG1B = the store's command word (its destination format in bits 12:10, which the FPSP extracts with
+`bfextu CMDREG1B{3:3}`: 0 long, 4 word, 6 byte), the register stored in ETEMP and FPTEMP with its tag.
+Whether the destination holds anything when the handler runs depends on the class:
+
+| exception | destination | written by the hardware before the trap? | the FPSP then |
+|---|---|---|---|
+| OPERR (integer overflow, a NaN or infinity to b/w/l) | b/w/l | **no** | stores the default to the EA: $7FFFFFFF for a positive source, $80000000 negative, the top bytes for .W/.B (`store_max`); the exact value for the "-2^n signalled by mistake" cases; a Dn through `reg_dest`; then the user's handler |
+| SNAN | b/w/l | **no** | stores ETEMP_HI with bit 30 set (`sto_long`), the top bytes for .W/.B; then the user's handler |
+| SNAN | s/d/x | yes, the quieted NaN | leaves it (`move_out`: "not byte, word or long: rts") |
+| OVFL | s/d | yes (RN: infinity; RZ: the largest magnitude; RM/RP by the sign) | `ovf_adj` re-stores the 68881-compatible value, then the user's handler |
+| UNFL | s/d | yes (the denormal or zero) | `unf_res` denormalizes and re-stores, then the user's handler |
+| INEX2 | b/w/l/s/d | yes, the rounded result | (no FPSP handler: INEX goes straight to the user's vector) |
+
+In every class the (An)+ / -(An) update stands: the instruction completed, only the data write was
+suppressed (the FPSP's x_operr/x_snan do no address-register update; x_store's `inc_areg`/`dec_areg`
+belong to the UNIMPLEMENTED-instruction emulation, where the hardware did nothing). With the exception
+DISABLED the 68040 traps to the FPSP anyway for the integer OPERR/SNAN and the s/d OVFL/UNFL cases (the
+"nonmaskable" set: the FPSP checks the enable bit and, finding it clear, just fixes the destination and
+RTEs); the island's unit stores those same defaults itself and reports nothing (`ap040_fpu.v` F_STDONE,
+unchanged: `fpout_isl.s` case 15 checks $7FFFFFFF/$80/$7F800000/$60000000/2 with FPCR 0). lib/AP68040's
+`ap040_core.v` S_FPU_GO/S_FPU_WR have the same three arms (the integer SNAN/OPERR set suppressed, EA 0 for
+Dn, written-then-trap for the rest).
+
+**What the island did.** A store waits for the unit's `done` (`fp_need_res`); the unit raised `done` and
+`exc_req` in the same clock (F_STDONE), EA-fetch latched `fp_ae` and `fp_st`'s only arithmetic arm was
+`live && aexc && !mem_dst && !st_dst`, so a memory destination's store completed with the default and the
+trap was DROPPED - and a Dn destination's store dispatched in the `done` clock itself, where the "exception
+in the very clock of the release" term of the pend site (`fp_exc_req && st.disp && st.fin`) caught it: a
+format $0 frame in front of the NEXT FP instruction (a pre-instruction exception, that instruction's PC),
+with the unit's pend frame (E1 only, no T, a stale shadow). Neither is what Infini-D's frame showed: a
+format $0 OPERR whose state frame the ROM took as a byte FMOVE OUT's (T set, CMDREG1B byte) - that
+combination comes from no pend-arm frame (E1 only); the T bit is on an unsupported-datatype capture
+(an FMOVE OUT of a denormalized/unnormalized register, vector 55) and on any FRESTOREd frame, so a second
+path may exist: the ROM's unsupported-datatype emulation of such a store, its FRESTORE of a frame with E1
+and T set re-arming the exception here (`fp_rarm`) as a format $0 frame at the next FP instruction.
+Open until Infini-D runs on the new build; if it still dies, the code at $03930BAE (ramdump) decides.
+
+**The fix (fp-post).** `ap040_fpu.v`: the store's accept (opclass 011, `fst <= F_SRC`, `r_op <= 7F`)
+captures the shadow (`sh_cmd` = the command word, `sh_src` = the register stored, `sh_stag`); F_STDONE,
+finding an enabled exception, prepares the state frame from it in the same clock as `exc_req`: cmd1/cmd3,
+stag = dtag = the tag, flags `{E1,E3,T}` = 101, ETEMP = FPTEMP = the source, grs 7/1 and wbte15 for SNAN as
+the pend frame has them, busy 0 (the 52-byte $4130 frame - the ROM's offsets `-$db(a6)` T_BYTE, `-$e4`
+CMDREG1B, `-$e8` STAG, `-$d8/-$d4/-$d0` FPTEMP are that frame's), `fstate_e1`/`fstate_unimp` set so the
+handler's FSAVE extracts it and a FRESTORE with E1 cleared re-arms nothing. `ap040_ea_fetch.v`: `fp_xnw`
+= "the destination is NOT written" (opclass 011, an integer format in ext[12:10], the vector 52 or 54),
+`fp_xea` = the destination's EA or 0 for Dn, both into `fp_st`, whose store arms now read: in FS_WR the
+beats go out as ever and the trailing update micro-op carries `exc_go` with format $3 / the next PC / the
+EA instead of `fin` (OVFL/UNFL/INEX/SNAN-to-real written first); with `fp_xnw` the P_FPU state machine never
+enters FS_WR and `fp_st` dispatches the update micro-op alone (dsel 6, the unimp arm's) with the trap; a Dn
+destination dispatches its register-write micro-op with the trap (written) or the update micro-op (not
+written), EA 0. The pend site gets `!fp_need_res`: a store's exception is never a released one's. The
+register-destination arithmetic arm (format $0 post-instruction, `!st_dst`) and the pend arm are
+unchanged. No new state, no term in the dispatch chain's head (the arms sit where the store's dispatch was).
+
+**The bench (red first).** `CORE/sim/mac/funimp_asm/fpout_isl.s` under tb_funimp_isl.sv's machine
+(`run_fpout_isl.sh`; `L1KB=16`, `OLD=<commit>` for a before/after, stacks 2 and 4 mod 4, seeds + noirq):
+20 cases - FMOVE.L/W/B of 2^40 and -2^40 with OPERR enabled to (a0), (a0)+, -(a1), 2(a1) at 2 mod 4 and
+to D1 (byte and long); an SNaN to a longword and to a single; 2^200 to a single with OVFL, 2^-200 with UNFL,
+1.5 to a longword and pi to a double with INEX2, INEX2 into D1; (An)+ with a written destination; every
+class disabled; the store right behind a released FADD; two exception stores back to back; an eight-turn
+loop under the interrupt storm (the interrupt handler FSAVE/FRESTOREs the exception frame mid-way:
+`irq_unimp` ~60 of ~115); OPERR + INEX2 both enabled. The handler is the FPSP's shape (FSAVE, the format
+word, the EA from the frame, T and E1 in the state frame, CMDREG1B{3:3}, FPTEMP's sign, ETEMP_HI, the
+default into the EA or the saved D1, E1 cleared, FRESTORE, RTE) and the program checks the memory, D1,
+An, the handler count, the vector/format word, the EA field, what the hardware left at the EA (the marker
+= not written; the default = written first), the FPSR, and at the end that every frame had format 3, the
+next PC, the FMOVE's FPIAR and T + E1. **Before (28e2937): case 0 fails at once - handler count 0, no
+exception line, the store completed silently. After: PASS on all six configurations, 28 handler entries,
+20 defaults written, 0 bad frames**, every EXC line `fmt=3` with the destination's EA (0 for D1).
+
+**The battery at 16 KB:** all green - `run_fpout_isl.sh` 6/6 (stacks 2 and 4 mod 4, seeds 1 2, noirq), `run_funimp_isl.sh` 16/16, `run_rand_isl.sh` 4 seeds (the checksums agree across the interrupt seeds), `run_dmastress.sh` 6/6, misalign + misalign_nc, `run_pfstress.sh` 6/6 (max coherency wait 4391/4397 = lat2's 4388/4392), `run_fdiv_irq.sh` 3/3, the upstream suite 86/86, `run.sh` (every nvc and island bench), `run_stale.sh` p1..p5 x {l1k16, board14} + race, fwd.s. `elab_check.tcl` OK (a fresh worktree needs the firmware generated first - `cd m2m-rom && ./make_rom.sh` inside the container - and main's uncommitted CORE-R6.xpr, which carries mac_romload.vhd).
+
+**Build M9-fpout-R6.** The first attempt (`NO_REF_SYNTH=1 REF=M9-lat2-R6`, an incremental implementation from lat2's routed checkpoint) stuck in the router the way romrc's first build did - the global iteration at 2 node overlaps for twenty rounds, a restart, stuck at 2 again, over two hours - and Steve had it killed; the second, a FRESH placement with no reference at all (`NO_REF_SYNTH=1 VIVADO_VER=2022.2 CORE/docker-build.sh R6`): closed in ~55 min at **WNS +0.026** (cpu_clk; WHS +0.050, the HyperRAM read-capture hold 0.248), **86,994 LUTs** (lat2 86,376: +618 for the frame preparation and the two arms), **186 BRAM tiles** (unchanged), the Synth 8-4767 set = lat2's four (fifo_reg x2, q_mem_reg, tags_reg). The margin is thin - a re-roll before the next island change, as fphand needed.
+Saved in `~/megamac-builds/M9-fpout-R6` (CORE/ with routed.dcp, the .bit, the firmware images, fw/).
+**NOT on the board.** For the board: Infini-D 3.5 (the type 1 at its float-to-byte conversion), then
+Speedometer's FPU rows and the FPU Test app (`CORE/fputest`) as the regression.

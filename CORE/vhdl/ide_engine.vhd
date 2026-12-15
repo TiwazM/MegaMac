@@ -100,6 +100,12 @@ entity ide_engine is
       st_acc_o       : out std_logic_vector(15 downto 0); -- commands taken
       st_fwd_o       : out std_logic_vector(15 downto 0); -- commands forwarded
       st_err_o       : out std_logic_vector(15 downto 0); -- commands failed
+      -- fwd-last (MegaMac 2026-12-16): the last command forwarded to the firmware and why - bits 15..0 the
+      -- verdicts: 0 = sd_ready_i, 1 = sd_gnt_i, 2 = LBA mode (tf 54), 3 = an engine command (elig), 4 = the
+      -- unit's mode not 0, 5 = in range, 6 = at or behind the skip, 7 = a convertible CHS address, 8 = the
+      -- eng-wait bound ran out, 9 = from E_CHS3, 15..12 = the forward count before this one (low nibble);
+      -- bits 71..16 the task file as the engine saw it (as tf_i); 79..72 the forward count's low byte
+      fwd_last_o     : out std_logic_vector(79 downto 0);
       busy_o         : out std_logic;
 
       -- SD host engine port
@@ -200,6 +206,7 @@ architecture synthesis of ide_engine is
 
    signal n_acc, n_fwd, n_err : unsigned(15 downto 0) := (others => '0');
    signal wt          : unsigned(26 downto 0) := (others => '0');   -- eng-wait: clocks waited for the card
+   signal fw_last     : std_logic_vector(79 downto 0) := (others => '0');   -- fwd-last (see the port)
 
    function shl(v : unsigned(31 downto 0); n : natural) return unsigned is
    begin
@@ -217,6 +224,7 @@ begin
    st_acc_o     <= std_logic_vector(n_acc);
    st_fwd_o     <= std_logic_vector(n_fwd);
    st_err_o     <= std_logic_vector(n_err);
+   fwd_last_o   <= fw_last;
    busy_o       <= '0' when st = E_IDLE else '1';
 
    rring_we_o   <= r_we;
@@ -259,6 +267,7 @@ begin
       variable c     : std_logic_vector(7 downto 0);
       variable elig  : boolean;
       variable chs    : boolean;   -- eng-wait: a CHS command the engine can convert
+      variable v_mode, v_range, v_skip : boolean;   -- fwd-last: the verdicts behind ok
       variable g     : std_logic_vector(15 downto 0);
       variable gh    : unsigned(4 downto 0);
       variable gs    : unsigned(8 downto 0);
@@ -279,10 +288,24 @@ begin
          st      <= E_ACC_WAIT;
       end procedure;
       procedure forward is
+         variable fl : std_logic_vector(15 downto 0);
       begin
          fw_tgl <= not fw_tgl;            -- the firmware's
          n_fwd  <= n_fwd + 1;
          st     <= E_IDLE;
+         fl := (others => '0');           -- fwd-last: why (see the port)
+         fl(0) := sd_ready_i;
+         fl(1) := sd_gnt_i;
+         fl(2) := tf_i(54);
+         if elig    then fl(3) := '1'; end if;
+         if v_mode  then fl(4) := '1'; end if;
+         if v_range then fl(5) := '1'; end if;
+         if v_skip  then fl(6) := '1'; end if;
+         if chs     then fl(7) := '1'; end if;
+         fl(8) := wt(wt'high);
+         if st = E_CHS3 then fl(9) := '1'; end if;
+         fl(15 downto 12) := std_logic_vector(n_fwd(3 downto 0));
+         fw_last <= std_logic_vector(n_fwd(7 downto 0)) & tf_i(55 downto 0) & fl;
       end procedure;
    begin
       if rising_edge(clk_i) then
@@ -362,16 +385,15 @@ begin
                elig := (c = x"20" or c = x"21" or c = x"30" or c = x"31" or
                         ((c = x"C4" or c = x"C5") and
                          ((tf_i(52) = '0' and cfg_mult0_i = '1') or (tf_i(52) = '1' and cfg_mult1_i = '1'))));
-               ok := tf_i(54) = '1' and elig and l28 >= resize(sk, 28);
+               v_skip := l28 >= resize(sk, 28);
                if tf_i(52) = '1' then
-                  ok := ok and cfg_mode1_i /= "00" and
-                        resize(unsigned(tf_i(51 downto 48)) & unsigned(tf_i(47 downto 24)), 33) +
-                        resize(cnt, 33) <= resize(unsigned(cfg_sects1_i), 33);
+                  v_mode  := cfg_mode1_i /= "00";
+                  v_range := resize(l28, 33) + resize(cnt, 33) <= resize(unsigned(cfg_sects1_i), 33);
                else
-                  ok := ok and cfg_mode0_i /= "00" and
-                        resize(unsigned(tf_i(51 downto 48)) & unsigned(tf_i(47 downto 24)), 33) +
-                        resize(cnt, 33) <= resize(unsigned(cfg_sects0_i), 33);
+                  v_mode  := cfg_mode0_i /= "00";
+                  v_range := resize(l28, 33) + resize(cnt, 33) <= resize(unsigned(cfg_sects0_i), 33);
                end if;
+               ok := tf_i(54) = '1' and elig and v_skip and v_mode and v_range;
                -- Megamiga 0.7: CHS (DEVH bit 6 clear) with a valid address for the unit's
                -- geometry: converted in E_CHS1..3 (an invalid one stays with the firmware: IDNF)
                if tf_i(52) = '1' then g := cfg_geom1_i; else g := cfg_geom0_i; end if;

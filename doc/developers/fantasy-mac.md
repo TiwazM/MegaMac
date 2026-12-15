@@ -8057,3 +8057,24 @@ not-taken guess is the bug" is withdrawn by this one. Follow-ups: (1) the firmwa
 sector of a configured unit (it has the unit's count) instead of serving zeros - a second guard, firmware only; (2) read
 the sdhost's register 6 after a boot to see whether the card re-initialised, and if so why a transfer fails on the tray
 card at the ROM's scan.
+
+**Addendum, the same night (the parent session's board work with firmware-only logging patches on bpTd and sdh):** the
+no-floppy firmware (no unit 2 at all) and the no-PRAM_SAVE and no-share firmwares all fail the boot on bpTd the same way, so
+none of those is the trigger. A 1 Hz log of the board's statistics (0x8130..0x8133) and the sdhost's register 6: on the
+failing boot "forwarded" steps 0 -> 1 in the second of the scan with taken +8 (four iterations of the CD's two reads, nothing
+for the disk) - the disk's block-0 read IS the forward - and register 6 stays 0x0035 (native, hs, ready, retries 0); a
+~23,000 Hz sampler of register 6's ready bit counts NO not-ready sample in that second, so the SD host's `ready` never
+dropped: sd_ready_i was NOT the failing term, and eng-wait (which changes only that term) is not expected to make bpH boot.
+THE CONTROL on sdh (the good build, same sampler): forwarded also steps once per boot (1 -> 2 -> 3 over three 'r' boots),
+while the disk's block-0 read is TAKEN there (end_sdh_scan3: one read, the real DDM 4552 007D.. with a driver, then the
+partition map) - so a forward per boot is the norm (some other READ/WRITE, probably after the scan), and the failing
+boot's difference is WHICH command was forwarded: its block-0 read. By the RTL every term of `ok` is true for the task
+file mac_scsi writes (devh "111"&unit, LBA 0, count 1, 0x20; unit 0's mode set since DISK_AUTO, skip 0, in range), so the
+engine decided on something else - a task-file snapshot that differs from what mac_scsi wrote (ide_board drops LBA/count
+writes while BSY and applies devh always), or a ready/gnt the QNICE sampler cannot see at that clock. **fwd-last**
+(`ide_engine.vhd` `fwd_last_o`, `ide_board.vhd` 0x135/0x136/0x137/0x13A/0x13B): the engine records its last forward -
+the verdict bits (sd_ready_i, sd_gnt_i, LBA mode, an engine command, mode set, in range, behind the skip, CHS, the
+eng-wait bound, from E_CHS3, the forward count's low nibble), the task file as it saw it and the forward count - for the
+firmware's logger; tb_ideng checks the record on both of its forwards. Build M9-fwd-R6 = main + eng-wait + fwd-last +
+4031; one failed boot with the five words in the log names the term and the task file. eng-wait stays (a correct rule
+on its own: a configured unit's in-range sector must never be served by the zero server), its board effect is open.

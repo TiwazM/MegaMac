@@ -437,6 +437,7 @@ architecture synthesis of ide_board is
    signal q_wr_addr   : std_logic_vector(C_RING_LOG2 + 7 downto 0);
    signal q_wr_q      : std_logic_vector(15 downto 0);
    signal q_st_acc, q_st_fwd, q_st_err : std_logic_vector(15 downto 0);
+   signal q_fwd_last  : std_logic_vector(79 downto 0);   -- fwd-last (ide_engine.vhd): the last forward and why
    signal q_eng_busy  : std_logic;
 
    -- IDE DMA (Megamiga 0.7, see the header)
@@ -1487,6 +1488,7 @@ begin
          st_acc_o     => q_st_acc,
          st_fwd_o     => q_st_fwd,
          st_err_o     => q_st_err,
+         fwd_last_o   => q_fwd_last,
          busy_o       => q_eng_busy,
          sd_slot_o    => sd_slot_o,
          sd_ready_i   => sd_ready_i,
@@ -1684,6 +1686,14 @@ begin
                when x"31" => d := q_st_acc;
                when x"32" => d := q_st_fwd;
                when x"33" => d := q_st_err;
+               -- fwd-last (MegaMac 2026-12-16): the last command the engine forwarded to the firmware and why
+               -- (ide_engine.vhd fwd_last_o): 0x135 the verdicts, 0x136 features & command, 0x137 LBA 7:0 &
+               -- sector count, 0x13A LBA 23:16 & 15:8, 0x13B the forward count's low byte & device/head
+               when x"35" => d := q_fwd_last(15 downto 0);
+               when x"36" => d := q_fwd_last(31 downto 16);
+               when x"37" => d := q_fwd_last(47 downto 32);
+               when x"3A" => d := q_fwd_last(63 downto 48);
+               when x"3B" => d := q_fwd_last(79 downto 64);
                when x"38" => d := q_skip0;
                when x"39" => d := q_skip1;
                when x"40" | x"41" | x"42" | x"43" | x"44" | x"45" | x"46" | x"47" |

@@ -730,8 +730,11 @@ verbatim so upstream merges stay easy:
   moved the ROM's scan into the re-init window (6 of 6 with it, 3 of 3 without = the CPU's speed). Now an in-range
   READ/WRITE of a configured unit WAITS for the card (2^26 clocks, then the old forward); `tb_ideng` (run_frag.sh) has
   the cases, red on the old engine. Build M9-bpH-R6 = main + 4031 + eng-wait; bit 11 goes back on in main.vhd once it
-  boots. What drops the ready flag at that moment is still open (a failed transfer's retry re-init is the candidate;
-  PRAM_SAVE's write a second after the ROM's PRAM write is the firmware's card access at that time). **pdma-fifo trace** (2026-12-16): a pseudo-DMA
+  boots. **Same night, the board's own counters (firmware logging patches): the disk's block-0 read IS the forwarded
+  command on a failed boot, but sdhost's ready flag never dropped (a 23 kHz sampler), and a GOOD boot forwards one other
+  command per boot too - so the failing term of `ok` is open (a stale task-file snapshot is the lead), eng-wait is not
+  expected to fix the board, and `fwd-last` (the engine's last forward: verdicts + the task file it saw, IDE device
+  words 0x135/36/37/3A/3B) in build M9-fwd-R6 names it from one failed boot. History: the eng-wait entry's addendum. **pdma-fifo trace** (2026-12-16): a pseudo-DMA
   access's trace entry carries the ESP FIFO's count/2 and read pointer in its ms byte (mac_esp `dbg_o` -> mac_io
   `esp_dbg_o` -> main `trace_aux_o` -> mac_trace `aux_i`/`auxv_i`; `sonicframe.py`/`scsilog.py`-style readers: the byte
   is `f_cnt(4..1) & f_rd` for addresses $50F10100-$50F101FF and the $50F5 mirror). M9-bpT-R6

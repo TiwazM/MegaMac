@@ -49,6 +49,7 @@ architecture sim of tb_ideng is
    signal rst      : std_logic := '1';
    signal rst_tgl  : std_logic := '0';          -- eng-wait: a reset event while the engine waits
    signal sd_ready : std_logic := '1';          -- eng-wait: the card's controller initialised
+   signal fwd_last : std_logic_vector(79 downto 0);   -- fwd-last: the last forward and why
    signal tf       : std_logic_vector(55 downto 0) := (others => '0');
    signal cmd_tgl  : std_logic := '0';
    signal fw_tgl   : std_logic;
@@ -97,7 +98,7 @@ begin
          cfg_shift0_i => std_logic_vector(to_unsigned(SHIFT, 3)), cfg_shift1_i => "000",
          cfg_wr_i => cfg_wr, map_addr_o => map_addr, map_data_i => map_data,
          acc_tgl_o => acc_tgl, acc_wr_o => acc_wr, rdy_tgl_o => rdy_tgl, fin_tgl_o => fin_tgl,
-         fin_err_o => fin_err, free_tgl_i => free_tgl,
+         fin_err_o => fin_err, free_tgl_i => free_tgl, fwd_last_o => fwd_last,
          rring_we_o => rr_we, rring_addr_o => rr_addr, rring_data_o => rr_data,
          wring_addr_o => wr_addr, wring_data_i => wr_data,
          sd_ready_i => sd_ready, sd_gnt_i => '1',
@@ -324,6 +325,18 @@ begin
          report "eng-wait: an out-of-range command was not forwarded while the card was not ready" severity error;
          errors <= errors + 1; wait until rising_edge(clk);
       end if;
+      -- fwd-last: that forward's record - the task file and the verdicts (ready 0, gnt 1, LBA mode, an engine
+      -- command, the mode set, OUT of range, behind the skip, no CHS, no bound)
+      if fwd_last(15 downto 0) /= x"005E" or fwd_last(31 downto 16) /= x"0020" or
+         fwd_last(47 downto 32) /= std_logic_vector(to_unsigned((SECTS + 5) mod 256, 8)) & x"01" or
+         fwd_last(63 downto 48) /= std_logic_vector(to_unsigned((SECTS + 5) / 65536 mod 256, 8)) &
+                                   std_logic_vector(to_unsigned((SECTS + 5) / 256 mod 256, 8)) or
+         fwd_last(79 downto 64) /= x"00" & "0100" & std_logic_vector(to_unsigned((SECTS + 5) / 16777216, 4)) then
+         report "fwd-last: wrong record " & to_hstring(fwd_last) severity error;
+         errors <= errors + 1; wait until rising_edge(clk);
+      else
+         report "fwd-last: the out-of-range forward's record is right: " & to_hstring(fwd_last);
+      end if;
       fw0 := fw_n;
       settf(300, 1, x"20");                       -- in range, the card not ready: waits
       wait until rising_edge(clk); cmd_tgl <= not cmd_tgl;
@@ -348,8 +361,11 @@ begin
          report "eng-wait: the bound: forwarded " & integer'image(fw_n - fw0) & " accepted " & integer'image(acc_n - acc0) &
                 " after " & integer'image(k) & " clocks" severity error;
          errors <= errors + 1; wait until rising_edge(clk);
+      elsif fwd_last(15 downto 0) /= x"117E" or fwd_last(79 downto 72) /= x"01" then
+         report "fwd-last: the bound's record is wrong: " & to_hstring(fwd_last) severity error;
+         errors <= errors + 1; wait until rising_edge(clk);
       else
-         report "eng-wait: the bound forwarded the command after " & integer'image(k) & " clocks";
+         report "eng-wait: the bound forwarded the command after " & integer'image(k) & " clocks, record " & to_hstring(fwd_last);
       end if;
       sd_ready <= '1';
       command(301, 1, false);

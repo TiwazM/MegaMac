@@ -123,6 +123,17 @@ begin
             if n = 200000 then report "FAIL " & what & ": status stays " & integer'image(to_integer(unsigned(x(15 downto 8)))) severity error; errs <= errs + 1; exit; end if;
          end loop;
       end;
+      procedure poll_bit(n : natural; what : string) is
+         variable x : std_logic_vector(15 downto 0);
+         variable k : natural := 0;
+      begin
+         loop
+            acc(16#10040#, true, '0', '1', x"0000", 2, x, "status");
+            exit when x(8 + n) = '1';
+            k := k + 1;
+            if k = 200000 then report "FAIL " & what & ": status bit never set, status " & integer'image(to_integer(unsigned(x(15 downto 8)))) severity error; errs <= errs + 1; exit; end if;
+         end loop;
+      end;
       procedure wait_irq(what : string) is
          variable x : std_logic_vector(15 downto 0);
          variable n : natural := 0;
@@ -168,7 +179,9 @@ begin
                end if;
                rreg(4, b);                                   -- the ring: a status read right before the $90
                wreg(3, x"90");                               -- DMA TRANSFER INFORMATION
-               poll_status(x"11", "chunk " & integer'image(c) & " TC zero");
+               -- (esp-tcint, 2026-12-17) the ROM tests TC zero (bit 4) alone, not the whole status: at the last chunk
+               -- the target's phase change to STATUS now precedes the interrupt ($11 -> $13 -> the drain -> $93)
+               poll_bit(4, "chunk " & integer'image(c) & " TC zero");
                -- the ROM's DRQ check: a longword read of VIA2's IFR ($3A00, two sub-cycles through the VIA path)
                acc(16#03A00#, true, '0', '0', x"0000", 1, x, "IFR hi");
                acc(16#03A02#, true, '0', '0', x"0000", 2, x, "IFR lo");
@@ -186,8 +199,9 @@ begin
                      errs <= errs + 1; fails_here := fails_here + 1;
                   end if;
                end loop;
-               poll_status(x"91", "chunk " & integer'image(c) & " interrupt");
+               wait_irq("chunk " & integer'image(c));        -- (esp-tcint) the ROM waits for bit 7 alone (btst #7)
                rreg(5, b);                                   -- INTSTAT $10
+               if b /= x"10" then report "FAIL chunk " & integer'image(c) & ": INTSTAT " & integer'image(to_integer(unsigned(b))) severity error; errs <= errs + 1; end if;
             end loop;
             -- ---- status + message, message accepted
             wreg(3, x"11"); wait_irq("ICCS"); rreg(5, b);

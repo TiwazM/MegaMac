@@ -8303,7 +8303,9 @@ and by the target dropping the bus. **Bench `tb_bridge2.vhd`** (nvc, the real ma
 drives them): the ROM's three-read turn with the island's gaps against a block read's 32 chunks, the delay between the
 last chunk's `$90` and the first poll read swept 0..47 clocks: on the old mac_esp offset 20 reproduces the board ("INT
 seen before TC (status $93) - the ROM takes the early-end path"), on the fixed one 48/48 offsets pass with every word
-right; tb_esp, tb_scsi pass; tb_bridge (every gap after the flags read) rerun. Also tonight: tb_move16's VIA2 IER is the
+right; tb_esp, tb_scsi pass; tb_bridge (every gap after the flags read) tested the last chunk for the exact statuses $11 before
+and $91 after the reads - with the fix the target's phase change precedes the interrupt ($11 -> $13 -> the drain -> $93),
+so it now tests what the ROM tests, TC zero (bit 4) before and INT (bit 7) + INTSTAT $10 after: PASS at every gap. Also tonight: tb_move16's VIA2 IER is the
 register the ROM writes (set/clear by bit 7), and the SCSI interrupt variant of the driver sequence passes with it
 (the forced enable had the ROM's level-2 handler steal the chip's interrupt status - the polled Manager spun).
 esp_model.sv never showed $93 with bytes in the FIFO (its interrupt waits for the drain), which is why every island bench

@@ -7910,3 +7910,32 @@ behaviours): on our file 2 of 8 pass (native, spi); the 6 failing cases (late bu
 SPI data response, a WRITE run preempted: "CS high in the middle of a write, no stop token") are the hardening of
 z486's 1cc7764 that our file does not have yet - a full port of z486's sdhost.vhd (384 diff lines, the same entity)
 is the follow-up. Benches: `CORE/sim/run_sdhost_qmix.sh`, `CORE/sim/run_sdhost.sh` (output in CORE/sim/build/).
+
+## 2026-12-16: the predictor cleared - the board failure was the SD host's preempted run, exposed by the predictor's timing
+
+The bisection on the board, all fresh placements, the not-taken guess ON unless said otherwise: **A** (the guess off) boots;
+**B** (no table) built; **C** (no guess for a BTB-marked word) fails; **D** (forward branches only) fails; **E** (RDQ 0: one
+read in flight, the full predictor) boots 2/2; **F2** (LDX off) fails; **bpS** (main 8422c03 + the SD host fix 8d99f95 + the
+full predictor 3007, RDQ 1) BOOTS 2/2. E's pass was a timing shift, not a fix: the ROM writes the PRAM at a fixed point
+of the boot, the firmware's PRAM_SAVE writes the card a fixed delay later, and whether that QNICE access lands inside the
+engine's parked run for the ROM's block-0 read depends on the CPU's speed over that stretch - the same for every boot of
+one build, different between builds, which is why bp/bpF/C/D/F2 failed and A/E passed on every boot. With the SD host
+no longer handing the ROM a zero block after a preempted run, the collision is harmless and bpS boots. The ring's data
+(end_k8: block 0 with wrong words and the FIFO pointer intact) was the card's answer after CMD12-behind-CMD18, through
+the chip, not the island.
+
+What the hunt proved on the way, now part of the tree: the island under the guess passes the 16 KB battery, the upstream
+suite, the differential random run, random direction guesses (bench switch), `bpio.s`/`bptrap.s`/`bpbus.s` (the poll's
+exit straight into four longword reads of a FIFO port on the 16-bit bus, one or two I/O pages, MMU on and off, I/O
+waits to 40), and the ROM-level bench (`tb_move16 +esp`: the real Quadra 800 ROM's SCSI Manager and its blind-read loop
+against `esp_model.sv`, eight READ(10)s verified, with interrupts, the MMU off); the bridge (`tb_bridge.vhd`: mac_io +
+mac_esp + mac_scsi driven as mac_bus.v + the bus16 adapter drive them) delivers every pseudo-DMA word right for every
+gap after the FIFO-flags read; the forwarding paths are gated by the RAM verdict, the island queues nothing while a
+read's answer is outstanding, the adapter runs one access at a time with one idle clock between sub-cycles, and mac_io
+needs the select low for one edge. Rules learned: a bench that drives a slice must change its lines ON the clock edge
+(the ESP decodes its address in the strobe clock - a quarter-clock-early change popped the FIFO); the ROM selects with
+$C1 and no IDENTIFY (this core asserts ATN only for $42/$43); the ROM's pseudo-DMA port is the $50F5 mirror (bit 18);
+and when every RTL bench passes while builds fail deterministically, look below the chip (the SD engine) before the
+CPU. `main.vhd` 3007 since this entry; M9-bpS-R6 = the board build (a re-roll is advisable before the next island change).
+Next: the full port of z486's sdhost hardening (the six `run_sdhost.sh` cases our file fails, among them a preempted
+WRITE run - a candidate for the HD image corruption seen twice).

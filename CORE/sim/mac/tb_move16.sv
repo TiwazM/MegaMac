@@ -48,9 +48,15 @@ module tb_move16;
 	// +iowait=N: every 16-bit sub-cycle to the I/O page $50F3xxxx waits N clocks before its
 	// acknowledge, as the board's I/O slice does (mac_bus: clkena_in = ~cpu_req | bus_done); the
 	// bench's registers act in the acknowledge clock only. Default 0 = acknowledged at once.
-	integer iowait = 0; reg [7:0] iow = 8'd0;
-	wire io_acc = (busstate != 2'b01) && (addr_out[31:16] == 16'h50F3);
-	wire bus_ce = !io_acc || (iow == iowait[7:0]);
+	reg esp_on = 0; wire esp_sel = esp_on && ((addr_out[31:16] & 16'hFFFB) == 16'h50F1);   // $50F1xxxx and its $50F5xxxx mirror (mac_io ignores bit 18; the ROM's pDMA port is $50F50100)
+	wire esp_pdma = esp_sel && (addr_out[15:8] == 8'h01);
+	wire [15:0] esp_rdata; wire esp_wait, esp_irq, esp_drq; wire [31:0] esp_cmds; wire [7:0] esp_cdb0;
+	// VIA2's IFR at $50F03A00 (mac_io.vhd S_VIA_DONE: bit 0 = the SCSI DRQ level, bit 3 = its IRQ level, the byte on both lanes)
+	wire via2_ifr_sel = esp_on && (addr_out[31:2] == 30'h143C0E80);
+	wire [7:0] via2_ifr = {esp_irq | esp_drq, 3'b000, esp_irq, 2'b00, esp_drq};
+	reg [2:0] ipl = 3'b111; integer irq_every = 0, irq_n = 0, n_irq = 0, irq_wait = 0; reg irq_ack = 0;
+	integer iowait = 0; reg [7:0] iow = 8'd0;	wire io_acc = (busstate != 2'b01) && (addr_out[31:20] == 12'h50F);
+	wire bus_ce = !io_acc || ((iow == iowait[7:0]) && !(esp_sel && esp_pdma && esp_wait));
 	always @(posedge clk) if (io_acc && iow != iowait[7:0]) iow <= iow + 8'd1; else iow <= 8'd0;
 	// a STATUS register at $50F3DFFA: a write sets its value and arms a change to (value ^ 1) after
 	// +stflip=M clocks (the ROM's wait loop polls the 53C96's status for the phase bits to change)
@@ -61,7 +67,14 @@ module tb_move16;
 	// SCSI pseudo-DMA port's shape with real data; bpio.s check 9 copies it the ROM's way and runs the
 	// ROM's checksum over it (+drv=<file> for another stream)
 	reg [15:0] drv_mem [0:8191]; reg [12:0] drv_ptr = 13'd0; reg [1023:0] drvfile;
-	wire [15:0] bus_din = (addr_out == 32'h50F3DFF4 || addr_out == 32'h50F3DFF6 || addr_out == 32'h50F3DFF8) ? rdcnt :
+	// (bp, 2026-12-13) +esp: the 53C96 model with a disk at ID 0 on the SCSI page $50F1xxxx (registers at
+	// bits 7..4, the pseudo-DMA window at +$100), so the real ROM's SCSI Manager can run here (bpscsi.s)
+	wire esp_stb = esp_sel && (busstate == 2'b10 || busstate == 2'b11) && bus_ce;
+	esp_model i_esp (.clk(clk), .rst(!nreset), .stb(esp_stb), .pdma(esp_pdma), .reg_i(addr_out[7:4]), .rw(busstate == 2'b10),
+	                 .uds_n(nuds), .lds_n(nlds), .wdata(data_write), .rdata(esp_rdata), .wait_o(esp_wait), .irq(esp_irq), .drq(esp_drq),
+	                 .cmds_seen(esp_cmds), .last_cdb0(esp_cdb0));
+	wire [15:0] bus_din = esp_sel ? esp_rdata : via2_ifr_sel ? {via2_ifr, via2_ifr} :
+	                      ((addr_out & 32'hFFFBFFFF) == 32'h50F3DFF4 || (addr_out & 32'hFFFBFFFF) == 32'h50F3DFF6 || (addr_out & 32'hFFFBFFFF) == 32'h50F3DFF8) ? rdcnt :
 	                      (addr_out == 32'h50F3DFFC || addr_out == 32'h50F3DFFE) ? drv_mem[drv_ptr] :
 	                      (addr_out == 32'h50F3DFFA) ? st_val : 16'd0;
 	wire        fp_req, fp_we, fp_line, fp_walk; wire [25:2] fp_addr; wire [3:0] fp_be; wire [31:0] fp_wdata;
@@ -79,7 +92,7 @@ module tb_move16;
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(bus_ce), .berr(1'b0),
 		.data_in(bus_din), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),
-		.busstate(busstate), .longword(longword), .ipl(3'b111),
+		.busstate(busstate), .longword(longword), .ipl(ipl),
 		.snoop_stb(1'b0), .snoop_addr(32'd0),
 		.dc_req(1'b0), .dc_we(1'b0), .dc_addr(32'd0), .dc_ack(),
 		.vinv_req(1'b0), .vinv_ack(),
@@ -241,7 +254,7 @@ module tb_move16;
 	// it (a FIFO's shape); $50F3DFF8 reads the counter without touching it. move16_asm/bpio.s puts the read behind predicted branches and
 	// checks the counts; a check that fails writes $BADn to $50F3DFF2.
 	always @(posedge clk) begin
-		if (bus_ce && busstate == 2'b10 && (addr_out == 32'h50F3DFF4 || addr_out == 32'h50F3DFF6)) rdcnt <= rdcnt + 16'd1;   // (both halves of a longword read count: a pDMA port's shape)
+		if (bus_ce && busstate == 2'b10 && ((addr_out & 32'hFFFBFFFF) == 32'h50F3DFF4 || (addr_out & 32'hFFFBFFFF) == 32'h50F3DFF6)) rdcnt <= rdcnt + 16'd1;   // (+ the $50F7Dxxx mirror: a second I/O page)   // (both halves of a longword read count: a pDMA port's shape)
 		if (bus_ce && busstate == 2'b10 && (addr_out == 32'h50F3DFFC || addr_out == 32'h50F3DFFE)) drv_ptr <= drv_ptr + 13'd1;
 		if (bus_ce && busstate == 2'b11 && addr_out == 32'h50F3DFFA) begin st_val <= data_write; st_cnt <= stflip; end
 		else if (st_cnt > 0) st_cnt <= st_cnt - 1;
@@ -250,6 +263,64 @@ module tb_move16;
 		if (bus_ce && busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:4] == 12'hBAD) begin
 			$display("FAIL: speculative read check %0d failed, the counter reads %0d", data_write[3:0], rdcnt);
 			$finish;
+		end
+	end
+	// (bp, 2026-12-13) +prog=N: a progress line every N clocks (the long ROM-level runs)
+	integer prog = 0, prog_n = 0;
+	initial if (!$value$plusargs("prog=%d", prog)) prog = 0;
+	always @(posedge clk) if (prog > 0) begin
+		prog_n = prog_n + 1;
+		if (prog_n == prog) begin prog_n = 0; $display("  progress %0t: pc %h, esp commands %0d (last $%02X), rdcnt %0d", $time, dbg_pc, esp_cmds, esp_cdb0, rdcnt); end
+	end
+	// (bp, 2026-12-15) +iotrace=N: the first N I/O-page accesses after the target decoded a command
+	integer iotrace = 0, iotr_n = 0;
+	initial if (!$value$plusargs("iotrace=%d", iotrace)) iotrace = 0;
+	always @(posedge clk) if (iotrace > 0 && io_acc && bus_ce && esp_cmds > 0 && iotr_n < iotrace) begin
+		iotr_n = iotr_n + 1;
+		$display("  IO %0t: pc %h %s %h%s %h", $time, dbg_pc, (busstate == 2'b10) ? "rd" : "wr", addr_out, (nuds && !nlds) ? ".lo" : (!nuds && nlds) ? ".hi" : "   ", (busstate == 2'b10) ? bus_din : data_write);
+	end
+	// (bp, 2026-12-15) +pctrace=N: the first N PC changes after the target decoded a command (arm: +pcfrom=<cmds>)
+	integer pctrace = 0, pctr_n = 0, pcfrom = 1; reg [31:0] pc_q = 0;
+	initial begin if (!$value$plusargs("pctrace=%d", pctrace)) pctrace = 0; if (!$value$plusargs("pcfrom=%d", pcfrom)) pcfrom = 1; end
+	always @(posedge clk_cpu) if (pctrace > 0 && esp_cmds >= pcfrom && dbg_pc != pc_q) begin
+		// RAM code and the ROM instructions right before and after it (+pcall: every change)
+		if (pctr_n < pctrace && ($test$plusargs("pcall") || dbg_pc < 32'h00400000 || pc_q < 32'h00400000)
+		    && (!$test$plusargs("pcjump") || dbg_pc > pc_q + 32'd10 || dbg_pc < pc_q)) begin   // +pcjump: only the jumps
+			pctr_n = pctr_n + 1; $display("  PC %0t: %h (from %h)", $time, dbg_pc, pc_q);
+		end
+		pc_q = dbg_pc;
+	end
+	// (bp, 2026-12-15) +exctrace: every entry into the ROM's exception stub table $408026F0.. (vector 2 + (pc - F0) / 2)
+	reg [31:0] xpc_q = 0; integer exctr_n = 0;
+	always @(posedge clk_cpu) if ($test$plusargs("exctrace") && dbg_pc != xpc_q) begin
+		if (dbg_pc >= 32'h408026F0 && dbg_pc < 32'h4080270C && exctr_n < 40) begin
+			exctr_n = exctr_n + 1;
+			$display("  EXC %0t: vector %0d, handler %h, from pc %h (esp commands %0d)", $time, 2 + (dbg_pc - 32'h408026F0) / 2, dbg_pc, xpc_q, esp_cmds);
+		end
+		xpc_q = dbg_pc;
+	end
+	// (bp, 2026-12-15) +flttrace: every data-side MMU fault with the request and the reason (dut.core.core.mmu)
+	integer fltr_n = 0;
+	always @(posedge clk_cpu) if ($test$plusargs("flttrace") && dut.core.g_mmu.mmu.c_flt && fltr_n < 40) begin
+		fltr_n = fltr_n + 1;
+		$display("  FLT %0t: pc %h, request %h (write %b size %0d fc %0d instr %b), ttr_fault %b atc_fault %b wst %0d, phys %h",
+		         $time, dbg_pc, dut.core.g_mmu.mmu.c_addr, dut.core.g_mmu.mmu.c_write, dut.core.g_mmu.mmu.c_size, dut.core.g_mmu.mmu.c_fc, dut.core.g_mmu.mmu.c_instr,
+		         dut.core.g_mmu.mmu.ttr_fault, dut.core.g_mmu.mmu.atc_fault, dut.core.g_mmu.mmu.wst, dut.core.g_mmu.mmu.phys_addr);
+	end
+	// (bp, 2026-12-15) +irq=N: a level-1 interrupt every N bus clocks (the board's VBL under the ROM's SCSI loops), held
+	// until the program's handler writes $50F3DFEE; the handler is the program's (vector 25). Counted in n_irq.
+	initial if (!$value$plusargs("irq=%d", irq_every)) irq_every = 0;
+	always @(posedge clk) begin
+		if (busstate == 2'b11 && addr_out == 32'h50F3DFEE) irq_ack <= 1;
+		if (irq_every > 0) begin
+			if (ipl == 3'b111) begin
+				irq_n = irq_n + 1;
+				if (irq_n >= irq_every && nreset) begin irq_n = 0; ipl <= 3'b110; irq_ack <= 0; irq_wait = 0; n_irq = n_irq + 1; end
+			end else begin
+				irq_wait = irq_wait + 1;
+				if (irq_ack) ipl <= 3'b111;
+				else if (irq_wait > 400000) begin $display("FAIL: interrupt %0d not taken within 400000 bus clocks, pc %h", n_irq, dbg_pc); $finish; end
+			end
 		end
 	end
 	integer pass = 0;
@@ -282,6 +353,15 @@ module tb_move16;
 		end
 		if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:0] == 16'h600D) begin
 			if (rdcnt != 0) $display("SPECREAD: every check passed, the read-sensitive counter reads %0d", rdcnt);
+			if (esp_on) begin
+				$display("PASS: ESP - the program verified every block, the target decoded %0d commands, the last opcode $%02X, %0d interrupts", esp_cmds, esp_cdb0, n_irq);
+				if ($test$plusargs("dumpcode")) begin   // the SCSI Manager's compiled TIB code (RAM $6B00..$6F00 on this dump)
+					$display("DUMPCODE");
+					for (vi = 32'h6B00 / 4; vi < 32'h6F00 / 4; vi = vi + 1) $display("%08x", mem[32'h40000 + vi]);
+					$display("ENDDUMP");
+				end
+				$finish;
+			end
 			// (move16line) the destination holds the source, longword for longword
 			vfail = 0;
 			for (vi = 0; vi < N * 32; vi = vi + 1) begin
@@ -489,10 +569,20 @@ module tb_move16;
 		if (!$value$plusargs("iowait=%d", iowait)) iowait = 0;
 		if (!$value$plusargs("stflip=%d", stflip)) stflip = 200;
 		$readmemh(drvfile, drv_mem);
+		if ($test$plusargs("esp")) begin
+			// (bp, 2026-12-13) the real ROM in the first MB (the ROM window $40800000 and, while the overlay is
+			// on, address 0), bpF's low memory (vectors, trap table, SCSI globals) as RAM 0..256 KB, the program
+			// at Mac $200000 (fp 3 MB), and the reset vector pointing at it
+			esp_on = 1;
+			$readmemh("move16_asm/quadra800.hex", mem, 0);
+			$readmemh("move16_asm/bpF_low.hex", mem, 32'h40000);
+			$readmemh(hexfile, mem, 32'hC0000);
+			mem[0] = 32'h0020F000; mem[1] = 32'h00200000;
+		end else
 		$readmemh(hexfile, mem);
 		mem[32'h200] = SRC; mem[32'h201] = DST; mem[32'h202] = N; mem[32'h203] = PASSES;
 		// the source: distinct longwords (RAM: fp byte 1 MB + address)
-		for (i = 0; i < 16384; i = i + 1) mem[(32'h40000) + (SRC[21:2]) + i] = 32'hA5000000 + i;
+		if (!esp_on) for (i = 0; i < 16384; i = i + 1) mem[(32'h40000) + (SRC[21:2]) + i] = 32'hA5000000 + i;
 		#200000 nreset = 1;
 		#300000000000;   // (2026-12-05: 300 ms - pipe4.s with the bubble-sort windows runs past 60 ms)
 		$display("FAIL: timeout, pass %0d, pc %h", pass, dbg_pc);

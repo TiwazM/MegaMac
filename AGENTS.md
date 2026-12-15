@@ -718,15 +718,18 @@ verbatim so upstream merges stay easy:
   unchanged. Next (fantasy-mac.md "round 1" proposal): the L2 store a clock + a line store (4), a MOVE16 line write as two SDRAM
   slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
   slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
-- **Branch direction predictor (bp, 2026-12-12 evening; build M9-bp-R6 from M9-lat2-R6 at +0.111, 86.6k LUTs, 187 BRAM,
-  battery at 16 KB green). ON THE BOARD IT FAILS: M9-bp-R6 and the fresh M9-bpF-R6 (+0.194) boot the ROM but the disk's
-  Apple driver's open fails after its install - the ROM's scan, the 19-block driver load, its checksum and the driver's
-  init all run, then no SCSI command of the driver's own reaches the chip, the "?" follows; M9-bpA-R6 (fresh, +0.316, the
-  not-taken guess forced off) BOOTS = the REF candidate; every bench (the battery, the dispatcher-shape bench bptrap.s,
-  the read-sensitive-register bench bpio.s, the differential random run) passes with the guess on - the agent is the
-  not-taken GUESS path, not understood yet (history "2026-12-13"). **Since 2026-12-13 the guess is OPTS bit 11 (`BP_NT`)
-  and OFF on the board: main.vhd 1983 = the table in, the old control flow (clock-identical to lat2); 3007 = the full
-  predictor. Next split: M9-bpC-R6 (no guess for a BTB-marked word), M9-bpD-R6 (forward branches only).** `ap040_inst_fetch.v` parameter `BP` (CPU040_OPTS bit 10 -> `main.vhd`
+- **Branch direction predictor (bp, 2026-12-12 evening; ON the board since 2026-12-16 = M9-bpS-R6 at +0.137, 86.0k LUTs,
+  186 BRAM, `main.vhd` 3007, boots; battery at 16 KB green). Its first builds (M9-bp-R6, the fresh M9-bpF-R6, C, D, F2)
+  dropped the disk at the ROM's scan on every boot while A (the guess off) and E (RDQ 0) booted - and the agent was NOT
+  the predictor: the SD host's preempted engine run (M2M exception 29 `sd-stop-after-block`, commit 8d99f95) handed the
+  ROM's block-0 read zeros when the firmware's PRAM_SAVE landed inside it, and WHERE it landed depended on the CPU's speed
+  over that stretch - deterministic per build, which is why every build failed or passed on every boot; bpS = main + the
+  SD fix + the full predictor boots 2/2, so the two-reads-in-flight suspicion (E) is closed too. The hunt left benches:
+  `CORE/sim/mac/tb_move16.sv +esp` with `esp_model.sv` (a 53C96 + disk model) and `move16_asm/bpscsi.s` = the real
+  Quadra ROM's SCSI Manager on the island (`quadra800.hex` from ~/Desktop/megamac/quadra800.rom, `bpF_low.hex` from a
+  256 KB low-memory dump: both gitignored); `bpbus.s` (the poll-then-burst shape, two I/O pages, `-DMMUOFF=1`);
+  `tb_bridge.vhd` (nvc: mac_io + mac_esp + mac_scsi driven as the adapter drives them, the gaps swept); `+iotrace`,
+  `+pctrace`, `+exctrace`, `+flttrace`, `+prog`, `+irq`. History "2026-12-16: the predictor cleared".** `ap040_inst_fetch.v` parameter `BP` (CPU040_OPTS bit 10 -> `main.vhd`
   1983; island default 1, `BP_GH` 8) - an 8K-entry x two-slot table of 2-bit AGREE counters in block RAM (two
   `ap040_dpram` 8K x 2; 0/1 = the static guess backward-taken/forward-not, 2/3 = against it; gshare with 8 history bits),
   read every clock with the `fpc` REGISTER (never fa/redirect_pc: that path is the critical band), the counters ride in

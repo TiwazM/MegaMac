@@ -73,7 +73,21 @@ module tb_move16;
 	esp_model i_esp (.clk(clk), .rst(!nreset), .stb(esp_stb), .pdma(esp_pdma), .reg_i(addr_out[7:4]), .rw(busstate == 2'b10),
 	                 .uds_n(nuds), .lds_n(nlds), .wdata(data_write), .rdata(esp_rdata), .wait_o(esp_wait), .irq(esp_irq), .drq(esp_drq),
 	                 .cmds_seen(esp_cmds), .last_cdb0(esp_cdb0));
+	reg [31:0] mem [0:(1 << 20) - 1];
+	// (2026-12-16) the Macintosh bus RAM and ROM: a MISALIGNED access takes the island's 16-bit adapter (mac_bus.v:
+	// "RAM, misaligned sub-cycles only -> the SDRAM's 16-bit CPU port"; the fp port takes aligned longs and lines
+	// only, e_fit) - the same longwords as the fp port's, RAM from fp 1 MB on, the ROM's MB at fp 0. Without this
+	// every misaligned store that missed the cache vanished (bpraw.s; the ROM-level runs of 2026-12-16).
+	wire        mb_ram  = (addr_out[31:22] == 10'd0);                      // CPU 0..4 MB
+	wire        mb_rom  = (addr_out[31:20] == 12'h408);                    // the ROM's MB
+	wire [19:0] mb_idx  = mb_rom ? {2'b00, addr_out[19:2]} : ({2'b00, addr_out[19:2]} + 20'h40000) + {addr_out[21:20], 18'd0};
+	wire [31:0] mb_word = mem[mb_idx];
+	always @(posedge clk) if (busstate == 2'b11 && mb_ram && !nwr) begin
+		if (!nuds) begin if (addr_out[1]) mem[mb_idx][15:8] <= data_write[15:8]; else mem[mb_idx][31:24] <= data_write[15:8]; end
+		if (!nlds) begin if (addr_out[1]) mem[mb_idx][7:0]  <= data_write[7:0];  else mem[mb_idx][23:16] <= data_write[7:0];  end
+	end
 	wire [15:0] bus_din = esp_sel ? esp_rdata : via2_ifr_sel ? {via2_ifr, via2_ifr} :
+	                      (busstate == 2'b10 && (mb_ram || mb_rom)) ? (addr_out[1] ? mb_word[15:0] : mb_word[31:16]) :
 	                      ((addr_out & 32'hFFFBFFFF) == 32'h50F3DFF4 || (addr_out & 32'hFFFBFFFF) == 32'h50F3DFF6 || (addr_out & 32'hFFFBFFFF) == 32'h50F3DFF8) ? rdcnt :
 	                      (addr_out == 32'h50F3DFFC || addr_out == 32'h50F3DFFE) ? drv_mem[drv_ptr] :
 	                      (addr_out == 32'h50F3DFFA) ? st_val : 16'd0;
@@ -112,7 +126,6 @@ module tb_move16;
 	// the SDRAM (sdram_ctrl.v's fast port): 4 MB of longwords - the ROM's MB at fp 0, RAM
 	// from fp byte 1 MB (the island adds it) - as sdram_ctrl's slots time them
 	// ---------------------------------------------------------------------------------
-	reg [31:0] mem [0:(1 << 20) - 1];
 	reg  [3:0] st = 0;                     // sdram_state
 	reg  [3:0] rcnt = 0;                   // slots since the last refresh
 	reg        p_req = 0, p_we, p_line; reg [25:2] p_addr; reg [3:0] p_be; reg [31:0] p_wr;
@@ -334,6 +347,7 @@ module tb_move16;
 		if (busstate == 2'b11 && addr_out == 32'h50F3DFF0) begin
 			if (data_write[15:0] != 0 && !win) begin
 				win <= 1; t_open = $time; c_bus = 0; c_cpu = 0; fills = 0; fill_clk = 0; busy_clk = 0; pfs = 0;
+				if (TRACE != 0) $display("  window %0d opens at %0t, pc %h", pass, $time, dbg_pc);   // (2026-12-16)
 				l2h0 = l2_hits; sdl0 = sd_lines; sdr0 = sd_reads; sdw0 = sd_writes;
 				vh0 = v_hits; vm0 = v_miss; vs0 = v_strobes; vl0 = v_lines; fpr = 0; fpr_clk = 0; fpvr = 0; fpvr_clk = 0;
 			end

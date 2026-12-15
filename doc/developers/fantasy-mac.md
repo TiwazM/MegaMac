@@ -8154,18 +8154,15 @@ the 19-block read, the checksum, _NewPtr,SYS, `jsr (a3)` = the driver's install)
 at +$1E) through the Device Manager = the driver's open; DrvQHdr.qHead decides ($600D / $BAD3). Assembled with
 `-DMMUOFF=1` (bpdrvm) = the ROM's boot state, because:
 
-**frame-read (MMU on): a misaligned longword load behind two pushes reads the exception frame's PC low word stale.**
-`bptrap2.s`: an A-line trap, my handler in the ROM dispatcher's shape (`move.l a2,-(a7); move.l d2,-(a7); movea.l $a(a7),a2`)
-notes the frame PC: from RAM code right; from ROM code (`jmp $408073BC`, the loader's SCSIGet) `4080 2326` instead of
-`4080 73BC` - the first half right, the second (PC low, the second frame longword's first word) the stack's OLD content;
-the same with write-through RAM; with the MMU OFF right, guess on and off alike. The RTE's frame read after `move.l
-cont,$a(a7)` misreads too (the CPU came back at $0000000E). Without the two pushes (the first bptrap2 version) both were
-right. Reading: a 2-mod-4 longword access spanning the two exception-frame stores (held in the FIFO: the stack line is
-cold here) is served by the MMU-on fast path from one forwarded half and a stale cached half; the MMU-off path (TT/default
-translation) goes the slow way and is right. Every OS trap's dispatcher does this load, so on the board (Mac OS with the
-MMU on) the frame stores must normally have drained into a hot stack line before the load; a frame on a cold line would
-misread. Predictor-independent, bench-reproducible, cause in the RTL still to be found: `bptrap2.s` is the reproducer
-(`vvp work/drv/tb_drv_0.vvp +esp +low=move16_asm/rst_low.hex +hex=move16_asm/bptrap2.hex +tmo=5000000000`; the MMU-off
-variant `-DMMUOFF=1` passes). It threw the first bpdrv runs off: the dispatcher took OS trap 0 for SCSIGet and the
-system-error path parked in the RAM SCSI Manager's handshake wait at $A4D8 (polling $50F10108 bit 2 - the pDMA page,
-which mac_esp pops as data: that wait never ends on the board either, so the board never takes that path).
+**A bench gap, not an island bug (found and closed the same night):** the first driver runs never reached a SCSI
+command, the ROM's trap dispatcher jumped to OS trap 0, an RTE came back at address 0, a "frame PC" read $4080 2326 -
+and a five-instruction reproducer (`bpraw.s`: a 2-mod-4 longword store to a line NOT in the cache, two loads, the load
+back) returned the line's old memory, guess on and off, MMU on and off. It was the BENCH: a misaligned store that
+misses the data cache drains as one misaligned access, the island's SDRAM port takes aligned longs and lines only
+(`e_fit`), so it goes the Macintosh-bus way - mac_bus.v's 16-bit RAM port, two sub-cycles into mac_sdram's CPU port -
+and tb_move16 had no model of that port: the writes vanished. The same program on tb_dmastress, which models that RAM,
+passes every case (`bprawd.s`). tb_move16 now serves RAM and ROM on the 16-bit bus from its memory array like
+tb_dmastress does; bpraw, the frame micro-test (`bptrap2.s`, guess on and off) and bpscsi pass on it. The "$4080 2326"
+was the ROM's error path re-entering the handler at $40802326 after the RTE to 0; "bpscsi MMUOFF parks at $A0010"
+(2026-12-13) was the same gap. Lesson: a bench that reports a stale read must first be asked where a store it dropped
+would have gone.

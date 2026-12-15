@@ -753,7 +753,11 @@ verbatim so upstream merges stay easy:
   whose INT read saw $93 took the error path -> the driver skipped partition-map block 1 -> pmMapBlkCnt stayed 1 -> no
   drive. Fix: the end-of-transfer phase-change interrupt is held until the FIFO is drained (`pc_pend`), the order TC
   then INT as a real chip's; bench `tb_bridge2.vhd` (red at offset 20 on the old chip, 48/48 green). The guess only
-  moved the ROM's reads by a clock; build M9-esp-R6 = main + the fix + 4031. History "2026-12-17 (night): FOUND". **pdma-fifo trace** (2026-12-16): a pseudo-DMA
+  moved the ROM's reads by a clock; M9-esp-R6 (the fix + 4031) on the board 2026-12-18: the driver queues its drive, the
+  ROM boots the disk to the HAPPY MAC - then a transfer whose host waits for INT before reading its last chunk hung on the
+  drain-only hold; **esp-tcint2** (260be2c): the hold is released by the drain OR a status read that returned TC OR a
+  1024-clock bound (tb_bridge2 has the no-drain shape); build M9-esp2-R6. History "2026-12-17 (night): FOUND",
+  "2026-12-18". **pdma-fifo trace** (2026-12-16): a pseudo-DMA
   access's trace entry carries the ESP FIFO's count/2 and read pointer in its ms byte (mac_esp `dbg_o` -> mac_io
   `esp_dbg_o` -> main `trace_aux_o` -> mac_trace `aux_i`/`auxv_i`; `sonicframe.py`/`scsilog.py`-style readers: the byte
   is `f_cnt(4..1) & f_rd` for addresses $50F10100-$50F101FF and the $50F5 mirror). M9-bpT-R6

@@ -7939,3 +7939,19 @@ and when every RTL bench passes while builds fail deterministically, look below 
 CPU. `main.vhd` 3007 since this entry; M9-bpS-R6 = the board build (a re-roll is advisable before the next island change).
 Next: the full port of z486's sdhost hardening (the six `run_sdhost.sh` cases our file fails, among them a preempted
 WRITE run - a candidate for the HD image corruption seen twice).
+
+## 2026-12-16: the SD host hardening - z486's sdhost.vhd ported whole
+
+With the predictor cleared (above), the follow-up named in the sd-stop-after-block entry: z486's `M2M/vhdl/QNICE/sdhost.vhd`
+replaces ours as it is (the same entity, the same `sdslots.vhd` instantiation, no sub-entities; 228 lines in, 78 out). It
+brings 1cc7764's "what SD cards do on hardware" (MEGA65's mega65-core branch 890-sdcard-native): a card left in a
+multi-block read by a reset or by configuring the FPGA sends blocks and takes no CMD0, so the native init starts with
+CMD12; a failed native init is tried once more before SPI (a card leaves SPI mode only when it loses power) and a failed
+SPI init once more before giving up; a busy may start late (an R1b's up to 31 SD clocks: native waits C_BUSY_START; SPI
+ends a busy only after four FF bytes in a row and waits for four FF bytes before every command but CMD0 and CMD12) and
+last longer than 750 ms (C_TMO_BUSY 1.5 s; native reads and writes start once DAT0 has been high for 8 clocks); some
+cards send the SPI data response a few bits late (searched bit by bit); a native data block starts on all four lines
+low (DAT0 alone low is a busy). On our old file `run_sdhost.sh` passed 2 of 8 (native, spi); the ported file passes 8/8
+(native_r1b_late, native_busy_long, stuck_read, spi_busy_late, spi_dresp_late, and spi_preempt = a WRITE run preempted
+by a QNICE access, "CS high in the middle of a write, no stop token" - a candidate for the HD image corruption Steve saw
+twice) and `run_sdhost_qmix.sh` 36/36. Needs a core build; the next board build carries it with the predictor.

@@ -303,8 +303,12 @@ verbatim so upstream merges stay easy:
   card leaves SPI only when it loses power), so the SPI path is the one running in the board tests. Benches brought
   over from z486 into `CORE/sim/`: `sd_card_model.vhd` (G_ABORT_ZERO), `tb_sdhost_qmix.vhd` + `run_sdhost_qmix.sh`
   (36 cases: the old file fails all 18 SPI ones, the fixed file passes 36/36), `tb_sdhost.vhd` + `run_sdhost.sh`
-  (z486's card behaviours; see history for which of its hardening cases our file lacks). History: fantasy-mac.md
-  "2026-12-15: the SD host".
+  (z486's card behaviours). **Hardening (2026-12-16):** z486's whole `sdhost.vhd` (1cc7764: a card left mid-read
+  takes CMD12 before CMD0, a failed native init tried once more before SPI and a failed SPI init once more, late busies
+  (C_BUSY_START, C_TMO_BUSY 1.5 s, SPI: four FF bytes before every command but CMD0/CMD12), a late SPI data response
+  searched bit by bit, a native data block starts on all four lines low) ported as is - the same entity and
+  instantiation: `run_sdhost.sh` 8/8 (was 2/8), `run_sdhost_qmix.sh` 36/36. History: fantasy-mac.md "2026-12-15: the
+  SD host" and "2026-12-16: the SD host hardening".
 - **Menu lines and the framework's load-status poll (2026-11-15 night, M6-lines-R6):** " ROM: ROM:<Load>"
   and the vanishing disk names: `OPT_MENU_GETKEY` polls each manual CRT/ROM device's CSR STATUS and flips
   the line's loaded flag; the ROM loader's STATUS is OK after `MAC_RELEASE`, the three disk lines shared

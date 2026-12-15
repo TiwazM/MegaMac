@@ -723,9 +723,14 @@ verbatim so upstream merges stay easy:
   slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
   slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
 - **Branch direction predictor (bp, 2026-12-12 evening; `main.vhd` 4031 = 959 + BP 1024 + BP_NT 2048 since 2026-12-16. ERRATUM:
-  3007 is 959 + 2048 (a carry: 1983 + 1024), so M9-bpS/sdh/bpB0/bpN-R6 synthesised with BP = 0 - NO predictor, the tables
-  trimmed, 186 BRAM, lat2's CPU + the SD fixes; bpS's boot and its Speedometer/Quake figures say nothing about the
-  predictor; M9-bpT-R6 = main + 4031 is the first predictor + SD fix board test; battery at 16 KB green). Its first builds (M9-bp-R6, the fresh M9-bpF-R6, C, D, F2)
+  3007 is 959 + 2048 (a carry: 1983 + 1024), so M9-sdh/bpB0/bpN-R6 synthesised with BP = 0 - NO predictor, the tables
+  trimmed, 186 BRAM, lat2's CPU + the SD fixes. And main.vhd holds CPU040_OPTS TWICE (the generic default and the
+  instance): the bisection edits of bpS, E and F2 changed only the default, so by their synthesis logs bpS = 1983 with
+  BP_NT 0 (the table in, the guess OFF = A's configuration + the SD fix), E = 959 (no predictor, RDQ 0), F2 = 1983 (the
+  plain guess ON, LDX still on). The board table by the LOGS: guess on (bp, bpF, C, D, F2) FAILED 5 of 5; guess off or no
+  predictor (A, bpS, E) BOOTED 3 of 3; the SD fix has never met the guess - so the SD-timing explanation of the failures
+  is UNPROVEN and a guess-path bug remains the lead. M9-bpT-R6 = main + 4031 (the guess on + the SD fix + the hardening)
+  decides; battery at 16 KB green). Its first builds (M9-bp-R6, the fresh M9-bpF-R6, C, D, F2)
   dropped the disk at the ROM's scan on every boot while A (the guess off) and E (RDQ 0) booted - and the agent was NOT
   the predictor: the SD host's preempted engine run (M2M exception 29 `sd-stop-after-block`, commit 8d99f95) handed the
   ROM's block-0 read zeros when the firmware's PRAM_SAVE landed inside it, and WHERE it landed depended on the CPU's speed

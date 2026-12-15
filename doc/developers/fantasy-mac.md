@@ -7971,3 +7971,20 @@ directly). The full predictor is 4031; `main.vhd` carries it since this entry, a
 + the hardening, fresh) is the decisive build: boots = the SD story holds; fails like C/D/F2 = a predictor + RDQ bug, and
 E's RDQ 0 is the lead. Rule: check the synthesis log's "Parameter ... bound to" lines for a CPU040_OPTS change, and read
 the BRAM count (186 = no table).
+
+## 2026-12-16 (night): the bisection table by the synthesis logs - the guess has never met the SD fix
+
+The parent re-read every saved build's "Parameter ... bound to" lines and two more of my readings fell: `main.vhd`
+carries CPU040_OPTS twice (the entity's generic default at line 236 and the instance's value at line 418, which is the
+one the island gets), and the bisection edits of bpS, E and F2 changed only the default. By the logs: bp, bpF, C, D, F2 =
+1983 with the pre-BP_NT RTL (BP 1, the guess ON, RDQ 1, 187 BRAM) - all FAILED; A = 1983 with `bnt` forced 0 - BOOTS;
+B = 959; E = 959 with RDQ 0 (NO predictor) - BOOTS, so E says nothing about the predictor or RDQ; F2 = 1983 (the guess
+on; my "LDX off" never reached the instance) - FAILED, as bp; bpS = 1983 with BP_NT 0 (the table in, the guess OFF = A's
+configuration) + the SD fix - BOOTS; sdh, B0, N = 3007 (BP 0: no predictor) + the fixes. So: every build with the
+not-taken guess on failed (5/5), every build without it booted (3/3), and the SD host fix has never been on the board
+with the guess - the 2026-12-16 entry's "the predictor cleared, E's pass a timing shift" is WITHDRAWN until M9-bpT-R6
+(main 0c70aa0 at 4031: the guess on + the SD fix + the hardening, fresh, synth log checked for BP 1 / BP_NT 1 / BP_GH 8
+and 187 BRAM) is on the board: boots = the SD-timing story; fails = a guess-path bug, and the benches of 2026-12-13..15
+(all passing with the guess on) have not found it. bpS's Speedometer/Quake figures (the table in, the guess off) against
+lat2's record are being re-measured against sdh (BP 0) with one method. Rule: a CPU040_OPTS change edits BOTH sites, and
+the synth log's bindings are read before a build is named.

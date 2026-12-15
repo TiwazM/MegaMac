@@ -8261,3 +8261,50 @@ VIA/ADB/SONIC interrupts, and tick-based timeouts (the old API's SCSIComplete po
 advance). The instrument: the ring of mac_scsi's command records across the scan second on M9-rst-R6 - whether the
 init's READ(10) of block 1 goes out, and with which status; then the SCSI Manager's result in the init's frame.
 `main.vhd` stays 1983. The hand-over note (bp-handover.md) carries the same status.
+
+## 2026-12-17 (night): FOUND - the ROM's TC-then-INT poll against a chip that set both in one clock (esp-tcint)
+
+**The board (the parent's rings, Steve's slot):** the ESP-page ring with the pDMA port, frozen by the single-shot watch on
+the 12th READ(6) CDB write (the re-scan's first command right after the driver's init), on sdh (guess off, boots) and on
+rst (guess on, fails): the init's READ(10) of block 1 has 32 `$90` chunks on both; 31 are identical (4 pDMA longwords
+each, fifo bytes 80/64/48/2C, flags $10); the 32ND differs: sdh polled the status 01 x6 then 93 and took the pDMA path
+(the four longword reads, then $93/INTSTAT $10, ICCS, status GOOD, MSGACC, then the init's NEXT read, block 2); rst
+polled 01 x7 then 93 and read the FIFO REGISTER sixteen times ($50F10020), then INTSTAT, a flush, ICCS... and the next
+command was the Start Manager's re-scan: the init had returned. Every register value the ROM read was identical.
+
+**The ROM** (`$408D1F66..$408D205A`, the blind-read chunk loop): after the `$90` the poll turn is THREE separate status
+reads - `btst #4,$40(a3); bne pdma` (TC zero -> `$408D1FA2`: the IFR's DRQ, the flags' bit 4, four `move.l (a1),(a2)+`,
+wait INT, INTSTAT, bit 5 = disconnected), `btst #7,$40(a3); bne $408D200C` (INT without TC = the transfer ended EARLY:
+d0 = flags & $1F, that many `move.b $20(a3),(a2)+`, the pDMA port drained while DRQ, `bsr $40899704`, then `$408D2032`:
+the count bookkeeping, d0 = 5 (the phase not data-in) or 2, `jsr $408D1DB0`, a FIFO flush, rts), then the phase / TC-low
+test to keep polling. sdh's turn 3 saw $93 at its TC read; rst's turn 3 saw $01 at its TC read and $93 one read later at
+its INT read -> the early-end path with its error result. The guess changes the turn's length by a clock or two
+(the island's I/O trace: the gap from the flags read to the first pDMA read 12 against 14/15 clocks), so where the flip
+lands is deterministic per build - every build with the guess on lost, every one without won.
+
+**The chip** (`mac_esp.vhd`): TC counts the bytes INTO the FIFO, so TC zero sets in the clock the 16th byte of the last
+chunk arrives - and in that same clock mac_scsi, out of data, changes the phase to STATUS, and the `phase_i /= phase_q`
+branch raised the interrupt at once: $01 -> $93 in ONE clock with 16 bytes still in the FIFO. Every other chunk's
+interrupt waits for the FIFO to drain ("the counter is spent and the FIFO drained", a 63-clock grace), so TC is visible
+for the whole drain before INT ($11 ... $91) and the ROM's order holds; only a transfer's LAST chunk got INT with TC. A
+real 53C96 shows TC zero before the target's phase-change interrupt (the target's own status-phase latency).
+
+**Why the init then stopped:** the blind read returned the error; the driver's `$1244` result is nonzero and not -4 ->
+`bne $D5A`: block 1 skipped; pmMapBlkCnt (-$2DA(a6)) is taken from block 1's entry only when block 1 parses, so it stays
+at its initial 1 -> the walk ends -> no Apple_Driver43 entry -> the init returns -2 after dequeuing its drives -> the
+install returns openErr with the DCE in place: one READ(10), no drive, the flashing '?'. Boot 1's jump into the ROM's
+start-up (the chime hang) was a landing of that error path.
+
+**Fix esp-tcint** (`mac_esp.vhd`, `pc_pend`): a phase change during a DMA transfer in with the counter spent and bytes
+still in the FIFO does NOT raise the interrupt; it is held and raised (bus service, with the new phase in the status)
+when the host has drained the FIFO - $01 -> $11 -> the pDMA reads -> $93, the same order as every other chunk; a short
+transfer (TC not zero) still interrupts at once, as the ROM's early-end path expects; the hold is cleared by the reset
+and by the target dropping the bus. **Bench `tb_bridge2.vhd`** (nvc, the real mac_io + mac_esp + mac_scsi as tb_bridge
+drives them): the ROM's three-read turn with the island's gaps against a block read's 32 chunks, the delay between the
+last chunk's `$90` and the first poll read swept 0..47 clocks: on the old mac_esp offset 20 reproduces the board ("INT
+seen before TC (status $93) - the ROM takes the early-end path"), on the fixed one 48/48 offsets pass with every word
+right; tb_esp, tb_scsi pass; tb_bridge (every gap after the flags read) rerun. Also tonight: tb_move16's VIA2 IER is the
+register the ROM writes (set/clear by bit 7), and the SCSI interrupt variant of the driver sequence passes with it
+(the forced enable had the ROM's level-2 handler steal the chip's interrupt status - the polled Manager spun).
+esp_model.sv never showed $93 with bytes in the FIFO (its interrupt waits for the drain), which is why every island bench
+passed: the predictor was never the fault. Build M9-esp-R6 = main + esp-tcint + 4031 (the guess ON) from M9-rst-R6.

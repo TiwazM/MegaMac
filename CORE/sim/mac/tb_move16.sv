@@ -60,14 +60,22 @@ module tb_move16;
 	wire via2_ifr_sel = esp_on && (addr_out[31:9] == (32'h50F03A00 >> 9));
 	wire via2_ier_sel = esp_on && (addr_out[31:9] == (32'h50F03C00 >> 9));
 	wire [7:0] via2_ifr = {esp_irq | esp_drq, 3'b000, esp_irq, 2'b00, esp_drq};
-	wire [7:0] via2_ier = {1'b1, 3'b000, scsiirq_on, 3'b000};
+	// (2026-12-17) the IER is a REGISTER the ROM writes (6522: bit 7 = set, else clear, the low 7 bits the mask); it
+	// starts empty, as a reset leaves it, and +scsiirq delivers the chip's interrupt only while the ROM has enabled bit 3
+	// (the first version forced bit 3 on: the ROM's polled SCSI Manager then spun at $40899704 - its level-2 handler
+	// had taken the chip's interrupt status away)
+	reg [6:0] via2_ier_m = 7'd0;
+	wire [7:0] via2_ier = {1'b1, via2_ier_m};
 	reg [2:0] ipl = 3'b111; integer irq_every = 0, irq_n = 0, n_irq = 0, irq_wait = 0; reg irq_ack = 0;
 	// (2026-12-16) +scsiirq: the 53C96 model's interrupt line reaches the CPU at level 2 as VIA2's does on the board
 	// (mac_io.vhd: VIA2 -> level 2; the chip's IRQ clears when its interrupt register is read), over the bench's own
 	// level-1 timer interrupt
-	wire [2:0] ipl_eff = (scsiirq_on && esp_irq) ? 3'b101 : ipl;
+	wire [2:0] ipl_eff = (scsiirq_on && esp_irq && via2_ier_m[3]) ? 3'b101 : ipl;
 	integer iowait = 0; reg [7:0] iow = 8'd0;	wire io_acc = (busstate != 2'b01) && (addr_out[31:20] == 12'h50F);
 	wire bus_ce = !io_acc || ((iow == iowait[7:0]) && !(esp_sel && esp_pdma && esp_wait));
+	always @(posedge clk) if (bus_ce && busstate == 2'b11 && via2_ier_sel) begin
+		if (data_write[15]) via2_ier_m <= via2_ier_m | data_write[14:8]; else via2_ier_m <= via2_ier_m & ~data_write[14:8];
+	end
 	always @(posedge clk) if (io_acc && iow != iowait[7:0]) iow <= iow + 8'd1; else iow <= 8'd0;
 	// a STATUS register at $50F3DFFA: a write sets its value and arms a change to (value ^ 1) after
 	// +stflip=M clocks (the ROM's wait loop polls the 53C96's status for the phase bits to change)

@@ -746,7 +746,14 @@ verbatim so upstream merges stay easy:
   it lacked - a misaligned store that misses the cache goes that way, 13f9dae) and PASSES guess on and off in every
   variant tried (MMU on/off, timer interrupts, reads answered 1 ms late, the SCSI level-2 interrupt through VIA2, a warm
   table); `main.vhd` stays 1983 and the next input is a board trace of the driver's init on a failing boot (Steve's slot).
-  History: "2026-12-16 (night, ... FOUND)", "2026-12-16 (late night): the second fault". **pdma-fifo trace** (2026-12-16): a pseudo-DMA
+  History: "2026-12-16 (night, ... FOUND)", "2026-12-16 (late night): the second fault". **FOUND 2026-12-17 (esp-tcint):**
+  the ROM's blind-read loop polls the 53C96 status with TWO reads a turn (TC zero -> the pDMA path; else INT -> the
+  early-end path, an error), and `mac_esp.vhd` set TC and raised the phase-change interrupt in the SAME clock at a
+  transfer's last chunk (mac_scsi leaves the data phase as its last byte enters the FIFO): a turn whose TC read saw $01 and
+  whose INT read saw $93 took the error path -> the driver skipped partition-map block 1 -> pmMapBlkCnt stayed 1 -> no
+  drive. Fix: the end-of-transfer phase-change interrupt is held until the FIFO is drained (`pc_pend`), the order TC
+  then INT as a real chip's; bench `tb_bridge2.vhd` (red at offset 20 on the old chip, 48/48 green). The guess only
+  moved the ROM's reads by a clock; build M9-esp-R6 = main + the fix + 4031. History "2026-12-17 (night): FOUND". **pdma-fifo trace** (2026-12-16): a pseudo-DMA
   access's trace entry carries the ESP FIFO's count/2 and read pointer in its ms byte (mac_esp `dbg_o` -> mac_io
   `esp_dbg_o` -> main `trace_aux_o` -> mac_trace `aux_i`/`auxv_i`; `sonicframe.py`/`scsilog.py`-style readers: the byte
   is `f_cnt(4..1) & f_rd` for addresses $50F10100-$50F101FF and the $50F5 mirror). M9-bpT-R6

@@ -135,6 +135,17 @@ architecture synthesis of mac_esp is
    signal nodma_byte : std_logic := '0';                    -- TI without DMA: the one byte went
    signal iccs_n     : natural range 0 to 2 := 0;           -- ICCS: bytes taken
    signal bs_grace   : unsigned(5 downto 0) := (others => '0');   -- counter spent: clocks to wait for the target's phase
+   -- (esp-tcint, 2026-12-17) a phase change at the END of a DMA transfer in (the counter spent, bytes still in the FIFO)
+   -- does not raise the interrupt at once: it is held until the host has drained the FIFO, so the status register shows
+   -- TC without INT for the whole drain, as it does for every other chunk. Before, mac_scsi left the data phase in the
+   -- clock its last byte entered the FIFO and TC and INT appeared TOGETHER ($01 -> $93 in one clock, 16 bytes still in
+   -- the FIFO); the Quadra ROM's blind-read loop ($408D1F7C) tests TC and INT with two separate status reads a turn and
+   -- a turn whose TC read saw the old status and whose INT read saw the new one took its early-end path (the salvage
+   -- read of the FIFO, an error returned): Apple's disk driver skipped its partition-map block 1, queued no drive and
+   -- the Mac showed the flashing '?' - on exactly the core builds whose CPU timing put the flip between those two reads
+   -- (M9-rst-R6 and every build with the predictor's not-taken guess, 2026-12-16/17). A real 53C96 shows TC zero before
+   -- the target's phase-change interrupt (the target's own status-phase latency); this hold gives the same order.
+   signal pc_pend    : std_logic := '0';
    signal phase_q    : std_logic_vector(2 downto 0) := PH_DO;
    signal bsy_q      : std_logic := '0';
 
@@ -470,10 +481,21 @@ begin
                         act <= A_NONE;
                      end if;
                   when A_TI | A_PAD =>
-                     raise_intr(x"10");
-                     act <= A_NONE;
+                     if dma = '1' and v_tc = 0 and phase_q = PH_DI and v_cnt /= 0 then
+                        pc_pend <= '1';                                    -- (esp-tcint) raised when the FIFO is drained
+                     else
+                        raise_intr(x"10");
+                        act <= A_NONE;
+                     end if;
                   when others => null;
                end case;
+            elsif pc_pend = '1' then
+               -- (esp-tcint) the held phase-change interrupt: bus service once the host has the bytes
+               if v_cnt = 0 then
+                  raise_intr(x"10");
+                  act     <= A_NONE;
+                  pc_pend <= '0';
+               end if;
             elsif act = A_TI and dma = '0' and phase_i = PH_DO and v_cnt = 0 and tx_stb = '0' and not v_sent and
                   v_push = 0 and tx_rdy_i = '1' then
                -- TRANSFER INFORMATION without DMA, data out: the FIFO's bytes went to the
@@ -506,7 +528,8 @@ begin
             end if;
          elsif bsy_q = '1' then
             -- the target dropped the bus (reset)
-            act <= A_NONE;
+            act     <= A_NONE;
+            pc_pend <= '0';
          end if;
 
          if v_tcz then
@@ -534,7 +557,7 @@ begin
             cmd  <= x"00"; stat <= x"00"; intr <= x"00"; seq <= x"00";
             cfg1 <= x"07"; cfg2 <= x"00"; cfg3 <= x"00"; res3 <= x"00"; res4 <= x"00";
             f_rd <= (others => '0'); f_wr <= (others => '0'); f_cnt <= (others => '0');
-            act  <= A_NONE; dma <= '0';
+            act  <= A_NONE; dma <= '0'; pc_pend <= '0';
             sel_stb <= '0'; tx_stb <= '0'; rx_ack <= '0'; msgacc <= '0'; busrst <= '0';
          end if;
       end if;

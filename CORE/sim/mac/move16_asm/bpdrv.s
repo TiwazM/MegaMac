@@ -128,6 +128,13 @@ MMUOFF	equ	0
 	tst.w	d0
 	bne.w	bad2
 	move.w	24(a0),$50F3DFF6	; note: the refnum
+	movea.l	$11C,a1			; note: the installed driver's dCtlFlags (the board: $4F24 on a good
+	movea.l	128(a1),a1		; boot, $6F24 = dNeedTime left on on a failed one) and DrvQHdr.qHead's high word
+	movea.l	(a1),a1
+	move.w	4(a1),$50F3DFF6
+	move.l	$308,d0
+	swap	d0
+	move.w	d0,$50F3DFF6
 	move.l	$308,d0			; DrvQHdr.qHead
 	beq.w	bad3
 	move.w	#$600D,$50F3DFF2
@@ -141,6 +148,7 @@ bad2:	move.w	d0,$50F3DFF6
 bad3:	move.w	#$BAD3,$50F3DFF2
 	bra.b	hang
 irqh:	addq.l	#1,irqcnt
+	move.w	#0,$50F3DFEE		; the bench's interrupt acknowledge (it holds the level until this)
 	rte
 irqcnt:	dc.l	0
 dname:	dc.b	7,".ASYC00"

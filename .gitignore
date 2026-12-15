@@ -56,3 +56,6 @@ CORE/sim/mac/move16_asm/*.hex
 CORE/flpdrv/build/
 CORE/fputest/build/
 CORE/qdaccel/build/
+
+# the SD host benches' output (CORE/sim/run_sdhost*.sh)
+CORE/sim/build/

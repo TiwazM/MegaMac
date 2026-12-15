@@ -292,6 +292,19 @@ verbatim so upstream merges stay easy:
   before a streamed write. Run tb_vramfp AND tb_vchain (run.sh) after any change to the VRAM path; a
   bench's memory model must queue a read issued during a burst, as the FIFO does. History:
   fantasy-mac.md "2026-12-08".
+- **M2M exception 29 `sd-stop-after-block`** (MegaMac, 2026-12-15; from MegaPPC 17ba34b / z486 c7a4791):
+  `M2M/vhdl/QNICE/sdhost.vhd`'s SPI read path sent CMD12 straight behind CMD18 when an engine run parked in
+  `P_RD_TOKEN` (no ring room, the SD clock stopped) was preempted by a QNICE access, before the card's first data
+  token - a card in SPI mode then answers the NEXT read with 512 zeros and a valid CRC, no error (the firmware's
+  FAT, or the Mac's block). Now that run takes the one block the card has ready and drops it (`p_drop`: not stored,
+  not counted, the engine asks for it again), then CMD12 follows a whole block as at every other end; `p_drop` is
+  cleared at the controller's reset. The native path is unchanged (data and command lines are separate there). The
+  tray card is in SPI mode after a JTAG load unless it was re-inserted (the MEGA65's own boot read it in SPI, and a
+  card leaves SPI only when it loses power), so the SPI path is the one running in the board tests. Benches brought
+  over from z486 into `CORE/sim/`: `sd_card_model.vhd` (G_ABORT_ZERO), `tb_sdhost_qmix.vhd` + `run_sdhost_qmix.sh`
+  (36 cases: the old file fails all 18 SPI ones, the fixed file passes 36/36), `tb_sdhost.vhd` + `run_sdhost.sh`
+  (z486's card behaviours; see history for which of its hardening cases our file lacks). History: fantasy-mac.md
+  "2026-12-15: the SD host".
 - **Menu lines and the framework's load-status poll (2026-11-15 night, M6-lines-R6):** " ROM: ROM:<Load>"
   and the vanishing disk names: `OPT_MENU_GETKEY` polls each manual CRT/ROM device's CSR STATUS and flips
   the line's loaded flag; the ROM loader's STATUS is OK after `MAC_RELEASE`, the three disk lines shared

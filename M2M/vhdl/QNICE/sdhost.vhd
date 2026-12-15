@@ -361,6 +361,7 @@ architecture synthesis of sdhost is
    signal p_ext     : std_logic_vector(31 downto 0) := (others => '0');
    signal p_wait    : natural range 0 to 15 := 0;
    signal p_ok      : std_logic := '0';     -- outcome of the transfer being ended
+   signal p_drop    : std_logic := '0';     -- the block being read is clocked out and dropped (sd-stop-after-block)
    signal cs        : std_logic := '1';
 
    -- operation
@@ -1821,15 +1822,21 @@ begin
                end if;
 
             when P_RD_TOKEN =>
-               -- flow control at byte boundaries: no clock while block blk_k has no room
-               if e_room = '0' then
+               -- flow control at byte boundaries: no clock while block blk_k has no room.
+               -- MegaMac 2026-12-15 (sd-stop-after-block, from MegaPPC 17ba34b / z486 c7a4791): a CMD12 sent to a
+               -- card in SPI mode straight behind the CMD18, before its first data token (an engine run parked here
+               -- and preempted by a QNICE access), made the card give the block read NEXT as 512 zeros with a
+               -- right CRC and no error. The block the card has ready is clocked out and dropped (p_drop: not
+               -- stored, not counted, the engine asks for it again), then CMD12 follows a whole block as at every
+               -- other end. MegaPPC's bench tb_sdhost_qmix: the old controller fails all 18 SPI cases.
+               if e_room = '0' and p_drop = '0' then
                   if ld then
                      run <= '0';
                   elsif run = '0' then
                      tmo <= C_TMO_READ;
                      if preempt = '1' then
-                        p_ok <= '1';
-                        st   <= P_RD_END;
+                        p_drop <= '1';
+                        run    <= '1';
                      end if;
                   end if;
                else
@@ -1856,7 +1863,9 @@ begin
                   p_new <= '0';
                   if bidx < 512 then
                      crc_l(15 downto 0) <= crc16_byte(crc_l(15 downto 0), p_byte);
-                     if op_eng = '1' then
+                     if p_drop = '1' then
+                        null;                      -- sd-stop-after-block: not stored
+                     elsif op_eng = '1' then
                         e_rd_we   <= '1';
                         e_rd_idx  <= bidx(8 downto 0);
                         e_rd_data <= p_byte;
@@ -1869,7 +1878,10 @@ begin
                      crc_rx(15 downto 0) <= crc_rx(7 downto 0) & p_byte;
                   end if;
                   if bidx = 513 then
-                     if (crc_rx(7 downto 0) & p_byte) /= crc_l(15 downto 0) then
+                     if p_drop = '1' then          -- sd-stop-after-block: the dropped block
+                        p_ok <= '1';               -- is over (its CRC does not matter)
+                        st   <= P_RD_END;
+                     elsif (crc_rx(7 downto 0) & p_byte) /= crc_l(15 downto 0) then
                         p_ok <= '0';
                         st   <= P_RD_END;
                      else
@@ -1894,6 +1906,7 @@ begin
             -- end of a read: CMD12 for a multi-block read, then deselect
             when P_RD_END =>
                run <= '1';
+               p_drop <= '0';
                if op_multi = '1' then
                   do_cmd(12, x"00000000", R_R1B, P_RD_END2);
                else
@@ -2096,6 +2109,9 @@ begin
             q_busy     <= '1';
             op_try     <= 0;
             retries    <= (others => '0');
+            -- (sd-stop-after-block) a reset while a block is being dropped must not carry p_drop into the
+            -- next read, which would then be dropped as well and still end with p_ok (no error)
+            p_drop     <= '0';
             if e_busy = '1' or e_pend = '1' then
                e_done  <= '1';
                e_error <= '1';

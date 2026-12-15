@@ -7847,6 +7847,7 @@ RAM dumps, the PC profiler) and this session on the benches:
   image in the bench's first MB, bpF's low memory as RAM, a SystemVerilog port of mac_esp with a disk model, the
   driver's SCSIDispatch sequence: `esp_model.sv`, `bpscsi.s`, tb_move16 `+esp` - in progress).
 
+
 ## 2026-12-15: the firmware's single-shot watch counts and qualifies (`y`, `z`), and the predictor's board failure is seen in the ring
 
 The hunt for the branch predictor's boot failure (M9-bp-R6/M9-bpF-R6: the ROM's scan drops the disk) needed
@@ -7885,3 +7886,27 @@ of the same FIFO port right behind it (two 16-bit sub-cycles each, wait states),
 mispredict-and-correct used to flush the pipeline first. The island bench for exactly that shape is the next
 step of the predictor session; the predictor stays off on the board (main.vhd 1983) meanwhile. Build A =
 `~/megamac-builds/M9-bpA-R6` (+0.316) is on the board.
+
+## 2026-12-15: the SD host - sd-stop-after-block (M2M exception 29), found while hunting the predictor's boot failure
+
+The branch direction predictor's builds (M9-bp/bpF/C/D-R6, the not-taken guess on) drop the disk at the ROM's
+scan while M9-bpA-R6 (the guess off) boots; every island bench, the ROM-level island bench (the real Quadra ROM's
+SCSI Manager against a 53C96 model) and the bridge-level VHDL bench (mac_io + mac_esp + mac_scsi driven as the
+adapter drives them, the gap after the FIFO-flags read swept) pass with the guess on. The ring of a failing boot
+(end_k8) shows block 0 arriving with wrong words through the pseudo-DMA port while the chip's FIFO pointer stays
+right. Steve pointed at z486's SD commits (c7a4791, from MegaPPC 17ba34b): a card in SPI mode answers the read after
+a CMD12 sent straight behind CMD18 - an engine run parked for lack of ring room and preempted by a QNICE access,
+before the card's first data token - with 512 zeros and a valid CRC. MegaMac's `sdhost.vhd` had exactly that path
+(`P_RD_TOKEN`: parked + preempt -> `P_RD_END` -> CMD12, no block taken). MegaPPC's bench fits our entity unchanged
+(it already has clk2x_i): `tb_sdhost_qmix` against our file = all 18 SPI cases FAIL (a QNICE read of the next block
+gets 512 zeros, CSR ok, error 0), all 18 native pass; with the targeted fix (p_drop: the parked run takes the one
+block the card has ready and drops it, not stored, not counted, then CMD12; cleared in P_RD_END and at the
+controller's reset) 36/36. The tray card runs in SPI mode after a JTAG load unless re-inserted (the MEGA65's own
+boot read it in SPI; a card leaves SPI only when it loses power), so the SPI path is the one under the board tests,
+and the firmware's PRAM_SAVE and settings-file accesses fall within seconds of the ROM's scan - the predictor's faster
+core moves the scan against them. Build M9-bpS-R6 = main's head + this fix + the full predictor (3007), fresh; if it
+boots, the predictor was never the bug. Also brought over: z486's `tb_sdhost.vhd` + `run_sdhost.sh` (card
+behaviours): on our file 2 of 8 pass (native, spi); the 6 failing cases (late busies, a stuck read at init, a late
+SPI data response, a WRITE run preempted: "CS high in the middle of a write, no stop token") are the hardening of
+z486's 1cc7764 that our file does not have yet - a full port of z486's sdhost.vhd (384 diff lines, the same entity)
+is the follow-up. Benches: `CORE/sim/run_sdhost_qmix.sh`, `CORE/sim/run_sdhost.sh` (output in CORE/sim/build/).

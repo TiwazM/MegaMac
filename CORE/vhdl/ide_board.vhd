@@ -171,7 +171,16 @@ use work.qnice_csr_pkg.all;
 
 entity ide_board is
    generic (
-      G_ROM_BASE   : std_logic_vector(21 downto 0)   -- HyperRAM word address of lide.rom
+      G_ROM_BASE   : std_logic_vector(21 downto 0);  -- HyperRAM word address of lide.rom
+      -- MegaMac 2026-12-16 (ripple-map): RIPPLE's "the first write after a reset only maps the IDE
+      -- registers in (and is dropped)" is what lide.device expects of the Amiga board; a host that
+      -- is no RIPPLE driver (MegaMac's mac_scsi writes the device/head register once, first) sets
+      -- it false and finds the task file right after a reset. With it true the dropped first write
+      -- was the device/head register of the ROM's first disk command after a reset: the command ran
+      -- with the signature value 0xA0 (no LBA bit), the engine forwarded it to the firmware's ATA
+      -- server, which answered its driverless DDM for LBA 0, and the ROM dropped the disk
+      -- (M9-bp..fwd-R6; the fwd-last record of 2026-12-16 showed devh 0xA0 with LBA 0, count 1).
+      G_RIPPLE_MAP : boolean := true
    );
    port (
       -- core clock domain: the board's bus cycles (cpu_wrapper ext_* port)
@@ -290,7 +299,11 @@ architecture synthesis of ide_board is
    signal rdata       : std_logic_vector(15 downto 0) := (others => '1');
    signal lat_addr    : std_logic_vector(18 downto 1) := (others => '0');
 
-   signal ide_enabled : std_logic := '0';
+   function f_ide_init(ripple : boolean) return std_logic is
+   begin
+      if ripple then return '0'; else return '1'; end if;
+   end function;
+   signal ide_enabled : std_logic := f_ide_init(G_RIPPLE_MAP);   -- ripple-map: '1' from the start without it
 
    signal rom_read    : std_logic := '0';
    signal rom_c_valid : std_logic := '0';
@@ -1248,7 +1261,7 @@ begin
             ready       <= '0';
             rom_read    <= '0';
             rom_c_valid <= '0';
-            ide_enabled <= '0';
+            if G_RIPPLE_MAP then ide_enabled <= '0'; end if;   -- (ripple-map: stays mapped in otherwise)
             srst        <= '0';
             nien        <= '0';
             g_intena    <= '0';

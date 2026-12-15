@@ -101,6 +101,11 @@ entity main is
       ide_data_i              : in  std_logic_vector(15 downto 0);
       ide_ready_i             : in  std_logic;
       ide_rst_o               : out std_logic;
+      -- MegaMac 2026-12-16 (drive-rst): the machine's reset alone, for the IDE board = the "drive"
+      -- behind mac_scsi: a real SCSI disk keeps its task file when the CPU's RESET instruction
+      -- resets the I/O chips (ide_rst_o carries that too; a reset landing inside mac_scsi's six
+      -- register writes wiped the task file to the signature, device/head 0xA0)
+      mac_rst_o               : out std_logic;
       ide_irq_i               : in  std_logic;
       -- M5: the shared memory of the SD card folder (share_buf.vhd in the parent) at
       -- $50F3C000-$50F3DFFF: mac_bus.v's ext port (ready until the select drops)
@@ -756,11 +761,13 @@ begin
          btn_o    => mouse_btn
       ); -- i_mouse
 
-   -- peripherals reset with the machine and with the RESET instruction
+   -- peripherals reset with the machine and with the RESET instruction; the drive (the IDE
+   -- board) with the machine alone (drive-rst, see the port)
    ide_rst_proc : process (clk_main_i)
    begin
       if rising_edge(clk_main_i) then
          ide_rst_o <= not (cpu_reset_n and cpu_reset_out_n);
+         mac_rst_o <= mac_rst;
       end if;
    end process ide_rst_proc;
 

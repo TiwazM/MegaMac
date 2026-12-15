@@ -8078,3 +8078,42 @@ eng-wait bound, from E_CHS3, the forward count's low nibble), the task file as i
 firmware's logger; tb_ideng checks the record on both of its forwards. Build M9-fwd-R6 = main + eng-wait + fwd-last +
 4031; one failed boot with the five words in the log names the term and the task file. eng-wait stays (a correct rule
 on its own: a configured unit's in-range sector must never be served by the zero server), its board effect is open.
+
+## 2026-12-16 (night, the disk dropped at the scan FOUND): RIPPLE's dropped first write after a reset ate mac_scsi's device/head write - ripple-map + drive-rst
+
+The fwd-last record of a failed boot on M9-fwd-R6 (the parent session's logging firmware, JTAG boot and an 'r' boot alike):
+`007B 0020 0001 0000 00A0` - the engine decided the disk's READ SECTORS (0x20, LBA 0, count 1, unit 0) with ready, gnt,
+engine-command, mode, range and skip all true and the LBA-MODE bit (tf 54) CLEAR, device/head = 0xA0 = the ATA signature
+value `device_reset` leaves (mac_scsi writes "111" & unit & lba27..24 = 0xE0 for the disk). So the device/head write did
+not reach the task file while the five writes behind it did. ide_board.vhd keeps RIPPLE's rule for lide.device: after a
+reset the FIRST write to the board only maps the IDE registers in and is dropped (`ide_enabled`, cleared by rst_i, set
+by any upper-byte write; mac_romload's header documents it and writes the device register twice for that reason). mac_scsi
+writes device/head once, first - so whenever the board was reset between two of the ROM's commands, the next command ran
+with 0xA0: no LBA bit, no CHS geometry -> forwarded to the firmware's ATA server -> zeros, and for LBA 0 the driverless DDM
+-> the ROM dropped the disk, no error anywhere. The board's reset is `ide_rst_o = not (cpu_reset_n and cpu_reset_out_n)`:
+the Mac's reset OR the 68040's RESET instruction (which also resets mac_io - harmless while no SCSI transaction runs).
+The reset toggle in the board's events word (0x8100 bit 2) did not change across the scan second in the parent's log, on
+a JTAG boot and across an 'r' boot that holds the Mac in reset - an EVEN count both times, which one agent explains: a
+RESET per SCSI selection timeout (the ROM's `reset` at $408B9C1C inside its table-driven hardware-init interpreter,
+$408B99E2): the JTAG scan times out on IDs 6, 5, 4 and 2 (4 resets, even; the 'r' boot adds MAC_HOLD's and the ROM's
+start-up RESET at $4080009C = 6, even), and the write that eats the 4th reset's drop is the floppy's device/head when
+its READ(6) is served (sdh: that command forwarded = the harmless every-boot forward, the disk's read whole) or the
+DISK's when the floppy answered CHECK CONDITION (bpTd2) or has no target (noflop: 5 resets, the last right before ID 0).
+Whether the floppy's READ(6) is served or refused at that moment is the only thing the CPU's speed moved: that is the
+whole of the predictor's part. An edge counter of bit 2 per second (expected 4 on a JTAG boot) is the confirmation still
+to come from the board. Before the floppy line (2026-11-07) the CD at ID 3 took the drop (its first read answered with
+the DDM, re-read later) - the hole was there since the SCSI disk exists, hidden by whichever target came first.
+
+**ripple-map** (`ide_board.vhd`): generic `G_RIPPLE_MAP` (default true = Megamiga's board unchanged); mega65.vhd sets it
+false: the task file is mapped in from the start and after every reset, no write is eaten. **drive-rst** (`main.vhd`
+`mac_rst_o`, mega65.vhd `main_ideb_rst`): the IDE board - the drive behind mac_scsi - follows the machine's reset alone,
+not the RESET instruction (a real SCSI disk keeps its task file when the CPU resets its I/O chips; a reset landing inside
+mac_scsi's six writes would otherwise still wipe it); ide_rst_o keeps resetting mac_io and the RTG as before. tb_fragdisk
+runs MegaMac's board (G_RIPPLE_MAP false) and its old "warm-up" - the first command after reset going to the firmware
+"as on the board" - is gone from the bench, because that was this bug in miniature; the suite is green (tb_ideng,
+tb_sonicflood, tb_fragdisk), the Vivado elaboration clean. eng-wait and fwd-last stay (the record is the instrument that
+found this). Build M9-rst-R6 = main + ripple-map + drive-rst + eng-wait + fwd-last + 4031 (the full predictor), fresh: on
+the board the record must stay 0000 on the disk's read and the boot go through with the guess on; then main.vhd takes
+4031 and the 2026-12-16 "bpT fails" and "eng-wait" entries' open questions close. Rule: a host that is not lide.device must
+not drive a board that eats its first write; and "the first command after reset goes to the firmware" was in tb_fragdisk
+as a known fact for a month - a bench that encodes an oddity "as on the board" should have been a bug report.

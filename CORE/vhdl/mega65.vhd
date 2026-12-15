@@ -460,6 +460,7 @@ signal main_ide_wrdata        : std_logic_vector(15 downto 0);
 signal main_ide_rddata        : std_logic_vector(15 downto 0);
 signal main_ide_ready         : std_logic;
 signal main_ide_rst           : std_logic;
+signal main_mac_rst           : std_logic;         -- drive-rst (main.vhd): the machine's reset alone
 -- 2026-12-11: the hardware ROM loader (mac_romload.vhd) owns the IDE board's core-side bus while
 -- it runs (the Macintosh is held in reset then; the board's reset, which follows the Macintosh's,
 -- is masked meanwhile); its request from the ROM device's window 0xFFFD, its state back
@@ -922,6 +923,7 @@ begin
          ide_data_i           => main_ide_rddata,
          ide_ready_i          => main_ide_ready_m,
          ide_rst_o            => main_ide_rst,
+         mac_rst_o            => main_mac_rst,
          ide_irq_i            => main_ide_irq,
          shr_sel_o            => main_shr_sel,
          shr_rw_o             => main_shr_rw,
@@ -1369,7 +1371,8 @@ begin
 
    i_ide_board : entity work.ide_board
       generic map (
-         G_ROM_BASE              => (others => '0')
+         G_ROM_BASE              => (others => '0'),
+         G_RIPPLE_MAP            => false            -- ripple-map (ide_board.vhd): mac_scsi is no RIPPLE driver
       )
       port map (
          clk_i                   => main_clk,
@@ -1941,7 +1944,7 @@ begin
    main_ideb_wrdata <= main_rld_wrdata when main_rld_busy = '1' else main_ide_wrdata;
    main_ideb_uds_n  <= '0'             when main_rld_busy = '1' else main_ide_uds_n;
    main_ideb_lds_n  <= '0'             when main_rld_busy = '1' else main_ide_lds_n;
-   main_ideb_rst    <= main_ide_rst and not main_rld_busy;
+   main_ideb_rst    <= main_mac_rst and not main_rld_busy;   -- drive-rst: the machine's reset, not the RESET instruction
    main_ide_ready_m <= main_ide_ready and not main_rld_busy;
 
    ---------------------------------------------------------------------------------------------

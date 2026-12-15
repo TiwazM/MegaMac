@@ -115,7 +115,7 @@ begin
                 ata_data_o => a_din, ata_data_i => a_dout, ata_ready_i => a_ready, activity_o => activity);
 
    uut_board : entity work.ide_board
-      generic map (G_ROM_BASE => (others => '0'))
+      generic map (G_ROM_BASE => (others => '0'), G_RIPPLE_MAP => false)   -- MegaMac's board (ripple-map, 2026-12-16)
       port map (
          clk_i => clk, rst_i => rst, sel_i => a_sel, rw_i => a_rw, uds_n_i => a_uds_n, lds_n_i => a_lds_n,
          gayle_i => '0', addr_i => a_addr, data_i => a_din, data_o => a_dout, ready_o => a_ready,
@@ -438,11 +438,9 @@ begin
       rst <= '0'; qrst <= '0';
       wait for 10 * T;
       wait until cfg_done;
-      -- the RIPPLE board maps its registers in at the first write: that command goes to the
-      -- firmware (none here: mac_scsi's timeout ends it with CHECK CONDITION), as on the board
-      cdb10 := (x"28", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"01", x"00");
-      select_cmd(0, cdb10, "011");
-      finish("warm-up (forwarded, timed out)", x"02");
+      -- ripple-map (2026-12-16): the first command after a reset reaches the task file whole
+      -- (before, the RIPPLE board ate its first write - the device/head register - and that
+      -- command went to the firmware's ATA server: on the board, the ROM's first disk read)
       rd10(0, 1);
 
       -- 1. the ROM's reads at boot: single sectors and short runs through the pieces

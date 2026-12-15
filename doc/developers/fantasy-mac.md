@@ -8132,3 +8132,40 @@ read is whole. Whether the floppy's medium-changed attention (FLOP_PREP's 0 -> n
 after the release) is already cleared when the ROM's READ(6) arrives is the only thing the CPU's speed moves - that is the
 predictor's whole part, and a noflop firmware must fail on sdh as well. ripple-map removes the dropped write for good;
 drive-rst stays as the insurance it is. The start-up reset = the ROM's RESET instruction ($4080009C) after the release.
+
+## 2026-12-16 (late night): the second fault is in the driver's code - the island bench of the real boot sequence, and a frame-read bug found on the way
+
+M9-rst-R6 on the board: the eaten first write is gone (no forward at all, the disk's block 0, the map and the driver read by
+the engine, the fwd-last record 0000 through the boot) and the boot STILL fails after the ROM's eight reads: the driver
+installed (unit 32 -> DCE $E980, dRAMBased, dOpened, refnum -33, dCtlStorage allocated - identical to a good boot's) but
+queued no drive (DrvQHdr $308 empty) and left dNeedTime set, with no SCSI command of its own on the bus - 51cf02d's first
+observation, isolated: the ROM's scan code runs under the guess, the driver's install/open does not. The ROM's checksum
+of the driver ($40807444, the loop before the install) is right on the island with the guess on (bpcksum.s). M9-fwd1983-R6
+(sdh's configuration + the record) BOOTS with the identical record `007B 0020 0001 0000 00A0` as its one forward: the
+eaten write hits the boot's first ATA command on EVERY boot; which command that is (the floppy's served read on good boots,
+the disk's on bad ones) is the floppy's unit-attention timing against the ROM's scan, which the CPU's speed moves.
+
+**The island bench of the real sequence** (`tb_move16 +esp +image=move16_asm/disk_lo.hex +low=move16_asm/rst_low.hex
++hex=move16_asm/bpdrvm.hex`): the 53C96 model serves disk.img's blocks 0..127 (`+image`, esp_model.sv), the RAM is the
+stuck rst Mac's first MB (`+low`: the ROM-time heap, unit table, trap table, the installed driver at $C4C0; 1 MB from
+~/megamac-builds/bp-boot/rst_low.bin, the parent's ramdump), `+tmo=<ps>` ends a hung run with a flush. `bpdrv.s` zeroes
+unit 32, calls the ROM's loader $40807224 (D5 = 0, D3 = $00010000 as its caller $408071F0 passes them: block 0, the map,
+the 19-block read, the checksum, _NewPtr,SYS, `jsr (a3)` = the driver's install), then _Open ".ASYC00" (the DRVR header
+at +$1E) through the Device Manager = the driver's open; DrvQHdr.qHead decides ($600D / $BAD3). Assembled with
+`-DMMUOFF=1` (bpdrvm) = the ROM's boot state, because:
+
+**frame-read (MMU on): a misaligned longword load behind two pushes reads the exception frame's PC low word stale.**
+`bptrap2.s`: an A-line trap, my handler in the ROM dispatcher's shape (`move.l a2,-(a7); move.l d2,-(a7); movea.l $a(a7),a2`)
+notes the frame PC: from RAM code right; from ROM code (`jmp $408073BC`, the loader's SCSIGet) `4080 2326` instead of
+`4080 73BC` - the first half right, the second (PC low, the second frame longword's first word) the stack's OLD content;
+the same with write-through RAM; with the MMU OFF right, guess on and off alike. The RTE's frame read after `move.l
+cont,$a(a7)` misreads too (the CPU came back at $0000000E). Without the two pushes (the first bptrap2 version) both were
+right. Reading: a 2-mod-4 longword access spanning the two exception-frame stores (held in the FIFO: the stack line is
+cold here) is served by the MMU-on fast path from one forwarded half and a stale cached half; the MMU-off path (TT/default
+translation) goes the slow way and is right. Every OS trap's dispatcher does this load, so on the board (Mac OS with the
+MMU on) the frame stores must normally have drained into a hot stack line before the load; a frame on a cold line would
+misread. Predictor-independent, bench-reproducible, cause in the RTL still to be found: `bptrap2.s` is the reproducer
+(`vvp work/drv/tb_drv_0.vvp +esp +low=move16_asm/rst_low.hex +hex=move16_asm/bptrap2.hex +tmo=5000000000`; the MMU-off
+variant `-DMMUOFF=1` passes). It threw the first bpdrv runs off: the dispatcher took OS trap 0 for SCSIGet and the
+system-error path parked in the RAM SCSI Manager's handshake wait at $A4D8 (polling $50F10108 bit 2 - the pDMA page,
+which mac_esp pops as data: that wait never ends on the board either, so the board never takes that path).

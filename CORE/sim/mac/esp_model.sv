@@ -57,8 +57,16 @@ module esp_model (
 		{inq[24],inq[25],inq[26],inq[27],inq[28],inq[29],inq[30],inq[31]} = "SK      ";
 	end
 	wire       sel_ok = (busid[2:0] == 3'd0);
+	// (2026-12-16) +image=<hex>: blocks 0..127 come from a word hex of a real disk image (disk_lo.hex = the first
+	// 64 KB of disk.img: the DDM, the partition map, the Apple_Driver43 at 64..82, the HFS MDB at 98); the pattern
+	// serves every block beyond
+	reg [31:0] img [0:16383]; reg img_on = 0; reg [1023:0] imgfile;
+	initial if ($value$plusargs("image=%s", imgfile)) begin $readmemh(imgfile, img); img_on = 1; end
 	function [7:0] rdbyte(input [31:0] blk, input [9:0] idx);   // block blk's byte idx: longword k = {blk[15:0], k[15:0]}
-		reg [31:0] lw; begin lw = {blk[15:0], 8'd0, idx[9:2]}; rdbyte = lw[31 - 8*idx[1:0] -: 8]; end
+		reg [31:0] lw; begin
+			if (img_on && blk < 128) lw = img[{blk[6:0], idx[8:2]}]; else lw = {blk[15:0], 8'd0, idx[9:2]};
+			rdbyte = lw[31 - 8*idx[1:0] -: 8];
+		end
 	endfunction
 	wire [7:0] gen_byte = (kind == 2'd1) ? ((bidx < 36) ? inq[bidx[5:0]] : 8'h00) :
 	                      (kind == 2'd3) ? ((bidx == 0) ? 8'h00 : (bidx == 1) ? 8'h7D : (bidx == 2) ? 8'h5F : (bidx == 3) ? 8'h7F :

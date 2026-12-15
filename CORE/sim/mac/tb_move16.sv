@@ -66,7 +66,7 @@ module tb_move16;
 	// move16_asm/driver43.hex (the disk image's Apple_Driver43, 9728 bytes = the ROM's blind read) - the
 	// SCSI pseudo-DMA port's shape with real data; bpio.s check 9 copies it the ROM's way and runs the
 	// ROM's checksum over it (+drv=<file> for another stream)
-	reg [15:0] drv_mem [0:8191]; reg [12:0] drv_ptr = 13'd0; reg [1023:0] drvfile;
+	reg [15:0] drv_mem [0:8191]; reg [12:0] drv_ptr = 13'd0; reg [1023:0] drvfile, lowfile; longint tmo_ns;
 	// (bp, 2026-12-13) +esp: the 53C96 model with a disk at ID 0 on the SCSI page $50F1xxxx (registers at
 	// bits 7..4, the pseudo-DMA window at +$100), so the real ROM's SCSI Manager can run here (bpscsi.s)
 	wire esp_stb = esp_sel && (busstate == 2'b10 || busstate == 2'b11) && bus_ce;
@@ -575,7 +575,8 @@ module tb_move16;
 			// at Mac $200000 (fp 3 MB), and the reset vector pointing at it
 			esp_on = 1;
 			$readmemh("move16_asm/quadra800.hex", mem, 0);
-			$readmemh("move16_asm/bpF_low.hex", mem, 32'h40000);
+			if ($value$plusargs("low=%s", lowfile)) $readmemh(lowfile, mem, 32'h40000);   // (2026-12-16) another RAM image (bpdrv.s: the stuck rst Mac's first MB)
+			else $readmemh("move16_asm/bpF_low.hex", mem, 32'h40000);
 			$readmemh(hexfile, mem, 32'hC0000);
 			mem[0] = 32'h0020F000; mem[1] = 32'h00200000;
 		end else
@@ -584,7 +585,8 @@ module tb_move16;
 		// the source: distinct longwords (RAM: fp byte 1 MB + address)
 		if (!esp_on) for (i = 0; i < 16384; i = i + 1) mem[(32'h40000) + (SRC[21:2]) + i] = 32'hA5000000 + i;
 		#200000 nreset = 1;
-		#300000000000;   // (2026-12-05: 300 ms - pipe4.s with the bubble-sort windows runs past 60 ms)
+		if ($value$plusargs("tmo=%d", tmo_ns)) #(tmo_ns);   // (2026-12-16) +tmo=<ns>: a shorter timeout, so a hung run still flushes its trace
+		else #300000000000;   // (2026-12-05: 300 ms - pipe4.s with the bubble-sort windows runs past 60 ms)
 		$display("FAIL: timeout, pass %0d, pc %h", pass, dbg_pc);
 		$finish;
 	end

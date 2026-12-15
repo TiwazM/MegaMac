@@ -543,11 +543,15 @@ signal main_blt_busy          : std_logic;
 signal main_blt_hold          : std_logic;   -- (blit-sweep) busy held until the data cache dropped its VRAM lines
 
 -- the access trace (mac_trace.vhd)
+-- pdma-fifo trace (2026-12-16): a pseudo-DMA access of the SCSI chip ($50F10100-$50F101FF and the $50F5 mirror) gets the
+-- ESP FIFO's count/2 and read pointer in place of the entry's millisecond byte (the guess hunt: the way in vs the way out)
 signal main_cpu_pc            : std_logic_vector(31 downto 0);   -- clk_cpu domain
 signal main_cpu_halted        : std_logic;                       -- clk_cpu domain
 signal main_trace_stb         : std_logic;
 signal main_trace_addr        : std_logic_vector(31 downto 0);
 signal main_trace_data        : std_logic_vector(15 downto 0);
+signal main_trace_aux         : std_logic_vector(7 downto 0);   -- pdma-fifo trace (2026-12-16): the ESP FIFO's count/2 & read pointer
+signal main_trace_auxv        : std_logic;                      -- ... the traced access is a pseudo-DMA one ($50F10100 or its $50F50100 mirror: mac_io ignores bit 18)
 signal main_trace_rd          : std_logic;
 signal main_trace_uds_n       : std_logic;
 signal main_trace_lds_n       : std_logic;
@@ -957,6 +961,7 @@ begin
          trace_data_o         => main_trace_data,
          trace_rd_o           => main_trace_rd,
          trace_uds_n_o        => main_trace_uds_n,
+         trace_aux_o          => main_trace_aux,
          trace_lds_n_o        => main_trace_lds_n,
          dbg_o                => main_dbg,
          mon_i                => main_mon,
@@ -1017,6 +1022,8 @@ begin
    -- firmware's "Debug: CPU trace" page (C_DEV_MAC_TRACE)
    ---------------------------------------------------------------------------------------------
 
+   main_trace_auxv <= '1' when (main_trace_addr and x"FFFBFF00") = x"50F10100" else '0';
+
    i_mac_trace : entity work.mac_trace
       port map (
          clk_i          => main_clk,
@@ -1027,6 +1034,8 @@ begin
          rd_i           => main_trace_rd,
          uds_n_i        => main_trace_uds_n,
          lds_n_i        => main_trace_lds_n,
+         aux_i          => main_trace_aux,
+         auxv_i         => main_trace_auxv,
          dbg_i          => main_dbg,
          fp_stb_i       => main_fp_req,
          fp_walk_i      => main_fp_walk,

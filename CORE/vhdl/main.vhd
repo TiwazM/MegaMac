@@ -151,6 +151,7 @@ entity main is
       trace_data_o            : out std_logic_vector(15 downto 0);
       trace_rd_o              : out std_logic;
       trace_uds_n_o           : out std_logic;
+      trace_aux_o             : out std_logic_vector(7 downto 0);   -- pdma-fifo trace (2026-12-16): the ESP FIFO's count/2 & read pointer (mac_trace aux_i)
       trace_lds_n_o           : out std_logic;
       dbg_o                   : out std_logic_vector(15 downto 0);  -- the interrupt state for the firmware's 'd'
       mon_i                   : in  std_logic_vector(2 downto 0) := "000";  -- M5: the monitor on the DAFB's sense lines
@@ -714,7 +715,8 @@ begin
          ata_ready_i  => ide_ready_i,
          scsi_act_o   => open,
          scsi_state_o => scsi_state_o,
-         scsi_log_o   => scsi_log
+         scsi_log_o   => scsi_log,
+         esp_dbg_o    => trace_aux_o
       ); -- i_mac_io
 
    -- the ADB devices' sources: the MEGA65 keyboard and the DB9 mouse

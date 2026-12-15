@@ -88,7 +88,8 @@ entity mac_esp is
       rx_data_i      : in  std_logic_vector(7 downto 0);
       rx_ack_o       : out std_logic;
       msgacc_o       : out std_logic;
-      busrst_o       : out std_logic
+      busrst_o       : out std_logic;
+      dbg_o          : out std_logic_vector(7 downto 0)   -- pdma-fifo trace (2026-12-16): f_cnt(4..1) & f_rd, for mac_trace's entry of a pseudo-DMA access
    );
 end entity mac_esp;
 
@@ -153,6 +154,7 @@ begin
    tx_data_o <= tx_data;
    rx_ack_o  <= rx_ack;
    msgacc_o  <= msgacc;
+   dbg_o     <= std_logic_vector(f_cnt(4 downto 1)) & std_logic_vector(f_rd);
    busrst_o  <= busrst;
 
    wide <= not uds_n_i and not lds_n_i;

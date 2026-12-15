@@ -722,7 +722,12 @@ verbatim so upstream merges stay easy:
   unchanged. Next (fantasy-mac.md "round 1" proposal): the L2 store a clock + a line store (4), a MOVE16 line write as two SDRAM
   slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
   slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
-- **Branch direction predictor (bp, 2026-12-12 evening; `main.vhd` 1983 = the table in, the not-taken GUESS OFF: M9-bpT-R6
+- **Branch direction predictor (bp, 2026-12-12 evening; `main.vhd` 1983 = the table in, the not-taken GUESS (bit 11) OFF.
+  DO NOT FLIP BIT 11 ON without the chain bench: the guess fails the ROM's block-0 read 6 of 6 on the board, with the SD
+  host fix in (M9-bpT-R6), cause open; the table alone costs nothing. **pdma-fifo trace** (2026-12-16): a pseudo-DMA
+  access's trace entry carries the ESP FIFO's count/2 and read pointer in its ms byte (mac_esp `dbg_o` -> mac_io
+  `esp_dbg_o` -> main `trace_aux_o` -> mac_trace `aux_i`/`auxv_i`; `sonicframe.py`/`scsilog.py`-style readers: the byte
+  is `f_cnt(4..1) & f_rd` for addresses $50F10100-$50F101FF and the $50F5 mirror). M9-bpT-R6
   (4031 = the guess on + the SD host fix + the hardening) dropped the disk at the ROM's scan on 2026-12-16 like bp/bpF/C/D/F2
   - 6 of 6 with the guess, 3 of 3 boots without; the guess-off table costs nothing (bpS = sdh on Speedometer/Quake). The
   bug is in the guess path's effect on the ROM's block-0 read; every bench passes with the guess on; the lead is the data

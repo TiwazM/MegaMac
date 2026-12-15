@@ -114,7 +114,8 @@ entity mac_io is
       ata_ready_i    : in  std_logic := '0';
       scsi_act_o     : out std_logic;
       scsi_state_o   : out std_logic_vector(5 downto 0);   -- the units: locked, medium, ejected (mac_scsi.vhd)
-      scsi_log_o     : out std_logic_vector(69 downto 0)   -- scsi-log (2026-12-04): each command, for the trace ring
+      scsi_log_o     : out std_logic_vector(69 downto 0);  -- scsi-log (2026-12-04): each command, for the trace ring
+      esp_dbg_o      : out std_logic_vector(7 downto 0)    -- pdma-fifo trace (2026-12-16): the ESP FIFO's count/2 and read pointer
    );
 end entity mac_io;
 
@@ -387,6 +388,7 @@ begin
          wait_o     => esp_wait,
          irq_o      => esp_irq,
          drq_o      => esp_drq,
+         dbg_o      => esp_dbg_o,
          sel_stb_o  => scsi_sel_stb,
          sel_id_o   => scsi_sel_id,
          sel_atn_o  => scsi_sel_atn,

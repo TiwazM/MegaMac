@@ -57,6 +57,8 @@ entity mac_trace is
       rd_i           : in  std_logic;
       uds_n_i        : in  std_logic;
       lds_n_i        : in  std_logic;
+      aux_i          : in  std_logic_vector(7 downto 0) := (others => '0');   -- pdma-fifo trace (2026-12-16): replaces the ms byte of a CPU entry while auxv_i
+      auxv_i         : in  std_logic := '0';
       fp_stb_i       : in  std_logic;                     -- an fp request (toggle of fp_req)
       fp_walk_i      : in  std_logic := '0';              -- MegaMac 2026-10-26: the counters by kind
       fp_line_i      : in  std_logic := '0';
@@ -103,6 +105,7 @@ architecture synthesis of mac_trace is
    signal berr_d     : std_logic := '0';
    signal ms_pre     : unsigned(14 downto 0) := (others => '0');  -- trace-ms: 28375 core clocks = 1 ms
    signal ms_cnt     : unsigned(15 downto 0) := (others => '0');
+   signal e_lo       : std_logic_vector(7 downto 0);        -- a CPU entry's low flag byte: aux_i for a pseudo-DMA access (pdma-fifo trace), else the ms count
    signal p_valid    : std_logic := '0';                  -- trace-pair: the cycle that came while an entry was written
    signal p_addr     : std_logic_vector(31 downto 0) := (others => '0');
    signal p_data     : std_logic_vector(15 downto 0) := (others => '0');
@@ -175,6 +178,7 @@ begin
    i_cdc_filter : entity work.cdc_stable
       generic map (G_DATA_SIZE => 128, G_REGISTER_SRC => true)
       port map (src_clk_i => qnice_clk_i, src_data_i => filt_q, dst_clk_i => clk_i, dst_data_o => filt);
+   e_lo     <= aux_i when auxv_i = '1' else std_logic_vector(ms_cnt(7 downto 0));
    inc_val  <= filt(31 downto 0);
    inc_mask <= filt(63 downto 32);
    exc_val  <= filt(95 downto 64);
@@ -281,7 +285,7 @@ begin
                p_valid <= '1';
                p_addr  <= addr_i;
                p_data  <= data_i;
-               p_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(ms_cnt(7 downto 0));
+               p_flags <= rd_i & uds_n_i & lds_n_i & "00000" & e_lo;
             end if;
          elsif p_valid = '1' then                            -- the waiting cycle first (it is the older one)
             w_busy  <= '1';
@@ -292,7 +296,7 @@ begin
             if stb_i = '1' and frozen = '0' and rec_ok = '1' then
                p_addr  <= addr_i;
                p_data  <= data_i;
-               p_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(ms_cnt(7 downto 0));
+               p_flags <= rd_i & uds_n_i & lds_n_i & "00000" & e_lo;
             else
                p_valid <= '0';
             end if;
@@ -301,7 +305,7 @@ begin
             w_idx   <= (others => '0');
             w_addr  <= addr_i;
             w_data  <= data_i;
-            w_flags <= rd_i & uds_n_i & lds_n_i & "00000" & std_logic_vector(ms_cnt(7 downto 0));
+            w_flags <= rd_i & uds_n_i & lds_n_i & "00000" & e_lo;
          elsif dma_pend = '1' and frozen = '0' then
             -- sonic-dmatrace: two entries, flag bit 9 = a DMA access (bit 15 read, 14/13 the
             -- half's byte enables as UDS/LDS), bit 8 = the low half; the include filter does not apply

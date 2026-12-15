@@ -52,9 +52,20 @@ module tb_move16;
 	wire esp_pdma = esp_sel && (addr_out[15:8] == 8'h01);
 	wire [15:0] esp_rdata; wire esp_wait, esp_irq, esp_drq; wire [31:0] esp_cmds; wire [7:0] esp_cdb0;
 	// VIA2's IFR at $50F03A00 (mac_io.vhd S_VIA_DONE: bit 0 = the SCSI DRQ level, bit 3 = its IRQ level, the byte on both lanes)
-	wire via2_ifr_sel = esp_on && (addr_out[31:2] == 30'h143C0E80);
+	// (2026-12-16) the register is decoded on its $200 window, as the ROM reads it: `and.b $1a03(a1),d0` (the IFR), `and.b
+	// $1c13(a1),d0` (the IER, $50F03C00: the interrupt enable - bit 3 = the SCSI interrupt enabled under +scsiirq, else no
+	// bit: the ROM's level-2 handler $40809BE4 dispatches on IFR & IER, and an IER of 0 sent every SCSI interrupt to the
+	// 'none' vector while the chip's line stayed up = an interrupt storm, the first +scsiirq runs)
+	reg scsiirq_on = 0; initial scsiirq_on = $test$plusargs("scsiirq");
+	wire via2_ifr_sel = esp_on && (addr_out[31:9] == (32'h50F03A00 >> 9));
+	wire via2_ier_sel = esp_on && (addr_out[31:9] == (32'h50F03C00 >> 9));
 	wire [7:0] via2_ifr = {esp_irq | esp_drq, 3'b000, esp_irq, 2'b00, esp_drq};
+	wire [7:0] via2_ier = {1'b1, 3'b000, scsiirq_on, 3'b000};
 	reg [2:0] ipl = 3'b111; integer irq_every = 0, irq_n = 0, n_irq = 0, irq_wait = 0; reg irq_ack = 0;
+	// (2026-12-16) +scsiirq: the 53C96 model's interrupt line reaches the CPU at level 2 as VIA2's does on the board
+	// (mac_io.vhd: VIA2 -> level 2; the chip's IRQ clears when its interrupt register is read), over the bench's own
+	// level-1 timer interrupt
+	wire [2:0] ipl_eff = (scsiirq_on && esp_irq) ? 3'b101 : ipl;
 	integer iowait = 0; reg [7:0] iow = 8'd0;	wire io_acc = (busstate != 2'b01) && (addr_out[31:20] == 12'h50F);
 	wire bus_ce = !io_acc || ((iow == iowait[7:0]) && !(esp_sel && esp_pdma && esp_wait));
 	always @(posedge clk) if (io_acc && iow != iowait[7:0]) iow <= iow + 8'd1; else iow <= 8'd0;
@@ -86,7 +97,7 @@ module tb_move16;
 		if (!nuds) begin if (addr_out[1]) mem[mb_idx][15:8] <= data_write[15:8]; else mem[mb_idx][31:24] <= data_write[15:8]; end
 		if (!nlds) begin if (addr_out[1]) mem[mb_idx][7:0]  <= data_write[7:0];  else mem[mb_idx][23:16] <= data_write[7:0];  end
 	end
-	wire [15:0] bus_din = esp_sel ? esp_rdata : via2_ifr_sel ? {via2_ifr, via2_ifr} :
+	wire [15:0] bus_din = esp_sel ? esp_rdata : via2_ifr_sel ? {via2_ifr, via2_ifr} : via2_ier_sel ? {via2_ier, via2_ier} :
 	                      (busstate == 2'b10 && (mb_ram || mb_rom)) ? (addr_out[1] ? mb_word[15:0] : mb_word[31:16]) :
 	                      ((addr_out & 32'hFFFBFFFF) == 32'h50F3DFF4 || (addr_out & 32'hFFFBFFFF) == 32'h50F3DFF6 || (addr_out & 32'hFFFBFFFF) == 32'h50F3DFF8) ? rdcnt :
 	                      (addr_out == 32'h50F3DFFC || addr_out == 32'h50F3DFFE) ? drv_mem[drv_ptr] :
@@ -106,7 +117,7 @@ module tb_move16;
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(bus_ce), .berr(1'b0),
 		.data_in(bus_din), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),
-		.busstate(busstate), .longword(longword), .ipl(ipl),
+		.busstate(busstate), .longword(longword), .ipl(ipl_eff),
 		.snoop_stb(1'b0), .snoop_addr(32'd0),
 		.dc_req(1'b0), .dc_we(1'b0), .dc_addr(32'd0), .dc_ack(),
 		.vinv_req(1'b0), .vinv_ack(),
@@ -286,11 +297,17 @@ module tb_move16;
 		if (prog_n == prog) begin prog_n = 0; $display("  progress %0t: pc %h, esp commands %0d (last $%02X), rdcnt %0d", $time, dbg_pc, esp_cmds, esp_cdb0, rdcnt); end
 	end
 	// (bp, 2026-12-15) +iotrace=N: the first N I/O-page accesses after the target decoded a command
-	integer iotrace = 0, iotr_n = 0;
-	initial if (!$value$plusargs("iotrace=%d", iotrace)) iotrace = 0;
-	always @(posedge clk) if (iotrace > 0 && io_acc && bus_ce && esp_cmds > 0 && iotr_n < iotrace) begin
+	// (2026-12-17) +iofrom=<cmds>: start once the target has decoded that many commands (the driver's init's first
+	// READ(10) is the 8th command of bpdrv's sequence); +ioclk prints the bus clock instead of the time
+	integer iotrace = 0, iotr_n = 0, iofrom = 1; longint io_clk = 0;
+	initial begin if (!$value$plusargs("iotrace=%d", iotrace)) iotrace = 0; if (!$value$plusargs("iofrom=%d", iofrom)) iofrom = 1; end
+	always @(posedge clk) io_clk <= io_clk + 1;
+	always @(posedge clk) if (iotrace > 0 && io_acc && bus_ce && esp_cmds >= iofrom && iotr_n < iotrace) begin
 		iotr_n = iotr_n + 1;
-		$display("  IO %0t: pc %h %s %h%s %h", $time, dbg_pc, (busstate == 2'b10) ? "rd" : "wr", addr_out, (nuds && !nlds) ? ".lo" : (!nuds && nlds) ? ".hi" : "   ", (busstate == 2'b10) ? bus_din : data_write);
+		if ($test$plusargs("ioclk"))
+			$display("  IO %0d: pc %h %s %h%s %h", io_clk, dbg_pc, (busstate == 2'b10) ? "rd" : "wr", addr_out, (nuds && !nlds) ? ".lo" : (!nuds && nlds) ? ".hi" : "   ", (busstate == 2'b10) ? bus_din : data_write);
+		else
+			$display("  IO %0t: pc %h %s %h%s %h", $time, dbg_pc, (busstate == 2'b10) ? "rd" : "wr", addr_out, (nuds && !nlds) ? ".lo" : (!nuds && nlds) ? ".hi" : "   ", (busstate == 2'b10) ? bus_din : data_write);
 	end
 	// (bp, 2026-12-15) +pctrace=N: the first N PC changes after the target decoded a command (arm: +pcfrom=<cmds>)
 	integer pctrace = 0, pctr_n = 0, pcfrom = 1; reg [31:0] pc_q = 0;

@@ -41,7 +41,9 @@ module esp_model (
 	// ------------------------------------------------------------------ the target (ID 0)
 	localparam S_FREE = 0, S_MSGOUT = 1, S_CMD = 2, S_DECODE = 3, S_DIN = 4, S_STATUS = 5, S_MSGIN = 6, S_WAIT_ACC = 7;
 	localparam S_PDELAY = 8;
+	localparam S_CDELAY = 15;   // (2026-12-16) +cdelay
 	integer pdelay = 64; reg [15:0] pdly = 0; initial if (!$value$plusargs("pdelay=%d", pdelay)) pdelay = 64;   // +pdelay=N clocks before the phase change after the last data byte
+	integer cdelay = 0; reg [31:0] cdly = 0; initial if (!$value$plusargs("cdelay=%d", cdelay)) cdelay = 0;   // (2026-12-16) +cdelay=N clocks from a READ's CDB to its data phase (the board: ~1 ms = the engine's card read; the host polls the status meanwhile)
 	reg [3:0]  tstate; reg bsy; reg [2:0] phase; reg tx_rdy, rx_valid; reg [7:0] rx_data;
 	assign drq = dma && bsy && (((phase == PH_MO || phase == PH_CD || phase == PH_DO) && f_cnt <= 14) ||
 	                            ((phase == PH_DI || phase == PH_ST || phase == PH_MI) && f_cnt >= 2));
@@ -228,8 +230,8 @@ module esp_model (
 					8'h00: begin phase <= PH_ST; tstate <= S_STATUS; end                                              // TEST UNIT READY
 					8'h12: begin kind <= 2'd1; xfer_len <= (cdb[4] < 36) ? cdb[4] : 16'd36; phase <= PH_DI; tstate <= S_DIN; end
 					8'h25: begin kind <= 2'd3; xfer_len <= 16'd8; phase <= PH_DI; tstate <= S_DIN; end               // READ CAPACITY
-					8'h08: begin kind <= 2'd2; lba <= {11'd0, cdb[1][4:0], cdb[2], cdb[3]}; nblk <= (cdb[4] == 0) ? 16'd256 : cdb[4]; xfer_len <= 16'd512; phase <= PH_DI; tstate <= S_DIN; end
-					8'h28: begin kind <= 2'd2; lba <= {cdb[2], cdb[3], cdb[4], cdb[5]}; nblk <= {cdb[7], cdb[8]}; xfer_len <= 16'd512; phase <= PH_DI; tstate <= S_DIN; end
+					8'h08: begin kind <= 2'd2; lba <= {11'd0, cdb[1][4:0], cdb[2], cdb[3]}; nblk <= (cdb[4] == 0) ? 16'd256 : cdb[4]; xfer_len <= 16'd512; if (cdelay > 0) begin cdly <= cdelay; tstate <= S_CDELAY; end else begin phase <= PH_DI; tstate <= S_DIN; end end
+					8'h28: begin kind <= 2'd2; lba <= {cdb[2], cdb[3], cdb[4], cdb[5]}; nblk <= {cdb[7], cdb[8]}; xfer_len <= 16'd512; if (cdelay > 0) begin cdly <= cdelay; tstate <= S_CDELAY; end else begin phase <= PH_DI; tstate <= S_DIN; end end
 					default: begin status <= 8'h02; phase <= PH_ST; tstate <= S_STATUS; end                          // CHECK CONDITION
 				endcase
 			end
@@ -245,6 +247,9 @@ module esp_model (
 			end
 			S_PDELAY: begin
 				if (pdly == 0) begin phase <= PH_ST; tstate <= S_STATUS; end else pdly <= pdly - 1;
+			end
+			S_CDELAY: begin   // (2026-12-16) the target "seeks": the command phase stays, the host polls
+				if (cdly == 0) begin phase <= PH_DI; tstate <= S_DIN; end else cdly <= cdly - 1;
 			end
 			S_STATUS: begin
 				tx_rdy <= 1'b0;

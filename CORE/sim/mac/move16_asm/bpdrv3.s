@@ -111,6 +111,11 @@ MMUOFF	equ	0
 
 	clr.w	pass
 again:	move.l	$30C,qtail
+	lea	$308.w,a0		; DrvQHdr (qFlags, qHead, qTail) as the pass finds it: restored at the pass's end, so that
+	lea	dqh(pc),a1		; the next pass's driver finds no drive of its own refnum in the queue (pass 2 queued none
+	move.l	(a0)+,(a1)+		; while pass 1's drive sat there, guess on and off alike)
+	move.l	(a0)+,(a1)+
+	move.w	(a0),(a1)
 	; ---- the unit table: forget the driver the dump has installed as unit 32 (SCSI ID 0)
 	movea.l	$11C,a0
 	clr.l	128(a0)
@@ -144,6 +149,11 @@ again:	move.l	$30C,qtail
 	cmp.l	qtail,d0
 	beq.w	bad3
 	move.w	pass,$50F3DFF6		; note: the pass done
+	lea	dqh(pc),a0		; the drive queue as the pass found it
+	lea	$308.w,a1
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.w	(a0),(a1)
 	addq.w	#1,pass
 	cmpi.w	#3,pass
 	bne.w	again
@@ -159,6 +169,7 @@ bad3:	move.w	#$BAD3,$50F3DFF2
 	bra.b	hang
 pass:	dc.w	0
 qtail:	dc.l	0
+dqh:	dc.w	0,0,0,0,0
 irqh:	addq.l	#1,irqcnt
 	move.w	#0,$50F3DFEE		; the bench's interrupt acknowledge (it holds the level until this)
 	rte

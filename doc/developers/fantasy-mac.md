@@ -8166,3 +8166,98 @@ tb_dmastress does; bpraw, the frame micro-test (`bptrap2.s`, guess on and off) a
 was the ROM's error path re-entering the handler at $40802326 after the RTE to 0; "bpscsi MMUOFF parks at $A0010"
 (2026-12-13) was the same gap. Lesson: a bench that reports a stale read must first be asked where a store it dropped
 would have gone.
+
+## 2026-12-17: the second fault - the driver's init anatomy, and the bench passes every board ingredient it can model
+
+**Where the hunt stands.** M9-rst-R6 (ripple-map + drive-rst, 12da9c3, the guess on) is board-confirmed for the FIRST
+fault: the engine's forward is gone (fwd-last record 0000) and the loader reads the disk's block 0, the map and the
+19 driver blocks itself - and the disk is still dropped. M9-fwd1983-R6 boots with the identical record. The board's
+state (the parent's reads of the stuck rst Mac, against sdh at the Finder): unit 32 holds a DCE installed AND opened,
+dCtlFlags $6F24 (sdh: $4F24), DrvQHdr empty, VCBQHdr untouched, no SCSI command of the driver's own after the install.
+
+**Apple_Driver43 7.3.5 read (`driver43.bin` = disk.img blocks 64..82, capstone; the DRVR header is at +$1E, found by
+its name ".ASYC00", flags $6F00, open/prime/ctl/status/close stubs at $A0..$E8 calling into the C code).** The entry at
+0 (`bra.w $3D4`) is the INSTALL, called by the ROM's loader as `jsr (a3)` with a0 = the HFS partition-map entry and d5
+= the SCSI ID: (1) the twin check - every unit-table entry's dCtlDriver is tested for the signature $41BD30B0 at
+header+$1A and `cmp.l -4(a2),d3`; a twin takes over (`jmp $5A(a2)` with a0 = the new copy); (2) the system heap is grown
+(`_SetApplBase` SysZone.bkLim+$3000); (3) `_DrvrInstall` at unit 32+ID (or a unit `$4C2` picks under d5 bit 29); (4) the
+DCE is filled BY THE DRIVER: dCtlDriver = the header, dCtlFlags = the header's $6F00 (dNeedLock, dNeedTime, the four
+enables), dCtlDelay/EMask/Menu, `bset #5` = dOpened set by hand, `bclr #6` dRAMBased - there is NO `_Open`; (5) the init
+`$944` with (DCE, d5 bit 30, d5); a nonzero result makes the install return openErr ($E9) with the DCE left in place.
+So the bench's explicit `_Open` was always a no-op (dOpened set -> the Device Manager returns the refnum), and
+dCtlFlags $6F24 right after the open is NORMAL: dNeedTime comes from the header, a good boot clears it later (accRun).
+
+The init `$944`: dCtlStorage (`_NewPtr` in SysZone; NULL -> returns -1 with the flags still $6F20), the ROM version
+byte (ROMBase+8), then `ori.w #4,dCtlFlags` -> $6F24 (so the board's init ran at least to $A06), the API choice -
+`GetTrapAddress(A089 _SCSIAtomic)` against `(A89F _Unimplemented)`: EQUAL on this ROM (rst's trap table: both ->
+$40809AE6; the Quadra 800 ROM has no SCSI Manager 4.3), so the OLD polled API (`_SCSIDispatch` A815 -> $40807460,
+the selector table at SCSIGlobals $C0C -> $7550) - the same SCSI Manager the ROM's loader uses. Then the partition-map
+walk ($D5E): block d6 = 1..pmMapBlkCnt via `$1244` (READ(10), one block, into a frame buffer at -$200(a6)); a READ ERROR
+SKIPS THE BLOCK SILENTLY (`bne $D5A`; only -4 is tolerated as data); 'PM' checked; the entry type through `$85A` and a
+four-way table: the Apple_Driver43 entry records its version (+$88 = $10600 or $10500) in the flag -$2DD(a6), an HFS
+entry gets a drive number (8 up, the queue walked from $30A) and is queued at once by `_AddDrive` (`jsr $21FA` at
+$D3E), a disk-inserted event posted when arg 2 says so. After the loop ($D66..): NO driver entry seen -> d4 = -2 and
+the init walks the drive queue and DEQUEUES every drive of its own refnum (`_Dequeue` A96E, a1 = $308) before
+returning -2. That is the board's picture exactly: installed, "opened", no drive. So on the board the init's map reads
+either failed (the SCSI Manager returned an error before or at the chip) or returned blocks without 'PM' / without the
+driver entry's version - and the loader's reads through the same polled path a moment earlier were right (the ROM's
+checksum over the 19 driver blocks matched, or the install would not have run).
+
+**The bench, every ingredient tried, guess on (tb_drv_1.vvp) and off (tb_drv_0.vvp), MMU off = the ROM's boot state,
+`rst_low.hex` = the stuck Mac's first MB as RAM, `disk_lo.hex` = the disk's blocks 0..127:** (a) plain: PASS, 12 SCSI
+commands; (b) MMU on: PASS; (c) acknowledged level-1 interrupts every 3000 / 20000 bus clocks (`+irq`): PASS;
+(d) every READ answered 30000 bus clocks (~1.2 ms, the engine's card read) after its CDB, the host polling meanwhile
+(`esp_model.sv +cdelay=`): PASS; (e) three passes in a row (`bpdrv3.s`), the predictor's table warm from pass 2 with
+the driver's own branches: PASS, 36 commands, a drive queued each pass - the first version FAILED its pass 2 on BOTH
+sides because pass 1's drive sat in the queue and the driver finds its own refnum there and adds none; the program
+restores DrvQHdr ($308..$311) between passes now; (f) the chip's interrupt at level 2 as VIA2 delivers it
+(`tb_move16 +scsiirq`): the first runs STORMED in the ROM's level-2 handler ($40809BE4 dispatches on VIA2's IFR AND
+IER; the bench had the IFR, not the IER - an IER of 0 sent every SCSI interrupt to the "none" vector while the chip's
+line stayed up) - the IER ($50F03C00, bit 3 under +scsiirq) is modelled now, both registers decoded on their $200
+window as the ROM reads them (`$1A03(a1)`, `$1C13(a1)`); the rerun with late reads and timer interrupts ran past the wall clock (3400 s) without reaching its
++tmo and so without a verdict (vvp's output dies with it: give such a run a shorter +tmo and +prog); a run with progress
+lines is pending. (g) The I/O trace of the init's first READ(10) (`+iotrace=6000 +iofrom=8 +ioclk`, guess on vs off):
+the ROM's blind loop per 16-byte chunk - `$90`, 13 status polls until $11, the IFR longword ($81 = DRQ), the flags
+($10), four `move.l $50F50100` (two sub-cycles 2 clocks apart, 17-24 clocks between longwords: the 2-mod-4 stack takes
+two pieces a store), polls until $91, INTSTAT - 160 chunks, 1280 words, the data right; the ONLY difference the guess
+makes on the bus is the gap from the flags read to the first pDMA sub-cycle: 12 clocks with the guess on (152 of 160
+chunks), 14/15 with it off - the gap `tb_bridge.vhd` sweeps 1..24 against the real mac_io + mac_esp + mac_scsi with 0
+bad longwords (rerun with nvc, `work/bridge`). The island's ordering is clean too: a port read waits for the store FIFO
+to be empty and no older store in EX/WB (`go_rd` in ap040_pipe_bcu.v), so a pDMA read never passes the `$90` write.
+`+esptrace` lists the good sequence's commands: the loader's seven READ(6)s - block 0, blocks 64..82 (the driver, one
+command), the map blocks 1,2 then 1,2,3 - then the init's five READ(10)s of blocks 1..5, one each = 12 engine reads
+of the disk (a good boot's `taken` = 12 + the floppy's served read; rst's 8 = the loader's 7 + ONE, so the init issued
+at most its first map read on the board).
+
+**The speculative-read theory (a load on the guessed-not-taken path popping the FIFO) is excluded on this build:**
+EA-fetch's `redir_cls` (ap040_ea_fetch.v ~2543) holds the next instruction's early read - the only read that can leave
+before an older instruction finishes, the RDQ second read included - while any conditional Bcc (bnt or not), a DBcc,
+RTS/RTD/RTR or a memory-indirect JMP/JSR finishes, and in the redirect's gap clock; the guess changes only the fetch
+unit's path. `bpio.s`'s ten windows against the read-sensitive counter register (2026-12-12), rerun on tb_drv_1.vvp:
+"SPECREAD: every check passed, the read-sensitive counter reads 12800" = the architectural count, guess on and off.
+esp_model pops its FIFO on reads of the FIFO register and the pDMA port and clears its interrupt register on read.
+
+**The board, same night (the parent, Steve's slot):** the records-only ring of a failing rst boot shows the whole scan -
+CD READ(6) x2, floppy READ(6) x2, the disk's block 0, the driver (n=19 at 64), the map 1,2 and 1,2,3 - then the init's
+READ(10) n=1 lba 1 at ms C5 and NOTHING for 13 s; the earlier dserr ring's tail is 1010 reads of $50F14804 = 0000 at PC
+$408BD3B8. That address is NOT SCSI: slice $14000 = the ASC (mac_io.vhd `sel_asc`), +$804 = FIFOIRQ, and the loop is the
+ROM's STACKLESS sound player (`move.b $804(a6),d0; btst d3,d0; beq`, returns through `movea.l d5,a6; jmp (a6)`) - the
+start-up chime, reached only from the ROM's start ($4080008C: sr $2700, RESET at $4080009C, the early init, ASC MODE=1
+at $40845CA2, the player). The reset-edge counter saw NO reset edge in that second (the 'r' boot's own MAC_RESET + the
+ROM's RESET give 2), so the Mac JUMPED into the ROM's start-up past the RESET instruction ~80 ms after the init's
+READ(10) - a smashed return address, not an exception (SysError's $C30 save area is zero in both dumps, DSErrCode -1).
+Three rst boots in a row behaved differently after the install: boot 1 the chime hang, boot 2 and 3 the Start Manager's
+normal no-startup-disk loop (the mask loop $408071F0 re-run without pause; the disk's bit in $B2E = $81 makes the loader
+skip ID 0, the CD's and the floppy's READ(6)s refused for ever) - a per-boot lottery where the smash lands. The init's
+READ(10) reads its block into a 512-byte buffer at -$200(a6) of a `link #$FD12` frame on the 2-mod-4 stack: the buffer
+ENDS at the saved a6, two extra longwords reach the return address. The capture that decides: the ESP-page ring with the
+pDMA port and its fifo byte (`f50F10000FFFBE000`) frozen by the single-shot watch on the 12th READ(6) CDB write
+(`g50F100200808`, y=B: the next scan round's first command right after the init's READ(10)), on sdh and on rst.
+
+**What the bench cannot see, for the board (Steve's slot):** the island's state after a second of ROM boot, the real
+bus timing, the other targets' refusals and selection timeouts before the disk's loader (the mask loop $408071F0 runs
+the IDs 7 down to 0 - the disk LAST - under the retry loop $408874A2, every 15 ticks until the PRAM's wait time), the
+VIA/ADB/SONIC interrupts, and tick-based timeouts (the old API's SCSIComplete polls Ticks; the bench's Ticks never
+advance). The instrument: the ring of mac_scsi's command records across the scan second on M9-rst-R6 - whether the
+init's READ(10) of block 1 goes out, and with which status; then the SCSI Manager's result in the init's frame.
+`main.vhd` stays 1983. The hand-over note (bp-handover.md) carries the same status.

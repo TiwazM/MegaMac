@@ -738,8 +738,15 @@ verbatim so upstream merges stay easy:
   signature value), i.e. mac_scsi's device/head write was RIPPLE's dropped first write after a board reset (`ide_enabled`),
   armed once by the boot's start-up reset (the ROM's RESET instruction) and eating the boot's FIRST task-file write:
   the disk's when the CD's and the floppy's READ(6)s are refused (CHECK CONDITION, no ATA), the floppy's on good boots. **ripple-map** (ide_board `G_RIPPLE_MAP` false in mega65.vhd: no first write eaten) + **drive-rst** (main.vhd
-  `mac_rst_o`: the board follows the machine's reset alone): build M9-rst-R6 = both + eng-wait + fwd-last + 4031; main.vhd
-  takes 4031 once it boots. History: "2026-12-16 (night, ... FOUND)". **pdma-fifo trace** (2026-12-16): a pseudo-DMA
+  `mac_rst_o`: the board follows the machine's reset alone): build M9-rst-R6 = both + eng-wait + fwd-last + 4031; on the board
+  the forward is GONE (record 0000, the disk's block 0, map and driver read by the engine) but the disk is STILL dropped
+  with the guess on = a SECOND fault: Apple_Driver43 is installed and opened (the install's own init, dCtlFlags $6F24)
+  and queues no drive. The island bench replays the ROM's loader + the real driver + the stuck Mac's 1 MB dump + the
+  disk's blocks (`tb_move16 +esp +image= +low=`, `esp_model.sv`, `bpdrv.s`/`bpdrv3.s`; the bench got the Macintosh-bus RAM
+  it lacked - a misaligned store that misses the cache goes that way, 13f9dae) and PASSES guess on and off in every
+  variant tried (MMU on/off, timer interrupts, reads answered 1 ms late, the SCSI level-2 interrupt through VIA2, a warm
+  table); `main.vhd` stays 1983 and the next input is a board trace of the driver's init on a failing boot (Steve's slot).
+  History: "2026-12-16 (night, ... FOUND)", "2026-12-16 (late night): the second fault". **pdma-fifo trace** (2026-12-16): a pseudo-DMA
   access's trace entry carries the ESP FIFO's count/2 and read pointer in its ms byte (mac_esp `dbg_o` -> mac_io
   `esp_dbg_o` -> main `trace_aux_o` -> mac_trace `aux_i`/`auxv_i`; `sonicframe.py`/`scsilog.py`-style readers: the byte
   is `f_cnt(4..1) & f_rd` for addresses $50F10100-$50F101FF and the $50F5 mirror). M9-bpT-R6

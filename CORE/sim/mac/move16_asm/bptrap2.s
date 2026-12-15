@@ -99,8 +99,10 @@ c1:	move.l	fpc,d0
 	; trap 2: from the ROM (the loader's SCSIGet at $408073BC)
 	lea	c2(pc),a1
 	move.l	a1,cont
+	move.w	#1,$50F3DFF0		; the bench's trace window opens (TRACE=5: the data side clock by clock)
 	jmp	$408073BC
-c2:	move.l	fpc,d0
+c2:	move.w	#1,$50F3DFF0		; ... and closes
+	move.l	fpc,d0
 	cmpi.l	#$408073BC,d0
 	bne.b	bad2
 	move.w	#$600D,$50F3DFF2

@@ -722,8 +722,10 @@ verbatim so upstream merges stay easy:
   unchanged. Next (fantasy-mac.md "round 1" proposal): the L2 store a clock + a line store (4), a MOVE16 line write as two SDRAM
   slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
   slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
-- **Branch direction predictor (bp, 2026-12-12 evening; ON the board since 2026-12-16 = M9-bpS-R6 at +0.137, 86.0k LUTs,
-  186 BRAM, `main.vhd` 3007, boots; battery at 16 KB green). Its first builds (M9-bp-R6, the fresh M9-bpF-R6, C, D, F2)
+- **Branch direction predictor (bp, 2026-12-12 evening; `main.vhd` 4031 = 959 + BP 1024 + BP_NT 2048 since 2026-12-16. ERRATUM:
+  3007 is 959 + 2048 (a carry: 1983 + 1024), so M9-bpS/sdh/bpB0/bpN-R6 synthesised with BP = 0 - NO predictor, the tables
+  trimmed, 186 BRAM, lat2's CPU + the SD fixes; bpS's boot and its Speedometer/Quake figures say nothing about the
+  predictor; M9-bpT-R6 = main + 4031 is the first predictor + SD fix board test; battery at 16 KB green). Its first builds (M9-bp-R6, the fresh M9-bpF-R6, C, D, F2)
   dropped the disk at the ROM's scan on every boot while A (the guess off) and E (RDQ 0) booted - and the agent was NOT
   the predictor: the SD host's preempted engine run (M2M exception 29 `sd-stop-after-block`, commit 8d99f95) handed the
   ROM's block-0 read zeros when the firmware's PRAM_SAVE landed inside it, and WHERE it landed depended on the CPU's speed

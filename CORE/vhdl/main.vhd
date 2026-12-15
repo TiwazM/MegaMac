@@ -233,7 +233,7 @@ architecture synthesis of main is
 
    component mac_bus is
       generic (
-         CPU040_OPTS : integer := 3007;
+         CPU040_OPTS : integer := 4031;
          L1_KB       : integer := 4
       );
       port (
@@ -415,7 +415,7 @@ begin
 
    i_cpu_wrapper : mac_bus
       generic map (
-         CPU040_OPTS => 3007, -- M9 bp (2026-12-12/16): 959 + BP (1024) + BP_NT (2048) = the branch direction predictor with its not-taken guess ON (M9-bpS-R6 boots; the 2026-12-13 board failure was the SD host's preempted run, exposed by the predictor's timing - exception 29); M8 round 5 item B (2026-12-06): 831 + LDX (128) = the late-operand dispatch over the read queue; round 2: 311 + RAS (8) + BTB (512)
+         CPU040_OPTS => 4031, -- M9 bp (2026-12-12/16): 959 + BP (1024) + BP_NT (2048) = the branch direction predictor with its not-taken guess ON. ERRATUM 2026-12-16: 3007 (51cf02d's "full predictor") is 959 + 2048 - adding 1024 to 1983 carried into bit 11 and cleared bit 10, so every 3007 build (M9-bpS/sdh/bpB0/bpN-R6) had NO predictor (BP 0, the tables trimmed, 186 BRAM); the predictor + the SD host fix is first tested by M9-bpT-R6. M8 round 5 item B (2026-12-06): 831 + LDX (128) = the late-operand dispatch over the read queue; round 2: 311 + RAS (8) + BTB (512)
          L1_KB       => 16    -- l1-size (2026-12-11): 16 KB instruction + 16 KB data first-level caches (4 KB a way, 256 sets; 4 = the lifted size)
       )
       port map (

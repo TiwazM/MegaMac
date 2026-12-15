@@ -7955,3 +7955,19 @@ low (DAT0 alone low is a busy). On our old file `run_sdhost.sh` passed 2 of 8 (n
 (native_r1b_late, native_busy_long, stuck_read, spi_busy_late, spi_dresp_late, and spi_preempt = a WRITE run preempted
 by a QNICE access, "CS high in the middle of a write, no stop token" - a candidate for the HD image corruption Steve saw
 twice) and `run_sdhost_qmix.sh` 36/36. Needs a core build; the next board build carries it with the predictor.
+
+## 2026-12-16 (evening): erratum - 3007 never had the predictor on
+
+The identical slack, cell counts and bitstream bodies of M9-sdh-R6, M9-bpB0-R6 and M9-bpN-R6 (five header bytes apart)
+led to the synthesis logs: every build since 51cf02d that was called "the full predictor" bound `BP` to 0 and `BP_NT` to
+1. 3007 = 959 + 2048: adding 1024 to 1983 (959 + BP) carried into bit 11 and cleared bit 10. So M9-bpS-R6, M9-sdh-R6,
+M9-bpB0-R6 and M9-bpN-R6 have NO predictor (the tables trimmed, 186 BRAM; the 0f3b222-era builds bp/bpF/C/D/E/F2 at
+1983/1855 have BP = 1, 187 BRAM) - they are lat2's CPU with the SD host fix (and the hardening). Consequences: bpS's boot
+proves nothing about the predictor (the predictor + the SD fix has not been on the board yet); its Speedometer and Quake
+figures were taken on a CPU identical to lat2's, so the "-16 % Permute / -8 % Quake" against lat2's record is a
+baseline or run-condition difference, not the predictor; the C/D/F2 failures against E's pass are open again between the
+SD-host timing and a two-reads-in-flight (RDQ) bug. The benches are unaffected (they set the island's parameters
+directly). The full predictor is 4031; `main.vhd` carries it since this entry, and M9-bpT-R6 (main + 4031 + the SD fix
++ the hardening, fresh) is the decisive build: boots = the SD story holds; fails like C/D/F2 = a predictor + RDQ bug, and
+E's RDQ 0 is the lead. Rule: check the synthesis log's "Parameter ... bound to" lines for a CPU040_OPTS change, and read
+the BRAM count (186 = no table).

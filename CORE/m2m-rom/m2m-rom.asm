@@ -745,8 +745,8 @@ FLP_ERR_NODISK  .ASCII_W "Mount the Disk: image first: the\nfloppy sits behind i
 FLP_ERR_CARD    .ASCII_W "The floppy image must be on the\ncard of the Disk: image.\n"
 FLP_E_DC42      .EQU    0x0E08
 FLP_E_NDIF      .EQU    0x0E09
-FLP_ERR_DC42    .ASCII_W "A Disk Copy 4.2 image: its 84-byte\nheader is in the way (the firmware\nwill strip it; until then\ndd bs=84 skip=1).\n"
-FLP_ERR_NDIF    .ASCII_W "Not a raw floppy image (a Disk Copy\n6 image?): mount it in Disk Copy.\nThis line takes raw and Disk Copy\n4.2 files.\n"
+FLP_ERR_DC42    .ASCII_W "A Disk Copy 4.2 image: strip its\n84-byte header (dd bs=84 skip=1).\n"
+FLP_ERR_NDIF    .ASCII_W "Not a raw floppy image: this line\ntakes raw and Disk Copy 4.2 files.\n"
 
 ; ----------------------------------------------------------------------------
 ; M4 bench: a minimal ATA server for the IDE board, so that a unit announced by
@@ -1595,6 +1595,10 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_F, Z              ; menu stays usable), 12 hex digits (2026-12-04)
                 CMP     0x0047, R1              ; 'G': masked single-shot watch, 16 hex digits (address, mask), any data (2026-11-04)
                 RBRA    _HCIO_F, Z
+                CMP     0x0079, R1              ; 'y': 1 hex digit = matches the next 'g' skips before it freezes (2026-12-13)
+                RBRA    _HCIO_F, Z
+                CMP     0x007A, R1              ; 'z': 4 hex digits = the PC's low word a 'g' match must have (0 = any)
+                RBRA    _HCIO_F, Z
                 CMP     0x0057, R1              ; 'W': reset the Macintosh and spin on the watch
                 RBRA    _HCIO_WSPIN, Z
                 CMP     0x0074, R1              ; 't': the trace over the UART
@@ -2060,7 +2064,28 @@ _HX_DIG         MOVE    TRF_CNT, R3
                 RBRA    _HCIO_RET, !Z
                 MOVE    0, @R4
                 RBRA    _HCIO_GSPIN, 1
-_HX_NJ          CMP     0x006A, @R4             ; 'j' takes 12 digits: the watch armed for the main loop
+_HX_NJ          CMP     0x0079, @R4             ; 'y' takes 1 digit: WATCH_K = matches to skip, WATCH_LASTWP cleared
+                RBRA    _HX_NJ2, !Z
+                CMP     1, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    0, @R4
+                MOVE    TRF_BUF, R0
+                MOVE    @R0, R1
+                MOVE    WATCH_K, R0
+                MOVE    R1, @R0++
+                MOVE    0xFFFF, @R0
+                RBRA    _HCIO_RET, 1
+_HX_NJ2         CMP     0x007A, @R4             ; 'z' takes 4 digits: WATCH_PC
+                RBRA    _HX_NJ3, !Z
+                CMP     4, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    0, @R4
+                MOVE    TRF_BUF, R0
+                MOVE    @R0, R1
+                MOVE    WATCH_PC, R0
+                MOVE    R1, @R0
+                RBRA    _HCIO_RET, 1
+_HX_NJ3         CMP     0x006A, @R4             ; 'j' takes 12 digits: the watch armed for the main loop
                 RBRA    _HX_NG, !Z
                 CMP     12, @R3
                 RBRA    _HCIO_RET, !Z
@@ -2198,7 +2223,15 @@ TRACE_WATCH     INCRB
                 CMP     0, @R3
                 RBRA    _TW_L, Z
                 MOVE    256, R4
-                CMP     2, @R3                  ; 'G': the address under the mask, any data
+                MOVE    WATCH_LASTWP, R0        ; 2026-12-13: after a counted match only the entries
+                MOVE    R5, R2                  ; written since are looked at (R5 = the write
+                SUB     @R0, R2                 ; pointer), so no match is counted twice (R1 is the
+                AND     0x03FF, R2              ; window register's address: not a temporary)
+                RBRA    _TW_NO, Z
+                CMP     256, R2
+                RBRA    _TW_A0, !N
+                MOVE    R2, R4
+_TW_A0          CMP     2, @R3                  ; 'G': the address under the mask, any data
                 RBRA    _TW_M, Z
 _TW_A           SUB     1, R5
                 AND     0x03FF, R5
@@ -2212,10 +2245,32 @@ _TW_A           SUB     1, R5
                 CMP     @R2++, @R3++
                 RBRA    _TW_AN, !Z
                 CMP     @R2, @R3
-                RBRA    _TW_FRZ, Z
+                RBRA    _TW_AK, Z
 _TW_AN          SUB     1, R4
                 RBRA    _TW_A, !Z
                 RBRA    _TW_NO, 1
+_TW_AK          MOVE    WATCH_PC, R2            ; 2026-12-15: 'z' = the entry's PC low word must match
+                CMP     0, @R2                  ; (the PC ring, window 2, two words an entry)
+                RBRA    _TW_AK2, Z
+                MOVE    2, @R1
+                MOVE    R5, R0
+                AND     0xFFFD, SR
+                SHL     1, R0
+                ADD     M2M$RAMROM_DATA, R0
+                ADD     1, R0
+                MOVE    @R0, R0
+                MOVE    0, @R1
+                CMP     @R2, R0
+                RBRA    _TW_AN, !Z
+_TW_AK2         MOVE    WATCH_WP, R2            ; 2026-12-13: a match counts once (the next passes
+                MOVE    @R2, R0                 ; look only at newer entries); 'y' sets how many
+                MOVE    WATCH_LASTWP, R2        ; matches to skip (0 = freeze at the first, the old
+                MOVE    R0, @R2                 ; behaviour) - the ROM's SCSI scan selects the CD
+                MOVE    WATCH_K, R2             ; twice before the disk, so 'y2' + a watch on the
+                CMP     0, @R2                  ; CD's selection freezes at the RE-scan = right after
+                RBRA    _TW_FRZ, Z              ; the ROM gave up on the disk
+                SUB     1, @R2
+                RBRA    _TW_AN, 1               ; and the older new matches of this pass count too
 _TW_M           SUB     1, R5                   ; 'G' (2026-11-04): TRF_BUF = value hi, value lo, mask hi, mask lo
                 AND     0x03FF, R5
                 MOVE    R5, R2
@@ -7000,6 +7055,9 @@ WATCH_ON        .BLOCK 1                        ; 'w': the trace freezes at the 
 WATCH_WP        .BLOCK 1                        ; the write pointer at the last look
 WATCH_N         .BLOCK 1                        ; entries that must match (1 for 'W', 8 for 'w')
 WATCH_ANY       .BLOCK 1                        ; 'g': any of the newest 256 entries (single-shot)
+WATCH_K         .BLOCK 1                        ; 'y': new matches the 'g' scan skips (then WATCH_LAST)
+WATCH_LASTWP    .BLOCK 1                        ; the write pointer at the last counted match
+WATCH_PC        .BLOCK 1                        ; 'z': the PC low word a 'g' match must carry (0 = any)
 TRC_DMA         .BLOCK 1                        ; 'e'/'E': the SONIC's DMA accesses into the ring (sonic-dmatrace)
 
 ; M4: the mounted SCSI units (bit 0 the disk, bit 1 the CD-ROM)

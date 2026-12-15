@@ -728,6 +728,12 @@ verbatim so upstream merges stay easy:
   period-32 6.57 -> 5.60; pipe.s identical, pipe4c's Byte sieve 235 -> 194 (-18 %); `BP=0` clock-identical to the old
   RTL. Budget for the board: ~4-5 % of a Quake frame, the Sieve row. Next on the BTB: a second outstanding prediction
   (a tight loop's bne is predicted only every other turn, ~0.5 a turn). History: fantasy-mac.md "2026-12-12 (evening)".
+- **Firmware watch `y`/`z` (2026-12-15):** the single-shot `g` watch takes a match count (`y` + 1 hex digit: matches
+  to skip, counted once each on entries newer than the last counted match) and a PC qualifier (`z` + 4 hex digits = the
+  PC low word, from the PC ring); `r` re-runs the auto-mounts (send `n0002` after it to keep the floppy's virtual blocks
+  off the firmware's loop); the ROM's pseudo-DMA data port is $50F50100 (32-bit reads; filter `f50F10000FFFBE000` with
+  the ESP page). With it the predictor's failure was seen: the DDM read of block 0 arrives with zeroed 16-bit halves
+  through that port when the not-taken guess is on (history "2026-12-15").
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

@@ -7846,3 +7846,42 @@ RAM dumps, the PC profiler) and this session on the benches:
   **M9-bpD-R6** (wt4: the guess for forward branches only), both building fresh; then a ROM-level reproduction (the ROM
   image in the bench's first MB, bpF's low memory as RAM, a SystemVerilog port of mac_esp with a disk model, the
   driver's SCSIDispatch sequence: `esp_model.sv`, `bpscsi.s`, tb_move16 `+esp` - in progress).
+
+## 2026-12-15: the firmware's single-shot watch counts and qualifies (`y`, `z`), and the predictor's board failure is seen in the ring
+
+The hunt for the branch predictor's boot failure (M9-bp-R6/M9-bpF-R6: the ROM's scan drops the disk) needed
+the trace ring frozen at a moment that a serial-timed arming could not hit: the ROM's warm-reset scan starts at
+~+2.3 s, and the disk's whole dialogue, the driver load and the give-up fit in ~100 ms. The firmware's `g`
+watch (the exact address+data single-shot) got two companions in `m2m-rom.asm`:
+
+- **`y` + 1 hex digit** = the number of matches the next `g` skips before it freezes. A match counts once:
+  `WATCH_LASTWP` remembers the write pointer of the last counted match and the next passes look only at the
+  entries written since (so the newest-256 scan neither double-counts an entry it saw before nor misses one),
+  and every new match of a pass counts (the ROM's two CD selections, 0.3 ms apart, land in one pass).
+- **`z` + 4 hex digits** = the PC low word a match must carry (`WATCH_PC`, 0 = any), read from the PC ring
+  (window 2, word 2n+1). `z19A4` + `g 50F10050 2020` = "nobody answered" as seen by the ROM's selection wait
+  routine at $408D19A4 only - not the identical INTSTAT read at a command's end by $40899750.
+- Two traps met: the firmware's `r` re-runs the auto-mounts, so the floppy image comes back and its virtual
+  block 0 is served by the firmware's ATA server at every "?" poll (~1 ms inside the watch's spin loop, whose
+  256-entry window then misses entries): send `n0002` (eject the floppy) right after `r`. And the watch's
+  temporaries must leave R1 alone (the window register's address): the first version clobbered it and the
+  freeze went to the wrong window for three rounds.
+- The ROM's pseudo-DMA DATA port is **$50F50100** (`move.l (a1),(a2)+` reads by $408D1FB4..1FBA, two ring
+  entries each, upper then lower half); the ESP page filter `f50F10000FFFFE000` does not include it,
+  `f50F10000FFFBE000` does. The round: `e`, `y4`, `z19A4`, the VIA page as the filter across `r` (a flood that
+  pushes stale matches out), `n0002`, `f50F10000FFFBE000`, `g50F100502020` - the ring freezes at the re-scan's
+  first selection, with the disk's dialogue right before it.
+
+What the ring showed on M9-bpF-R6 (`~/megamac-builds/bp-boot/end_k7.txt`, `end_k8.txt`, `k8_block0.bin`):
+the ROM selects ID 0, reads block 0 (the DDM) - 32 chunks of 16 bytes, each four 32-bit reads of
+$50F50100 - and gives up at once: the bytes received are `4552 0200 0000 1000 0001 0001 ...` against the
+image's `4552 0200 007D 0000 0001 0001 ...`, and the driver descriptor (ddBlock $40, ddSize $13, ddType 1 at
++16..+27) reads as ZEROS. Whole 16-bit halves are lost. Another bpF boot (Saturday's unfiltered ring,
+`end_bpF_770b.txt`) read the partition map correctly through the same port, loaded and started the driver,
+and failed in the driver's own read instead: the corruption is intermittent. The bisection builds say the
+same: A (the guess off) boots, C (the guess except BTB-marked words) and D (forward branches only) fail like
+bp. So the agent is the forward not-taken guess at a poll loop's exit, with four back-to-back 32-bit I/O reads
+of the same FIFO port right behind it (two 16-bit sub-cycles each, wait states), where the old core's
+mispredict-and-correct used to flush the pipeline first. The island bench for exactly that shape is the next
+step of the predictor session; the predictor stays off on the board (main.vhd 1983) meanwhile. Build A =
+`~/megamac-builds/M9-bpA-R6` (+0.316) is on the board.

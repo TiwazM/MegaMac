@@ -8310,3 +8310,18 @@ register the ROM writes (set/clear by bit 7), and the SCSI interrupt variant of 
 (the forced enable had the ROM's level-2 handler steal the chip's interrupt status - the polled Manager spun).
 esp_model.sv never showed $93 with bytes in the FIFO (its interrupt waits for the drain), which is why every island bench
 passed: the predictor was never the fault. Build M9-esp-R6 = main + esp-tcint + 4031 (the guess ON) from M9-rst-R6.
+
+## 2026-12-18: M9-esp-R6 on the board - the driver boots the disk, the hold deadlocks later (esp-tcint2)
+
+**The board (the parent):** with M9-esp-R6 (esp-tcint, the guess ON) the records ring shows the loader's 7 reads, the
+init's FIVE READ(10)s of blocks 1..5, then the boot's reads (the HFS boot blocks at 96, the MDB, the catalog, the
+System...) - 24 commands - and the HAPPY MAC on the screen: the driver queues its drive and the ROM boots from it; the
+predictor's not-taken guess is in the clear for good. Then a hang: after the last READ(10) the ROM's wait-for-INT routine
+($40899704) polls the status for ever at $13 = TC zero, phase STATUS, NO INT - esp-tcint's hold waited for a drain the
+host did not do in that transfer (SCSIComplete's own wait, a last chunk the host does not read first - whichever it was,
+a host that waits for INT before reading cannot be made to drain). **esp-tcint2** (`pc_seen`, `pc_tmo`): the held
+interrupt is released by the drain OR the clock after a status-register read that RETURNED with TC set (the ROM needs one
+TC-visible read before INT and no more: that read itself cannot be the turn's INT read) OR a bound of 1024 clocks.
+tb_bridge2 got the no-drain shape (the host polls TC and waits for INT with the 16 bytes still in the FIFO, then drains):
+the interrupt comes with the first wait read, the race sweep stays 48/48, tb_bridge/tb_esp/tb_scsi pass. Build
+M9-esp2-R6 = main + esp-tcint2 + 4031, incremental from M9-esp-R6.

@@ -232,6 +232,51 @@ begin
          end if;
          report "dl " & integer'image(dl) & ": " & integer'image(fails_here) & " failures";
       end loop;
+      -- ---- (esp-tcint2) the NO-DRAIN shape: at the last chunk the host polls TC and then waits for INT WITHOUT reading
+      -- the data (M9-esp-R6 held the interrupt until the drain and such a host waited for ever: the happy Mac hang); the
+      -- interrupt must come (after the TC-visible status read), the data is drained afterwards and must still be right
+      fails_here := 0;
+      wreg(3, x"01"); wreg(1, x"00"); wreg(0, x"01"); wreg(4, x"00"); wreg(3, x"C1");
+      pdw16(x"0800"); pdw16(x"0000"); pdw16(x"0100");
+      wait_irq("selection (no-drain)"); rreg(4, b); rreg(6, b); rreg(5, b);
+      for c in 0 to 31 loop
+         if c = 0 then wreg(3, x"01"); wreg(3, x"01"); rreg(4, b); wreg(3, x"01"); wreg(1, x"00"); wreg(0, x"10"); end if;
+         rreg(4, b);
+         wreg(3, x"90");
+         k := 0;
+         loop
+            acc(16#10040#, true, '0', '1', x"0000", 9, x, "status TC test");
+            exit when x(12) = '1';
+            k := k + 1; if k = 200000 then report "FAIL no-drain: TC never set" severity error; errs <= errs + 1; exit; end if;
+         end loop;
+         if c = 31 then
+            -- the host waits for the interrupt first, with the 16 bytes still in the FIFO
+            k := 0;
+            loop
+               acc(16#10040#, true, '0', '1', x"0000", 9, x, "status INT wait");
+               exit when x(15) = '1';
+               k := k + 1;
+               if k = 2000 then report "FAIL no-drain: no interrupt with the FIFO undrained (status $" & integer'image(to_integer(unsigned(x(15 downto 8)))) & ")" severity error; errs <= errs + 1; fails_here := fails_here + 1; exit; end if;
+            end loop;
+            report "no-drain: the interrupt came after " & integer'image(k) & " status polls";
+         end if;
+         acc(16#10070#, true, '0', '1', x"0000", 12, x, "flags");
+         if x(12) /= '1' then report "FAIL no-drain chunk " & integer'image(c) & ": flags " & integer'image(to_integer(unsigned(x(15 downto 8)))) severity error; errs <= errs + 1; end if;
+         for q in 0 to 3 loop
+            pdr32(2, w0, w1);
+            exp := c * 8 + q * 2;
+            if to_integer(unsigned(w0)) /= exp or to_integer(unsigned(w1)) /= exp + 1 then
+               report "FAIL no-drain chunk " & integer'image(c) & " longword " & integer'image(q) severity error; errs <= errs + 1; fails_here := fails_here + 1;
+            end if;
+         end loop;
+         wait_irq("no-drain chunk " & integer'image(c));
+         rreg(5, b);
+      end loop;
+      wreg(3, x"11"); wait_irq("ICCS (no-drain)"); rreg(5, b);
+      rreg(2, b); if b /= x"00" then report "FAIL no-drain: status " & integer'image(to_integer(unsigned(b))) severity error; errs <= errs + 1; end if;
+      rreg(2, b);
+      wreg(3, x"12"); wait_irq("MSGACC (no-drain)"); rreg(5, b);
+      report "no-drain: " & integer'image(fails_here) & " failures";
       if errs = 0 then report "PASS: tb_bridge2 - the TC test won the ROM's poll turn at every offset, every word right"; else report "FAIL: tb_bridge2, " & integer'image(errs) & " errors" severity error; end if;
       done <= true; wait;
    end process;

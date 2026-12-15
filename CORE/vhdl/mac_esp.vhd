@@ -146,6 +146,13 @@ architecture synthesis of mac_esp is
    -- (M9-rst-R6 and every build with the predictor's not-taken guess, 2026-12-16/17). A real 53C96 shows TC zero before
    -- the target's phase-change interrupt (the target's own status-phase latency); this hold gives the same order.
    signal pc_pend    : std_logic := '0';
+   -- (esp-tcint2, 2026-12-18) the hold is released by the FIFO's drain OR the clock after a status-register read has
+   -- RETURNED with TC set (the ROM needs one TC-visible read before INT, no more: the first build, M9-esp-R6, held the
+   -- interrupt until the drain alone and a transfer whose host never drained the last chunk waited for INT for ever -
+   -- the Mac stopped at the happy Mac, status $13 polled at $40899704) OR a bound of 1024 clocks (an interrupt-driven
+   -- host that reads nothing until INT).
+   signal pc_seen    : std_logic := '0';
+   signal pc_tmo     : unsigned(10 downto 0) := (others => '0');
    signal phase_q    : std_logic_vector(2 downto 0) := PH_DO;
    signal bsy_q      : std_logic := '0';
 
@@ -274,6 +281,9 @@ begin
                   if wide = '1' then v_pop := 2; else v_pop := 1; end if;
                elsif reg_i = x"2" then
                   v_pop := 1;
+               elsif reg_i = x"4" then
+                  -- (esp-tcint2) a status read that returned TC zero while the end-of-transfer interrupt is held
+                  if pc_pend = '1' and stat(C_STAT_TC) = '1' then pc_seen <= '1'; end if;
                elsif reg_i = x"5" then
                   -- the interrupt register: cleared, the interrupt lowered, the status
                   -- keeps TC and the phase
@@ -482,7 +492,8 @@ begin
                      end if;
                   when A_TI | A_PAD =>
                      if dma = '1' and v_tc = 0 and phase_q = PH_DI and v_cnt /= 0 then
-                        pc_pend <= '1';                                    -- (esp-tcint) raised when the FIFO is drained
+                        pc_pend <= '1';                                    -- (esp-tcint) raised when the FIFO is drained,
+                        pc_seen <= '0'; pc_tmo <= (others => '0');         -- a status read has shown TC, or the bound
                      else
                         raise_intr(x"10");
                         act <= A_NONE;
@@ -490,11 +501,15 @@ begin
                   when others => null;
                end case;
             elsif pc_pend = '1' then
-               -- (esp-tcint) the held phase-change interrupt: bus service once the host has the bytes
-               if v_cnt = 0 then
+               -- (esp-tcint) the held phase-change interrupt: bus service once the host has the bytes, or has seen
+               -- TC in the status register, or after the bound (esp-tcint2)
+               if v_cnt = 0 or pc_seen = '1' or pc_tmo(10) = '1' then
                   raise_intr(x"10");
                   act     <= A_NONE;
                   pc_pend <= '0';
+                  pc_seen <= '0';
+               else
+                  pc_tmo <= pc_tmo + 1;
                end if;
             elsif act = A_TI and dma = '0' and phase_i = PH_DO and v_cnt = 0 and tx_stb = '0' and not v_sent and
                   v_push = 0 and tx_rdy_i = '1' then
@@ -529,7 +544,7 @@ begin
          elsif bsy_q = '1' then
             -- the target dropped the bus (reset)
             act     <= A_NONE;
-            pc_pend <= '0';
+            pc_pend <= '0'; pc_seen <= '0';
          end if;
 
          if v_tcz then
@@ -557,7 +572,7 @@ begin
             cmd  <= x"00"; stat <= x"00"; intr <= x"00"; seq <= x"00";
             cfg1 <= x"07"; cfg2 <= x"00"; cfg3 <= x"00"; res3 <= x"00"; res4 <= x"00";
             f_rd <= (others => '0'); f_wr <= (others => '0'); f_cnt <= (others => '0');
-            act  <= A_NONE; dma <= '0'; pc_pend <= '0';
+            act  <= A_NONE; dma <= '0'; pc_pend <= '0'; pc_seen <= '0'; pc_tmo <= (others => '0');
             sel_stb <= '0'; tx_stb <= '0'; rx_ack <= '0'; msgacc <= '0'; busrst <= '0';
          end if;
       end if;

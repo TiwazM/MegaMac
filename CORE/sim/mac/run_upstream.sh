@@ -74,7 +74,8 @@ if [ $what = all ] || [ $what = programs ]; then
 		( cd $U/pipe_asm && vasmm68k_mot -Fbin -m68040 -no-opt -quiet -o $W/up/$n.bin $n.s > /dev/null 2>&1 ) || { echo "  ASM-FAIL $n"; fail=$((fail+1)); continue; }
 		python3 $U/bin2hex.py $W/up/$n.bin $W/up/$n.hex
 		cyc=$(sed -n 's/^; diff:.*--cycles \([0-9]*\).*/\1/p' $s | head -1)
-		if ( cd $U && timeout 600 vvp $W/up/$vvp.vvp +prog=$W/up/$n.hex +expect=pipe_asm/$n.exp +cycles=${cyc:-20000} > $W/up/$n.log 2>&1 ) &&
+		exp=pipe_asm/$n.exp; [ -f $PWD/upstream_exp/$n.exp ] && exp=$PWD/upstream_exp/$n.exp   # (fp-post round 2: this fork's re-pinned frames)
+		if ( cd $U && timeout 600 vvp $W/up/$vvp.vvp +prog=$W/up/$n.hex +expect=$exp +cycles=${cyc:-20000} > $W/up/$n.log 2>&1 ) &&
 		   grep -q "ALL TESTS PASSED" $W/up/$n.log; then pass=$((pass+1))
 		else echo "  FAIL $n: $(grep -m1 -i 'fail' $W/up/$n.log | cut -c1-90)"; fail=$((fail+1)); fi
 	done

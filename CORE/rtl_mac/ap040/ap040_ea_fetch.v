@@ -3435,15 +3435,27 @@ always @(posedge clk) begin
 			// and is never released, its exception is taken post-instruction with
 			// its own frame (fp_st).  Before, a Dn store's exception, arriving in the
 			// clock of its dispatch, came through here and became a format $0 frame
-			// in front of the NEXT FP instruction.
+			// in front of the NEXT FP instruction.  `fp_need_res` is the instruction
+			// IN EA-FETCH's, so it belongs to the release-clock term only: on the
+			// fp_bg term it described the NEXT instruction and a released FDIV's
+			// INEX in front of an FMOVE.L FPn,Dn was dropped - fp_bg never cleared,
+			// the next FP instruction waited at P_START for ever (fparith_isl.s case 5,
+			// 2026-12-13).
 			fp_pcap <= 1'b0;
-			if (HAS_FPU != 0 && fp_exc_req && !fp_need_res &&
-			    (fp_bg || (ph == P_FPU && st.disp && st.fin && !fp_cr && !fp_mvm && !fp_sv && !fp_rs && !fp_cnd && !fp_ae))) begin
+			if (HAS_FPU != 0 && fp_exc_req &&
+			    (fp_bg || (ph == P_FPU && st.disp && st.fin && !fp_need_res && !fp_cr && !fp_mvm && !fp_sv && !fp_rs && !fp_cnd && !fp_ae))) begin
 				fp_bg   <= 1'b0;
 				fp_pend <= 1'b1;
 				fp_pvec <= fp_exc_vec;
 				fp_pcap <= 1'b1;     // the unit prepares the frame from its shadow
 			end
+			// (fp-post round 2, 2026-12-13) ... and the exception of an instruction that is
+			// STILL HERE - a special-operand FDIV/FMUL/FADD (0/0, inf/inf, an SNaN) answers before
+			// it is released, so fp_st's live arm takes it (format $0, the next PC) - needs the
+			// same frame: without this pulse the handler's FSAVE got the IDLE frame and the ROM's
+			// x_operr read stack words as E1/T/CMDREG1B (Infini-D 3.5's type 1, 2026-12-12: its
+			// fdiv.s 0/0 with OPERR enabled).  A store's exception has its own frame (F_STDONE).
+			if (HAS_FPU != 0 && fp_live && fp_exc_req && !fp_need_res) fp_pcap <= 1'b1;
 			// (M10 remainder) a completed FRESTORE of an E1/E3 frame re-arms the
 			// deferred exception for the NEW context, vectored by the FPSR/FPCR
 			// enables the unit now holds (lib/AP68040 S_FREST_UD/BD) -- the clock

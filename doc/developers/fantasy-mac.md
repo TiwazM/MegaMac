@@ -7816,3 +7816,70 @@ exception line, the store completed silently. After: PASS on all six configurati
 Saved in `~/megamac-builds/M9-fpout-R6` (CORE/ with routed.dcp, the .bit, the firmware images, fw/).
 **NOT on the board.** For the board: Infini-D 3.5 (the type 1 at its float-to-byte conversion), then
 Speedometer's FPU rows and the FPU Test app (`CORE/fputest`) as the regression.
+
+### 2026-12-13: fp-post, round 2 - the arithmetic exception's state frame (Infini-D's type 1, found)
+
+**Why.** M9-fpout-R6 boots and Infini-D 3.5 quits with the same type 1. Steve's second dump
+(`~/megamac-builds/infinid/`: infinid_stk2.bin, code2.bin) has the instruction stream at $03930B98:
+`fmove.l d7,fp0; fmove.s fp0,-$9c(a6); fmove.s -$9c(a6),fp0; fdiv.s -$6c(a6),fp0; fintrz fp0; fmove.l fp0,d7`.
+The OPERR frame (format $0, PC $03930BAE = the fintrz, FPIAR $03930BA8 = the fdiv, FPCR $2000 = OPERR
+enabled, FPSR $04132090) is the fdiv's 0/0 taken in front of the next FP instruction - correct so far. The
+ROM's x_operr then does `link a6,#-$C0; fsave -(a7)` and the island's FSAVE returned **$41000000, the IDLE
+frame** (4 bytes); a 68040 returns the E1 frame with CMDREG1B, ETEMP/FPTEMP and the tags. The FPSP reads
+T_BYTE/CMDREG1B/ETEMP at the frame's offsets below a6, which over an IDLE frame are stack words: it took
+the FMOVE-OUT branch, read the EA from the format $0 frame's +8 and wrote the default byte there. Round 1's
+caveat (the pend arm's frame has no T bit, so the observed T came from somewhere else) was right: it came
+from the stack.
+
+**The cause.** `fp_st` has two arms for an arithmetic exception: a RELEASED operation's (`fp_bg`, the pend
+site: `fp_pend` + `fp_pcap`, the unit prepares the frame from its shadow, the next FP instruction takes it
+pre-instruction with its own PC) and a LIVE instruction's (`live && aexc && !mem_dst && !st_dst`: format $0
+with the next PC, lib/AP68040's `fpu_exc_req && !fp_st` arm). A special-operand FDIV/FMUL/FADD (0/0,
+inf/inf, an SNaN) answers in a few clocks, before the instruction is released, so it goes through the live
+arm - which never pulsed `pend_capture`: no frame, FSAVE says IDLE. `fparith_isl.s` case 0 (Infini-D's
+sequence with FABS for the FINTRZ, which a 68040 has no hardware for either - an F-line trap to the FPSP
+after the OPERR) reproduced it: `EXC vec=52 fmt=0 ... st_unimp=0`, `FSAVE ... IDLE $4100`.
+
+**Three fixes** (`ap040_ea_fetch.v`, `ap040_fpu.v`):
+1. **The live arm's frame:** `fp_pcap` pulses for `fp_live && fp_exc_req && !fp_need_res` too (a store's
+   exception has its own frame from F_STDONE, round 1). The unit's pcap prepares the $4130 E1 frame
+   (OPERR/SNAN/DZ) or the $4160 BUSY frame (OVFL/UNFL/INEX, E3 set) from the shadow F_EXEC/F_BIN captured.
+2. **The register source's tag:** `r_stag` was set only on the memory-source path (F_SRC's converters), so
+   a register source's frame carried the PREVIOUS operand's tag - an SNaN source showed as ZERO (x_operr's
+   `operr_nan` test would have gone wrong); the accept of an opclass 000 instruction now sets it from
+   `frame_tag_x(fr_e[src_r], fr_m[src_r])`.
+3. **A round-1 bug:** the `!fp_need_res` I had put on the whole pend site read the instruction IN EA-FETCH's
+   store flag, which for a released op's exception is the NEXT instruction's: a released FDIV's INEX in
+   front of an `fmove.l fp2,d1` was dropped, `fp_bg` never cleared and the FMOVE waited at P_START for ever
+   (case 5 hung; the trace: bg=1 after the unit went idle). The guard now sits on the release-clock term
+   only, where it belongs (a store is never released). M9-fpout-R6 carries that bug: any released arithmetic
+   exception followed by an FMOVE OUT hangs there - another reason it must not stay the REF.
+
+**Known divergence, left as is:** the live arm reports the exception with the NEXT instruction's PC at once;
+a 68040 waits for the next FP instruction and stacks that one's PC (cases 1 and 8 have integer code between
+the fdiv and the FMOVE: the frame's PC is the integer instruction). The frame, FPIAR and the FPSP's work are
+the same; the bench accepts both PCs. Making the live arm pend instead (release + `fp_pend`) would be the
+faithful form - a later round, with the funimp/rand benches as the net.
+
+**The bench.** `funimp_asm/fparith_isl.s` (`PROG=fparith_isl run_fpout_isl.sh`), 10 cases: Infini-D's
+sequence (fdiv.s <mem> 0/0, FABS, fmove.l FPn,Dn: fp0 stays 0.0 - an enabled exception writes no register -
+so the FMOVE stores 0 without a trap), inf/inf in front of an `fmove.l fp1,d1` (which then takes the FMOVE
+OUT's own format $3 OPERR: d1 = $7FFFFFFF by store_max), an SNaN source (SNAN) in front of an extended
+store, OVFL/UNFL (BUSY frames) in front of a register move and a Dn store, INEX2 on a long FDIV in front of
+an inexact `fmove.l fp2,d1` (both traps), DZ, a Dn source, ~200 integer instructions and the interrupt storm
+between the fault and the next FP instruction, two faults in a row. The handler (the FPSP's shape plus the
+user handler's duty) FSAVEs, logs, checks the format, the stacked PC, FPIAR, the state frame's kind (the
+size byte; the FPSP's fields counted from the frame's END: flags -28, CMDREG1B -36, STAG -40, FPTEMP -24,
+ETEMP_HI -8), E1 or E3 set and T clear (T set for the format $3 follow-ups), CMDREG1B = the faulting
+instruction's command word (the unit writes opclass 010 for a register source too - the pend recipe's
+convention), then clears E1/E3, FRESTOREs, RTEs; the program checks the destination registers afterwards
+(unwritten), the follow-up stores, and that every frame passed. **Before (9677bd0): case 0 fails at once, the
+IDLE frame. After: PASS, 14 handler entries, 0 bad frames, on all six configurations.** `fpout_isl.s`
+(round 1) still 6/6.
+
+**The battery at 16 KB:** all green - fparith 6/6 and fpout 6/6, funimp 16/16, rand 4 seeds, dmastress 6/6, misalign + misalign_nc, pfstress 6/6, fdiv_irq 3/3, run.sh, stale p1..p5 x {l1k16, board14} + race, fwd.s, elab_check OK; the upstream suite 86/86 AFTER re-pinning two of its programs: `fpureal_frames.s` (cases 35/36 - a DZ and an OPERR 'taken at once' - pinned the IDLE frame the handler's FSAVE used to get, now the E1 frame; cases 29/37/43 pinned the stale STAG) and `fpureal_frames2.s` (the FSADD's STAG pinned as the previous immediate's ZERO; the source is pi, a normal). Upstream's .exp files 'pin every longword as the unit produced them before', so the fork carries the corrected copies in `CORE/sim/mac/upstream_exp/` and `run_upstream.sh` prefers them (18 longwords re-pinned, every one of them one of these two changes; `#` comments).
+
+**Build M9-fpout2-R6** (fresh placement, no reference: `NO_REF_SYNTH=1 VIVADO_VER=2022.2
+CORE/docker-build.sh R6`): the first pass met setup (WNS +0.199) but not the HyperRAM read-capture hold gate (0.031 < 0.05), re-roll 1 (phys_opt AggressiveExplore) and 2 (ExtraPostPlacementOpt + route Explore) stayed there, re-roll 3 (place ExtraTimingOpt, route Explore) closed: **WNS +0.211, WHS +0.039, hr_rwds hold 0.237**; 86,267 LUTs after the first placement (fpout 86,994 - placement variance), 186 BRAM, the Synth 8-4767 set = lat2's four. The re-roll's checkpoint is the saved routed.dcp. Saved in `~/megamac-builds/M9-fpout2-R6` with its fw/ set.
+**NOT on the board** (M9-fpout-R6 stays on until Steve says otherwise). For the board: Infini-D 3.5 first;
+then Speedometer's FPU rows and `CORE/fputest`.

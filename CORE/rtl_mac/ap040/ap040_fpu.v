@@ -949,6 +949,11 @@ always @(posedge clk) begin
 					else begin
 					{a_s, a_e, a_m, a_t} <=
 						unpack_x(fr_s[src_r], fr_e[src_r], fr_m[src_r]);
+					// (fp-post round 2, 2026-12-13) the source's tag for the exception
+					// frame: only the memory-source path (F_SRC) set r_stag, so a
+					// register source's E1 frame carried the PREVIOUS operand's tag
+					// (an SNaN source showed as ZERO to the FPSP)
+					r_stag <= frame_tag_x(fr_e[src_r], fr_m[src_r]);
 					fst <= fp_dyadic(opmode) ? F_BIN : F_EXEC;   // (fpu-bin)
 					end
 				end

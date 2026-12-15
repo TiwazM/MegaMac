@@ -8,6 +8,8 @@
 #   CORE/sim/mac/run_fpout_isl.sh [seed ...]       default seeds: 1 2 (and +noirq once)
 #   L1KB=16 ...                                    the 16 KB first-level caches (the board)
 #   OLD=<commit> ...                               that commit's FPU files too (before/after)
+#   PROG=fparith_isl ...                           funimp_asm/fparith_isl.s instead: an enabled exception on a
+#                                                  released arithmetic op, taken at the next FP instruction (round 2)
 #   STACKS="2 4" MODES="0"                         stack 2|4 mod 4 (MODE is unused here)
 # Needs vasmm68k_mot, iverilog.  Its own work/fpout/work/rtl copy (two benches must not compile
 # through hoist_iverilog13.py on the same work/rtl at once).
@@ -17,10 +19,11 @@ R=$PWD/../../rtl_mac/ap040
 W=$PWD/work
 mkdir -p $W/fpout
 SEEDS=${@:-1 2}
+P=${PROG:-fpout_isl}        # PROG=fparith_isl: the arithmetic-exception program (fp-post round 2)
 STACKS=${STACKS:-2 4}
 asm() {    # $1 = stack (2|4)
-	local n=fpout_isl_s$1
-	( cd funimp_asm && sed "s/#STK,sp/#\$3E00$1,sp/; s/#MODEV,/#0,/" fpout_isl.s | sed "s/3E004/3E000/" > $W/fpout/$n.s &&
+	local n=${P}_s$1
+	( cd funimp_asm && sed "s/#STK,sp/#\$3E00$1,sp/; s/#MODEV,/#0,/" $P.s | sed "s/3E004/3E000/" > $W/fpout/$n.s &&
 	  vasmm68k_mot -Fbin -m68040 -no-opt -quiet -o $W/fpout/$n.bin $W/fpout/$n.s -L $W/fpout/$n.lst )
 	python3 - $W/fpout/$n.bin $W/fpout/$n.hex <<'PY'
 import sys
@@ -50,9 +53,9 @@ run() {    # $1 = tag
 	for K in $STACKS; do
 		asm $K
 		for S in $SEEDS noirq; do
-			out=$W/fpout/isl_$1_s${K}_$S.txt
+			out=$W/fpout/${P}_$1_s${K}_$S.txt
 			if [ $S = noirq ]; then args="+noirq"; else args="+seed=$S"; fi
-			timeout 1200 vvp $W/fpout/isl_$1.vvp +hex=$W/fpout/fpout_isl_s$K.hex $args +nolog > $out 2>&1 || true
+			timeout 1200 vvp $W/fpout/isl_$1.vvp +hex=$W/fpout/${P}_s$K.hex $args +nolog > $out 2>&1 || true
 			printf "  %-5s stack=%s %-7s " "$1" "$K" "$S"
 			grep -E "^PASS|^FAIL" $out | head -1 | cut -c1-120 | tr '\n' ' '
 			grep -E "^PASS" $out > /dev/null || fail=1

@@ -736,8 +736,8 @@ verbatim so upstream merges stay easy:
   expected to fix the board, and `fwd-last` (the engine's last forward: verdicts + the task file it saw, IDE device
   words 0x135/36/37/3A/3B) in build M9-fwd-R6 named it: the disk's READ SECTORS arrived with device/head 0xA0 (the
   signature value), i.e. mac_scsi's device/head write was RIPPLE's dropped first write after a board reset (`ide_enabled`),
-  the board being reset by the 68040's RESET instruction too (a reset per SCSI selection timeout fits the even reset-toggle
-  count). **ripple-map** (ide_board `G_RIPPLE_MAP` false in mega65.vhd: no first write eaten) + **drive-rst** (main.vhd
+  armed once by the boot's start-up reset (the ROM's RESET instruction) and eating the boot's FIRST task-file write:
+  the disk's when the CD's and the floppy's READ(6)s are refused (CHECK CONDITION, no ATA), the floppy's on good boots. **ripple-map** (ide_board `G_RIPPLE_MAP` false in mega65.vhd: no first write eaten) + **drive-rst** (main.vhd
   `mac_rst_o`: the board follows the machine's reset alone): build M9-rst-R6 = both + eng-wait + fwd-last + 4031; main.vhd
   takes 4031 once it boots. History: "2026-12-16 (night, ... FOUND)". **pdma-fifo trace** (2026-12-16): a pseudo-DMA
   access's trace entry carries the ESP FIFO's count/2 and read pointer in its ms byte (mac_esp `dbg_o` -> mac_io

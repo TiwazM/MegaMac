@@ -8117,3 +8117,18 @@ the board the record must stay 0000 on the disk's read and the boot go through w
 4031 and the 2026-12-16 "bpT fails" and "eng-wait" entries' open questions close. Rule: a host that is not lide.device must
 not drive a board that eats its first write; and "the first command after reset goes to the firmware" was in tb_fragdisk
 as a known fact for a month - a bench that encodes an oddity "as on the board" should have been a bug report.
+
+**Correction, minutes later (the parent session's per-slice edge counter of the reset toggle):** ZERO reset episodes in the
+scan second (two in an 'r' boot's own second: MAC_HOLD's and the ROM's start-up RESET at $4080009C - so the RESET
+instruction does reset the board, once, at the ROM's start), so "a RESET per selection timeout" is withdrawn. The drop is
+armed ONCE, by the start-up reset, and eats the FIRST task-file write of the whole boot. The rings show which command that
+is: the CD's READ(6)s at the scan all end in CHECK CONDITION (status 02, no data phase - end_noflop2: 23 ring entries a
+command), the floppy's too when its medium-changed attention is still pending, so with the floppy absent (noflop) or
+refused (bpTd2) the disk's READ(6) is the boot's first ATA command, its device/head write is the one eaten, 0xA0 stays,
+the engine forwards, the firmware's DDM comes back, and the ROM's eight partition-map reads behind it ("taken" +8) find no
+driver. On the good boots the floppy's READ(6) is served first (its attention cleared by the ROM's TUR + REQUEST SENSE
+pair before it): ITS device/head is eaten, that command is forwarded anyway (the one forward per good boot), and the disk's
+read is whole. Whether the floppy's medium-changed attention (FLOP_PREP's 0 -> n step, raised from the firmware's main loop
+after the release) is already cleared when the ROM's READ(6) arrives is the only thing the CPU's speed moves - that is the
+predictor's whole part, and a noflop firmware must fail on sdh as well. ripple-map removes the dropped write for good;
+drive-rst stays as the insurance it is. The start-up reset = the ROM's RESET instruction ($4080009C) after the release.

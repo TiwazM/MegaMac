@@ -718,7 +718,8 @@ verbatim so upstream merges stay easy:
   observed frame's T bit fits a FRESTOREd/unsupported-datatype frame rather than the pend arm's - if Infini-D still
   dies, ramdump the code at $03930BAE. A fresh worktree's elab_check needs the firmware generated in the container and
   main's CORE-R6.xpr. History: fantasy-mac.md "2026-12-12 (evening): fp-post". **Round 2 (2026-12-13; build M9-fpout2-R6
-  fresh, no reference, re-roll 3 at +0.211 / 86.3k LUTs / 186 BRAM, saved with fw/; NOT on the board): Infini-D's type 1 FOUND** -
+  fresh, no reference, re-roll 3 at +0.211 / 86.3k LUTs / 186 BRAM, saved with fw/; **board-confirmed 2026-12-15 11:31: Infini-D 3.5's
+  "Ball and Glass" renders at Best, no type 1 - the candidate REF once merged): Infini-D's type 1 FOUND** -
   its fdiv.s 0/0 (OPERR enabled) answers before the instruction is released, fp_st's LIVE arm took it (format $0) with NO frame
   prepared, the ROM's x_operr got an IDLE frame from FSAVE and read stack words as T/CMDREG1B/EA. Now `fp_pcap` pulses for the
   live arm too (the unit's E1/BUSY frame from its shadow); a register source's STAG is its own tag (r_stag was set on the memory

@@ -7881,5 +7881,8 @@ IDLE frame. After: PASS, 14 handler entries, 0 bad frames, on all six configurat
 
 **Build M9-fpout2-R6** (fresh placement, no reference: `NO_REF_SYNTH=1 VIVADO_VER=2022.2
 CORE/docker-build.sh R6`): the first pass met setup (WNS +0.199) but not the HyperRAM read-capture hold gate (0.031 < 0.05), re-roll 1 (phys_opt AggressiveExplore) and 2 (ExtraPostPlacementOpt + route Explore) stayed there, re-roll 3 (place ExtraTimingOpt, route Explore) closed: **WNS +0.211, WHS +0.039, hr_rwds hold 0.237**; 86,267 LUTs after the first placement (fpout 86,994 - placement variance), 186 BRAM, the Synth 8-4767 set = lat2's four. The re-roll's checkpoint is the saved routed.dcp. Saved in `~/megamac-builds/M9-fpout2-R6` with its fw/ set.
-**NOT on the board** (M9-fpout-R6 stays on until Steve says otherwise). For the board: Infini-D 3.5 first;
-then Speedometer's FPU rows and `CORE/fputest`.
+**On the board 2026-12-15 (cold load 11:23, the Finder; through the remote control the sample scene "Ball and
+Glass" opened in Infini-D 3.5, the camera view switched to Best, the render ran to completion at 11:31): NO type 1,
+no dialog - the exact scene and quality that crashed on lat2 and on M9-fpout-R6. Round 2 is board-confirmed;
+M9-fpout2-R6 at +0.211 = the candidate REF once the branch is merged (Steve's call).** Still to run there:
+Speedometer's FPU rows and `CORE/fputest`.

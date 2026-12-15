@@ -8005,3 +8005,55 @@ toggle -> ide_board's DRQ in the core clock -> mac_scsi's ATA word reads -> the 
 $90 arrives against the engine's fill, deterministically per build. Next: a VHDL bench of that whole chain
 (sd_card_model -> sdhost -> ide_engine -> ide_board -> mac_scsi -> mac_esp -> mac_io) under the ROM's chunk sequence with
 the engine-start-to-$90 time swept, every pseudo-DMA word checked.
+
+## 2026-12-16 (late night): FOUND - the disk dropped at the scan is the sector engine's forward to the firmware while the card re-initialises (eng-wait); the predictor is cleared for good
+
+The end_bpTd2 ring (M9-bpTd-R6, the pdma-fifo trace, the ring confined to the ESP page) read entry by entry: the ROM's READ(6)
+of block 0 of the FLOPPY target (ms AF) ends in the STATUS phase at once - status byte 02 CHECK CONDITION, message 00, no
+data phase: the floppy target has no medium (no floppy.img on the card), and no ATA command went to the board. A
+millisecond later the READ(6) of block 0 of the DISK (ms B0): selection, ~700 status polls of $12 while the target fetches
+the block, then the data phase in 32 chunks of 16 bytes (an ESP $90 per chunk, four `move.l $50F50100` each), and the first
+chunk's words are `4552 0200 0000 1000 0001 0001 0000 0000`, the rest zeros. That is `_AS_RDSEC` of the firmware's ATA server
+word for word ("ER", sbBlkSize 512, sbBlkCount 4096, sbDevType 1, sbDevId 1, sbDrvrCount 0 = no driver) - the sector the
+firmware answers for an ATA LBA 0 it is asked to serve, meant for an imageless target. The real disk's block 0 has the
+image's block count and a driver. So the ROM's read of the DISK's block 0 was served by the FIRMWARE, not by the sector
+engine, and a DDM without a driver is a disk the ROM leaves alone: "unreadable", no error anywhere, the Mac boots on without
+it (the "flashing ?"). Yesterday's reading of the same data as "zeroed 16-bit halves of the real block 0" was wrong: the
+real block 0 starts with the same four bytes.
+
+Why the firmware: `ide_engine.vhd`'s E_DECIDE takes a READ/WRITE SECTORS only when `elig` holds, and `elig` had
+`sd_ready_i = '1'` in it - the SD host's "card initialised" flag; everything else (LBA mode, the unit's engine mode, skip,
+the range) was in order for LBA 0 of the mounted disk. With the flag low the command was FORWARDED to the firmware, whose
+ATA server knows no image and answers zeros (+ the DDM at LBA 0). The flag is low while the controller runs an init: after
+its reset (sdslots: QNICE reset or a card absent for 65535 clocks), on a QNICE reset command (SD$RESET - only from
+FAT32$MOUNT, which SDC$MOUNT runs once per card generation, i.e. after a debounced card-detect change; the shared folder's
+first step a second after the release asks for the home card's mount but gets the kept result), or on the host's own retry
+after a failed transfer (S_FAIL: hs off, native off, slow - each a new S_INIT with `ready <= '0'`). Which of these ran at
+the ROM's scan is still open; the systematic QNICE access at that time is PRAM_SAVE (a FAT32 write of pram.bin a second
+after the ROM's PRAM write, which is also what 2026-12-15's "landed inside the block-0 read" saw), and a retry re-init after
+a failed write is the candidate - the sdhost's register 6 (slow/retries) would tell, it is not readable from the Mac side.
+Why the predictor: the window is milliseconds; the ROM's scan reaches the disk's block 0 at a time set by the CPU's speed
+over the boot, the firmware's timer runs from the release - every build with the not-taken guess landed inside, every build
+without it outside, each on every boot. Nothing about the predictor's correctness, the SD host's data path, the engine's
+ring or the ESP FIFO; the benches of 2026-12-13..16 could not see it because none had the firmware's ATA server and a
+ready flag that moves.
+
+**eng-wait** (`CORE/vhdl/ide_engine.vhd`): the card's readiness is no longer part of the eligibility. An in-range
+READ/WRITE SECTORS (or MULTIPLE, or a convertible CHS address) of a configured unit WAITS in E_DECIDE / E_CHS3 while
+`sd_ready_i` is low - up to 2^26 clocks (1.3 s at 50 MHz; an init takes milliseconds; `wt`), then the command goes to the
+firmware as before (a card that is gone for good; the firmware clears the unit's mode when the card leaves); a reset event
+while waiting drops the command (E_IDLE). An out-of-range or foreign command is forwarded at once, as before. The Mac side
+sees a slower block, never a wrong one; mac_scsi's own bound is 2.4 s. `tb_ideng.vhd` (run_frag.sh) has the cases: three
+in-range commands with the card not ready for 400/300/1000 clocks (neither accepted nor forwarded meanwhile, then served
+with the right data), an out-of-range command forwarded at once with the card not ready, a reset while waiting, the bound
+(forwarded after 2^26 clocks, then the engine serves the next command) - red on the old engine (every dip "forwarded 1"),
+green on the new one; tb_fragdisk (the whole disk path, ide_board + engine) and tb_sonicflood pass. Considered and
+dropped: a hold of a task-file/command write while the board is BSY in `ide_board.vhd` - mac_scsi polls !BSY after every
+command, nothing writes while BSY, and the floppy's READ(6) never reached the board.
+
+Build M9-bpH-R6 = main (74d5c75) + eng-wait + 4031 at both sites of main.vhd (the full predictor), fresh, NO_REF_SYNTH; on
+the board: boots 3 of 3 = the predictor goes back on in main.vhd (bit 11), and the 2026-12-16 "bpT fails" entry's "the
+not-taken guess is the bug" is withdrawn by this one. Follow-ups: (1) the firmware's ATA server could refuse an in-range
+sector of a configured unit (it has the unit's count) instead of serving zeros - a second guard, firmware only; (2) read
+the sdhost's register 6 after a boot to see whether the card re-initialised, and if so why a transfer fails on the tray
+card at the ROM's scan.

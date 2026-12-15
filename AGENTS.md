@@ -723,8 +723,15 @@ verbatim so upstream merges stay easy:
   slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
   slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
 - **Branch direction predictor (bp, 2026-12-12 evening; `main.vhd` 1983 = the table in, the not-taken GUESS (bit 11) OFF.
-  DO NOT FLIP BIT 11 ON without the chain bench: the guess fails the ROM's block-0 read 6 of 6 on the board, with the SD
-  host fix in (M9-bpT-R6), cause open; the table alone costs nothing. **pdma-fifo trace** (2026-12-16): a pseudo-DMA
+  **FOUND 2026-12-16 (eng-wait, the predictor cleared for good):** `ide_engine.vhd` FORWARDED any command to the
+  firmware's ATA server while the SD host's ready flag was low (its controller re-initialising), and the firmware's
+  `_AS_RDSEC` serves zeros with a driverless DDM at LBA 0 - the ROM's read of the disk's block 0 got that sector (the
+  end_bpTd2 ring's data = the synthetic sector word for word, no error anywhere), the disk was dropped; the guess only
+  moved the ROM's scan into the re-init window (6 of 6 with it, 3 of 3 without = the CPU's speed). Now an in-range
+  READ/WRITE of a configured unit WAITS for the card (2^26 clocks, then the old forward); `tb_ideng` (run_frag.sh) has
+  the cases, red on the old engine. Build M9-bpH-R6 = main + 4031 + eng-wait; bit 11 goes back on in main.vhd once it
+  boots. What drops the ready flag at that moment is still open (a failed transfer's retry re-init is the candidate;
+  PRAM_SAVE's write a second after the ROM's PRAM write is the firmware's card access at that time). **pdma-fifo trace** (2026-12-16): a pseudo-DMA
   access's trace entry carries the ESP FIFO's count/2 and read pointer in its ms byte (mac_esp `dbg_o` -> mac_io
   `esp_dbg_o` -> main `trace_aux_o` -> mac_trace `aux_i`/`auxv_i`; `sonicframe.py`/`scsilog.py`-style readers: the byte
   is `f_cnt(4..1) & f_rd` for addresses $50F10100-$50F101FF and the $50F5 mirror). M9-bpT-R6

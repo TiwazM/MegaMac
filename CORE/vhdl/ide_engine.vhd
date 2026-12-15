@@ -199,6 +199,7 @@ architecture synthesis of ide_engine is
    signal wsel      : std_logic := '0';
 
    signal n_acc, n_fwd, n_err : unsigned(15 downto 0) := (others => '0');
+   signal wt          : unsigned(26 downto 0) := (others => '0');   -- eng-wait: clocks waited for the card
 
    function shl(v : unsigned(31 downto 0); n : natural) return unsigned is
    begin
@@ -257,6 +258,7 @@ begin
       variable ok    : boolean;
       variable c     : std_logic_vector(7 downto 0);
       variable elig  : boolean;
+      variable chs    : boolean;   -- eng-wait: a CHS command the engine can convert
       variable g     : std_logic_vector(15 downto 0);
       variable gh    : unsigned(4 downto 0);
       variable gs    : unsigned(8 downto 0);
@@ -325,6 +327,7 @@ begin
                   rst_seen <= rst_tgl_i;
                elsif cmd_tgl_i /= cmd_seen then
                   cmd_seen <= cmd_tgl_i;
+                  wt       <= (others => '0');
                   st       <= E_DECIDE;
                end if;
 
@@ -350,8 +353,13 @@ begin
                -- Megamiga 0.7: + READ/WRITE MULTIPLE while the unit has a multiple count
                --ok := tf_i(54) = '1' and sd_ready_i = '1' and
                --      (c = x"20" or c = x"21" or c = x"30" or c = x"31");
-               elig := sd_ready_i = '1' and
-                       (c = x"20" or c = x"21" or c = x"30" or c = x"31" or
+               -- MegaMac 2026-12-16 (eng-wait): the card's readiness is no longer part of the eligibility -
+               -- an in-range READ/WRITE of a configured unit WAITS below for sd_ready_i instead of going to the
+               -- firmware's ATA server, which knows no image and answers zeros (a driverless DDM at LBA 0). The
+               -- ROM's read of the disk's block 0 went that way whenever the tray card was re-initialising at
+               -- that moment (M9-bp..bpT-R6 dropped the disk 6 of 6: the end_bpTd rings hold the firmware's
+               -- synthetic sector word for word), so the disk was "unreadable" with no error anywhere.
+               elig := (c = x"20" or c = x"21" or c = x"30" or c = x"31" or
                         ((c = x"C4" or c = x"C5") and
                          ((tf_i(52) = '0' and cfg_mult0_i = '1') or (tf_i(52) = '1' and cfg_mult1_i = '1'))));
                ok := tf_i(54) = '1' and elig and l28 >= resize(sk, 28);
@@ -375,14 +383,27 @@ begin
                ch_heads <= gh;
                ch_spt   <= gs;
                ch_wr    <= c(4) or (c(7) and c(0));
-               if ok then
+               chs := tf_i(54) = '0' and elig and gs /= 0 and
+                      resize(unsigned(tf_i(51 downto 48)), 5) < gh and
+                      unsigned(tf_i(31 downto 24)) /= 0 and
+                      resize(unsigned(tf_i(31 downto 24)), 9) <= gs;
+               if (ok or chs) and sd_ready_i = '0' then
+                  -- eng-wait: the engine's command, the card not ready (its controller re-initialising):
+                  -- wait here - up to 2^26 clocks (1.3 s at 50 MHz; an init takes milliseconds), then the
+                  -- command goes to the firmware as before (a card that is gone for good); a reset drops it
+                  if wt(wt'high) = '1' then
+                     forward;
+                  else
+                     wt <= wt + 1;
+                     if rst_tgl_i /= rst_seen then
+                        st <= E_IDLE;
+                     end if;
+                  end if;
+               elsif ok then
                   --wr      <= c(4);                 -- 0x30/0x31
                   --acc_wr  <= c(4);
                   take(c(4) or (c(7) and c(0)));  -- 0x30/0x31/0xC5
-               elsif tf_i(54) = '0' and elig and gs /= 0 and
-                     resize(unsigned(tf_i(51 downto 48)), 5) < gh and
-                     unsigned(tf_i(31 downto 24)) /= 0 and
-                     resize(unsigned(tf_i(31 downto 24)), 9) <= gs then
+               elsif chs then
                   st <= E_CHS1;
                else
                   forward;
@@ -406,7 +427,13 @@ begin
                         resize(lba, 33) + resize(left, 33) <= resize(unsigned(cfg_sects0_i), 33);
                end if;
                ok := ok and lba >= resize(skip, 32);
-               if ok then
+               if ok and sd_ready_i = '0' then       -- eng-wait (see E_DECIDE)
+                  if wt(wt'high) = '1' then
+                     forward;
+                  else
+                     wt <= wt + 1;
+                  end if;
+               elsif ok then
                   lba <= lba - resize(skip, 32);     -- (the image's block)
                   take(ch_wr);
                else

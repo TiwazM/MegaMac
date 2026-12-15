@@ -47,6 +47,8 @@ architecture sim of tb_ideng is
 
    signal clk      : std_logic := '0';
    signal rst      : std_logic := '1';
+   signal rst_tgl  : std_logic := '0';          -- eng-wait: a reset event while the engine waits
+   signal sd_ready : std_logic := '1';          -- eng-wait: the card's controller initialised
    signal tf       : std_logic_vector(55 downto 0) := (others => '0');
    signal cmd_tgl  : std_logic := '0';
    signal fw_tgl   : std_logic;
@@ -87,7 +89,7 @@ begin
    uut : entity work.ide_engine
       generic map (G_RING_LOG2 => RING_LOG2)
       port map (
-         clk_i => clk, rst_i => rst, tf_i => tf, cmd_tgl_i => cmd_tgl, rst_tgl_i => '0',
+         clk_i => clk, rst_i => rst, tf_i => tf, cmd_tgl_i => cmd_tgl, rst_tgl_i => rst_tgl,
          fw_cmd_tgl_o => fw_tgl,
          cfg_mode0_i => "01", cfg_mode1_i => "00",
          cfg_sects0_i => std_logic_vector(to_unsigned(SECTS, 32)), cfg_sects1_i => (others => '0'),
@@ -98,7 +100,7 @@ begin
          fin_err_o => fin_err, free_tgl_i => free_tgl,
          rring_we_o => rr_we, rring_addr_o => rr_addr, rring_data_o => rr_data,
          wring_addr_o => wr_addr, wring_data_i => wr_data,
-         sd_ready_i => '1', sd_gnt_i => '1',
+         sd_ready_i => sd_ready, sd_gnt_i => '1',
          sd_start_o => sd_start, sd_write_o => sd_write, sd_addr_o => sd_addr, sd_count_o => sd_count,
          sd_limit_o => sd_limit, sd_abort_o => sd_abort, sd_busy_i => sd_busy, sd_done_i => sd_done,
          sd_error_i => sd_error, sd_blk_i => sd_blk, sd_rd_we_i => sd_rd_we, sd_rd_blk_i => sd_rd_blk,
@@ -194,19 +196,36 @@ begin
          seed := (seed * 75 + 74) mod 65537;
          v := seed mod limit;
       end procedure;
-      procedure command(l : natural; cnt : natural; wr : boolean) is
-         variable rdy0 : natural;
-         variable cb : std_logic_vector(7 downto 0);
+      -- the task file of a READ/WRITE SECTORS of unit 0
+      procedure settf(l : natural; cnt : natural; cb : std_logic_vector(7 downto 0)) is
       begin
-         acc0 := acc_n; fw0 := fw_n; fin0 := fin_n; rdy0 := rdy_n;
-         if wr then cb := x"30"; else cb := x"20"; end if;
          tf <= "0100" & std_logic_vector(to_unsigned(l / 16777216, 4)) &           -- devh: LBA, unit 0
                std_logic_vector(to_unsigned(l / 65536 mod 256, 8)) &
                std_logic_vector(to_unsigned(l / 256 mod 256, 8)) &
                std_logic_vector(to_unsigned(l mod 256, 8)) &
                std_logic_vector(to_unsigned(cnt mod 256, 8)) & x"00" & cb;
+      end procedure;
+      -- dip > 0 (eng-wait, 2026-12-16): the card is not ready when the command arrives and comes back
+      -- dip clocks later; the engine must neither accept nor forward the command meanwhile
+      procedure command(l : natural; cnt : natural; wr : boolean; dip : natural := 0) is
+         variable rdy0 : natural;
+         variable cb : std_logic_vector(7 downto 0);
+      begin
+         acc0 := acc_n; fw0 := fw_n; fin0 := fin_n; rdy0 := rdy_n;
+         if wr then cb := x"30"; else cb := x"20"; end if;
+         settf(l, cnt, cb);
+         if dip > 0 then sd_ready <= '0'; end if;
          wait until rising_edge(clk);
          cmd_tgl <= not cmd_tgl;
+         if dip > 0 then
+            for i in 1 to dip loop wait until rising_edge(clk); end loop;
+            if acc_n /= acc0 or fw_n /= fw0 then
+               report "eng-wait: the engine did not wait for the card: lba " & integer'image(l) &
+                      " accepted " & integer'image(acc_n - acc0) & " forwarded " & integer'image(fw_n - fw0) severity error;
+               errors <= errors + 1; wait until rising_edge(clk);
+            end if;
+            sd_ready <= '1';
+         end if;
          while acc_n = acc0 and fw_n = fw0 loop wait until rising_edge(clk); end loop;
          if fw_n /= fw0 then
             report "command forwarded to the firmware: lba " & integer'image(l) & " n " & integer'image(cnt) severity error;
@@ -285,6 +304,56 @@ begin
       -- 4. a read spanning the two big pieces at the far end
       command(2424832 / 512 - 100, 200, false);
       command(117440512 / 512 - 3, 8, true);
+
+      -- 5. eng-wait (2026-12-16): the card not ready (its controller re-initialising) when an in-range
+      --    command arrives: the engine waits - neither accepts nor forwards - and serves it when the card
+      --    is back. Before, it forwarded the command to the firmware's ATA server, which knows no image
+      --    and answers zeros: the ROM's read of the disk's block 0 at its scan got a driverless DDM and
+      --    the disk was dropped (M9-bp..bpT-R6). An out-of-range command is forwarded at once as before,
+      --    and a reset while waiting drops the command.
+      command(100, 2, false, 400);
+      command(4000, 1, true, 300);
+      command(2424832 / 512 - 10, 20, false, 1000);
+      report "eng-wait: the three dips done, errors " & integer'image(errors);
+      sd_ready <= '0'; fw0 := fw_n; acc0 := acc_n;
+      settf(SECTS + 5, 1, x"20");                 -- beyond the image: the firmware's
+      wait until rising_edge(clk); cmd_tgl <= not cmd_tgl;
+      k := 0;
+      while fw_n = fw0 and k < 200 loop wait until rising_edge(clk); k := k + 1; end loop;
+      if fw_n = fw0 or acc_n /= acc0 then
+         report "eng-wait: an out-of-range command was not forwarded while the card was not ready" severity error;
+         errors <= errors + 1; wait until rising_edge(clk);
+      end if;
+      fw0 := fw_n;
+      settf(300, 1, x"20");                       -- in range, the card not ready: waits
+      wait until rising_edge(clk); cmd_tgl <= not cmd_tgl;
+      for i in 1 to 100 loop wait until rising_edge(clk); end loop;
+      rst_tgl <= not rst_tgl;                     -- a reset: the command is dropped
+      for i in 1 to 100 loop wait until rising_edge(clk); end loop;
+      sd_ready <= '1';
+      for i in 1 to 200 loop wait until rising_edge(clk); end loop;
+      if acc_n /= acc0 or fw_n /= fw0 then
+         report "eng-wait: a reset while waiting did not drop the command: accepted " & integer'image(acc_n - acc0) &
+                " forwarded " & integer'image(fw_n - fw0) severity error;
+         errors <= errors + 1; wait until rising_edge(clk);
+      end if;
+      command(300, 1, false);                     -- and the engine is idle again
+      -- the bound: a card that never comes back - after 2^26 clocks the command goes to the firmware
+      sd_ready <= '0'; fw0 := fw_n; acc0 := acc_n;
+      settf(301, 1, x"20");
+      wait until rising_edge(clk); cmd_tgl <= not cmd_tgl;
+      k := 0;
+      while fw_n = fw0 and acc_n = acc0 and k < 80000000 loop wait until rising_edge(clk); k := k + 1; end loop;
+      if fw_n = fw0 or acc_n /= acc0 or k < 67000000 then
+         report "eng-wait: the bound: forwarded " & integer'image(fw_n - fw0) & " accepted " & integer'image(acc_n - acc0) &
+                " after " & integer'image(k) & " clocks" severity error;
+         errors <= errors + 1; wait until rising_edge(clk);
+      else
+         report "eng-wait: the bound forwarded the command after " & integer'image(k) & " clocks";
+      end if;
+      sd_ready <= '1';
+      command(301, 1, false);
+      report "eng-wait done: errors " & integer'image(errors);
 
       if errors = 0 and sd_errs = 0 then
          report "PASS: tb_ideng - " & integer'image(acc_n) & " commands on the 33-piece map";

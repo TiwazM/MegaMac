@@ -7988,3 +7988,20 @@ and 187 BRAM) is on the board: boots = the SD-timing story; fails = a guess-path
 (all passing with the guess on) have not found it. bpS's Speedometer/Quake figures (the table in, the guess off) against
 lat2's record are being re-measured against sdh (BP 0) with one method. Rule: a CPU040_OPTS change edits BOTH sites, and
 the synth log's bindings are read before a build is named.
+
+## 2026-12-16 (night): bpT fails - the not-taken guess is the bug, 6 of 6; the board default is back at 1983
+
+M9-bpT-R6 (0c70aa0, 4031 at both sites: the guess on + the SD host fix + the hardening, 187 BRAM, +0.207) drops the disk
+at the ROM's scan from the first capture on, the same pixel signature as bp/bpF/C/D/F2. So the SD-timing story is dead:
+with the not-taken guess every build fails (6 of 6), without it every build boots (A, bpS = 1983 + BP_NT 0, E = 959;
+sdh = 3007), and bpS against sdh on one method shows the guess-off table costs nothing (CPU 2.314 vs 2.405, integer
+2.995 vs 3.009, Quake 129.5 vs 129.9 ms - the 8-16 % "loss" against lat2's record was the remote-control method, ~9 %
+below Steve's own runs). `main.vhd` is 1983 again (the table in, the guess off). What the failure looks like, from end_k8:
+the ROM's four `move.l (a1),(a2)+` of $50F50100 get wrong 16-bit words out of mac_io with the chip's FIFO pointer intact
+and no extra bus cycle in the chunk - the wrong bytes were already in the ESP FIFO. Every bench that fed the chip from an
+instant ATA model passes (the ROM-level island bench, tb_bridge at every gap), so the lead is the data path INTO the chip
+under real timing, never modelled: sdhost's engine port -> ide_engine's 8-sector ring in the QNICE clock -> the rdy
+toggle -> ide_board's DRQ in the core clock -> mac_scsi's ATA word reads -> the FIFO; the CPU's speed sets when the ROM's
+$90 arrives against the engine's fill, deterministically per build. Next: a VHDL bench of that whole chain
+(sd_card_model -> sdhost -> ide_engine -> ide_board -> mac_scsi -> mac_esp -> mac_io) under the ROM's chunk sequence with
+the engine-start-to-$90 time swept, every pseudo-DMA word checked.

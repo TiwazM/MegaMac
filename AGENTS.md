@@ -722,7 +722,12 @@ verbatim so upstream merges stay easy:
   unchanged. Next (fantasy-mac.md "round 1" proposal): the L2 store a clock + a line store (4), a MOVE16 line write as two SDRAM
   slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
   slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
-- **Branch direction predictor (bp, 2026-12-12 evening; `main.vhd` 4031 = 959 + BP 1024 + BP_NT 2048 since 2026-12-16. ERRATUM:
+- **Branch direction predictor (bp, 2026-12-12 evening; `main.vhd` 1983 = the table in, the not-taken GUESS OFF: M9-bpT-R6
+  (4031 = the guess on + the SD host fix + the hardening) dropped the disk at the ROM's scan on 2026-12-16 like bp/bpF/C/D/F2
+  - 6 of 6 with the guess, 3 of 3 boots without; the guess-off table costs nothing (bpS = sdh on Speedometer/Quake). The
+  bug is in the guess path's effect on the ROM's block-0 read; every bench passes with the guess on; the lead is the data
+  path into the chip under real timing (sdhost engine port -> ide_engine ring -> ide_board DRQ -> mac_scsi -> ESP FIFO),
+  which no bench modelled - history "2026-12-16 (night): bpT fails". ERRATUM:
   3007 is 959 + 2048 (a carry: 1983 + 1024), so M9-sdh/bpB0/bpN-R6 synthesised with BP = 0 - NO predictor, the tables
   trimmed, 186 BRAM, lat2's CPU + the SD fixes. And main.vhd holds CPU040_OPTS TWICE (the generic default and the
   instance): the bisection edits of bpS, E and F2 changed only the default, so by their synthesis logs bpS = 1983 with

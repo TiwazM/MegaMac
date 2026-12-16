@@ -131,7 +131,7 @@ begin
             acc(16#10040#, true, '0', '1', x"0000", 2, x, "status");
             exit when x(15 downto 8) = want;
             n := n + 1;
-            if n = 200000 then report "FAIL " & what & ": status stays " & integer'image(to_integer(unsigned(x(15 downto 8)))) severity error; errs <= errs + 1; exit; end if;
+            if n = 200000 then report "FAIL " & what & ": status stays " & to_hstring(x(15 downto 8)) severity error; errs <= errs + 1; exit; end if;
          end loop;
       end;
       procedure wait_irq(what : string) is
@@ -185,7 +185,7 @@ begin
                acc(16#10040#, true, '0', '1', x"0000", 9, x, "status INT test");       -- btst #7,$40(a3)
                if x(15) = '1' then
                   report "FAIL dl " & integer'image(dl) & " chunk " & integer'image(c) & ": INT seen before TC (status $" &
-                         integer'image(to_integer(unsigned(x(15 downto 8)))) & ") - the ROM takes the early-end path" severity error;
+                         to_hstring(x(15 downto 8)) & ") - the ROM takes the early-end path" severity error;
                   errs <= errs + 1; fails_here := fails_here + 1;
                   exit;
                end if;
@@ -206,7 +206,7 @@ begin
             acc(16#03A02#, true, '0', '0', x"0000", 2, x, "IFR lo");
             if x(0) /= '1' then report "FAIL chunk " & integer'image(c) & ": no DRQ in the IFR" severity error; errs <= errs + 1; end if;
             acc(16#10070#, true, '0', '1', x"0000", 12, x, "flags");
-            if x(12) /= '1' then report "FAIL chunk " & integer'image(c) & ": flags " & integer'image(to_integer(unsigned(x(15 downto 8)))) severity error; errs <= errs + 1; end if;
+            if x(12) /= '1' then report "FAIL chunk " & integer'image(c) & ": flags " & to_hstring(x(15 downto 8)) severity error; errs <= errs + 1; end if;
             for q in 0 to 3 loop
                pdr32(2, w0, w1);
                exp := c * 8 + q * 2;
@@ -256,12 +256,12 @@ begin
                acc(16#10040#, true, '0', '1', x"0000", 9, x, "status INT wait");
                exit when x(15) = '1';
                k := k + 1;
-               if k = 2000 then report "FAIL no-drain: no interrupt with the FIFO undrained (status $" & integer'image(to_integer(unsigned(x(15 downto 8)))) & ")" severity error; errs <= errs + 1; fails_here := fails_here + 1; exit; end if;
+               if k = 2000 then report "FAIL no-drain: no interrupt with the FIFO undrained (status $" & to_hstring(x(15 downto 8)) & ")" severity error; errs <= errs + 1; fails_here := fails_here + 1; exit; end if;
             end loop;
             report "no-drain: the interrupt came after " & integer'image(k) & " status polls";
          end if;
          acc(16#10070#, true, '0', '1', x"0000", 12, x, "flags");
-         if x(12) /= '1' then report "FAIL no-drain chunk " & integer'image(c) & ": flags " & integer'image(to_integer(unsigned(x(15 downto 8)))) severity error; errs <= errs + 1; end if;
+         if x(12) /= '1' then report "FAIL no-drain chunk " & integer'image(c) & ": flags " & to_hstring(x(15 downto 8)) severity error; errs <= errs + 1; end if;
          for q in 0 to 3 loop
             pdr32(2, w0, w1);
             exp := c * 8 + q * 2;
@@ -305,9 +305,9 @@ begin
          acc(16#10040#, true, '0', '1', x"0000", 9, x, "status after the stream");
          exit when x(15) = '1';
          k := k + 1;
-         if k = 2000 then report "FAIL streamed: no interrupt after the drained stream (status $" & integer'image(to_integer(unsigned(x(15 downto 8)))) & ") - the board's hang" severity error; errs <= errs + 1; fails_here := fails_here + 1; exit; end if;
+         if k = 2000 then report "FAIL streamed: no interrupt after the drained stream (status $" & to_hstring(x(15 downto 8)) & ") - the board's hang" severity error; errs <= errs + 1; fails_here := fails_here + 1; exit; end if;
       end loop;
-      report "streamed: the interrupt came after " & integer'image(k) & " status polls, status $" & integer'image(to_integer(unsigned(x(15 downto 8))));
+      report "streamed: the interrupt came after " & integer'image(k) & " status polls, status $" & to_hstring(x(15 downto 8));
       rreg(5, b);
       if fails_here = 0 then
          wreg(3, x"11"); wait_irq("ICCS (streamed)"); rreg(5, b);

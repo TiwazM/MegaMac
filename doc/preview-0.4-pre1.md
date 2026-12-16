@@ -64,7 +64,8 @@ What works
   takes solid fills, pattern fills, copies, inverts and text at 8 and 4 bit
   (2-4x the ROM's drawing); optional.
 * Files from the card: the `SD Card Tool` application lists `/megamac` and
-  copies files to the Mac (MacBinary decoded).
+  copies files to the Mac (MacBinary decoded); a copy shows its progress
+  against the file's size and stops on Cancel, Esc or Cmd-period.
 * Speed, Speedometer 4 against a Quadra 605 (= 1.0): CPU 2.6, the integer
   average 3.2, FPU 1.2, colour 1.3 (every integer row above the Quadra
   840AV's record). Quake (a port of the 68k source) runs at 8.8 fps at

@@ -8566,3 +8566,15 @@ Disk 3.33 (1.69), Math 30.41 (24.03), PR 1.76 (1.34); KWhet 10.43, Dhry 2.22, To
 1.31 (1.47: the 840AV's 1/2-bit rows are the ROM's drawing against the VRAM, still the half). The remote run of the same core
 (esp2) had CPU 2.51, integer 3.10, Towers 2.10, Bubble 1.85, Permute 1.98 - the stack rows read higher by hand, the rest within
 2 %; Towers' "loss" to the guess was the remote run's, not the core's.
+
+### 2026-12-16 (evening): the SD Card Tool gets a Cancel
+
+Steve copied a 571 MB `.sit` with the SD Card Tool and could not stop it (the copy loop ran without the event
+loop; Force Quit was the way out). `CORE/sdtool/sdtool.c`: `WriteFork` calls `CheckCancel` before every 4 KB chunk,
+which drains the queued mouse-down, key and update events - the new `Cancel` button (shown in "Copy to Mac..."'s
+place while a copy runs, `BeginCopy`/`EndCopy`), Esc or Cmd-period cancel, an update redraws the window, everything
+else is dropped. A cancel returns `userCanceledErr`, `CopyToSpec` closes the firmware's file handle (`A_END`), deletes
+the partial Mac file and says "Copy cancelled."; a multi-file copy reports how many files it got through. The status
+line shows the KB done of the file's total (`CopyStatus`, `copyTotal` = data + resource fork). Built with Retro68, the
+tools ISO rebuilt and copied into the 0.4-pre1 package (not yet tried on the board). The Read Me says that a copy goes
+through the firmware 4 KB at a time and is slow (no speed was ever measured; the 571 MB copy ran for an hour).

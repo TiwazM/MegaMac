@@ -31,6 +31,11 @@ disk images) and copies files from it to the Macintosh. Copy the application to 
   ignored) and each file keeps its name. A MacBinary file (.bin) is decoded on the way: data fork,
   resource fork, type and creator. Other files get a type by their name
   (.txt, .hqx, .sit, .img, .dsk, .iso) - use StuffIt Expander for .hqx.
+- While a copy runs the status line shows the KB done of the file's total
+  and the Copy button reads Cancel: click it, or press Esc or Cmd-period,
+  to stop the copy (the partial file is deleted). A copy goes through the
+  core's firmware 4 KB at a time and is slow: hundreds of megabytes take a
+  long time, so cancel rather than wait.
 
 32-Bit Addressing must be on (Memory control panel), as for everything
 else on MegaMac. The card is the home SD card, the one with the ROM and

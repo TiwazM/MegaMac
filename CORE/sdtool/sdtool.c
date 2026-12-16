@@ -17,6 +17,8 @@
  * Built with Retro68 (build.sh); no resources: the window, its list and buttons are
  * made in code, messages go to the status line of the window. Several files at once:
  * shift-click / command-click in the list, then "Copy to Mac..." asks for the folder.
+ * A running copy is stopped with the Cancel button (in Copy's place), Esc or Cmd-period
+ * (2026-12-16); the partial file is deleted.
  */
 #include <Multiverse.h>         /* Retro68's multiversal interfaces: the whole Toolbox */
 #include <string.h>
@@ -64,8 +66,13 @@ static Str255       pathName;
 static WindowPtr    win;
 static ListHandle   list;
 static ControlHandle btnOpen, btnUp, btnCopy;
+static ControlHandle btnCancel;         /* in Copy's place while a copy runs (2026-12-16) */
 static Str255       statusText;
 static Boolean      quitting;
+static Boolean      copyAbort;          /* the running copy was cancelled (the button, Esc, Cmd-.) */
+static unsigned long copyTotal;         /* the bytes of the file being copied, for the status line */
+
+static void DrawWindow(void);
 
 /* ------------------------------------------------------------------ the status line */
 
@@ -99,6 +106,71 @@ static void StatusWithNumber(const unsigned char *s, long n, const unsigned char
     len += tail[0];
     t[0] = len;
     SetStatus(t);
+}
+
+/* "Copying... 1234 of 56789 KB  (Cancel, Esc or Cmd-.)" */
+static void CopyStatus(long done)
+{
+    Str255 t, num;
+    const unsigned char *tail = "\p KB  (Cancel, Esc or Cmd-.)";
+    short len;
+    BlockMoveData("\pCopying... ", t, 12);
+    len = t[0];
+    NumToString(done / 1024, num);
+    BlockMoveData(num + 1, t + 1 + len, num[0]); len += num[0];
+    BlockMoveData(" of ", t + 1 + len, 4);        len += 4;
+    NumToString((long)(copyTotal / 1024UL), num);
+    BlockMoveData(num + 1, t + 1 + len, num[0]); len += num[0];
+    BlockMoveData(tail + 1, t + 1 + len, tail[0]); len += tail[0];
+    t[0] = len;
+    SetStatus(t);
+}
+
+/* a copy runs without the main event loop: between two chunks the queued events are
+   looked at for a cancel - the Cancel button (Copy's place), Esc, Cmd-period - and the
+   window is redrawn when asked; everything else is dropped. Before (0.4-pre1 and
+   earlier) a copy could not be stopped: a 571 MB file ran for an hour. */
+static Boolean CheckCancel(void)
+{
+    EventRecord ev;
+    if (copyAbort)
+        return true;
+    while (GetNextEvent(mDownMask | keyDownMask | autoKeyMask | updateMask, &ev)) {
+        if (ev.what == keyDown || ev.what == autoKey) {
+            char ch = ev.message & charCodeMask;
+            if (ch == 27 || ((ev.modifiers & cmdKey) && ch == '.'))
+                copyAbort = true;
+        } else if (ev.what == mouseDown) {
+            WindowPtr w;
+            if (FindWindow(ev.where, &w) == inContent && w == win) {
+                ControlHandle c;
+                Point pt = ev.where;
+                SetPort(win);
+                GlobalToLocal(&pt);
+                if (FindControl(pt, win, &c) && c == btnCancel && TrackControl(c, pt, NULL))
+                    copyAbort = true;
+            }
+        } else if (ev.what == updateEvt && (WindowPtr)ev.message == win) {
+            DrawWindow();
+        }
+    }
+    return copyAbort;
+}
+
+/* the window during a copy: the Cancel button where "Copy to Mac..." was */
+static void BeginCopy(void)
+{
+    copyAbort = false;
+    SetPort(win);
+    HideControl(btnCopy);
+    ShowControl(btnCancel);
+}
+
+static void EndCopy(void)
+{
+    SetPort(win);
+    HideControl(btnCancel);
+    ShowControl(btnCopy);
 }
 
 /* ------------------------------------------------------------------ the transport */
@@ -412,6 +484,8 @@ static OSErr WriteFork(short refNum, long fh, long total, long *progress, const 
     long left = total, got, count;
     OSErr err = noErr;
     while (left > 0) {
+        if (CheckCancel())
+            return userCanceledErr;
         got = ReadFile(fh, left);
         if (got < 0)
             return ioErr;
@@ -426,7 +500,7 @@ static OSErr WriteFork(short refNum, long fh, long total, long *progress, const 
         left -= got;
         *progress += got;
         if ((*progress & 0xFFFF) < 4096 || left == 0)
-            StatusWithNumber("\pCopying... ", *progress / 1024, "\p KB");
+            CopyStatus(*progress);
     }
     return noErr;
 }
@@ -506,6 +580,7 @@ static Boolean CopyToSpec(Entry *e, Probe *p, FSSpec *spec)
     long fh, err, progress = 0;
     OSErr oerr;
     short refNum;
+    copyTotal = p->dataLen + p->rsrcLen;
     FSpDelete(spec);
     oerr = FSpCreate(spec, p->creator, p->type, smSystemScript);
     if (oerr) {
@@ -579,8 +654,11 @@ static Boolean CopyToSpec(Entry *e, Probe *p, FSSpec *spec)
     }
     CloseFile(fh);
     if (oerr) {
-        StatusWithNumber("\pThe copy failed (error ", oerr, "\p)");
-        FSpDelete(spec);
+        if (oerr == userCanceledErr)
+            SetStatus("\pCopy cancelled.");
+        else
+            StatusWithNumber("\pThe copy failed (error ", oerr, "\p)");
+        FSpDelete(spec);                                   /* the partial file goes */
         return false;
     }
     /* the Finder flags of a MacBinary file and the date of the original */
@@ -648,8 +726,10 @@ static void CopySelection(void)
             SetStatus(pathName);
             return;
         }
+        BeginCopy();
         if (CopyToSpec(e, &p, &reply.sfFile))
             StatusWithNumber("\pCopied ", (long)((p.dataLen + p.rsrcLen) / 1024UL), "\p KB");
+        EndCopy();
         return;
     }
     StandardPutFile("\pCopy the files into the folder of (the name is ignored):", "\pSelected files", &reply);
@@ -657,6 +737,7 @@ static void CopySelection(void)
         SetStatus(pathName);
         return;
     }
+    BeginCopy();
     for (i = 0; i < n; i++) {
         Entry *e = &entries[rows[i]];
         if (e->isDir)
@@ -668,7 +749,11 @@ static void CopySelection(void)
             break;
         done++;
     }
-    StatusWithNumber("\pCopied ", done, "\p files");
+    EndCopy();
+    if (copyAbort && done > 0)
+        StatusWithNumber("\pCancelled; copied ", done, "\p files before");
+    else if (!copyAbort)
+        StatusWithNumber("\pCopied ", done, "\p files");
 }
 
 /* ------------------------------------------------------------------ the window */
@@ -763,6 +848,7 @@ static void MakeWindow(void)
     btnUp = NewControl(win, &r, "\pUp", true, 0, 0, 1, pushButProc, 0);
     SetRect(&r, 250, 300 - 44, 410, 300 - 24);
     btnCopy = NewControl(win, &r, "\pCopy to Mac...", true, 0, 0, 1, pushButProc, 0);
+    btnCancel = NewControl(win, &r, "\pCancel", false, 0, 0, 1, pushButProc, 0);   /* shown while a copy runs */
     statusText[0] = 0;
 }
 

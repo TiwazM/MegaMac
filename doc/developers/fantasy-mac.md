@@ -8559,3 +8559,10 @@ frame writes and the blitter share - measure at one desktop size from now on.
 larger desktop is a hair faster, noise). The ~9 % between Steve's runs and the remote ones stays open; what differs is the
 load path (his .cor/flash and a power-on card in native mode vs a JTAG load with the tray card left in SPI mode, the
 serial link open, MEGA65 Studio attached for captures) - to be measured one factor at a time when it matters.
+**Speedometer on 0.4-pre1 (Steve, the same evening, against the Quadra 840AV record):** CPU 2.57 (840AV 1.58), Graf 0.86 (0.81),
+Disk 3.33 (1.69), Math 30.41 (24.03), PR 1.76 (1.34); KWhet 10.43, Dhry 2.22, Towers 2.40, Quicksort 2.28, Bubble 1.97, Queens
+2.00, Puzzle 2.47, Permute 2.09, Int Matrix 3.19, Sieve 2.48, integer average 3.15 (840AV 2.26 - every row above it); FPU FFT
+1.03, KWhet 1.35, Matrix 1.20, average 1.19 (1.18); B&W 0.87, 2-bit 0.74, 4-bit 1.07, 8-bit 1.81, 16-bit 2.06, colour average
+1.31 (1.47: the 840AV's 1/2-bit rows are the ROM's drawing against the VRAM, still the half). The remote run of the same core
+(esp2) had CPU 2.51, integer 3.10, Towers 2.10, Bubble 1.85, Permute 1.98 - the stack rows read higher by hand, the rest within
+2 %; Towers' "loss" to the guess was the remote run's, not the core's.

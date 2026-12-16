@@ -8555,3 +8555,7 @@ predictor's not-taken guess on StuffIt's C++ decoder, ~3 %, in line with the Spe
 sat at 8.1 fps = 124 ms on esp2 with a larger desktop). The desktop size is the likely source of the ~9 % between
 Steve's runs and the remote ones all week: a bigger desktop means more scaler reads from the HyperRAM, which Quake's
 frame writes and the blitter share - measure at one desktop size from now on.
+**Correction, same evening: 8.8 fps at an 800x600 desktop** - so the desktop size is NOT the difference (if anything the
+larger desktop is a hair faster, noise). The ~9 % between Steve's runs and the remote ones stays open; what differs is the
+load path (his .cor/flash and a power-on card in native mode vs a JTAG load with the tray card left in SPI mode, the
+serial link open, MEGA65 Studio attached for captures) - to be measured one factor at a time when it matters.

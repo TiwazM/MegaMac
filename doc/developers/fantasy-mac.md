@@ -8534,3 +8534,17 @@ Glass" opened in Infini-D 3.5, the camera view switched to Best, the render ran 
 no dialog - the exact scene and quality that crashed on lat2 and on M9-fpout-R6. Round 2 is board-confirmed;
 M9-fpout2-R6 at +0.211 = the candidate REF once the branch is merged (Steve's call).** Still to run there:
 Speedometer's FPU rows and `CORE/fputest`.
+
+### 2026-12-16 (morning): the FPU branch merged, M9-fpu-R6 board-confirmed
+
+On Steve's word the FPU branch `claude/fp-post-64b309` (9677bd0, 11a3e7e, d9e7167: the FMOVE OUT post-instruction
+frame and the arithmetic exception's busy frame, Infini-D 3.5's type 1) was merged into main as c3ce00f: the code
+merged cleanly (`ap040_ea_fetch.v`, `ap040_fpu.v`, `run_upstream.sh`, `fparith_isl.s`), the two documentation conflicts
+were both sides appending at the same place and keep both. Checks on the merged RTL before Vivado: `elab_check.tcl` 0
+errors; `run_fpout_isl.sh` and `PROG=fparith_isl run_fpout_isl.sh` PASS in all four configurations (no bad frames);
+`run_bp.sh` reproduces the predictor's window table (its end-of-run data FAIL on destination longword 1024 is bp.s's own
+tail - the program stores its indirect-call target at $21000 inside the checked block - present on every tree).
+Build M9-fpu-R6 = main c3ce00f at 4031, incremental from M9-esp2-R6 (NO_REF_SYNTH): WNS +0.111, WHS +0.015, 87,088
+LUTs, 187 BRAM; saved with fw/ and the runs directory. **On the board (10:35-10:40, by remote control): boots to the
+Finder with the predictor on; Infini-D's "Ball and Glass" (Sample Scenes) renders at Best in the Camera view with no
+type 1.** The REF for the next build.

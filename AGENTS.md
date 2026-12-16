@@ -804,8 +804,10 @@ verbatim so upstream merges stay easy:
   off the firmware's loop); the ROM's pseudo-DMA data port is $50F50100 (32-bit reads; filter `f50F10000FFFBE000` with
   the ESP page). With it the predictor's failure was seen: the DDM read of block 0 arrives with zeroed 16-bit halves
   through that port when the not-taken guess is on (history "2026-12-15").
-- **fp-post (2026-12-12 evening; build M9-fpout-R6 FRESH with no reference at +0.026, 87.0k LUTs, 186 BRAM, saved
-  with its fw/ set; battery at 16 KB green; NOT on the board):** an FMOVE FPn,<ea> whose conversion raises an ENABLED
+- **fp-post (2026-12-12 evening; MERGED into main 2026-12-16 as c3ce00f and board-confirmed in M9-fpu-R6 = main + the
+  full predictor + the chip fixes, incremental from M9-esp2-R6 at +0.111: boots to the Finder, Infini-D's "Ball and Glass"
+  renders at Best with no type 1 - the REF; the original build M9-fpout-R6 was FRESH with no reference at +0.026,
+  87.0k LUTs, 186 BRAM, saved with its fw/ set; battery at 16 KB green):** an FMOVE FPn,<ea> whose conversion raises an ENABLED
   exception is reported POST-instruction with the format $3 frame (the next PC, the destination's EA; 0 for Dn) and the
   unit's $4130 E1 frame with T set, CMDREG1B = the store's command, the source in ETEMP/FPTEMP - what the ROM's FPSP
   handlers (x_operr/x_snan/x_ovfl/x_unfl) read; OPERR/SNAN to b/w/l leave the destination UNWRITTEN (the FPSP stores the

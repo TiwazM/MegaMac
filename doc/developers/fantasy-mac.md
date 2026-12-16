@@ -8623,5 +8623,7 @@ process whenever the CD's size changes (`p_leadout`, BCD counters, ~210 clocks a
 Bench: tb_scsi's two new READ TOC cases (format 1, format 2 with the lead-out 00:29:23 of its 4 MB disc).
 Build M9-toc-R6 incremental from M9-pre1-R6 (+0.191, 87.4k LUTs). **Board-confirmed 22:30 = the REF:** CD Test 3's
 drive 4 line reads 1,300,456 blocks (dQDrvSz 55272, dQDrvSz2 19), all 16 File Manager cases succeed, the whole
-45 MB file reads in 12.2 s (3.7 MB/s through the File Manager, 256 KB requests). The units: 3880 x 512 = 1,986,560 = 970 x 2048 (Steve caught the
+45 MB file reads in 12.2 s (3.7 MB/s through the File Manager, 256 KB requests). **The 7th Guest installs and
+runs on M9-toc-R6 (Steve, 22:40: the Ouija-board "Choose a Game Option" screen, the game's movies playing from
+the CD image).** The units: 3880 x 512 = 1,986,560 = 970 x 2048 (Steve caught the
 15,520 of an earlier note - that was 3880 x 4, the wrong way round).

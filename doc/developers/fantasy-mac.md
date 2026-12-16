@@ -8328,10 +8328,14 @@ M9-esp2-R6 = main + esp-tcint2 + 4031, incremental from M9-esp-R6. The parent's 
 frozen at the first $13 read): the transfer was the ROM's STREAMED blind read - one DMA command for the block, 33
 unrolled `move.l $50F50100,(a2)+` at $408D22FC..233C looping, no polls between the longwords, the FIFO refilled under the
 host (fifo bytes 8F 73 77 8B ...), the last read with 4 bytes present -> the FIFO empty -> the status read $13 -> the polls.
-tb_bridge2 got that shape too (STC 512, one $90, 128 back-to-back longword reads with the adapter's idle clock, then the
-status read): it PASSES on the esp-tcint chip as well (INT with the first status read, $93) - the board's exact
-mechanism (why the drain did not release there: the target's last byte under the host's last pops, mac_scsi's and the
-engine's pacing) is NOT reproduced on the bench; esp-tcint2's rule (2) releases on that first $13 read regardless, and
-the bound (3) within 36 us for a host that reads nothing. Bench rule learned again: an access with gap 0 behind another
+**The mechanism (the parent's count from that ring): 254 pDMA sub-cycles = 127 longwords = 508 bytes before the first
+status read - the ROM's streamed path pops 127 longwords, WAITS FOR THE END-OF-TRANSFER INTERRUPT with the last longword
+still in the FIFO, then takes it (the 53C96 pseudo-DMA idiom; the last two fifo bytes 2B/1D = 4 then 2 bytes present
+before their pops, the stream running nearly empty under the wait states).** A real chip interrupts with those 4 bytes in
+the FIFO; esp-tcint's drain-only hold forbade exactly that and deadlocked by design. tb_bridge2's streamed case is that
+idiom now (127 longwords, the status polled for INT, the last longword, a flush, ICCS): RED on esp-tcint - "no interrupt
+with the last longword in the FIFO (status $13)", the board's value - and GREEN on esp-tcint2 (the interrupt after 4
+polls, the first TC-visible read releasing it; the last longword right). A first version that popped all 512 before the
+status read passed on both chips - a bench of a hang must do what the host did, not what the host could have done. Bench rule learned again: an access with gap 0 behind another
 is not seen by mac_io (the select must be low for one edge) - "no acknowledge" with $DEAD data is the bench, not the
 chip.

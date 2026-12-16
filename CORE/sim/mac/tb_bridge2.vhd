@@ -292,7 +292,9 @@ begin
       wreg(3, x"01");
       wreg(1, x"02"); wreg(0, x"00");                                    -- STC = 512
       wreg(3, x"90");
-      for q in 0 to 127 loop
+      -- the ROM pops 127 longwords, then waits for the end-of-transfer interrupt with the LAST longword still in the
+      -- FIFO, then takes it (end_esp_hang3: 254 sub-cycles = 508 bytes before the first status read; the 53C96 idiom)
+      for q in 0 to 126 loop
          pdr32(2, w0, w1);                                              -- (the adapter: the select low for one edge between accesses)
          exp := q * 2;
          if to_integer(unsigned(w0)) /= exp or to_integer(unsigned(w1)) /= exp + 1 then
@@ -302,13 +304,18 @@ begin
       end loop;
       k := 0;
       loop
-         acc(16#10040#, true, '0', '1', x"0000", 9, x, "status after the stream");
+         acc(16#10040#, true, '0', '1', x"0000", 9, x, "status after 127 longwords");
          exit when x(15) = '1';
          k := k + 1;
-         if k = 2000 then report "FAIL streamed: no interrupt after the drained stream (status $" & to_hstring(x(15 downto 8)) & ") - the board's hang" severity error; errs <= errs + 1; fails_here := fails_here + 1; exit; end if;
+         if k = 2000 then report "FAIL streamed: no interrupt with the last longword in the FIFO (status $" & to_hstring(x(15 downto 8)) & ") - the board's hang on M9-esp-R6" severity error; errs <= errs + 1; fails_here := fails_here + 1; exit; end if;
       end loop;
       report "streamed: the interrupt came after " & integer'image(k) & " status polls, status $" & to_hstring(x(15 downto 8));
       rreg(5, b);
+      pdr32(2, w0, w1);                                                 -- the last longword after the interrupt
+      if to_integer(unsigned(w0)) /= 254 or to_integer(unsigned(w1)) /= 255 then
+         report "FAIL streamed last longword: " & integer'image(to_integer(unsigned(w0))) & " " & integer'image(to_integer(unsigned(w1))) & " expected 254 255" severity error; errs <= errs + 1; fails_here := fails_here + 1;
+      end if;
+      wreg(3, x"01");                                                   -- the ROM flushes before ICCS
       if fails_here = 0 then
          wreg(3, x"11"); wait_irq("ICCS (streamed)"); rreg(5, b);
          rreg(2, b); if b /= x"00" then report "FAIL streamed: status " & integer'image(to_integer(unsigned(b))) severity error; errs <= errs + 1; end if;

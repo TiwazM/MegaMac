@@ -145,6 +145,63 @@ store that misses the L1 drains that way, and without it single stores vanish.
 
 `d_mipscale 1.4` in the console trades texture sharpness for 2..12 ms.
 
+## On newer cores (2026-12-11..16)
+
+Round 2's program, unchanged, demo1 on the board with the Mac's desktop at 640x480:
+
+| core | ms a frame | fps |
+|---|---|---|
+| M9-pf3-R6, M9-romrc2-R6 | 139.3 | 7.2 |
+| M9-l1k16-R6: L1 16 KB + 16 KB | 122.9 | 8.1 |
+| M9-lat2-R6: L2 answers sooner | 119.4 | 8.4 |
+| 0.4-pre1 (M9-pre1-R6): branch direction predictor | 114.5 | 8.7 |
+
+The L1 gave the 12 % the replay predicted, the predictor 4 % (the 4.4 % that round 2 counted
+in falling-through branches). Measure at one desktop size: a larger one cost ~9 % in the core
+conversation's runs, because the scaler reads more from the HyperRAM, which the frame's
+writes and the blitter share.
+
+In ms, round 2 on pf3 -> 0.4-pre1: spans, z, sky and water 41.7 -> 36.8, world BSP + edges
+23.0 -> 19.3, alias models 16.3 -> 13.1, edge sort + span generation 11.1 -> 9.4, surface cache
+10.9 -> 8.6, the gun 9.4 -> 7.2, setup 5.4 -> 4.7, brush models 4.9 -> 4.0, sound 3.5 -> 2.2.
+The spans gained least (12 %).
+
+Two switches on M9-romrc2-R6 (139.4 ms stock): `d_mipcap 1` 131.7 ms (the surface cache
+32.0 -> 14.2 KB a frame, the spans themselves hardly faster: their loop waits on the access
+pattern, not on the amount of texels), `r_drawviewmodel 0` 128.5 ms: the gun is ~11 ms for
+~1,700 of the 2,430 model span pixels, so models cost their triangle setup, about 7 times the
+world's cost a pixel.
+
+"World span pixels", "world spans" and "world vertices" in profile.txt read 0 since rounds 1
+and 2: the integer span drawer counts only the z-buffer words and the integer edge code no
+vertices.
+
+## Speed round 3: the models (2026-12-16)
+
+**On the board (0.4-pre1, desktop 640x480): 112.6 ms a frame, 8.9 fps** (114.5 with round 2's
+program on the same core). The replay now runs on the core's current RTL (16 KB L1s, the branch
+predictor; `rtl/vl/rtlc`, `tb_c.sv`, `objc` in `~/megamac-builds/quake-r2`, `O=objc pm.sh TAG`):
+124.5 -> 121.3 ms for the six frames.
+
+What a model costs, in the replay: a drawn triangle has ~12 pixels on ~6 lines and takes ~2,000
+clocks (setup 965, the lines 514, the calls 90, the pixels 470), ~170 clocks a pixel against the
+world's ~15. The gun is 6.3 ms of it, 2.3 ms in its float clip path. Tried and dropped: z coverage
+off (+4.3 ms: the spans write the whole z-buffer), every model subdivided (+6.4), none (+0.7).
+
+- **The box test once a frame** (`R_AliasBoxTest`, `R_AliasBoxProject`, `R_AliasMakeTransform` in
+  `r_alias.c`): the z coverage pass makes R_AliasCheckBBox's own test with the transform the model
+  is then drawn with, and keeps both in the entity. Before, the transform was made up to three
+  times a model and the box corners projected twice. -2.6 ms; every frame of demo1..3 has the
+  same CRC as round 2's. `r_bbshare 0` is the old way.
+- **Near vertices** (`r_ialias040.s`, `R_AliasAuxVert`): a gun vertex nearer than z = 5 sent the
+  whole gun to the float vertex code; now the integer code marks it ALIAS_Z_CLIP and the clipper
+  works out its view position. -0.6 ms; the gun's texels shift in the frames it happens (at most
+  290 pixels, all inside the gun).
+
+Left on the models: a one-pass rasteriser (left edge, right edge and pixels in one loop instead
+of span packages) ~1 ms, the box test in integers ~1 ms. The rest of the frame is the world, whose
+spans wait mostly for texels (~5 clocks a texel on top of the loop).
+
 ## Cycle counts (tb_move16, warm caches, 42 MHz)
 
 | | clocks |

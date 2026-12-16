@@ -5,7 +5,7 @@
 ; point (~470 clocks a vertex on the MegaMac's 68040). R_AliasSetIMatrix (r_alias.c) makes
 ; the matrix: x and y with the screen's scale in them * 2^10, z * 2^16. Then q = 2^48 / Z =
 ; 2^32 / z, and the high half of X * q is the distance from the view's centre in 1/1024
-; pixel. A vertex needs z >= 5 (ALIAS_Z_CLIP_PLANE).
+; pixel. Projected only at z >= 5 (ALIAS_Z_CLIP_PLANE).
 ;
 	machine	68040
 
@@ -47,6 +47,7 @@ ALIAS_LEFT_CLIP		equ	$01		; r_shared.h
 ALIAS_TOP_CLIP		equ	$02
 ALIAS_RIGHT_CLIP	equ	$04
 ALIAS_BOTTOM_CLIP	equ	$08
+ALIAS_Z_CLIP		equ	$10
 
 ZMIN	equ	5<<16
 
@@ -67,7 +68,8 @@ Row	macro					; \2 = (d0, d1, d2) . row \1.  Uses d6
 ;------------------------------------------------------------------------------
 ; int R_AliasIVerts (finalvert_t *fv, stvert_t *pstverts, int clip)
 ;
-; clip: set the screen edge flags too. 0 if a vertex is too near: the float code's model.
+; clip: set the screen edge flags too, and ALIAS_Z_CLIP for a vertex nearer than z = 5
+; (unprojected). Without clip, 0 if a vertex is that near: the float code's model.
 ;
 ;   a0 = fv   a1 = pverts   a2 = pstverts   a3 = r_alightcache   a5 = r_aim
 ;   a4 = r_alightstamp   a6 = clip   d7 = vertices left   d0-d2 = the vertex   d4 = q
@@ -93,8 +95,22 @@ _R_AliasIVerts
 	Row	AM_Z,d3
 	cmp.l	#ZMIN,d3
 	bge.s	.far
+	cmp.w	#0,a6
+	bne.s	.near
 	moveq	#0,d0
 	bra	.out
+	; clip mode, a vertex nearer than the plane (the weapon, mostly): ALIAS_Z_CLIP,
+	; not projected, s, t and light as for any other; R_AliasClipTriangle finds its
+	; view space coordinates in floating point (R_AliasAuxVert)
+.near
+	move.l	(a2)+,d6			; onseam
+	or.l	#ALIAS_Z_CLIP,d6
+	clr.l	(a0)
+	clr.l	FV_V(a0)
+	move.l	(a2)+,FV_S(a0)
+	move.l	(a2)+,FV_T(a0)
+	clr.l	FV_ZI(a0)
+	bra	.flags
 .far
 	move.l	#1<<16,d5			; 2^48 / Z
 	moveq	#0,d4

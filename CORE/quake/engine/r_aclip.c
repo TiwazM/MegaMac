@@ -27,6 +27,7 @@ static finalvert_t		fv[2][8];
 static auxvert_t		av[8];
 
 void R_AliasProjectFinalVert (finalvert_t *fv, auxvert_t *av);
+void R_AliasAuxVert (int i, auxvert_t *av);
 int R_AliasClip (finalvert_t *in, finalvert_t *out, int flag, int count,
 	void(*clip)(finalvert_t *pfv0, finalvert_t *pfv1, finalvert_t *out));
 void R_Alias_clip_top (finalvert_t *pfv0, finalvert_t *pfv1,
@@ -261,7 +262,7 @@ void R_AliasClipTriangle (mtriangle_t *ptri)
 	if (clipflags & ALIAS_Z_CLIP)
 	{
 		for (i=0 ; i<3 ; i++)
-			av[i] = pauxverts[ptri->vertindex[i]];
+			R_AliasAuxVert (ptri->vertindex[i], &av[i]);	// MegaMac (r_alias.c)
 
 		k = R_AliasClip (fv[0], fv[1], ALIAS_Z_CLIP, 3, R_Alias_clip_z);
 		if (k == 0)

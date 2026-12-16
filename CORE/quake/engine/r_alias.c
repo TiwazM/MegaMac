@@ -107,13 +107,20 @@ void R_AliasTransformClipVerts (finalvert_t *fv, auxvert_t *av,
 
 /*
 ================
-R_AliasCheckBBox
+R_AliasBoxTest
+
+MegaMac: R_AliasCheckBBox's test of entity e's frame box through the
+model-to-view transform xf (R_AliasSetUpTransform's, unscaled): -1 if it is
+trivially rejected, else its trivial_accept.  With bounds, also the screen
+extent of the points it projects (minu, minv, maxu, maxv), for the z
+coverage pass (d_zcover.c), which makes this test for every model before the
+world is drawn and leaves the answer to R_AliasCheckBBox.
 ================
 */
-qboolean R_AliasCheckBBox (void)
+static int R_AliasBoxTest (entity_t *e, mdl_t *mdl, aliashdr_t *pahdr,
+	float xf[3][4], float *bounds)
 {
-	int					i, flags, frame, numv;
-	aliashdr_t			*pahdr;
+	int					i, flags, frame, numv, accept;
 	float				zi, basepts[8][3], v0, v1, frac;
 	finalvert_t			*pv0, *pv1, viewpts[16];
 	auxvert_t			*pa0, *pa1, viewaux[16];
@@ -121,23 +128,15 @@ qboolean R_AliasCheckBBox (void)
 	qboolean			zclipped, zfullyclipped;
 	unsigned			anyclip, allclip;
 	int					minz;
-	
-// expand, rotate, and translate points into worldspace
-
-	currententity->trivial_accept = 0;
-	pmodel = currententity->model;
-	pahdr = Mod_Extradata (pmodel);
-	pmdl = (mdl_t *)((byte *)pahdr + pahdr->model);
-
-	R_AliasSetUpTransform (0);
+	float				minu, minv, maxu, maxv;
 
 // construct the base bounding box for this frame
-	frame = currententity->frame;
+	frame = e->frame;
 // TODO: don't repeat this check when drawing?
-	if ((frame >= pmdl->numframes) || (frame < 0))
+	if ((frame >= mdl->numframes) || (frame < 0))
 	{
 		Con_DPrintf ("No such frame %d %s\n", frame,
-				pmodel->name);
+				e->model->name);
 		frame = 0;
 	}
 
@@ -167,7 +166,10 @@ qboolean R_AliasCheckBBox (void)
 	minz = 9999;
 	for (i=0; i<8 ; i++)
 	{
-		R_AliasTransformVector  (&basepts[i][0], &viewaux[i].fv[0]);
+		// R_AliasTransformVector, with xf
+		viewaux[i].fv[0] = DotProduct(basepts[i], xf[0]) + xf[0][3];
+		viewaux[i].fv[1] = DotProduct(basepts[i], xf[1]) + xf[1][3];
+		viewaux[i].fv[2] = DotProduct(basepts[i], xf[2]) + xf[2][3];
 
 		if (viewaux[i].fv[2] < ALIAS_Z_CLIP_PLANE)
 		{
@@ -187,7 +189,7 @@ qboolean R_AliasCheckBBox (void)
 	
 	if (zfullyclipped)
 	{
-		return false;	// everything was near-z-clipped
+		return -1;	// everything was near-z-clipped
 	}
 
 	numv = 8;
@@ -223,6 +225,8 @@ qboolean R_AliasCheckBBox (void)
 // project the vertices that remain after clipping
 	anyclip = 0;
 	allclip = ALIAS_XY_CLIP_MASK;
+	minu = minv = 1e30;
+	maxu = maxv = -1e30;
 
 // TODO: probably should do this loop in ASM, especially if we use floats
 	for (i=0 ; i<numv ; i++)
@@ -250,22 +254,105 @@ qboolean R_AliasCheckBBox (void)
 
 		anyclip |= flags;
 		allclip &= flags;
-	}
 
-	if (allclip)
-		return false;	// trivial reject off one side
-
-	currententity->trivial_accept = !anyclip & !zclipped;
-
-	if (currententity->trivial_accept)
-	{
-		if (minz > (r_aliastransition + (pmdl->size * r_resfudge)))
+		if (bounds)
 		{
-			currententity->trivial_accept |= 2;
+			if (v0 < minu) minu = v0;
+			if (v0 > maxu) maxu = v0;
+			if (v1 < minv) minv = v1;
+			if (v1 > maxv) maxv = v1;
 		}
 	}
 
+	if (allclip)
+		return -1;	// trivial reject off one side
+
+	if (bounds)
+	{
+		bounds[0] = minu;
+		bounds[1] = minv;
+		bounds[2] = maxu;
+		bounds[3] = maxv;
+	}
+
+	accept = !anyclip & !zclipped;
+
+	if (accept)
+	{
+		if (minz > (r_aliastransition + (mdl->size * r_resfudge)))
+		{
+			accept |= 2;
+		}
+	}
+
+	return accept;
+}
+
+
+/*
+================
+R_AliasCheckBBox
+================
+*/
+extern int		d_zcovgen;		// d_zcover.c
+cvar_t	r_bbshare = {"r_bbshare", "1"};	// MegaMac: 0 = R_AliasCheckBBox's own transform and test
+
+qboolean R_AliasCheckBBox (void)
+{
+	aliashdr_t			*pahdr;
+	int					accept;
+
+	currententity->trivial_accept = 0;
+	pmodel = currententity->model;
+	pahdr = Mod_Extradata (pmodel);
+	pmdl = (mdl_t *)((byte *)pahdr + pahdr->model);
+
+	// MegaMac: the z coverage pass made this test already this frame
+	if (currententity->wq_bbframe == d_zcovgen && currententity->wq_bbmodel == pmodel
+	 && currententity->wq_bbmframe == currententity->frame && r_bbshare.value)
+		accept = currententity->wq_bbaccept;
+	else
+	{
+		R_AliasSetUpTransform (0);
+		accept = R_AliasBoxTest (currententity, pmdl, pahdr, aliastransform, NULL);
+	}
+	if (accept < 0)
+		return false;
+	currententity->trivial_accept = accept;
 	return true;
+}
+
+
+/*
+================
+R_AliasBoxProject
+
+MegaMac: R_AliasCheckBBox's test for e, by the z coverage pass (d_zcover.c),
+with the transform R_AliasSetUpTransform then takes from e: false if the
+model is not drawn, else bounds = minu, minv, maxu, maxv.
+================
+*/
+static void R_AliasMakeTransform (entity_t *e, mdl_t *mdl, float xf[3][4],
+	vec3_t forward, vec3_t right, vec3_t up);
+
+qboolean R_AliasBoxProject (entity_t *e, float *bounds)
+{
+	aliashdr_t	*pahdr;
+	mdl_t		*mdl;
+
+	pahdr = Mod_Extradata (e->model);
+	mdl = (mdl_t *)((byte *)pahdr + pahdr->model);
+	if (e->wq_xfgen != d_zcovgen || e->wq_xfmdl != mdl)
+	{
+		R_AliasMakeTransform (e, mdl, e->wq_xf, e->wq_fwd, e->wq_right, e->wq_up);
+		e->wq_xfgen = d_zcovgen;
+		e->wq_xfmdl = mdl;
+	}
+	e->wq_bbaccept = R_AliasBoxTest (e, mdl, pahdr, e->wq_xf, bounds);
+	e->wq_bbframe = d_zcovgen;
+	e->wq_bbmodel = e->model;
+	e->wq_bbmframe = e->frame;
+	return e->wq_bbaccept >= 0;
 }
 
 
@@ -334,6 +421,33 @@ static qboolean R_AliasSetIMatrix (qboolean clip)
 
 /*
 ================
+R_AliasAuxVert
+
+MegaMac: vertex i's view space position, for the near plane clip
+(R_AliasClipTriangle).  The integer vertices (R_AliasIVerts) leave
+pauxverts empty and mark a vertex nearer than the plane, so the few that
+a near clip needs are worked out here, as R_AliasTransformFinalVert does.
+================
+*/
+qboolean	r_aliasauxok;	// pauxverts holds every vertex (the float path)
+
+void R_AliasAuxVert (int i, auxvert_t *av)
+{
+	trivertx_t	*pv;
+
+	if (r_aliasauxok)
+	{
+		*av = pauxverts[i];
+		return;
+	}
+	pv = &r_apverts[i];
+	av->fv[0] = DotProduct(pv->v, aliastransform[0]) + aliastransform[0][3];
+	av->fv[1] = DotProduct(pv->v, aliastransform[1]) + aliastransform[1][3];
+	av->fv[2] = DotProduct(pv->v, aliastransform[2]) + aliastransform[2][3];
+}
+
+/*
+================
 R_AliasPreparePoints
 
 General clipped case
@@ -354,8 +468,12 @@ void R_AliasPreparePoints (void)
 	av = pauxverts;
 
 #if WQ_ASM
+	r_aliasauxok = false;
 	if (!R_AliasSetIMatrix (true) || !R_AliasIVerts (fv, pstverts, true))
+	{
 		R_AliasTransformClipVerts (fv, av, pstverts, r_anumverts);
+		r_aliasauxok = true;
+	}
 #else
 	for (i=0 ; i<r_anumverts ; i++, fv++, av++, r_apverts++, pstverts++)
 	{
@@ -413,43 +531,46 @@ void R_AliasPreparePoints (void)
 R_AliasSetUpTransform
 ================
 */
-void R_AliasSetUpTransform (int trivial_accept)
+static void R_AliasMakeTransform (entity_t *e, mdl_t *mdl, float xf[3][4],
+	vec3_t forward, vec3_t right, vec3_t up)
 {
 	int				i;
 	float			rotationmatrix[3][4], t2matrix[3][4];
 	static float	tmatrix[3][4];
 	static float	viewmatrix[3][4];
-	vec3_t			angles;
+	vec3_t			angles, mo;
 
 // TODO: should really be stored with the entity instead of being reconstructed
 // TODO: should use a look-up table
 // TODO: could cache lazily, stored in the entity
 
-	angles[ROLL] = currententity->angles[ROLL];
-	angles[PITCH] = -currententity->angles[PITCH];
-	angles[YAW] = currententity->angles[YAW];
-	AngleVectors (angles, alias_forward, alias_right, alias_up);
+	angles[ROLL] = e->angles[ROLL];
+	angles[PITCH] = -e->angles[PITCH];
+	angles[YAW] = e->angles[YAW];
+	AngleVectors (angles, forward, right, up);
 
-	tmatrix[0][0] = pmdl->scale[0];
-	tmatrix[1][1] = pmdl->scale[1];
-	tmatrix[2][2] = pmdl->scale[2];
+	tmatrix[0][0] = mdl->scale[0];
+	tmatrix[1][1] = mdl->scale[1];
+	tmatrix[2][2] = mdl->scale[2];
 
-	tmatrix[0][3] = pmdl->scale_origin[0];
-	tmatrix[1][3] = pmdl->scale_origin[1];
-	tmatrix[2][3] = pmdl->scale_origin[2];
+	tmatrix[0][3] = mdl->scale_origin[0];
+	tmatrix[1][3] = mdl->scale_origin[1];
+	tmatrix[2][3] = mdl->scale_origin[2];
 
 // TODO: can do this with simple matrix rearrangement
 
 	for (i=0 ; i<3 ; i++)
 	{
-		t2matrix[i][0] = alias_forward[i];
-		t2matrix[i][1] = -alias_right[i];
-		t2matrix[i][2] = alias_up[i];
+		t2matrix[i][0] = forward[i];
+		t2matrix[i][1] = -right[i];
+		t2matrix[i][2] = up[i];
 	}
 
-	t2matrix[0][3] = -modelorg[0];
-	t2matrix[1][3] = -modelorg[1];
-	t2matrix[2][3] = -modelorg[2];
+	// modelorg, as the callers of R_AliasDrawModel set it
+	VectorSubtract (r_origin, e->origin, mo);
+	t2matrix[0][3] = -mo[0];
+	t2matrix[1][3] = -mo[1];
+	t2matrix[2][3] = -mo[2];
 
 // FIXME: can do more efficiently than full concatenation
 	R_ConcatTransforms (t2matrix, tmatrix, rotationmatrix);
@@ -464,7 +585,24 @@ void R_AliasSetUpTransform (int trivial_accept)
 //	viewmatrix[1][3] = 0;
 //	viewmatrix[2][3] = 0;
 
-	R_ConcatTransforms (viewmatrix, rotationmatrix, aliastransform);
+	R_ConcatTransforms (viewmatrix, rotationmatrix, xf);
+}
+
+void R_AliasSetUpTransform (int trivial_accept)
+{
+	int				i;
+
+	// MegaMac: made by the z coverage pass this frame (R_AliasBoxProject)?
+	if (currententity->wq_xfgen == d_zcovgen && currententity->wq_xfmdl == pmdl)
+	{
+		memcpy (aliastransform, currententity->wq_xf, sizeof(aliastransform));
+		VectorCopy (currententity->wq_fwd, alias_forward);
+		VectorCopy (currententity->wq_right, alias_right);
+		VectorCopy (currententity->wq_up, alias_up);
+	}
+	else
+		R_AliasMakeTransform (currententity, pmdl, aliastransform,
+				alias_forward, alias_right, alias_up);
 
 // do the scaling up of x and y to screen coordinates as part of the transform
 // for the unclipped case (it would mess up clipping in the clipped case).

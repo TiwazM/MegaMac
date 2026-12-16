@@ -80,6 +80,19 @@ typedef struct entity_s
 	struct model_s			*wq_topworld;
 	float					wq_topbox[6];
 	struct mnode_s			*wq_topnode;
+// MegaMac: R_AliasCheckBBox's answer, worked out by the z coverage pass
+// (d_zcover.c) from the same box corners earlier in the frame: valid while
+// wq_bbframe == r_framecount and model and frame are the same
+	int						wq_bbframe;
+	struct model_s			*wq_bbmodel;
+	int						wq_bbmframe;
+	int						wq_bbaccept;	// -1 rejected, else trivial_accept
+// MegaMac: R_AliasSetUpTransform's transform (unscaled) and angle vectors,
+// made once a frame by the z coverage pass, valid while wq_xfgen == d_zcovgen
+	int						wq_xfgen;
+	void					*wq_xfmdl;
+	float					wq_xf[3][4];
+	vec3_t					wq_fwd, wq_right, wq_up;
 } entity_t;
 
 // !!! if this is changed, it must be changed in asm_draw.h too !!!

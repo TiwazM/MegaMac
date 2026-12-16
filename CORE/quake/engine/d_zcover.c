@@ -39,6 +39,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // per screen row: the z-buffer is written for d_zcov[y][0] <= x < d_zcov[y][1]
 short	d_zcov[MAXHEIGHT][2];
 
+// MegaMac: bumped by every D_ZCoverBuild, so an entity's wq_bb* answer
+// (R_AliasCheckBBox's, found here) is valid in this frame only - also across
+// a new map, which resets r_framecount
+int		d_zcovgen;
+extern cvar_t	r_bbshare;	// r_alias.c
+
 cvar_t	r_zcover = {"r_zcover", "1"};
 
 extern particle_t	*active_particles;	// r_part.c
@@ -204,6 +210,8 @@ typedef struct
 
 static cornercache_t	staticcorners[MAX_STATIC_ENTITIES];
 
+qboolean R_AliasBoxProject (entity_t *e, float *bounds);	// r_alias.c
+
 static void AddAlias (entity_t *e, int staticindex)
 {
 	vec3_t	dyn[8], dynmins, dynmaxs;
@@ -223,9 +231,15 @@ static void AddAlias (entity_t *e, int staticindex)
 			c->frame = e->frame;
 			VectorCopy (e->origin, c->origin);
 		}
+		if (BoxOffScreen (c->mins, c->maxs))
+			return;			// not drawn: R_AliasCheckBBox rejects it too
 		corners = c->corners;
-		mins = c->mins;
-		maxs = c->maxs;
+	}
+	else if (r_bbshare.value)
+	{
+		if (e == &cl_entities[cl.viewentity])
+			return;			// R_DrawEntitiesOnList never draws it
+		corners = NULL;
 	}
 	else
 	{
@@ -234,10 +248,26 @@ static void AddAlias (entity_t *e, int staticindex)
 		corners = dyn;
 		mins = dynmins;
 		maxs = dynmaxs;
+		if (BoxOffScreen (mins, maxs))
+			return;			// not drawn: R_AliasCheckBBox rejects it too
 	}
 
-	if (BoxOffScreen (mins, maxs))
-		return;			// not drawn: R_AliasCheckBBox rejects it too
+	// MegaMac: R_AliasCheckBBox's own test, with the transform the model is
+	// then drawn with (both kept in the entity for this frame); the points it
+	// projects bound the screen area
+	if (r_bbshare.value)
+	{
+		float	b[4];
+
+		if (!R_AliasBoxProject (e, b))
+			return;
+		if (b[0] < -1e6) b[0] = -1e6;
+		if (b[1] < -1e6) b[1] = -1e6;
+		if (b[2] > 1e6) b[2] = 1e6;
+		if (b[3] > 1e6) b[3] = 1e6;
+		AddRect ((int)b[0] - 2, (int)b[1] - 2, (int)b[2] + 2, (int)b[3] + 2);
+		return;
+	}
 
 	if (BoxScreenRect (corners, &x0, &y0, &x1, &y1))
 		AddRect (x0, y0, x1, y1);
@@ -332,6 +362,7 @@ void D_ZCoverBuild (void)
 	unsigned long	n;
 	particle_t	*p;
 
+	d_zcovgen++;
 	viewx0 = r_refdef.vrect.x;
 	viewy0 = r_refdef.vrect.y;
 	viewx1 = viewx0 + r_refdef.vrect.width - 1;

@@ -8324,4 +8324,14 @@ interrupt is released by the drain OR the clock after a status-register read tha
 TC-visible read before INT and no more: that read itself cannot be the turn's INT read) OR a bound of 1024 clocks.
 tb_bridge2 got the no-drain shape (the host polls TC and waits for INT with the 16 bytes still in the FIFO, then drains):
 the interrupt comes with the first wait read, the race sweep stays 48/48, tb_bridge/tb_esp/tb_scsi pass. Build
-M9-esp2-R6 = main + esp-tcint2 + 4031, incremental from M9-esp-R6.
+M9-esp2-R6 = main + esp-tcint2 + 4031, incremental from M9-esp-R6. The parent's ring of the hang (end_esp_hang3,
+frozen at the first $13 read): the transfer was the ROM's STREAMED blind read - one DMA command for the block, 33
+unrolled `move.l $50F50100,(a2)+` at $408D22FC..233C looping, no polls between the longwords, the FIFO refilled under the
+host (fifo bytes 8F 73 77 8B ...), the last read with 4 bytes present -> the FIFO empty -> the status read $13 -> the polls.
+tb_bridge2 got that shape too (STC 512, one $90, 128 back-to-back longword reads with the adapter's idle clock, then the
+status read): it PASSES on the esp-tcint chip as well (INT with the first status read, $93) - the board's exact
+mechanism (why the drain did not release there: the target's last byte under the host's last pops, mac_scsi's and the
+engine's pacing) is NOT reproduced on the bench; esp-tcint2's rule (2) releases on that first $13 read regardless, and
+the bound (3) within 36 us for a host that reads nothing. Bench rule learned again: an access with gap 0 behind another
+is not seen by mac_io (the select must be low for one edge) - "no acknowledge" with $DEAD data is the bench, not the
+chip.

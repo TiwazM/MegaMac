@@ -277,6 +277,45 @@ begin
       rreg(2, b);
       wreg(3, x"12"); wait_irq("MSGACC (no-drain)"); rreg(5, b);
       report "no-drain: " & integer'image(fails_here) & " failures";
+      if fails_here /= 0 then
+         -- a failed no-drain round leaves the bus connected: SCSI bus reset, its interrupt taken, the chip reset
+         wreg(3, x"01"); wreg(3, x"03"); wait for 600*T; rreg(5, b); wreg(3, x"02"); wait for 200*T; rreg(5, b); wait for 100*T;
+      end if;
+      -- ---- (esp-tcint2) the ROM's STREAMED blind read (the board's hang on M9-esp-R6, end_esp_hang3): ONE DMA transfer
+      -- for the whole block (STC 512, one $90), then 128 back-to-back longword reads of the pseudo-DMA port paced only by
+      -- mac_io's wait states ($408D22FC..233C: 33 unrolled `move.l $50F50100,(a2)+`), no status poll in between; the
+      -- target's last bytes arrive under the host's last pops; then the ROM reads the status and waits for INT
+      fails_here := 0;
+      wreg(3, x"01"); wreg(1, x"00"); wreg(0, x"01"); wreg(4, x"00"); wreg(3, x"C1");
+      pdw16(x"0800"); pdw16(x"0000"); pdw16(x"0100");
+      wait_irq("selection (streamed)"); rreg(4, b); rreg(6, b); rreg(5, b);
+      wreg(3, x"01");
+      wreg(1, x"02"); wreg(0, x"00");                                    -- STC = 512
+      wreg(3, x"90");
+      for q in 0 to 127 loop
+         pdr32(2, w0, w1);                                              -- (the adapter: the select low for one edge between accesses)
+         exp := q * 2;
+         if to_integer(unsigned(w0)) /= exp or to_integer(unsigned(w1)) /= exp + 1 then
+            if fails_here < 4 then report "FAIL streamed longword " & integer'image(q) & ": " & integer'image(to_integer(unsigned(w0))) & " " & integer'image(to_integer(unsigned(w1))) & " expected " & integer'image(exp) severity error; end if;
+            errs <= errs + 1; fails_here := fails_here + 1;
+         end if;
+      end loop;
+      k := 0;
+      loop
+         acc(16#10040#, true, '0', '1', x"0000", 9, x, "status after the stream");
+         exit when x(15) = '1';
+         k := k + 1;
+         if k = 2000 then report "FAIL streamed: no interrupt after the drained stream (status $" & integer'image(to_integer(unsigned(x(15 downto 8)))) & ") - the board's hang" severity error; errs <= errs + 1; fails_here := fails_here + 1; exit; end if;
+      end loop;
+      report "streamed: the interrupt came after " & integer'image(k) & " status polls, status $" & integer'image(to_integer(unsigned(x(15 downto 8))));
+      rreg(5, b);
+      if fails_here = 0 then
+         wreg(3, x"11"); wait_irq("ICCS (streamed)"); rreg(5, b);
+         rreg(2, b); if b /= x"00" then report "FAIL streamed: status " & integer'image(to_integer(unsigned(b))) severity error; errs <= errs + 1; end if;
+         rreg(2, b);
+         wreg(3, x"12"); wait_irq("MSGACC (streamed)"); rreg(5, b);
+      end if;
+      report "streamed: " & integer'image(fails_here) & " failures";
       if errs = 0 then report "PASS: tb_bridge2 - the TC test won the ROM's poll turn at every offset, every word right"; else report "FAIL: tb_bridge2, " & integer'image(errs) & " errors" severity error; end if;
       done <= true; wait;
    end process;

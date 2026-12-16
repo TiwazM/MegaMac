@@ -442,6 +442,16 @@ verbatim so upstream merges stay easy:
   MDB, bitmap, extents and catalog headers, as a Quadra would, and says unreadable. The cue/bin path still
   needs a real Mac hybrid image as its test. `tb_scsi` has the FIFO-way READ(10) with ATN. History
   "2026-12-04 (night)".
+- **READ TOC format 2 (2026-12-16 night, M9-toc-R6 at +0.191 = the REF, board-confirmed):** Apple CD-ROM 5.1.7
+  sizes its drive from the raw TOC (format 1 session info, then format 2 per session, 48 bytes, the lead-out's
+  MSF in BCD from the A2 descriptor at byte 26, minus track 1's 00:02:00, x 4), never from READ CAPACITY;
+  `mac_scsi.vhd` answered every non-session format with the 20-byte plain TOC and the driver read its lead-out
+  from its own stack: 970 blocks on Steve's System, so every file beyond 1.9 MB of a CD gave "disk error" (The
+  7th Guest's installer and the Finder's copy of AT.GJD) while every SCSI command succeeded. Now format 2 answers
+  A0/A1/A2/track 1 with the lead-out counted in BCD by `p_leadout`; tb_scsi has formats 1 and 2. `CORE/cdtest`
+  = CD Test, the app that found it (raw READ(10)s, File Manager reads with the landed bytes, READ CAPACITY, the
+  drive queue). The driver's code was read out of the running Mac (UTableBase $11C -> the DCE -> dCtlDriver; the
+  extension file is packed). History: fantasy-mac.md "2026-12-16 (night)".
 - **M8 ifetch-2mb (2026-12-04 night, build M8-ifetch-R6 at +0.249, board-confirmed: Speedometer runs through, 16-bit colour 1.197 -> 1.39, 8-bit 1.23; B&W/Graf unchanged at ~0.5 = the ROM's drawing against the VRAM):** the pipe's instruction read path (`IFP`, a
   longword a clock) refused the first 2 MB (`ia_chip`, the Amiga's chip RAM) - the Mac's system heap took
   the slow fetch slot, ~2.5 clocks an instruction and ~12 a taken branch instead of ~1 and ~2 (pipe.s at

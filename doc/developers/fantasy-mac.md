@@ -8351,9 +8351,10 @@ interrupt in one clock at a transfer's last chunk against a ROM that tests them 
 fix held the interrupt until a drain the ROM's streamed read never does before the interrupt (esp-tcint2). The guess
 only moved the ROM's I/O reads by a clock or two, deterministic per build - which is why the board table read "every
 guess-on build fails, every other boots" and why every island bench passed. `main.vhd` takes 4031 at both sites with
-this entry; the "bit-11 rule" is gone. Speedometer and Quake with the guess on follow (the parent's run; the sdh
-baseline: Quake 129.87 ms a frame, integer 3.01, CPU 2.41, Permute 1.83, Sieve 2.40; bp.s promised ~4-5 % of a Quake
-frame and the Sieve row). Lessons of the five days, for the next hunt: a deterministic per-build failure under a
+this entry; the "bit-11 rule" is gone. **Quake timedemo demo1 with the guess on (the parent's run, the same remote
+method): 968 frames, 124.19 ms a frame, 8.1 fps - against sdh's 129.87 ms / 7.7 fps (the same CPU with the table in and
+the guess off) -4.4 % a frame, bp.s's promise of 4-5 % to the decimal.** Speedometer follows (sdh baseline: integer 3.01,
+CPU 2.41, Permute 1.83, Sieve 2.40; bp.s promised the Sieve row). Lessons of the five days, for the next hunt: a deterministic per-build failure under a
 CPU-timing change is an I/O-side race until proven otherwise; the board's ring with the right filter and the single-shot
 watch beat every bench variant; a bench of a hang must do what the host did; and a side session that reads RTL and
 builds while the parent drives the board, with the hand-over note between them, is the division that worked.

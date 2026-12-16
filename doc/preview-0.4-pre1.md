@@ -65,9 +65,13 @@ What works
   (2-4x the ROM's drawing); optional.
 * Files from the card: the `SD Card Tool` application lists `/megamac` and
   copies files to the Mac (MacBinary decoded).
-* Speed, Speedometer 4 against a Quadra 605 (= 1.0): CPU 2.5, the integer
-  average 3.1, FPU 1.2, colour 1.3. Quake (a port of the 68k source) runs
-  at 8 fps at 320x200.
+* Speed, Speedometer 4 against a Quadra 605 (= 1.0): CPU 2.6, the integer
+  average 3.2, FPU 1.2, colour 1.3 (every integer row above the Quadra
+  840AV's record). Quake (a port of the 68k source) runs at 8.8 fps at
+  320x200.
+* Tried on this build: Speedometer 4, Infini-D 3.5 (rendering at Best),
+  Photoshop (Gaussian blur from 1 to 250 pixels), StuffIt Expander, iCab,
+  Quake, Marathon.
 
 Known limits and issues
 -----------------------

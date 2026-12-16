@@ -8353,8 +8353,15 @@ only moved the ROM's I/O reads by a clock or two, deterministic per build - whic
 guess-on build fails, every other boots" and why every island bench passed. `main.vhd` takes 4031 at both sites with
 this entry; the "bit-11 rule" is gone. **Quake timedemo demo1 with the guess on (the parent's run, the same remote
 method): 968 frames, 124.19 ms a frame, 8.1 fps - against sdh's 129.87 ms / 7.7 fps (the same CPU with the table in and
-the guess off) -4.4 % a frame, bp.s's promise of 4-5 % to the decimal.** Speedometer follows (sdh baseline: integer 3.01,
-CPU 2.41, Permute 1.83, Sieve 2.40; bp.s promised the Sieve row). Lessons of the five days, for the next hunt: a deterministic per-build failure under a
+the guess off) -4.4 % a frame, bp.s's promise of 4-5 % to the decimal.** **Speedometer with the guess on, sdh (the guess off) in brackets:
+CPU 2.510 (2.405) = +4.4 %, Graphics 0.852 (0.818), PR 1.725 (1.672); KWhet 10.446 (10.282), Dhrystone 2.219 (2.130),
+Towers 2.098 (2.181), Quick Sort 2.252 (2.166), Bubble 1.849 (1.850), Queens 2.015 (1.713), Puzzle 2.451 (2.382),
+Permutations 1.976 (1.833), Int Matrix 3.201 (3.157), Sieve 2.458 (2.401), integer average 3.096 (3.009) = +2.9 %;
+colour 0.876/0.745/1.074/1.811/2.067, average 1.315 (1.254) = +5 % (the ROM's drawing loops); FPU KWhet 1.349 (1.314),
+Matrix 1.208 (1.194), FFT 1.012 (1.016), average 1.190 (1.175).** The rows: Queens +18 % (the backtracking search's
+forward branches, rarely taken), Permutations +8 %, Dhrystone and Quick Sort +4 %, Puzzle +3 %, Sieve +2.4 % (bp.s's
+promise for that row); the one loss Towers -4 % (recursion whose branches the always-taken guess got right), Bubble flat.
+With Quake's -4.4 % a frame the predictor earns its keep everywhere but Towers. Lessons of the five days, for the next hunt: a deterministic per-build failure under a
 CPU-timing change is an I/O-side race until proven otherwise; the board's ring with the right filter and the single-shot
 watch beat every bench variant; a bench of a hang must do what the host did; and a side session that reads RTL and
 builds while the parent drives the board, with the hand-over note between them, is the division that worked.

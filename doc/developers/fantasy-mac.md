@@ -8548,3 +8548,6 @@ Build M9-fpu-R6 = main c3ce00f at 4031, incremental from M9-esp2-R6 (NO_REF_SYNT
 LUTs, 187 BRAM; saved with fw/ and the runs directory. **On the board (10:35-10:40, by remote control): boots to the
 Finder with the predictor on; Infini-D's "Ball and Glass" (Sample Scenes) renders at Best in the Camera view with no
 type 1.** The REF for the next build.
+
+**The unstuff on 0.4-pre1 (Steve, 2026-12-16 evening): about 4:40**, against 4:49 on M9-lat2-R6 and 4:54 on l1k16 - the
+predictor's not-taken guess on StuffIt's C++ decoder, ~3 %, in line with the Speedometer integer rows.

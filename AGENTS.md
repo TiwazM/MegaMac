@@ -722,7 +722,7 @@ verbatim so upstream merges stay easy:
   unchanged. Next (fantasy-mac.md "round 1" proposal): the L2 store a clock + a line store (4), a MOVE16 line write as two SDRAM
   slots (5a), free-running slots (5b), open row (5c). Rule: an FSM that answers before it is done must read nothing through the
   slave port's address afterwards. History: fantasy-mac.md "2026-12-12".
-- **Branch direction predictor (bp, 2026-12-12 evening; `main.vhd` 1983 = the table in, the not-taken GUESS (bit 11) OFF.
+- **Branch direction predictor (bp, 2026-12-12 evening; `main.vhd` 4031 since 2026-12-18 = the table AND the not-taken GUESS (bit 11) ON: M9-esp2-R6 boots to the Finder with it - the first guess-on build that does; before, 1983 = the guess OFF while every guess-on build dropped the disk at the ROM's scan, which the story below traces to two chip-side faults the guess merely exposed.
   **FOUND 2026-12-16 (eng-wait, the predictor cleared for good):** `ide_engine.vhd` FORWARDED any command to the
   firmware's ATA server while the SD host's ready flag was low (its controller re-initialising), and the firmware's
   `_AS_RDSEC` serves zeros with a driverless DDM at LBA 0 - the ROM's read of the disk's block 0 got that sector (the

@@ -239,7 +239,7 @@ architecture synthesis of main is
 
    component mac_bus is
       generic (
-         CPU040_OPTS : integer := 1983;
+         CPU040_OPTS : integer := 4031;
          L1_KB       : integer := 4
       );
       port (
@@ -421,7 +421,7 @@ begin
 
    i_cpu_wrapper : mac_bus
       generic map (
-         CPU040_OPTS => 1983, -- M9 bp: 959 + BP (1024) = the branch direction predictor's table in, its not-taken GUESS (bit 11, 2048; 4031 = both) OFF: with the guess on the ROM's scan drops the disk on every board (M9-bp/bpF/C/D/F2 and, with the SD host fixes, M9-bpT-R6 on 2026-12-16), without it every build boots (A, bpS at 1983 + BP_NT 0; sdh at 3007 = BP 0); the guess-off table costs nothing (bpS = sdh on Speedometer and Quake). M8 round 5 item B (2026-12-06): 831 + LDX (128) = the late-operand dispatch over the read queue; round 2: 311 + RAS (8) + BTB (512)
+         CPU040_OPTS => 4031, -- M9 bp (2026-12-12): 959 + BP (1024) = the branch direction predictor's table + BP_NT (2048) = its not-taken GUESS, ON since M9-esp2-R6 boots to the Finder (2026-12-18): every guess-on build had dropped the disk at the ROM's scan, which was never the predictor - RIPPLE's dropped first write (ripple-map) and mac_esp's TC/INT order at a transfer's last chunk (esp-tcint/esp-tcint2), both met only by the guess's shift of the ROM's reads by a clock; history 2026-12-16..18. M8 round 5 item B (2026-12-06): 831 + LDX (128) = the late-operand dispatch over the read queue; round 2: 311 + RAS (8) + BTB (512)
          L1_KB       => 16    -- l1-size (2026-12-11): 16 KB instruction + 16 KB data first-level caches (4 KB a way, 256 sets; 4 = the lifted size)
       )
       port map (

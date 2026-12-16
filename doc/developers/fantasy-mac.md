@@ -8339,3 +8339,21 @@ polls, the first TC-visible read releasing it; the last longword right). A first
 status read passed on both chips - a bench of a hang must do what the host did, not what the host could have done. Bench rule learned again: an access with gap 0 behind another
 is not seen by mac_io (the select must be low for one edge) - "no acknowledge" with $DEAD data is the bench, not the
 chip.
+
+## 2026-12-18 (01:40 UTC): M9-esp2-R6 boots to the Finder with the not-taken guess ON - the predictor hunt is closed on the board
+
+The parent's JTAG boot of M9-esp2-R6 (CPU040_OPTS 4031, synth log BP 1 / BP_NT 1): the shutdown-warning dialog, the
+desktop (esp2_boot.png) - the first build with the predictor's not-taken guess on that reaches the Finder, five days
+after M9-bp-R6 first dropped the disk at the ROM's scan. What the hunt found, none of it the predictor: the sector
+engine's forward to the firmware while the card re-initialises (eng-wait), RIPPLE's dropped first write eating
+mac_scsi's device/head write (ripple-map + drive-rst), and the 53C96 model raising TC zero and the phase-change
+interrupt in one clock at a transfer's last chunk against a ROM that tests them with two reads (esp-tcint), whose first
+fix held the interrupt until a drain the ROM's streamed read never does before the interrupt (esp-tcint2). The guess
+only moved the ROM's I/O reads by a clock or two, deterministic per build - which is why the board table read "every
+guess-on build fails, every other boots" and why every island bench passed. `main.vhd` takes 4031 at both sites with
+this entry; the "bit-11 rule" is gone. Speedometer and Quake with the guess on follow (the parent's run; the sdh
+baseline: Quake 129.87 ms a frame, integer 3.01, CPU 2.41, Permute 1.83, Sieve 2.40; bp.s promised ~4-5 % of a Quake
+frame and the Sieve row). Lessons of the five days, for the next hunt: a deterministic per-build failure under a
+CPU-timing change is an I/O-side race until proven otherwise; the board's ring with the right filter and the single-shot
+watch beat every bench variant; a bench of a hang must do what the host did; and a side session that reads RTL and
+builds while the parent drives the board, with the hand-over note between them, is the division that worked.

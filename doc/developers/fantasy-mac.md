@@ -8551,3 +8551,7 @@ type 1.** The REF for the next build.
 
 **The unstuff on 0.4-pre1 (Steve, 2026-12-16 evening): about 4:40**, against 4:49 on M9-lat2-R6 and 4:54 on l1k16 - the
 predictor's not-taken guess on StuffIt's C++ decoder, ~3 %, in line with the Speedometer integer rows.
+**Quake on 0.4-pre1 (Steve, the same evening): 8.7 fps with the desktop at 640x480** (~115 ms a frame; my remote runs
+sat at 8.1 fps = 124 ms on esp2 with a larger desktop). The desktop size is the likely source of the ~9 % between
+Steve's runs and the remote ones all week: a bigger desktop means more scaler reads from the HyperRAM, which Quake's
+frame writes and the blitter share - measure at one desktop size from now on.

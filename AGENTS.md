@@ -804,6 +804,29 @@ verbatim so upstream merges stay easy:
   off the firmware's loop); the ROM's pseudo-DMA data port is $50F50100 (32-bit reads; filter `f50F10000FFFBE000` with
   the ESP page). With it the predictor's failure was seen: the DDM read of block 0 arrives with zeroed 16-bit halves
   through that port when the not-taken guess is on (history "2026-12-15").
+- **fp-post (2026-12-12 evening; build M9-fpout-R6 FRESH with no reference at +0.026, 87.0k LUTs, 186 BRAM, saved
+  with its fw/ set; battery at 16 KB green; NOT on the board):** an FMOVE FPn,<ea> whose conversion raises an ENABLED
+  exception is reported POST-instruction with the format $3 frame (the next PC, the destination's EA; 0 for Dn) and the
+  unit's $4130 E1 frame with T set, CMDREG1B = the store's command, the source in ETEMP/FPTEMP - what the ROM's FPSP
+  handlers (x_operr/x_snan/x_ovfl/x_unfl) read; OPERR/SNAN to b/w/l leave the destination UNWRITTEN (the FPSP stores the
+  default), OVFL/UNFL/INEX and SNAN to s/d/x write first; the (An)+/-(An) update stands; disabled = the unit's own
+  defaults, no trap (unchanged). Before: a memory destination's trap was DROPPED, a Dn destination's became a format $0
+  frame at the next FP instruction (the pend site) - Infini-D 3.5's type 1 (the ROM read stack garbage as the EA).
+  `fp_st`'s wr_go/got arms, `fp_xnw`/`fp_xea` (`ap040_ea_fetch.v`), the shadow + frame in F_STDONE (`ap040_fpu.v`).
+  Bench `run_fpout_isl.sh` (`funimp_asm/fpout_isl.s`, a ROM-shaped handler, 20 cases, red on 28e2937). Open: the
+  observed frame's T bit fits a FRESTOREd/unsupported-datatype frame rather than the pend arm's - if Infini-D still
+  dies, ramdump the code at $03930BAE. A fresh worktree's elab_check needs the firmware generated in the container and
+  main's CORE-R6.xpr. History: fantasy-mac.md "2026-12-12 (evening): fp-post". **Round 2 (2026-12-13; build M9-fpout2-R6
+  fresh, no reference, re-roll 3 at +0.211 / 86.3k LUTs / 186 BRAM, saved with fw/; **board-confirmed 2026-12-15 11:31: Infini-D 3.5's
+  "Ball and Glass" renders at Best, no type 1 - the candidate REF once merged): Infini-D's type 1 FOUND** -
+  its fdiv.s 0/0 (OPERR enabled) answers before the instruction is released, fp_st's LIVE arm took it (format $0) with NO frame
+  prepared, the ROM's x_operr got an IDLE frame from FSAVE and read stack words as T/CMDREG1B/EA. Now `fp_pcap` pulses for the
+  live arm too (the unit's E1/BUSY frame from its shadow); a register source's STAG is its own tag (r_stag was set on the memory
+  path only); round 1's `!fp_need_res` moved to the release-clock term (on the fp_bg term it read the NEXT instruction and a
+  released op's exception in front of an FMOVE OUT hung the core - M9-fpout-R6 has that bug). Bench `PROG=fparith_isl
+  run_fpout_isl.sh` (10 cases, the ROM-shaped handler checks the frame; red on 9677bd0). The upstream suite's two frame programs
+  pinned the old frames: re-pinned copies in `CORE/sim/mac/upstream_exp/`. Known divergence: the live arm stacks the NEXT
+  instruction's PC at once where a 68040 waits for the next FP instruction. History "2026-12-13: fp-post, round 2".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

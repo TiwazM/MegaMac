@@ -895,6 +895,12 @@ always @(posedge clk) begin
 							unpack_x(fr_s[src_r], fr_e[src_r], fr_m[src_r]);
 						fst <= F_SRC;   // F_SRC routes stores via r_op = STORE
 						r_op <= 7'h7F;  // internal: store
+						// MegaMac 2026-12-12 (fp-post): the store's shadow - an ENABLED
+						// exception on it prepares the E1 frame in F_STDONE from here
+						// (the command word, the register stored, its tag)
+						sh_cmd  <= {op_class, src_fmt, dst_r, opmode};
+						sh_src  <= {fr_s[src_r], fr_e[src_r], 16'd0, fr_m[src_r]};
+						sh_stag <= frame_tag_x(fr_e[src_r], fr_m[src_r]);
 					end
 				end
 				else if (op_class == 3'b010 && src_fmt == 3'd7) begin : save_fmovecr
@@ -943,6 +949,11 @@ always @(posedge clk) begin
 					else begin
 					{a_s, a_e, a_m, a_t} <=
 						unpack_x(fr_s[src_r], fr_e[src_r], fr_m[src_r]);
+					// (fp-post round 2, 2026-12-13) the source's tag for the exception
+					// frame: only the memory-source path (F_SRC) set r_stag, so a
+					// register source's E1 frame carried the PREVIOUS operand's tag
+					// (an SNaN source showed as ZERO to the FPSP)
+					r_stag <= frame_tag_x(fr_e[src_r], fr_m[src_r]);
 					fst <= fp_dyadic(opmode) ? F_BIN : F_EXEC;   // (fpu-bin)
 					end
 				end
@@ -2346,7 +2357,7 @@ always @(posedge clk) begin
 				fst <= F_STDONE;
 			end
 
-			F_STDONE: begin
+			F_STDONE: begin : f_stdone
 				// Store completion one cycle after the exits above, so the
 				// status byte has settled: an ENABLED exception is reported
 				// for post-instruction delivery by the core (write-then-trap
@@ -2356,10 +2367,38 @@ always @(posedge clk) begin
 				// result already in dout: AP040 runs without FPSP, so the
 				// real 040's nonmaskable store set is served by the same
 				// defaults FPSP would have stored.
+				// MegaMac 2026-12-12 (fp-post): ... and the state frame the
+				// handler's FSAVE gets is prepared HERE, from the store's shadow:
+				// the $4130 E1 frame with the T bit (opclass 011), CMDREG1B =
+				// this store's command word (its destination format in bits
+				// 12:10), the register stored in BOTH ETEMP and FPTEMP with its
+				// tag -- the fields the FPSP's x_operr/x_snan read (T_BYTE's
+				// TFLAG, CMDREG1B{3:3}, FPTEMP's sign, ETEMP_HI; the Quadra 800
+				// ROM's handlers are these).  The core takes the exception
+				// post-instruction with the format $3 frame (ap040_ea_fetch.v
+				// fp_st).  Before, the frame was not prepared and the core
+				// dropped the trap (the "remaining gap of M10.3").
+				reg [7:0] pv;
 				done <= 1;
 				if (|(fpsr[15:8] & fpcr[15:8])) begin
+					pv = fp_exception_vector(fpsr[15:8] & fpcr[15:8]);
 					exc_req <= 1;
-					exc_vec <= fp_exception_vector(fpsr[15:8] & fpcr[15:8]);
+					exc_vec <= pv;
+					fstate_cmd1  <= frame_cmd1(sh_cmd);
+					fstate_cmd3  <= frame_cmd3(frame_cmd1(sh_cmd));
+					fstate_stag  <= sh_stag;
+					fstate_dtag  <= sh_stag;
+					fstate_flags <= 3'b101;   // E1 + T
+					fstate_fpt   <= sh_src;
+					fstate_et    <= sh_src;
+					fstate_grs   <= (pv == `AP040_VEC_FP_SNAN) ? 3'd7 : 3'd1;
+					fstate_wbte15 <= (pv == `AP040_VEC_FP_SNAN);
+					fstate_wbt   <= 0;
+					fstate_fpiar_c <= fpiar;
+					fstate_busy  <= 0;
+					fstate_e1    <= 1;
+					fstate_unimp <= 1;
+					fstate_resig <= 0;
 				end
 				fst <= F_IDLE;
 			end

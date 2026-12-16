@@ -8586,3 +8586,41 @@ its fps counter shows nonsense (the counter, not the game - unexamined; Quake's 
 DoomLegacy earlier the same evening: error -192 at launch = a PowerPC-only build (a missing resource), not the core.
 **Doom and Space Junkie (Steve, 19:20): both run fine.** MacIRC 68k connects as far as the IRC network's proxy scan (the
 network's own check of the connecting client, not the core).
+
+### 2026-12-16 (night): The 7th Guest's "disk error" = READ TOC format 2 (the raw TOC) - the CD driver sized its drive from our stack
+
+Steve: the 7th Guest installer "A disk error has occurred and installation cannot continue", and the Finder's
+copy of AT.GJD (45 MB, the first of the game's data files) "couldn't be read, because a disk error occurred".
+The hunt, in order: (1) the firmware's masked single-shot watch on a REQUEST SENSE to the disk or the CD
+(`GC0030000F8FF0000`: the SCSI-log record's address = $C + target + block-size shift, opcode $03; the floppy's
+own sense every 229 ms masked out by bit 27) never fired through either failure: no SCSI command was refused.
+(2) The image on the PC is sound (hfsutils reads every file; AT.GJD is ONE extent of 4412 allocation blocks of
+10,240 bytes). (3) The SCSI log (`e` + the filter `fFE000000FF000000`, which keeps only the DMA-style records;
+the ring then spans ~60 s of an idle Finder) at the Finder's failure: the Finder reads the file in 128-block
+READ(10)s and writes 512-sector chunks to the disk, all fine, then a 17-block read at block 953 and NOTHING
+after it - no retry, no sense, the floppy's poll 49 ms later. (4) `CORE/cdtest` (a Retro68 app, three rounds):
+every raw READ(10) through the SCSI Manager is right, the 17-block one in every buffer alignment and TIB shape
+included; the File Manager's first 1.5 MB request of AT.GJD succeeds, the second fails with -36 after exactly
+35,328 bytes landed (512 from the driver's cached block + 17 blocks), and NOTHING at or beyond file offset
+1,608,192 = volume block 970 (2048-byte) can be read, not one block; the drive queue says why: the CD driver
+(Apple CD-ROM 5.1.7, drive 4, refnum -36) registered its drive with **dQDrvSz 3880** = 970 blocks of 2048 =
+1,986,560 bytes, while READ CAPACITY answers 325,113 as the last LBA; the driver refuses anything beyond its
+drive size. (5) The driver's code, read out of the running Mac (the unit table at $11C, unit 34 of that table
+-> DCE $89D0 -> dCtlDriver $1A8026; the extension file on disk is packed, `uncompress_world`), disassembled
+with capstone: the drive size comes from the TOC, not from READ CAPACITY (that path exists for drives without a
+capability bit): READ TOC format 1 (the session info, 12 bytes: first/last session), then per session READ TOC
+with MSF set, 48 bytes, cdb[9] = $80 = FORMAT 2 (the raw TOC: a 4-byte header + 11-byte descriptors session,
+ADR/control, TNO, POINT, min, sec, frame, zero, PMIN, PSEC, PFRAME, for POINT A0 = the first track, A1 = the
+last, A2 = the lead-out, then the tracks), and the lead-out MSF is read from bytes 34..36 of that answer and
+converted from BCD (`$1A9CDC`: (M*60+S)*75+F, the track's start 00:02:00 = 150 subtracted, times 4 for
+512-byte blocks). `mac_scsi.vhd` answered every non-session format with the 20-byte plain TOC, so bytes 20..47
+of the driver's buffer stayed what its stack held - 970 by accident, the same on every boot.
+**Fix:** READ TOC format 2 (cdb[2] low nibble 2, or cdb[9] bits 7:6 = 10) answers the 48-byte raw TOC - A0
+(first track 1, disc type 0), A1 (last track 1), A2 (the lead-out), track 1 at 00:02:00 - with the MSF in BCD as
+the Apple/Sony drives give it (the driver's converter is BCD; QEMU's `cdrom_read_toc_raw` gives binary, which
+this driver would read as a smaller disc); the lead-out's M:S:F are computed by a small subtract-and-count
+process whenever the CD's size changes (`p_leadout`, BCD counters, ~210 clocks at most, clamped at 99:59:74).
+Bench: tb_scsi's two new READ TOC cases (format 1, format 2 with the lead-out 00:29:23 of its 4 MB disc).
+Build M9-toc-R6 incremental from M9-pre1-R6. Expected on the board: CD Test 3's drive line 1,300,456 blocks,
+the installer and the Finder copy through. The units: 3880 x 512 = 1,986,560 = 970 x 2048 (Steve caught the
+15,520 of an earlier note - that was 3880 x 4, the wrong way round).

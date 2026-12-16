@@ -1,0 +1,5 @@
+# MegaMac: CD Test - the CD-ROM read shapes of the Finder's failed copy (built with Retro68, build.sh)
+cmake_minimum_required(VERSION 3.9)
+project(CDTest3 C)
+add_application(CDTest3 cdtest.c)
+set_source_files_properties(cdtest.c PROPERTIES COMPILE_FLAGS "-m68040 -O2")

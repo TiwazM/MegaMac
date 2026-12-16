@@ -258,6 +258,12 @@ architecture synthesis of mac_scsi is
    signal ms_all    : std_logic := '0';                   -- page $3F
    signal ms_page   : std_logic_vector(5 downto 0) := (others => '0');
    signal toc_fmt   : std_logic_vector(3 downto 0) := (others => '0');
+   -- READ TOC format 2, the raw TOC (2026-12-16): the CD's lead-out in MSF, BCD, recomputed
+   -- whenever the CD's size changes (Apple CD-ROM 5.1.7 sizes its drive from that descriptor)
+   signal lo_m, lo_s, lo_f : std_logic_vector(7 downto 0) := (others => '0');
+   signal lo_sects_q : std_logic_vector(31 downto 0) := (others => '0');
+   signal lo_rem     : unsigned(19 downto 0) := (others => '0');
+   signal lo_st      : natural range 0 to 3 := 0;        -- 0 idle, 1 minutes, 2 seconds, 3 frames
    signal inq_lun   : std_logic := '0';                   -- INQUIRY of a LUN that is not there
 
    -- data transfer
@@ -425,6 +431,38 @@ begin
    end process p_medium;
 
    state_o <= ejected(1 downto 0) & medium(1 downto 0) & locked(1 downto 0);
+
+   -- the CD's lead-out as the raw TOC gives it: minutes, seconds and frames in BCD of the
+   -- frame count (2048-byte blocks + the 150 of the 2-second lead-in), counted down over a
+   -- few hundred clocks after the size changed - a TOC comes seconds after a mount
+   p_leadout : process (clk_i)
+      function inc_bcd(x : std_logic_vector(7 downto 0)) return std_logic_vector is
+      begin
+         if x(3 downto 0) = x"9" then
+            return std_logic_vector(unsigned(x) + 7);
+         else
+            return std_logic_vector(unsigned(x) + 1);
+         end if;
+      end function;
+      variable v_fr : unsigned(31 downto 0);
+   begin
+      if rising_edge(clk_i) then
+         case lo_st is
+            when 0 =>
+               if u1_sects_i /= lo_sects_q then
+                  lo_sects_q <= u1_sects_i;
+                  v_fr := shift_right(unsigned(u1_sects_i), 2) + 150;
+                  if v_fr > 449999 then v_fr := to_unsigned(449999, 32); end if;   -- 99:59:74
+                  lo_rem <= v_fr(19 downto 0);
+                  lo_m   <= x"00"; lo_s <= x"00"; lo_f <= x"00";
+                  lo_st  <= 1;
+               end if;
+            when 1 => if lo_rem >= 4500 then lo_rem <= lo_rem - 4500; lo_m <= inc_bcd(lo_m); else lo_st <= 2; end if;
+            when 2 => if lo_rem >= 75   then lo_rem <= lo_rem - 75;   lo_s <= inc_bcd(lo_s); else lo_st <= 3; end if;
+            when 3 => if lo_rem /= 0    then lo_rem <= lo_rem - 1;    lo_f <= inc_bcd(lo_f); else lo_st <= 0; end if;
+         end case;
+      end if;
+   end process p_leadout;
 
    sel_ok     <= '1' when (unsigned(sel_id_i) = G_ID_DISK and u0_present_i = '1') or
                           (unsigned(sel_id_i) = G_ID_CD   and u1_present_i = '1') or
@@ -793,6 +831,32 @@ begin
                            end case;
                            buf(b_i) <= v_byte;
                            if b_i = 11 then buf_len <= 12; bstep <= B_DONE; else b_i <= b_i + 1; end if;
+                        elsif toc_fmt = "0010" then
+                           -- the raw TOC (format 2, 2026-12-16): a 4-byte header and four 11-byte descriptors
+                           -- (session, ADR/control, 0, POINT, min, sec, frame, 0, PMIN, PSEC, PFRAME) in MSF,
+                           -- BCD as the Apple/Sony drives give it: A0 (first track 1, disc type 0), A1 (last
+                           -- track 1), A2 (the lead-out) and track 1 at 00:02:00. Apple CD-ROM 5.1.7 asks for
+                           -- the session info (format 1), then this for each session (48 bytes) and sizes its
+                           -- drive from the A2 descriptor at byte 26 (lead-out minus the track's start, x 4):
+                           -- the 20-byte plain answer left bytes 20..47 to its stack, the drive got 970 blocks
+                           -- and the Finder's copy of a file beyond them a "disk error" (The 7th Guest).
+                           case b_i is
+                              when 1  => v_byte := x"2E";
+                              when 2 | 3 | 4 | 15 | 26 | 37 => v_byte := x"01";
+                              when 5 | 16 | 27 | 38 => v_byte := x"14";
+                              when 7  => v_byte := x"A0";
+                              when 18 => v_byte := x"A1";
+                              when 29 => v_byte := x"A2";
+                              when 40 => v_byte := x"01";
+                              when 12 | 23 => v_byte := x"01";      -- A0: the first track, A1: the last track
+                              when 34 => v_byte := lo_m;
+                              when 35 => v_byte := lo_s;
+                              when 36 => v_byte := lo_f;
+                              when 46 => v_byte := x"02";           -- track 1 at 00:02:00
+                              when others => v_byte := x"00";
+                           end case;
+                           buf(b_i) <= v_byte;
+                           if b_i = 47 then buf_len <= 48; bstep <= B_DONE; else b_i <= b_i + 1; end if;
                         else
                            -- one data track (1) and the lead-out (AA)
                            case b_i is

@@ -59,3 +59,5 @@ CORE/qdaccel/build/
 
 # the SD host benches' output (CORE/sim/run_sdhost*.sh)
 CORE/sim/build/
+CORE/cdtest/build/
+CORE/cdtest/cdtest.img

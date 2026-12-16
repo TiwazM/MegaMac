@@ -719,6 +719,21 @@ begin
       check(buf(1) = x"12" and buf(2) = x"01" and buf(3) = x"01" and buf(5) = x"14" and buf(6) = x"01" and buf(14) = x"AA", "READ TOC: one track, lead-out");
       check(unsigned(std_logic_vector'(buf(16) & buf(17) & buf(18) & buf(19))) = C_U1_SECTS, "READ TOC: lead-out at the end (512-byte blocks)");
       finish(x"00", "READ TOC");
+      -- the session info (format 1) and the raw TOC (format 2) the Apple CD-ROM driver asks for (2026-12-16)
+      cdb10 := (x"43", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"0C", x"40");
+      select_cmd(3, cdb10, "001");
+      data_in(12);
+      check(buf(1) = x"0A" and buf(2) = x"01" and buf(3) = x"01" and buf(5) = x"14" and buf(6) = x"01", "READ TOC format 1: one session, track 1");
+      finish(x"00", "READ TOC format 1");
+      cdb10 := (x"43", x"02", x"00", x"00", x"00", x"00", x"01", x"00", x"30", x"80");
+      select_cmd(3, cdb10, "001");
+      data_in(48);
+      check(buf(1) = x"2E" and buf(2) = x"01" and buf(3) = x"01" and buf(7) = x"A0" and buf(12) = x"01" and buf(13) = x"00", "READ TOC format 2: header, A0 first track 1, disc type 0");
+      check(buf(18) = x"A1" and buf(23) = x"01" and buf(29) = x"A2" and buf(27) = x"14", "READ TOC format 2: A1 last track 1, A2 lead-out");
+      -- the lead-out of 2048 blocks + 150 = 2198 frames = 00:29:23, BCD
+      check(buf(34) = x"00" and buf(35) = x"29" and buf(36) = x"23", "READ TOC format 2: lead-out 00:29:23 BCD (" & integer'image(to_integer(unsigned(buf(35)))) & " " & integer'image(to_integer(unsigned(buf(36)))) & ")");
+      check(buf(40) = x"01" and buf(38) = x"14" and buf(45) = x"00" and buf(46) = x"02" and buf(47) = x"00", "READ TOC format 2: track 1 at 00:02:00");
+      finish(x"00", "READ TOC format 2");
 
       ---------------------------------------------------------------- a medium error from the board (sector above 0xFFFF)
       cdb10 := (x"28", x"00", x"00", x"01", x"00", x"00", x"00", x"00", x"01", x"00");

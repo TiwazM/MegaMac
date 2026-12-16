@@ -135,6 +135,9 @@ _DE_LOCKED      MOVE    DISK_E_LOCK, R8
 ; FLOP_EJECT (2026-12-04): the "<No disk>" entry of the Floppy: line - the medium goes
 ; (sectors 0): the Floppy extension's poll finds no disk and unmounts the volume; the
 ; target stays (FLP_ON), the next mount's 0 -> n step is the insertion. R8 = 0, R9 = 0.
+AS_RDSEC_B3     RSUB    FAR_CALL, 1             ; the ATA server's sector (bank 3)
+                .DW     BANK_MAC, B3_AS_RDSEC
+
 FLOP_EJECT      INCRB
                 MOVE    FLP_ON, R0
                 CMP     0, @R0
@@ -867,8 +870,9 @@ _AS_WRMORE      MOVE    0x0058, R1
                 ; a sector for the CPU (bank 3, B3_AS_RDSEC, 2026-12-17): zeros, the DDR in
                 ; sector 0 - or one of the floppy target's 128 virtual blocks: the synthetic
                 ; partition map with the disk's driver, so that the ROM boots a floppy image
-_AS_RDSEC       RSUB    FAR_CALL, 1
-                .DW     BANK_MAC, B3_AS_RDSEC
+_AS_RDSEC       RSUB    AS_RDSEC_B3, 1          ; (a stub reached by RSUB: FAR_CALL's return pops the
+                                                ; caller's address - inline, it returned out of ATA_STEP
+                                                ; without the commit, every SCSI command then stalled)
 _AS_NODDR       MOVE    ATA_LBA_LO, R0
                 MOVE    ATA_LBA_HI, R1
                 ADD     1, @R0                  ; the next sector

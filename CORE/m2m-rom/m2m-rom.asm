@@ -674,7 +674,8 @@ FLOP_BASE       INCRB
                 MOVE    R12, @--SP
                 MOVE    FLP_SECTS, R1
                 MOVE    0, @R1++
-                MOVE    0, @R1
+                MOVE    0, @R1++
+                MOVE    0, @R1                  ; FLP_DRVOK: the disk's driver is looked up again
                 MOVE    DISK0_FDH, R1
                 MOVE    @R1, R1                 ; the device handle
                 ADD     FAT32$DEV_SECT_PER_CLUS, R1
@@ -863,26 +864,11 @@ _AS_WRMORE      MOVE    0x0058, R1
                 RSUB    ATA_COMMIT, 1
                 RBRA    _AS_RET, 1
 
-                ; a sector for the CPU: zeros, the DDR in sector 0 (the floppy target's 128
-                ; virtual blocks, beyond the engine's count, read as zeros too, 2026-11-08)
-_AS_RDSEC       MOVE    M2M$RAMROM_DATA, R0
-                MOVE    256, R1
-_AS_Z           MOVE    0, @R0++
-                SUB     1, R1
-                RBRA    _AS_Z, !Z
-                MOVE    ATA_LBA_LO, R0
-                MOVE    ATA_LBA_HI, R1
-                CMP     0, @R0
-                RBRA    _AS_NODDR, !Z
-                CMP     0, @R1
-                RBRA    _AS_NODDR, !Z
-                MOVE    M2M$RAMROM_DATA, R2
-                MOVE    0x4552, @R2++           ; "ER"
-                MOVE    0x0200, @R2++           ; sbBlkSize 512
-                MOVE    0x0000, @R2++           ; sbBlkCount 4096
-                MOVE    0x1000, @R2++
-                MOVE    0x0001, @R2++           ; sbDevType
-                MOVE    0x0001, @R2             ; sbDevId (sbDrvrCount stays 0: no driver)
+                ; a sector for the CPU (bank 3, B3_AS_RDSEC, 2026-12-17): zeros, the DDR in
+                ; sector 0 - or one of the floppy target's 128 virtual blocks: the synthetic
+                ; partition map with the disk's driver, so that the ROM boots a floppy image
+_AS_RDSEC       RSUB    FAR_CALL, 1
+                .DW     BANK_MAC, B3_AS_RDSEC
 _AS_NODDR       MOVE    ATA_LBA_LO, R0
                 MOVE    ATA_LBA_HI, R1
                 ADD     1, @R0                  ; the next sector
@@ -6551,6 +6537,382 @@ _HCIO_H2        SUB     1, R5                   ; ~2.5 us for the words to cross
                 DECRB
                 RET
 
+; ----------------------------------------------------------------------------
+; B3_AS_RDSEC (2026-12-17): the ATA server's sector for the CPU - zeros, the driverless
+; DDR in sector 0, or one of the floppy target's 128 virtual blocks (unit 0, beyond the
+; engine's count: FLP_VBASE..+127) carrying a synthetic Apple partition map with the
+; disk image's own driver (FLOP_VBLOCK, the 2026-11-07 design brought back for BOOTING):
+; the ROM's scan at boot loads that driver for ID 1 and boots a floppy image that has a
+; System - the Macintosh scans from ID 6 down, so a bootable floppy comes before the
+; disk, like a real one (A/UX's Installation Boot Disk, 2026-12-16). An image mounted at
+; power-up without a System comes up through that driver as a plain disk (the MegaMac
+; Floppy extension leaves it alone: a drive of its size is in the queue); one mounted
+; later goes through the extension as before (the HD driver never looks again). The
+; disk's driver is looked up at the first virtual block after a Disk: mount (FLP_DRVOK);
+; a disk without one (no map, no 68000 driver, more than 64 blocks) leaves the virtual
+; blocks zeros = nothing to boot, as before. The IDE device's window 0 is selected on
+; entry and exit; registers preserved.
+; ----------------------------------------------------------------------------
+B3_AS_RDSEC     INCRB
+                MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    R10, @--SP
+                MOVE    M2M$RAMROM_DATA, R0
+                MOVE    256, R1
+_B3R_Z          MOVE    0, @R0++
+                SUB     1, R1
+                RBRA    _B3R_Z, !Z
+                MOVE    ATA_LBA_LO, R0
+                MOVE    ATA_LBA_HI, R1
+                MOVE    FLP_ON, R2
+                CMP     0, @R2
+                RBRA    _B3R_DDR, Z
+                MOVE    ATA_UNIT, R2
+                CMP     0, @R2
+                RBRA    _B3R_DDR, !Z
+                MOVE    @R0, R2                 ; R3:R2 = LBA - vbase
+                MOVE    @R1, R3
+                MOVE    FLP_VBASE, R4
+                SUB     @R4++, R2
+                SUBC    @R4, R3
+                RBRA    _B3R_DDR, N             ; below the virtual blocks
+                CMP     0, R3
+                RBRA    _B3R_RET, !Z            ; far past them: zeros
+                CMP     R2, 127
+                RBRA    _B3R_RET, N             ; past them: zeros
+                MOVE    FLP_DRVOK, R4
+                CMP     0, @R4
+                RBRA    _B3R_VB, !Z
+                RSUB    B3_FLOP_DRIVER, 1       ; the first virtual block since the disk's mount
+_B3R_VB         CMP     1, @R4
+                RBRA    _B3R_RET, !Z            ; no usable driver: zeros
+                MOVE    R2, R8
+                RSUB    B3_FLOP_VBLOCK, 1
+                RBRA    _B3R_RET, 1
+_B3R_DDR        CMP     0, @R0                  ; sector 0 of the unit: the driverless DDR
+                RBRA    _B3R_RET, !Z
+                CMP     0, @R1
+                RBRA    _B3R_RET, !Z
+                MOVE    M2M$RAMROM_DATA, R2
+                MOVE    0x4552, @R2++           ; "ER"
+                MOVE    0x0200, @R2++           ; sbBlkSize 512
+                MOVE    0x0000, @R2++           ; sbBlkCount 4096
+                MOVE    0x1000, @R2++
+                MOVE    0x0001, @R2++           ; sbDevType
+                MOVE    0x0001, @R2             ; sbDevId (sbDrvrCount stays 0: no driver)
+_B3R_RET        MOVE    @SP++, R10
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
+                DECRB
+                RET
+
+; B3_FLOP_DRIVER: the disk image's driver: block 0 must be a driver descriptor record
+; ("ER") with a driver (sbDrvrCount >= 1, ddType 1 = 68000) of at most 64 blocks; the
+; partition map entry that starts at the driver's block is found (the ones of blocks
+; 1..pmMapBlkCnt). FLP_DDBLK/DDSIZE/DDTYPE/DRVPM, FLP_DRVOK = 1 (found) or 2 (none: a
+; driverless image, no 68000 driver, too large, a read error). The words are read
+; through the handle (DISK0_RDW). Registers preserved.
+B3_FLOP_DRIVER  INCRB
+                MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    R10, @--SP
+                MOVE    R11, @--SP
+                MOVE    R12, @--SP
+                XOR     R8, R8                  ; byte 0: "ER"
+                XOR     R9, R9
+                RSUB    DISK0_RDW, 1
+                CMP     0, R11
+                RBRA    _FD_NODRV, !Z
+                CMP     0x4552, R10
+                RBRA    _FD_NODRV, !Z
+                MOVE    16, R8                  ; sbDrvrCount
+                RSUB    DISK0_RDW, 1
+                CMP     0, R11
+                RBRA    _FD_NODRV, !Z
+                CMP     0, R10
+                RBRA    _FD_NODRV, Z
+                MOVE    18, R8                  ; ddBlock hi, lo
+                RSUB    DISK0_RDW, 1
+                MOVE    R10, R2
+                MOVE    20, R8
+                RSUB    DISK0_RDW, 1
+                MOVE    R10, R3
+                MOVE    22, R8                  ; ddSize
+                RSUB    DISK0_RDW, 1
+                MOVE    R10, R4
+                MOVE    24, R8                  ; ddType
+                RSUB    DISK0_RDW, 1
+                CMP     0, R11
+                RBRA    _FD_NODRV, !Z
+                CMP     1, R10
+                RBRA    _FD_NODRV, !Z
+                CMP     R4, 64
+                RBRA    _FD_NODRV, N            ; 64 < ddSize
+                MOVE    FLP_DDBLK, R1
+                MOVE    R3, @R1++
+                MOVE    R2, @R1
+                MOVE    FLP_DDSIZE, R1
+                MOVE    R4, @R1
+                MOVE    FLP_DDTYPE, R1
+                MOVE    R10, @R1
+                MOVE    1, R6                   ; R6: the map block to look at
+                MOVE    63, R7                  ; R7: at most 63 (pmMapBlkCnt of block 1 below)
+_FD_PM          MOVE    R6, R8                  ; byte 512 * block: "PM"?
+                XOR     R9, R9
+                AND     0xFFFD, SR
+                SHL     9, R8
+                RSUB    DISK0_RDW, 1
+                CMP     0, R11
+                RBRA    _FD_NODRV, !Z
+                CMP     0x504D, R10
+                RBRA    _FD_NODRV, !Z
+                CMP     1, R6
+                RBRA    _FD_PM2, !Z
+                ADD     6, R8                   ; block 1: pmMapBlkCnt lo = the entries
+                RSUB    DISK0_RDW, 1
+                SUB     6, R8
+                MOVE    R10, R7
+                CMP     R7, 63
+                RBRA    _FD_PM2, !N
+                MOVE    63, R7
+_FD_PM2         ADD     8, R8                   ; pmPyPartStart hi, lo = ddBlock?
+                RSUB    DISK0_RDW, 1
+                CMP     R2, R10
+                RBRA    _FD_NEXT, !Z
+                ADD     2, R8
+                RSUB    DISK0_RDW, 1
+                CMP     R3, R10
+                RBRA    _FD_NEXT, !Z
+                MOVE    FLP_DRVPM, R1
+                MOVE    R6, @R1
+                MOVE    FLP_DRVOK, R1
+                MOVE    1, @R1
+                RBRA    _FD_RET, 1
+_FD_NEXT        ADD     1, R6
+                CMP     R6, R7
+                RBRA    _FD_PM, !N              ; R6 <= R7 (not R7 < R6): the next entry
+_FD_NODRV       MOVE    FLP_DRVOK, R1
+                MOVE    2, @R1
+_FD_RET         MOVE    @SP++, R12
+                MOVE    @SP++, R11
+                MOVE    @SP++, R10
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
+                DECRB
+                RET
+
+; DISK0_RDW: the big-endian 16-bit word at byte position R9:R8 of the disk image
+; (DISK0_FDH) -> R10; R11 = 0 or a FAT32 error (EOF counts). R8, R9 preserved.
+DISK0_RDW       INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    R8, R9
+                MOVE    R1, R10
+                MOVE    DISK0_FDH, R8
+                RSUB    FDH_RDW, 1
+                MOVE    R0, R8
+                MOVE    R1, R9
+                DECRB
+                RET
+
+; DISK0_RDBLK: block R9:R8 of the disk image (DISK0_FDH) into the IDE device's
+; buffer (window 0, 256 words, byte 0 high), the IDE device selected on return.
+; R10 = 0 or a FAT32 error. R8, R9, R11, R12 preserved.
+DISK0_RDBLK     INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    R11, R2
+                MOVE    R8, R9                  ; R10:R9 = block << 9
+                MOVE    R1, R10
+                AND     0xFFFD, SR
+                SHL     9, R10
+                MOVE    R9, R3
+                AND     0xFFFB, SR
+                SHR     7, R3
+                OR      R3, R10
+                AND     0xFFFD, SR
+                SHL     9, R9
+                MOVE    DISK0_FDH, R8
+                RSUB    FAT32$FILE_SEEK, 1
+                CMP     0, R9
+                RBRA    _D0R_ERR, Z
+                MOVE    R9, R10
+                RBRA    _D0R_RET, 1
+_D0R_ERR        MOVE    M2M$RAMROM_DEV, R3
+                MOVE    MAC_DEV_IDE, @R3
+                MOVE    M2M$RAMROM_4KWIN, R3
+                MOVE    0, @R3
+                MOVE    M2M$RAMROM_DATA, R3     ; R3: the buffer
+                MOVE    256, R4
+_D0R_W          RSUB    FAT32$FILE_RB, 1        ; the high byte
+                CMP     0, R10
+                RBRA    _D0R_RET, !Z
+                MOVE    R9, R5
+                AND     0xFFFD, SR
+                SHL     8, R5
+                RSUB    FAT32$FILE_RB, 1        ; the low byte
+                CMP     0, R10
+                RBRA    _D0R_RET, !Z
+                OR      R9, R5
+                MOVE    R5, @R3++
+                SUB     1, R4
+                RBRA    _D0R_W, !Z
+                XOR     R10, R10
+_D0R_RET        MOVE    M2M$RAMROM_DEV, R3      ; (a read error leaves the device as the lib left it)
+                MOVE    MAC_DEV_IDE, @R3
+                MOVE    M2M$RAMROM_4KWIN, R3
+                MOVE    0, @R3
+                MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R11
+                DECRB
+                RET
+
+; B3_FLOP_VBLOCK: virtual block R8 (0..127) of the floppy target into the IDE buffer
+; (window 0 of MAC_DEV_IDE selected on entry and exit): 0 the disk's driver descriptor
+; record with the floppy's numbers, 1 the map's own entry, 2 the disk's driver entry
+; patched to blocks 64.., 3 the HFS partition = the image (blocks 128.., the status of a
+; bootable HFS partition), 64.. the driver's code (the disk's blocks ddBlock..), the
+; rest zeros. Registers preserved.
+B3_FLOP_VBLOCK  INCRB
+                MOVE    R8, R0                  ; R0: the block
+                MOVE    R9, R1
+                MOVE    R10, R2
+                MOVE    M2M$RAMROM_DATA, R3     ; the buffer: zeros first
+                MOVE    256, R4
+_FV_Z           MOVE    0, @R3++
+                SUB     1, R4
+                RBRA    _FV_Z, !Z
+                CMP     0, R0
+                RBRA    _FV_DDR, Z
+                CMP     1, R0
+                RBRA    _FV_MAP, Z
+                CMP     2, R0
+                RBRA    _FV_DRV, Z
+                CMP     3, R0
+                RBRA    _FV_HFS, Z
+                CMP     R0, 63
+                RBRA    _FV_RET, !N             ; 4..63: zeros
+                MOVE    R0, R4                  ; 64..: the driver's blocks
+                SUB     64, R4
+                MOVE    FLP_DDSIZE, R5
+                CMP     @R5, R4
+                RBRA    _FV_RET, !N             ; past the driver (not R4 < ddSize): zeros
+                MOVE    FLP_DDBLK, R5
+                MOVE    @R5++, R8
+                MOVE    @R5, R9
+                ADD     R4, R8
+                ADDC    0, R9
+                RSUB    DISK0_RDBLK, 1
+                RBRA    _FV_RET, 1
+
+_FV_DDR         XOR     R8, R8                  ; block 0: the disk's DDR with our numbers
+                XOR     R9, R9
+                RSUB    DISK0_RDBLK, 1
+                MOVE    M2M$RAMROM_DATA, R3
+                ADD     2, R3
+                MOVE    FLP_SECTS, R4           ; sbBlkCount = 128 + the image
+                MOVE    @R4++, R5
+                MOVE    @R4, R6
+                ADD     128, R5
+                ADDC    0, R6
+                MOVE    R6, @R3++
+                MOVE    R5, @R3++
+                ADD     4, R3                   ; sbDevType, sbDevId, sbData as they are
+                MOVE    1, @R3++                ; sbDrvrCount
+                MOVE    0, @R3++                ; ddBlock = 64
+                MOVE    64, @R3++
+                MOVE    FLP_DDSIZE, R4
+                MOVE    @R4, @R3++
+                MOVE    FLP_DDTYPE, R4
+                MOVE    @R4, @R3++
+                MOVE    243, R4                 ; the other driver entries: none
+_FV_DZ          MOVE    0, @R3++
+                SUB     1, R4
+                RBRA    _FV_DZ, !Z
+                RBRA    _FV_RET, 1
+
+_FV_MAP         MOVE    M2M$RAMROM_DATA, R3     ; block 1: the map's own entry
+                MOVE    0x504D, @R3++           ; "PM"
+                MOVE    0, @R3++
+                MOVE    0, @R3++                ; pmMapBlkCnt 3
+                MOVE    3, @R3++
+                MOVE    0, @R3++                ; pmPyPartStart 1
+                MOVE    1, @R3++
+                MOVE    0, @R3++                ; pmPartBlkCnt 63
+                MOVE    63, @R3++
+                MOVE    R3, R9
+                MOVE    FLP_S_APPLE, R8
+                RSUB    FLOP_PMSTR, 1           ; the name
+                MOVE    FLP_S_MAPTYPE, R8
+                RSUB    FLOP_PMSTR, 1           ; the type
+                MOVE    M2M$RAMROM_DATA, R3
+                ADD     42, R3                  ; pmDataCnt 63, pmPartStatus 0x37
+                MOVE    0, @R3++
+                MOVE    63, @R3++
+                MOVE    0, @R3++
+                MOVE    0x0037, @R3
+                RBRA    _FV_RET, 1
+
+_FV_DRV         MOVE    FLP_DRVPM, R8           ; block 2: the disk's driver entry, patched
+                MOVE    @R8, R8
+                XOR     R9, R9
+                RSUB    DISK0_RDBLK, 1
+                MOVE    M2M$RAMROM_DATA, R3
+                ADD     2, R3
+                MOVE    0, @R3++                ; pmMapBlkCnt 3
+                MOVE    3, @R3++
+                MOVE    0, @R3++                ; pmPyPartStart 64
+                MOVE    64, @R3++
+                MOVE    0, @R3++                ; pmPartBlkCnt 64
+                MOVE    64, @R3
+                RBRA    _FV_RET, 1
+
+_FV_HFS         MOVE    M2M$RAMROM_DATA, R3     ; block 3: the HFS partition = the image
+                MOVE    0x504D, @R3++
+                MOVE    0, @R3++
+                MOVE    0, @R3++                ; pmMapBlkCnt 3
+                MOVE    3, @R3++
+                MOVE    0, @R3++                ; pmPyPartStart 128
+                MOVE    128, @R3++
+                MOVE    FLP_SECTS, R4           ; pmPartBlkCnt = the image
+                MOVE    @R4++, R5
+                MOVE    @R4, @R3++
+                MOVE    R5, @R3++
+                MOVE    R3, R9
+                MOVE    FLP_S_MACOS, R8
+                RSUB    FLOP_PMSTR, 1
+                MOVE    FLP_S_HFSTYPE, R8
+                RSUB    FLOP_PMSTR, 1
+                MOVE    M2M$RAMROM_DATA, R3
+                ADD     42, R3                  ; pmDataCnt = the image, pmPartStatus 0xB7 (a bootable HFS partition's, as HD SC Setup writes it)
+                MOVE    FLP_SECTS, R4
+                MOVE    @R4++, R5
+                MOVE    @R4, @R3++
+                MOVE    R5, @R3++
+                MOVE    0x0000, @R3++
+                MOVE    0x00B7, @R3
+_FV_RET         MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R10
+                DECRB
+                RET
+
+; FLOP_PMSTR: the 16 words at R8 (a 32-byte partition map string, zero padded)
+; to the buffer at R9 (advanced by 16). R8 preserved.
+FLOP_PMSTR      INCRB
+                MOVE    R8, R0
+                MOVE    16, R1
+_FPS_L          MOVE    @R0++, @R9++
+                SUB     1, R1
+                RBRA    _FPS_L, !Z
+                DECRB
+                RET
+FLP_S_APPLE     .DW     0x4170, 0x706C, 0x6500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0          ; "Apple"
+FLP_S_MAPTYPE   .DW     0x4170, 0x706C, 0x655F, 0x7061, 0x7274, 0x6974, 0x6974, 0x6F6E, 0x5F6D, 0x6170, 0, 0, 0, 0, 0, 0   ; "Apple_partition_map"
+FLP_S_MACOS     .DW     0x4D61, 0x634F, 0x5300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0          ; "MacOS"
+FLP_S_HFSTYPE   .DW     0x4170, 0x706C, 0x655F, 0x4846, 0x5300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; "Apple_HFS"
+
 ; End of MegaMac's bank
 
                 .ORG    0x9000                  ; M2M$CODE_WIN
@@ -7076,6 +7438,11 @@ DISK0_N         .BLOCK 1
 DISK0_SECTS     .BLOCK 2
 FLP_ON          .BLOCK 1                        ; mounted
 FLP_SECTS       .BLOCK 2                        ; the image's sectors (lo, hi)
+FLP_DRVOK       .BLOCK 1                        ; the disk's driver for the floppy's map (2026-12-17): 0 not looked up, 1 found, 2 none
+FLP_DDBLK       .BLOCK 2                        ; that driver: block (lo, hi), blocks, type, its map entry's block
+FLP_DDSIZE      .BLOCK 1
+FLP_DDTYPE      .BLOCK 1
+FLP_DRVPM       .BLOCK 1
 CD_RAW          .BLOCK 1                        ; cue/bin (2026-12-04): the CD image's sector kind (SCSI_RAW)
 CD_RBASE        .BLOCK 2                        ; and the byte of its block 0 (lo, hi): CD_PREP -> DISK_PREP
 CD_FDH          .BLOCK 15                       ; a cue's FILE: its handle (FAT32$FDH_STRUCT_SIZE; static, hard rule 11)

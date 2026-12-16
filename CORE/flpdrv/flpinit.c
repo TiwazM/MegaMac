@@ -66,12 +66,13 @@ typedef struct Ctx {
     long          lastPrime[4];             /* the last Prime: position, count, write, result */
     unsigned long marks[8];
     long          stale;                    /* Prime met a changed medium: the old volume has to go at the next poll */
+    unsigned long romMounts;                /* media the ROM's own disk driver had mounted at boot (left to it, 2026-12-17) */
 } Ctx;
 
 enum { X_BUTTON = 1, X_NOT32, X_UNIT, X_INSTALL, X_OPEN, X_INSTALLED };
 
 /* initialised data, not bss: the block lives inside the code resource (system heap, locked) */
-Ctx flp = { FLP_MAGIC, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, {0} };
+Ctx flp = { FLP_MAGIC, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0}, {0}, 0, 0 };
 
 /* the drive queue element with its four flag bytes in front: byte 0 bit 7 = locked, byte 1 =
    0 no disk / 2 disk in place; qType 1 = dQDrvSz2 holds the high word of the size */
@@ -214,6 +215,22 @@ static void Arrive(void)
     sects = last + 1;
     if (sects <= FLP_VBLOCKS) return;                 /* the virtual blocks only: no volume */
     sects -= FLP_VBLOCKS;
+    /* an image mounted at power-up carries a partition map with the disk's own driver
+       (the firmware's virtual blocks, 2026-12-17), so that the ROM can boot it; the ROM's
+       scan then loads that driver for ID 1 and it posts the image as a plain disk - a
+       drive of exactly the image's size under another driver: it is theirs, not ours */
+    {
+        DrvQEl *e;
+        for (e = (DrvQEl *)LMGetDrvQHdr().qHead; e != NULL; e = (DrvQEl *)e->qLink) {
+            unsigned long sz = ((unsigned long)(unsigned short)e->dQDrvSz2 << 16) | (unsigned short)e->dQDrvSz;
+            if (e != &dq.q && e->qType == 1 && sz == sects) {
+                flp.sects = (long)sects;
+                flp.hasDisk = 1;                 /* known, but not ours: no event, no drive size */
+                flp.romMounts++;
+                return;
+            }
+        }
+    }
     /* write protection: the MODE SENSE header's device-specific byte, bit 7 */
     cdb[0] = 0x1A; cdb[1] = 0x08; cdb[2] = 0x3F; cdb[4] = 4;
     for (i = 0; i < 4; i++) mode[i] = 0;

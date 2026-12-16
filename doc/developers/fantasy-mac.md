@@ -8576,10 +8576,13 @@ place while a copy runs, `BeginCopy`/`EndCopy`), Esc or Cmd-period cancel, an up
 else is dropped. A cancel returns `userCanceledErr`, `CopyToSpec` closes the firmware's file handle (`A_END`), deletes
 the partial Mac file and says "Copy cancelled."; a multi-file copy reports how many files it got through. The status
 line shows the KB done of the file's total (`CopyStatus`, `copyTotal` = data + resource fork). Built with Retro68, the
-tools ISO rebuilt and copied into the 0.4-pre1 package (not yet tried on the board). The Read Me says that a copy goes
+tools ISO rebuilt and copied into the 0.4-pre1 package. **Board-confirmed by Steve the same evening: "cancel in the new app
+works".** The Read Me says that a copy goes
 through the firmware 4 KB at a time and is slow (no speed was ever measured; the 571 MB copy ran for an hour).
 
 **Duke Nukem 3D (Steve, 19:05):** runs and plays fluidly at 640x480, medium detail, shadows on, the game's own
 "Switch Monitor to 640x480" switching the display mode (the DAFB mode change from an application, the Monitors path);
 its fps counter shows nonsense (the counter, not the game - unexamined; Quake's timing through _Microseconds is right).
 DoomLegacy earlier the same evening: error -192 at launch = a PowerPC-only build (a missing resource), not the core.
+**Doom and Space Junkie (Steve, 19:20): both run fine.** MacIRC 68k connects as far as the IRC network's proxy scan (the
+network's own check of the connecting client, not the core).

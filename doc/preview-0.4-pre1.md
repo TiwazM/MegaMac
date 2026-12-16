@@ -73,7 +73,7 @@ What works
 * Tried on this build: Speedometer 4, Infini-D 3.5 (rendering at Best),
   Photoshop (Gaussian blur from 1 to 250 pixels), Myst (from its CD image),
   StuffIt Expander, iCab, Quake, Marathon, Duke Nukem 3D (640x480, medium
-  detail: fluid; its own fps counter shows nonsense).
+  detail: fluid; its own fps counter shows nonsense), Doom, Space Junkie.
 
 Known limits and issues
 -----------------------

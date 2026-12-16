@@ -70,8 +70,8 @@ What works
   840AV's record). Quake (a port of the 68k source) runs at 8.8 fps at
   320x200.
 * Tried on this build: Speedometer 4, Infini-D 3.5 (rendering at Best),
-  Photoshop (Gaussian blur from 1 to 250 pixels), StuffIt Expander, iCab,
-  Quake, Marathon.
+  Photoshop (Gaussian blur from 1 to 250 pixels), Myst (from its CD image),
+  StuffIt Expander, iCab, Quake, Marathon.
 
 Known limits and issues
 -----------------------

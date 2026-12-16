@@ -60,7 +60,7 @@ type WHS_RECORD_ARRAY_TYPE is array (0 to WHS_RECORDS - 1) of WHS_RECORD_TYPE;
 
 -- START YOUR CONFIGURATION BELOW THIS LINE (MegaMac M1, 2026-10-21; framework parts verbatim from Megamiga)
 -- The core's version string: single source for the welcome/help screens, CORENAME and CFG_FILE
-constant CORE_VERSION : string := "M1";
+constant CORE_VERSION : string := "0.4-pre1";   -- the preview release (2026-12-16; "M1" until then)
 
 constant SCR_WELCOME : string :=
    "MegaMac " & CORE_VERSION & "\n" &

@@ -1,4 +1,25 @@
-MegaMac SD Card Tool
+MegaMac tools CD - 0.4-pre1 (2026-12-16)
+
+This CD comes with the MegaMac core for the MEGA65. Mount it on the help
+menu's "CD:" line (/megamac/megamac-tools.iso on the SD card) and drag what
+you need to the hard disk. Everything here is MegaMac's own and free; the
+sources are in CORE/sdtool, CORE/qdaccel, CORE/flpdrv and CORE/fputest of
+the repository. The MegaMac Floppy and QDAccel INIT extensions go into the
+System Folder (they land in Extensions), then restart.
+
+What is on it:
+- SD Card Tool: files from the SD card to the Mac (below).
+- QDAccel INIT and its checks (QDAccel, QDBench, TextCheck, PatCheck,
+  BlitTest): QuickDraw on the blitter (below).
+- MegaMac Floppy: the driver for the "Floppy:" line (below).
+- CPU Info: the 68040's cache and MMU registers as the running system set
+  them (the CACR, the transparent translation and the root pointers).
+- FPU Test: a self-checking stress test of the FPU and its exception frames;
+  run it after a core update if floating-point software misbehaves.
+- SONIC Test: a test of the Ethernet chip model (the SONIC) and its driver:
+  loopback frames through the chip, the DMA and the cache coherency.
+
+SD Card Tool
 
 Lists the MEGA65's SD card (/megamac is the folder with the ROM and the
 disk images) and copies files from it to the Macintosh. Copy the application to your hard disk and open it.
@@ -33,7 +54,11 @@ QuickDraw on the blitter (M6, 2026-11-01 .. 11-15; sources in CORE/qdaccel):
   the caret) and the Or/Xor/Bic modes, and no cache flush after a blit (the
   core does it). Text too, since 2026-11-15: each glyph is rendered once by
   the ROM into a cache in the video memory, then every string is a few small
-  blits (QDBench: 2 to 2.6 times the ROM's speed at every length). The mouse
+  blits; since December the ROM's own drawing is 4-20 times faster, so the
+  blitter's gains are now the solid fills, copies, inverts and dithers
+  (1.9-4.4x) and short strings; long strings go to the ROM (a cap of 12
+  characters at 8 bit, the monitor's setting). At 4 bit (16 colours) the
+  fills, copies, inverts, dithers and text run on the blitter too. The mouse
   button held during the start skips the extension.
 - QDAccel: its monitor - the calls it took over and why the others went to
   the ROM. Click: everything on/off. t: text on the blitter on/off. + and -:
@@ -55,3 +80,8 @@ The Floppy: line (2026-11-08; sources in CORE/flpdrv):
   inserted disk, read and write; drag it to the Trash to eject it, then pick
   the next one. Without the extension the line mounts nothing visible.
   The Disk: image must be mounted and the floppy image on the same SD card.
+  Raw images only: a Disk Copy 4.2 file (84-byte header) or an NDIF image is
+  refused with a message - strip the header on your computer (dd bs=84
+  skip=1), or wrap a raw image for Disk Copy with CORE/tools/raw2dc42.py.
+  The help menu does not see a Finder eject: the "<No disk>" entry at the
+  top of the Floppy: browser ejects the image on the core's side.

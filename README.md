@@ -54,8 +54,8 @@ What you need
   the 60 and shows the rest as "System Software". The setting is in PRAM and
   stays.
 
-The settings file (`/megamac/megamac-M1.cfg`) and the PRAM file are created
-by the core.
+The settings file (`/megamac/megamac-0.4-pre1.cfg`, a copy comes in the release
+package) and the PRAM file are created by the core when they are missing.
 
 Display
 -------

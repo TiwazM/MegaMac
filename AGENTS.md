@@ -442,6 +442,17 @@ verbatim so upstream merges stay easy:
   MDB, bitmap, extents and catalog headers, as a Quadra would, and says unreadable. The cue/bin path still
   needs a real Mac hybrid image as its test. `tb_scsi` has the FIFO-way READ(10) with ATN. History
   "2026-12-04 (night)".
+- **Bootable floppy + remembered mounts (2026-12-17, firmware only, in M9-toc-R6's fw/patched.bit):** the floppy
+  target's 128 virtual blocks carry a synthetic partition map with the Disk: image's own Apple_Driver43 again (bank 3
+  `B3_AS_RDSEC`/`B3_FLOP_DRIVER`/`B3_FLOP_VBLOCK`; the driver looked up at the first virtual block after a Disk:
+  mount), so the ROM boots a floppy image with a System (Startup Disk set to it, or MEGA+ALT+Shift+DEL); the
+  MegaMac Floppy extension (v2) leaves a ROM-mounted image alone. A/UX 3.0.1's Installation Boot Disk booted and its
+  kernel ran - and panicked (`Kernel bus error vaddr 0x22902F59 pc 0x1001D36A`, open). RULE: a FAR_CALL stub must be
+  a subroutine entered by RSUB (inline, FAR_CALL's RET leaves the enclosing routine: every SCSI command stalled).
+  The mounts are remembered: `disk=/cd=/floppy=` in the settings file's text (`B3_PLI`, `B3_MOUNT_NOTE`,
+  `MNT_PATHOF`, `MNT_START`; `-` = nothing; no key = the fixed names), written on menu close; board-confirmed.
+  The Finder's restart ejects an extension-mounted floppy (a ROM-mounted one stays); the firmware `r` clears the
+  trace ring and its `e` flag. History: fantasy-mac.md "2026-12-17 (night)" and "(02:00)".
 - **READ TOC format 2 (2026-12-16 night, M9-toc-R6 at +0.191 = the REF, board-confirmed):** Apple CD-ROM 5.1.7
   sizes its drive from the raw TOC (format 1 session info, then format 2 per session, 48 bytes, the lead-out's
   MSF in BCD from the A2 descriptor at byte 26, minus track 1's 00:02:00, x 4), never from READ CAPACITY;

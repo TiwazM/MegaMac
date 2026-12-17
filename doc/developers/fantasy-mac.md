@@ -8652,3 +8652,17 @@ ROM-mounted one survives; the firmware's `r` clears the ring and the `e` flag (r
 mounts are FIXED names (/megamac/disk.img, cd.iso, floppy.img) - Steve: "it should not be fixed file names" =
 remember the last mounts in the settings file (cfg-strings), with the boot order, for 0.5. The A/UX install CD
 (`.toast`, an Apple_Driver + "A/UX CDInstall" with a System Folder) is ROM-bootable as is, untried.
+
+### 2026-12-17 (02:00): the mounts are remembered
+
+Steve: "it should not be fixed file names" - the start-up mounts were `/megamac/disk.img`, `cd.iso`, `floppy.img`
+whatever had been chosen (the chosen image was gone after every power cycle or JTAG load). Now (commit 6a8e9d0,
+firmware only): a mount from the menu or the remote control writes the image's path into the settings file's text
+(M2M-UPSTREAM cfg-strings: `disk=/megamac/disk aux.img`, `cd=..`, `floppy=..`), an eject (<No disk>, 'n') writes `-`;
+`B3_PREP_START` mounts what the keys say (`MNT_START`: a path, nothing for `-`, the fixed name without the key). The
+path of a browsed file comes from its handle (`MNT_PATHOF` = Megamiga's `_PR_PATHOF` without the card prefix: the
+file's entry in its directory, then upwards through `..`); `PREP_LOAD_IMAGE`'s body moved to bank 3 (`B3_PLI`, a
+4-word stub in the ROM: 32668 words, 100 free). The text is written when the menu closes (ROSM_SAVE), so a mount
+followed at once by a power cycle is not remembered. **Board-confirmed 02:00: the Disk: line comes back with
+`disk aux.img` after a long press of the reset button (the core's firmware restart), which it never did before.**
+Limits: start-up paths of at most 63 characters (SER_NAMES), the home card only.

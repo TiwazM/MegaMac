@@ -336,6 +336,13 @@ static void VID_MenuDraw (void)
 
 	sprintf (buf, "Now: %s", QG_VideoInfo ());
 	M_PrintWhite (8, 160, buf);
+#if MEGAMAC
+	{
+		extern cvar_t	r_halflines;	// r_main.c
+		M_Print (8, 168, !r_halflines.value ? "L: every line drawn" :
+				 r_halflines.value >= 2 ? "L: half the lines, black between" : "L: half the lines, doubled");
+	}
+#endif
 	M_Print (8, 176, "Enter: switch       Esc: back");
 }
 
@@ -353,6 +360,16 @@ static void VID_MenuKey (int key)
 
 	switch (key)
 	{
+#if MEGAMAC
+	case 'l':
+	case 'L':
+		{
+			extern cvar_t	r_halflines;
+			S_LocalSound ("misc/menu1.wav");
+			Cvar_SetValue ("r_halflines", ((int)r_halflines.value + 1) % 3);
+		}
+		break;
+#endif
 	case K_ESCAPE:
 		S_LocalSound ("misc/menu1.wav");
 		M_Menu_Options_f ();

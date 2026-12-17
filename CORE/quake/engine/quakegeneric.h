@@ -50,6 +50,9 @@ void QG_DrawFrameRows(void *pixels, int y, int rows);
 // the wait for the last QG_DrawFrameRows to be done with it
 void *QG_DirectBuffer(int *rowbytes);
 void QG_WaitFrame(void);
+// MegaMac: r_halflines - after a view was rendered into the even lines only, the odd line
+// below each of `pairs` lines from `first` (`width` bytes) copies it, or turns black
+void QG_HalfLines(unsigned char *first, int rowbytes, int width, int pairs, int black);
 void QG_SetPalette(unsigned char palette[768]);
 int QG_GetKey(int *down, int *key);
 void QG_GetMouseMove(int *x, int *y);

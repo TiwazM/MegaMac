@@ -21,6 +21,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "r_local.h"
+#if MEGAMAC
+#include "quakegeneric.h"
+extern cvar_t	r_halflines;	// r_main.c
+extern int		r_vshift;
+#endif
 
 /*
 
@@ -965,6 +970,30 @@ void V_RenderView (void)
 		vid.rowbytes >>= 1;
 		vid.aspect *= 2;
 	}
+#if MEGAMAC
+	else if (r_halflines.value && r_pixbytes == 1)
+	{
+		// MegaMac: only every second line of the view, as Duke Nukem 3D's "do not render odd
+		// lines". The view is rendered half as high into the even lines: R_ViewChanged halves
+		// it while r_vshift is set, the doubled rowbytes put its rows two apart and the halved
+		// aspect keeps the picture's proportions. Then the odd lines copy the line above
+		// (r_halflines 1) or turn black (2), before anything 2D is drawn over the view.
+		vrect_t	full = r_refdef.vrect;
+
+		r_vshift = 1;
+		vid.rowbytes <<= 1;
+		vid.aspect *= 0.5;
+		R_RenderView ();
+		vid.rowbytes >>= 1;
+		vid.aspect *= 2;
+		r_vshift = 0;
+		if (!r_dowarp)	// the underwater warp has stretched the view over every line
+			QG_HalfLines ((byte *)vid.buffer + 2 * r_refdef.vrect.y * vid.rowbytes + r_refdef.vrect.x,
+						  vid.rowbytes, r_refdef.vrect.width, r_refdef.vrect.height,
+						  r_halflines.value >= 2);
+		r_refdef.vrect = full;
+	}
+#endif
 	else
 	{
 		R_RenderView ();

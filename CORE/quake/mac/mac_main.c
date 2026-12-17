@@ -201,7 +201,7 @@ void MacGame(void)
         sprintf(path, "%sQuake Log", macBaseDir);
         logFile = Mac_fopen(path, "w");
     }
-    MacLog("MegaMac Quake: data in \"%s\", %ld KB of stack, code at %p\n", macBaseDir, StackSpace() / 1024, MacGame);
+    MacLog("MegaMac Quake " MMQ_VERSION ": data in \"%s\", %ld KB of stack, code at %p\n", macBaseDir, StackSpace() / 1024, MacGame);
     for (i = 1; i < optArgc; i++) MacLog(" %s", optArgv[i]);
     MacLog("\n");
 

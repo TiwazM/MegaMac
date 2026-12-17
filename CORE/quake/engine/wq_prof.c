@@ -220,10 +220,22 @@ static void Report (const char *logpath)
 	// the 3D view, not the screen: the status bar is not rendered in 3D
 	pixels = (double)r_refdef.vrect.width * r_refdef.vrect.height;
 
-	Out (f, "---- MegaMac Quake: %lu frames, %.2f ms/frame (%.1f fps) ----\n",
+	Out (f, "---- MegaMac Quake " MMQ_VERSION ": %lu frames, %.2f ms/frame (%.1f fps) ----\n",
 			frames, frameMs, 1000.0 / frameMs);
+#if MEGAMAC
+	{
+		extern cvar_t	r_halflines;
+		Out (f, "%dx%d (3D view %dx%d%s), %s\n", vid.width, vid.height,
+				r_refdef.vrect.width, r_refdef.vrect.height,
+				!r_halflines.value ? "" : r_halflines.value >= 2 ? ", half lines + black" : ", half lines",
+				QG_VideoInfo ());
+		if (r_halflines.value)
+			pixels /= 2;
+	}
+#else
 	Out (f, "%dx%d (3D view %dx%d), %s\n", vid.width, vid.height,
 			r_refdef.vrect.width, r_refdef.vrect.height, QG_VideoInfo ());
+#endif
 	if (!wqp_phases)
 		Out (f, "(phase timers off: run with -prof for the breakdown)\n");
 	else

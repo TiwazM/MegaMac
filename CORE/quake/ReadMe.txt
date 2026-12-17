@@ -1,8 +1,13 @@
-MegaMac Quake
+MegaMac Quake 1.0
 
 Drag the folder "Quake" from the CD to a hard disk and open Quake there. (It also
 runs from the CD, but then it cannot save games or settings.) It needs a 68040 with
 its FPU, a screen with 256 colors (it switches by itself) and 22 MB of memory (36 MB are better).
+
+The game data is id's and not on the release's CD: put your pak0.pak (the shareware
+or the full version's) and, of the full version, pak1.pak into the folder "id1" inside
+"Quake". On a MegaMac: copy them onto the SD card, then to the Mac with the SD Card
+Tool from the MegaMac tools CD.
 
 Keys (Options > Customize controls changes them)
   W A S D or the arrow keys   move, strafe / turn
@@ -19,6 +24,9 @@ Keys (Options > Customize controls changes them)
 Speed
   Options > Video Options: "Doubled" fills the screen, "Actual size" is faster.
   Options > Screen size makes the view smaller, which helps most.
+  Options > Video Options, L: half the lines - the 3D view is drawn in every second
+  line (the others repeat it, or stay black), about a quarter more frames. In the
+  console: r_halflines 1 (repeated), 2 (black), 0 (off); it is saved with the settings.
   Options > Show Frame Rate.
   d_mipscale 1.4 in the console: coarser textures, a little faster (1 = normal).
   In the console, "bench" runs demo1 with a time table; it ends up in the file

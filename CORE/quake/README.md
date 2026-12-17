@@ -12,6 +12,11 @@ It needs your own Quake data: `pak0.pak` (and `pak1.pak` of the registered versi
 - `build.sh`: `vasmm68k_mot` on this computer, Retro68 in Docker (`ghcr.io/autc04/retro68`),
   hfsutils for the CD image. `build.sh cd <folder with the paks>` also
   makes `megamac-quake.iso` for the core's CD: line (not in git).
+- `release.sh 1.0`: a release from the committed sources - a clean build, then in
+  `build/release` the CD image without id's data (`MegaMacQuake-1.0.iso`, 2 MB: the folder
+  Quake with the game, "Read Me" and an empty id1), the MacBinary and `SHA256SUMS`. It stops
+  when the version in `mac_quake.h`, `mac_engine.h`, `quake.r`'s 'vers' and `ReadMe.txt`
+  disagree. The version also opens the log and `profile.txt`.
 
 ## Why not the old 68k port
 
@@ -201,6 +206,30 @@ off (+4.3 ms: the spans write the whole z-buffer), every model subdivided (+6.4)
 Left on the models: a one-pass rasteriser (left edge, right edge and pixels in one loop instead
 of span packages) ~1 ms, the box test in integers ~1 ms. The rest of the frame is the world, whose
 spans wait mostly for texels (~5 clocks a texel on top of the loop).
+
+## Half lines (2026-12-17)
+
+`r_halflines 1` (or L in Options > Video Options) renders the 3D view half as high, into every
+second line, as Duke Nukem 3D's "do not render odd lines" did on 68k Macs: the work is saved, not
+hidden. id's interleaved view for LCD shutter glasses (`lcd_x`) had the parts: `V_RenderView`
+doubles `vid.rowbytes` and halves `vid.aspect` around `R_RenderView`, and `R_ViewChanged` halves
+the view while `r_vshift` is set, so the projection, the frustum and every drawer (the assembly
+reads `screenwidth` and `d_scantable`) work on 320x76 with pixels twice as tall. Then
+`QG_HalfLines` fills the odd lines before the status bar and the menus are drawn over the view:
+the blitter copies the line above (`r_halflines 1`) or fills them black (`2`); without a blitter
+the CPU does. Fixed on the way: the sky (`D_Sky_uv_To_st` takes the row as a screen line), the
+underwater warp (`D_WarpScreen` writes at the real row length and stretches the half view over
+every line, so it needs no fill), particles (half their rows, rounded up, so they stay square),
+and the models take the same paths as at full height (`res_scale`). The mip levels are the same
+(they follow `xscale`), so is the surface cache. Off, demo1's CRC is round 3's.
+
+Replay on the current RTL, six demo1 frames: 121.4 -> 94.9 ms, -22 % (-19..-25 % a frame).
+
+**On the board (0.4-pre1, desktop 640x480), demo1: 112.4 -> 89.3 ms, 8.9 -> 11.2 fps.** In ms a frame:
+spans, z, sky and water 37.1 -> 22.3, edge sort + span generation 9.5 -> 5.0, alias models
+10.6 -> 8.5, the gun 6.5 -> 5.2, surface cache 8.6 -> 7.9; world BSP + edges 19.2 -> 19.1 (its work
+is per edge, not per line). The fill of the odd lines is the 0.8 ms more in "2D" (2.1 -> 2.9).
+Black lines (`r_halflines 2`, a blitter fill instead of a copy) run at the same speed.
 
 ## Cycle counts (tb_move16, warm caches, 42 MHz)
 

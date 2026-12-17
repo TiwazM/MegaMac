@@ -121,6 +121,12 @@ cvar_t	r_timegraph = {"r_timegraph","0"};
 cvar_t	r_graphheight = {"r_graphheight","10"};
 cvar_t	r_clearcolor = {"r_clearcolor","2"};
 cvar_t	r_waterwarp = {"r_waterwarp","1"};
+#if MEGAMAC
+// MegaMac: render only every second line of the view (1: the odd lines copy the line above,
+// 2: they are black); view.c renders the view half as high with r_vshift set
+cvar_t	r_halflines = {"r_halflines","0", true};
+int		r_vshift;
+#endif
 cvar_t	r_fullbright = {"r_fullbright","0"};
 cvar_t	r_drawentities = {"r_drawentities","1"};
 cvar_t	r_drawviewmodel = {"r_drawviewmodel","1"};
@@ -201,6 +207,9 @@ void R_Init (void)
 	Cvar_RegisterVariable (&r_ambient);
 	Cvar_RegisterVariable (&r_clearcolor);
 	Cvar_RegisterVariable (&r_waterwarp);
+#if MEGAMAC
+	Cvar_RegisterVariable (&r_halflines);
+#endif
 	Cvar_RegisterVariable (&r_fullbright);
 	Cvar_RegisterVariable (&r_drawentities);
 	Cvar_RegisterVariable (&r_drawviewmodel);
@@ -369,6 +378,13 @@ void R_ViewChanged (vrect_t *pvrect, int lineadj, float aspect)
 	r_viewchanged = true;
 
 	R_SetVrect (pvrect, &r_refdef.vrect, lineadj);
+#if MEGAMAC
+	if (r_vshift)	// r_halflines: the view in the even lines (V_RenderView doubles rowbytes)
+	{
+		r_refdef.vrect.y >>= 1;
+		r_refdef.vrect.height >>= 1;
+	}
+#endif
 
 	r_refdef.horizontalFieldOfView = 2.0 * tan (r_refdef.fov_x/360*M_PI);
 	r_refdef.fvrectx = (float)r_refdef.vrect.x;
@@ -456,7 +472,11 @@ void R_ViewChanged (vrect_t *pvrect, int lineadj, float aspect)
 	for (i=0 ; i<4 ; i++)
 		VectorNormalize (screenedge[i].normal);
 
+#if MEGAMAC	// r_halflines: the models take the same paths as at the full height
+	res_scale = sqrt ((double)(r_refdef.vrect.width * (r_refdef.vrect.height << r_vshift)) /
+#else
 	res_scale = sqrt ((double)(r_refdef.vrect.width * r_refdef.vrect.height) /
+#endif
 			          (320.0 * 152.0)) *
 			(2.0 / r_refdef.horizontalFieldOfView);
 	r_aliastransition = r_aliastransbase.value * res_scale;

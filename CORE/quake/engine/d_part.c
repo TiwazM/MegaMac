@@ -95,6 +95,15 @@ void D_ProjectParticle (particle_t *pparticle)
 D_DrawParticle
 ==============
 */
+#if MEGAMAC
+// r_halflines: a row of the view is two lines of the screen, so a particle gets half its
+// rows (rounded up) and stays square
+extern int	r_vshift;
+#define PROWS(n)	((((n) << d_y_aspect_shift) + r_vshift) >> r_vshift)
+#else
+#define PROWS(n)	((n) << d_y_aspect_shift)
+#endif
+
 void D_DrawParticle (particle_t *pparticle)
 {
 	byte	*pdest;
@@ -125,7 +134,7 @@ void D_DrawParticle (particle_t *pparticle)
 		unsigned short	*pd = (unsigned short *)d_viewbuffer + d_scantable[v] + u;
 		unsigned short	c = d_8to16table[(int)pparticle->color & 255];	// a float here
 
-		for (count = pix << d_y_aspect_shift ; count ; count--, pz += d_zwidth, pd += screenwidth)
+		for (count = PROWS (pix) ; count ; count--, pz += d_zwidth, pd += screenwidth)
 		{
 			for (i=0 ; i<pix ; i++)
 			{
@@ -142,7 +151,7 @@ void D_DrawParticle (particle_t *pparticle)
 	switch (pix)
 	{
 	case 1:
-		count = 1 << d_y_aspect_shift;
+		count = PROWS (1);
 
 		for ( ; count ; count--, pz += d_zwidth, pdest += screenwidth)
 		{
@@ -155,7 +164,7 @@ void D_DrawParticle (particle_t *pparticle)
 		break;
 
 	case 2:
-		count = 2 << d_y_aspect_shift;
+		count = PROWS (2);
 
 		for ( ; count ; count--, pz += d_zwidth, pdest += screenwidth)
 		{
@@ -174,7 +183,7 @@ void D_DrawParticle (particle_t *pparticle)
 		break;
 
 	case 3:
-		count = 3 << d_y_aspect_shift;
+		count = PROWS (3);
 
 		for ( ; count ; count--, pz += d_zwidth, pdest += screenwidth)
 		{
@@ -199,7 +208,7 @@ void D_DrawParticle (particle_t *pparticle)
 		break;
 
 	case 4:
-		count = 4 << d_y_aspect_shift;
+		count = PROWS (4);
 
 		for ( ; count ; count--, pz += d_zwidth, pdest += screenwidth)
 		{
@@ -230,7 +239,7 @@ void D_DrawParticle (particle_t *pparticle)
 		break;
 
 	default:
-		count = pix << d_y_aspect_shift;
+		count = PROWS (pix);
 
 		for ( ; count ; count--, pz += d_zwidth, pdest += screenwidth)
 		{

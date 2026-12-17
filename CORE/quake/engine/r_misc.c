@@ -379,6 +379,11 @@ void R_SetupFrame (void)
 	int				edgecount;
 	vrect_t			vrect;
 	float			w, h;
+#if MEGAMAC
+	extern int		r_vshift;
+	static int		vshiftlast;
+	int				vshiftnew;
+#endif
 
 // don't allow cheats in multiplayer
 	if (cl.maxclients > 1)
@@ -448,7 +453,15 @@ r_refdef.viewangles[2]=    0;
 	r_dowarpold = r_dowarp;
 	r_dowarp = r_waterwarp.value && (r_viewleaf->contents <= CONTENTS_WATER);
 
+#if MEGAMAC
+	// r_halflines: V_RenderView halves the view and restores it around R_RenderView, so the
+	// view is worked out again in every halved frame and in the first one after
+	vshiftnew = r_vshift || vshiftlast;
+	vshiftlast = r_vshift;
+	if ((r_dowarp != r_dowarpold) || r_viewchanged || lcd_x.value || vshiftnew)
+#else
 	if ((r_dowarp != r_dowarpold) || r_viewchanged || lcd_x.value)
+#endif
 	{
 		if (r_dowarp)
 		{

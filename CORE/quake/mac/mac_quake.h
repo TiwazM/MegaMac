@@ -3,6 +3,7 @@
  * meet in one file. */
 #ifndef MAC_QUAKE_H
 #define MAC_QUAKE_H
+#define MMQ_VERSION "1.0"      /* also in mac_engine.h and quake.r's 'vers' (release.sh checks) */
 
 #include "quakegeneric.h"
 

@@ -35,6 +35,15 @@ void D_DrawTurbulent8Span (void);
 void D_DrawTurbulentRGBSpan (void);
 
 
+#if MEGAMAC
+// r_halflines: the warp runs inside R_RenderView, where vid.rowbytes is doubled; it stretches
+// the half-high view over every line of the screen
+extern int	r_vshift;
+#define D_WARPROW	(vid.rowbytes >> r_vshift)
+#else
+#define D_WARPROW	vid.rowbytes
+#endif
+
 /*
 =============
 D_WarpScreen
@@ -79,13 +88,13 @@ void D_WarpScreen (void)
 	// pixels from a byte pointer: twice its offset is the row's address)
 	if (r_pixbytes == 2)
 	{
-		unsigned short	*dest16 = (unsigned short *)vid.buffer + scr_vrect.y * vid.rowbytes + scr_vrect.x;
+		unsigned short	*dest16 = (unsigned short *)vid.buffer + scr_vrect.y * D_WARPROW + scr_vrect.x;
 		unsigned short	**row16;
 
 		for (v=0 ; v<scr_vrect.height+AMP2*2 ; v++)
 			rowptr[v] = d_viewbuffer + (rowptr[v] - d_viewbuffer) * 2;
 
-		for (v=0 ; v<scr_vrect.height ; v++, dest16 += vid.rowbytes)
+		for (v=0 ; v<scr_vrect.height ; v++, dest16 += D_WARPROW)
 		{
 			col = &column[turb[v]];
 			row16 = (unsigned short **)&rowptr[v];
@@ -101,9 +110,9 @@ void D_WarpScreen (void)
 		return;
 	}
 
-	dest = vid.buffer + scr_vrect.y * vid.rowbytes + scr_vrect.x;
+	dest = vid.buffer + scr_vrect.y * D_WARPROW + scr_vrect.x;
 
-	for (v=0 ; v<scr_vrect.height ; v++, dest += vid.rowbytes)
+	for (v=0 ; v<scr_vrect.height ; v++, dest += D_WARPROW)
 	{
 		col = &column[turb[v]];
 		row = &rowptr[v];

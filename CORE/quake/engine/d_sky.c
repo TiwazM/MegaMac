@@ -43,7 +43,14 @@ void D_Sky_uv_To_st (int u, int v, fixed16_t *s, fixed16_t *t)
 		temp = (float)r_refdef.vrect.height;
 
 	wu = 8192.0 * (float)(u-((int)vid.width>>1)) / temp;
+#if MEGAMAC
+	{
+		extern int	r_vshift;	// r_halflines: v counts every second line
+		wv = 8192.0 * (float)(((int)vid.height>>1)-(v << r_vshift)) / temp;
+	}
+#else
 	wv = 8192.0 * (float)(((int)vid.height>>1)-v) / temp;
+#endif
 
 	end[0] = 4096*vpn[0] + wu*vright[0] + wv*vup[0];
 	end[1] = 4096*vpn[1] + wu*vright[1] + wv*vup[1];

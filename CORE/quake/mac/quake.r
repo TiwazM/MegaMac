@@ -5,6 +5,12 @@
 #include "Finder.r"
 #include "Icons.r"
 
+resource 'vers' (1) {
+	0x01, 0x00, release, 0x00, verUS,
+	"1.0",
+	"1.0, MegaMac Quake for 68040 Macs (GPL v2)"
+};
+
 resource 'SIZE' (-1) {
 	reserved, ignoreSuspendResumeEvents, reserved, cannotBackground, needsActivateOnFGSwitch,
 	backgroundAndForeground, dontGetFrontClicks, ignoreChildDiedEvents, is32BitCompatible,

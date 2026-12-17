@@ -306,6 +306,24 @@ void *QG_DirectBuffer(int *rowbytes)
 
 void QG_WaitFrame(void)             { if (backBase && hasBlt) BltWait(); }
 
+/* r_halflines: the view was drawn into the even lines; the blitter fills the odd ones when
+   the frame is in the video memory (and is done before the status bar and the menus are drawn
+   over it), else the CPU */
+void QG_HalfLines(unsigned char *p, int rowbytes, int width, int pairs, int black)
+{
+    if (pairs <= 0 || width <= 0) return;
+    if (hasBlt && ((unsigned long)p >> 24) == (VRAM_BASE >> 24)) {
+        unsigned long o = (unsigned long)p - VRAM_BASE;
+        if (black) BltFill(o + rowbytes, 2 * rowbytes, width, pairs, 0, 1);
+        else BltCopy(o, 2 * rowbytes, o + rowbytes, 2 * rowbytes, width, pairs);
+        BltWait();
+        return;
+    }
+    for (; pairs > 0; pairs--, p += 2 * rowbytes)
+        if (black) memset(p + rowbytes, 0, width);
+        else memcpy(p + rowbytes, p, width);
+}
+
 void QG_DrawFrame(void *pixels)     { QG_DrawFrameRows(pixels, 0, modes[mode].h); }
 
 void QG_GetVideoSize(int *width, int *height)

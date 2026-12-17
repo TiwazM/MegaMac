@@ -54,51 +54,8 @@ FILTER_FILES    XOR     R8, R8
 ; The Macintosh ROM: no parsing, image type 0 (M1: any file is accepted; the
 ; loader writes the first 1 MB). The "Disk:" and "CD:" lines (M4): the image is
 ; mounted behind the SCSI target (DISK_PREP) and the Shell streams nothing.
-PREP_LOAD_IMAGE INCRB
-                MOVE    SF_VIRTUAL, R0          ; "<No disk>" chosen (BROWSE_EXTRA, 2026-12-04):
-                CMP     0, @R0                  ; the line's medium goes instead of a mount
-                RBRA    _PLI_EJECT, !Z
-                CMP     MAC_OPTM_G_DISK, R10
-                RBRA    _PLI_DISK, Z
-                CMP     MAC_OPTM_G_CD, R10
-                RBRA    _PLI_CD, Z
-                CMP     MAC_OPTM_G_FLP, R10
-                RBRA    _PLI_FLP, Z
-                CMP     MAC_OPTM_G_ROM, R10
-                RBRA    _PLI_ROM, Z
-                XOR     R8, R8
-                XOR     R9, R9
-                DECRB
-                RET
-_PLI_ROM        RSUB    MAC_HOLD, 1             ; the "ROM:" line (2026-12-11): the Macintosh held, the file into
-                RSUB    ROM_LOAD, 1             ; the SDRAM by hardware (the handle is at its end after it: the
-                RSUB    MAC_RELEASE, 1          ; Shell streams nothing), released = it boots the new ROM. A
-                DECRB                           ; mounted CD is gone after it (the load borrows engine unit 1)
-                RET
-_PLI_DISK       XOR     R9, R9                  ; unit 0: the hard disk
-_PLI_MOUNT      RSUB    DISK_PREP, 1
-                DECRB
-                RET
-_PLI_CD         RSUB    CD_PREP, 1              ; unit 1: the CD-ROM - an ISO, a raw .bin or a .cue (cue/bin, 2026-12-04)
-                DECRB
-                RET
-_PLI_FLP        RSUB    FLOP_PREP, 1            ; the floppy image (2026-11-07)
-                DECRB
-                RET
-_PLI_EJECT      CMP     MAC_OPTM_G_CD, R10
-                RBRA    _PLI_EJCD, Z
-                CMP     MAC_OPTM_G_FLP, R10
-                RBRA    _PLI_EJFLP, Z
-                XOR     R8, R8                  ; (no other line offers the entry)
-                XOR     R9, R9
-                DECRB
-                RET
-_PLI_EJCD       RSUB    DISK_EJECT, 1
-                DECRB
-                RET
-_PLI_EJFLP      RSUB    FLOP_EJECT, 1
-                DECRB
-                RET
+PREP_LOAD_IMAGE RSUB    FAR_CALL, 1             ; (bank 3, B3_PLI: the mounts and ejects, and what the
+                .DW     BANK_MAC, B3_PLI        ; settings file remembers of them, 2026-12-17)
 
 ; DISK_EJECT (2026-12-04): the "<No disk>" entry of the CD: line - the disc leaves the
 ; drive: sectors 0 (MEDIUM NOT PRESENT: the AppleCD driver's poll sees it), the engine
@@ -6163,15 +6120,15 @@ _BPS_NOROM      MOVE    1, R8                   ; M5: the CD drive is always the
                 MOVE    R0, @R8                 ; restart (mac_scsi.vhd, 2026-10-25)
                 RSUB    CFG_SIGWARN, 1          ; a settings file was reset
                 RSUB    PRAM_LOAD, 1            ; the PRAM from the card, the clock
-                MOVE    DISK_AUTO_DISK, R8
-                XOR     R9, R9
-                RSUB    DISK_AUTO, 1
+                MOVE    DISK_AUTO_DISK, R8      ; the mounts the settings file remembers, else
+                XOR     R9, R9                  ; these fixed names (MNT_START, 2026-12-17)
+                RSUB    MNT_START, 1
                 MOVE    DISK_AUTO_CD, R8
                 MOVE    1, R9
-                RSUB    DISK_AUTO, 1
+                RSUB    MNT_START, 1
                 MOVE    DISK_AUTO_FLP, R8       ; the floppy image (2026-11-07)
                 MOVE    2, R9
-                RSUB    DISK_AUTO, 1
+                RSUB    MNT_START, 1
                 MOVE    ROM_LOADED, R0
                 CMP     1, @R0
                 RBRA    _BPS_REL, !Z
@@ -6320,6 +6277,9 @@ _RC_EJ2         MOVE    R5, R8                  ; the line: not loaded, no name 
                 ADD     R5, R8
                 ADD     1, R8
                 MOVE    0, @R8
+                XOR     R8, R8                  ; the settings file: no disk (2026-12-17)
+                MOVE    R5, R9
+                RSUB    B3_MOUNT_NOTE, 1
                 MOVE    RC_STR_EJOK, R8
                 SYSCALL(puts, 1)
                 RBRA    _RC_RET, 1
@@ -6366,6 +6326,9 @@ _RC_MGO         MOVE    0, @R0
                 MOVE    R5, R9                  ; buffers (else at the next menu open: OSM_HEAP_READY)
                 ADD     1, R9
                 RSUB    DISK_AUTO_NAME, 1
+                MOVE    R6, R8                  ; and into the settings file (2026-12-17)
+                MOVE    R5, R9
+                RSUB    MNT_NOTE_PATH, 1
                 MOVE    RC_STR_MOK, R8
                 SYSCALL(puts, 1)
                 RBRA    _RC_RET, 1
@@ -6540,6 +6503,343 @@ _HCIO_H2        SUB     1, R5                   ; ~2.5 us for the words to cross
                 MOVE    @SP++, R8
                 DECRB
                 RET
+
+; ----------------------------------------------------------------------------
+; The mounts the settings file remembers (2026-12-17; Steve: "it should not be
+; fixed file names"): a mount from the menu or the remote control writes the
+; image's path into the settings file's text (M2M-UPSTREAM cfg-strings) as
+; "disk=/megamac/x.img", "cd=..", "floppy=.."; an eject (<No disk>, 'n') writes
+; "-". PREP_START mounts what the keys say - a path, nothing for "-", the old
+; fixed name (/megamac/disk.img, cd.iso, floppy.img) without the key. The path
+; of a file chosen in the browser comes from its handle (Megamiga's _PR_PATHOF:
+; the file's entry in its directory, then upwards through ".."); paths are on
+; the home card (no "SDx:"), at most 63 characters for the start-up (the name
+; buffers SER_NAMES). The text is written when the menu closes (ROSM_SAVE).
+; ----------------------------------------------------------------------------
+B3_PLI          INCRB
+                MOVE    R8, R1                  ; R1: the handle, for the note
+                MOVE    SF_VIRTUAL, R0          ; "<No disk>" chosen (BROWSE_EXTRA, 2026-12-04):
+                CMP     0, @R0                  ; the line's medium goes instead of a mount
+                RBRA    _PLI_EJECT, !Z
+                CMP     MAC_OPTM_G_DISK, R10
+                RBRA    _PLI_DISK, Z
+                CMP     MAC_OPTM_G_CD, R10
+                RBRA    _PLI_CD, Z
+                CMP     MAC_OPTM_G_FLP, R10
+                RBRA    _PLI_FLP, Z
+                CMP     MAC_OPTM_G_ROM, R10
+                RBRA    _PLI_ROM, Z
+                XOR     R8, R8
+                XOR     R9, R9
+                DECRB
+                RET
+_PLI_ROM        RSUB    MAC_HOLD, 1             ; the "ROM:" line (2026-12-11): the Macintosh held, the file into
+                RSUB    ROM_LOAD, 1             ; the SDRAM by hardware (the handle is at its end after it: the
+                RSUB    MAC_RELEASE, 1          ; Shell streams nothing), released = it boots the new ROM. A
+                DECRB                           ; mounted CD is gone after it (the load borrows engine unit 1)
+                RET
+_PLI_DISK       XOR     R9, R9                  ; unit 0: the hard disk
+                MOVE    0, R2
+                RSUB    DISK_PREP, 1
+                RBRA    _PLI_NOTE, 1
+_PLI_CD         MOVE    1, R2
+                RSUB    CD_PREP, 1              ; unit 1: the CD-ROM - an ISO, a raw .bin or a .cue (cue/bin, 2026-12-04)
+                RBRA    _PLI_NOTE, 1
+_PLI_FLP        MOVE    2, R2
+                RSUB    FLOP_PREP, 1            ; the floppy image (2026-11-07)
+_PLI_NOTE       CMP     0, R8                   ; mounted: the settings file remembers the path
+                RBRA    _PLI_RET, !Z
+                MOVE    R1, R8
+                MOVE    R2, R9
+                RSUB    B3_MOUNT_NOTE, 1
+                XOR     R8, R8
+                XOR     R9, R9
+_PLI_RET        DECRB
+                RET
+_PLI_EJECT      CMP     MAC_OPTM_G_CD, R10
+                RBRA    _PLI_EJCD, Z
+                CMP     MAC_OPTM_G_FLP, R10
+                RBRA    _PLI_EJFLP, Z
+                XOR     R8, R8                  ; (no other line offers the entry)
+                XOR     R9, R9
+                DECRB
+                RET
+_PLI_EJCD       MOVE    1, R2
+                RSUB    DISK_EJECT, 1
+                RBRA    _PLI_EJNOTE, 1
+_PLI_EJFLP      MOVE    2, R2
+                RSUB    FLOP_EJECT, 1
+_PLI_EJNOTE     CMP     0, R8                   ; ejected: the settings file remembers "no disk"
+                RBRA    _PLI_RET, !Z
+                XOR     R8, R8
+                MOVE    R2, R9
+                RSUB    B3_MOUNT_NOTE, 1
+                XOR     R8, R8
+                XOR     R9, R9
+                DECRB
+                RET
+
+MNT_K_DISK      .ASCII_W "disk"
+MNT_K_CD        .ASCII_W "cd"
+MNT_K_FLP       .ASCII_W "floppy"
+MNT_V_NONE      .ASCII_W "-"
+
+; MNT_KEY: the key of unit R9 -> R8
+MNT_KEY         MOVE    MNT_K_DISK, R8
+                CMP     0, R9
+                RBRA    _MK_RET, Z
+                MOVE    MNT_K_CD, R8
+                CMP     1, R9
+                RBRA    _MK_RET, Z
+                MOVE    MNT_K_FLP, R8
+_MK_RET         RET
+
+; B3_MOUNT_NOTE: unit R9 (0 Disk, 1 CD, 2 Floppy) got the file R8 (an open
+; handle, opened from the browser's current directory) or, R8 = 0, no medium:
+; the settings file's key. A path that cannot be made leaves the key as it is.
+; Registers preserved.
+B3_MOUNT_NOTE   SYSCALL(enter, 1)
+                MOVE    R9, R1                  ; R1: the unit
+                CMP     0, R8
+                RBRA    _MN_NONE, Z
+                RSUB    MNT_PATHOF, 1           ; MNT_PATH
+                RBRA    _MN_RET, !C
+                MOVE    MNT_PATH, R9
+                RBRA    _MN_SET, 1
+_MN_NONE        MOVE    MNT_V_NONE, R9
+_MN_SET         MOVE    R9, R2                  ; R2: the value
+                MOVE    R1, R9
+                RSUB    MNT_KEY, 1              ; R8: the unit's key
+                MOVE    R2, R9
+                RSUB    CFGS_SET, 1
+_MN_RET         SYSCALL(leave, 1)
+                RET
+
+; MNT_NOTE_PATH: unit R9 got the path R8 (the remote control's 'N'): the key.
+MNT_NOTE_PATH   SYSCALL(enter, 1)
+                MOVE    R8, R0
+                RSUB    MNT_KEY, 1
+                MOVE    R0, R9
+                RSUB    CFGS_SET, 1
+                SYSCALL(leave, 1)
+                RET
+
+; MNT_START: the start-up mount of unit R9 with the default name R8: the key's
+; path instead when the settings file has one ("-": nothing). As DISK_AUTO.
+MNT_START       SYSCALL(enter, 1)
+                MOVE    R8, R0                  ; R0: the default
+                MOVE    R9, R1                  ; R1: the unit
+                MOVE    R9, R2
+                AND     0xFFFD, SR
+                SHL     6, R2
+                ADD     SER_NAMES, R2           ; R2: the unit's name buffer
+                RSUB    MNT_KEY, 1
+                MOVE    R2, R9
+                MOVE    SER_NAME_LEN, R10
+                RSUB    CFGS_GET, 1
+                RBRA    _MS_DEF, !C             ; no key: the fixed name
+                CMP     0, @R2
+                RBRA    _MS_DEF, Z              ; (an empty value: as none)
+                CMP     0x002D, @R2             ; "-": nothing mounted
+                RBRA    _MS_PATH, !Z
+                MOVE    R2, R3
+                ADD     1, R3
+                CMP     0, @R3
+                RBRA    _MS_RET, Z
+_MS_PATH        MOVE    R2, R8
+                MOVE    R1, R9
+                RSUB    DISK_AUTO, 1
+                RBRA    _MS_RET, 1
+_MS_DEF         MOVE    R0, R8
+                MOVE    R1, R9
+                RSUB    DISK_AUTO, 1
+_MS_RET         SYSCALL(leave, 1)
+                RET
+
+; MNT_PATHOF (Megamiga's _PR_PATHOF, without the card): the path of the file
+; handle R8 (opened through its device handle from the current directory of
+; that, FDH_EA set by FAT32$FILE_OPEN) -> MNT_PATH ("/megamac/x.img"), C=1;
+; C=0 if it cannot be found or is longer than 127 characters. The names come
+; from directory listings (MNT_FDH as the directory handle, SHR_DE as the
+; entry): the file's own entry, then upwards through ".." - each directory by
+; its cluster in its parent. All registers preserved.
+MNT_PATHOF      SYSCALL(enter, 1)
+                MOVE    R8, R7                  ; R7: the file handle
+                MOVE    MNT_DEVP, R6            ; its device handle
+                MOVE    @R7, @R6                ; (FAT32$FDH_DEVICE = 0)
+                MOVE    @R6, R6
+                ADD     FAT32$DEV_AD_1STCLUS_LO, R6
+                MOVE    @R6++, R0               ; R1:R0: the current directory
+                MOVE    @R6, R1                 ; (restored at the end)
+                MOVE    R0, R2                  ; R3:R2: the directory now
+                MOVE    R1, R3
+                MOVE    MNT_PATH, R4            ; R4: the path, built from
+                ADD     127, R4                 ; the end backwards
+                MOVE    0, @R4
+
+                ; the file's own name: the entry at its address
+                RSUB    _MP_OPEN, 1
+                RBRA    _MP_FAIL, !C
+_MP_FL          RSUB    _MP_NEXT, 1
+                RBRA    _MP_FAIL, !C
+                MOVE    MNT_FDH, R8             ; its address (behind its
+                ADD     FAT32$FDH_CLUSTER_LO, R8 ; short name slot)
+                MOVE    R7, R9
+                ADD     FAT32$FDH_EA_CL_LO, R9
+                CMP     @R8++, @R9++
+                RBRA    _MP_FL, !Z
+                CMP     @R8++, @R9++
+                RBRA    _MP_FL, !Z
+                MOVE    @R8++, R10              ; sector << 4 | slot
+                AND     0xFFFD, SR
+                SHL     4, R10
+                MOVE    @R8, R11
+                SUB     32, R11
+                SHR     5, R11
+                AND     0x000F, R11
+                OR      R11, R10
+                CMP     @R9, R10
+                RBRA    _MP_FL, !Z
+                RSUB    _MP_PUT, 1
+                RBRA    _MP_FAIL, !C
+
+                ; the directories up to the root
+_MP_UP          MOVE    MNT_DEVP, R8
+                MOVE    @R8, R8
+                ADD     FAT32$DEV_RD_1STCLUS_LO, R8
+                CMP     @R8++, R2
+                RBRA    _MP_PAR, !Z
+                CMP     @R8, R3
+                RBRA    _MP_DONE, Z
+_MP_PAR         RSUB    _MP_OPEN, 1             ; its parent: ".."
+                RBRA    _MP_FAIL, !C
+_MP_DD          RSUB    _MP_NEXT, 1
+                RBRA    _MP_FAIL, !C
+                MOVE    SHR_DE, R8
+                CMP     0x002E, @R8++
+                RBRA    _MP_DD, !Z
+                CMP     0x002E, @R8++
+                RBRA    _MP_DD, !Z
+                CMP     0, @R8
+                RBRA    _MP_DD, !Z
+                MOVE    R2, R5                  ; R6:R5: the directory
+                MOVE    R3, R6
+                MOVE    SHR_DE, R8
+                ADD     FAT32$DE_CLUS_LO, R8
+                MOVE    @R8++, R2               ; the parent (0: the root)
+                MOVE    @R8, R3
+                MOVE    R2, R8
+                OR      R3, R8
+                RBRA    _MP_P1, !Z
+                MOVE    MNT_DEVP, R8
+                MOVE    @R8, R8
+                ADD     FAT32$DEV_RD_1STCLUS_LO, R8
+                MOVE    @R8++, R2
+                MOVE    @R8, R3
+_MP_P1          RSUB    _MP_OPEN, 1             ; the directory's name in it
+                RBRA    _MP_FAIL, !C
+_MP_DN          RSUB    _MP_NEXT, 1
+                RBRA    _MP_FAIL, !C
+                MOVE    SHR_DE, R8
+                ADD     FAT32$DE_ATTRIB, R8
+                MOVE    @R8, R9
+                AND     FAT32$FA_DIR, R9
+                RBRA    _MP_DN, Z
+                MOVE    SHR_DE, R8
+                ADD     FAT32$DE_CLUS_LO, R8
+                CMP     @R8++, R5
+                RBRA    _MP_DN, !Z
+                CMP     @R8, R6
+                RBRA    _MP_DN, !Z
+                RSUB    _MP_PUT, 1
+                RBRA    _MP_FAIL, !C
+                RBRA    _MP_UP, 1
+
+                ; done: the path to the start of MNT_PATH
+_MP_DONE        MOVE    MNT_PATH, R8
+_MP_MV          MOVE    @R4++, R9
+                MOVE    R9, @R8++
+                CMP     0, R9
+                RBRA    _MP_MV, !Z
+                RSUB    _MP_END, 1
+                SYSCALL(leave, 1)
+                OR      0x0004, SR              ; C=1
+                RET
+_MP_FAIL        RSUB    _MP_END, 1
+                SYSCALL(leave, 1)
+                AND     0xFFFB, SR              ; C=0
+                RET
+
+; _MP_OPEN: the directory R3:R2 (caller's bank) as the current directory of
+; the device MNT_DEVP, open in MNT_FDH. C=1 if OK. R8..R12 used.
+_MP_OPEN        MOVE    MNT_DEVP, R8
+                MOVE    @R8, R8
+                ADD     FAT32$DEV_AD_1STCLUS_LO, R8
+                MOVE    R2, @R8++
+                MOVE    R3, @R8
+                MOVE    MNT_DEVP, R8
+                MOVE    @R8, R8
+                MOVE    MNT_FDH, R9
+                RSUB    FAT32$DIR_OPEN, 1
+                CMP     0, R9
+                RBRA    _MPO_NO, !Z
+                OR      0x0004, SR
+                RET
+_MPO_NO         AND     0xFFFB, SR
+                RET
+
+; _MP_NEXT: the next entry (also hidden ones) -> SHR_DE. C=1 if there is one.
+; R8..R12 used.
+_MP_NEXT        MOVE    MNT_FDH, R8
+                MOVE    SHR_DE, R9
+                MOVE    FAT32$FA_ALL, R10
+                RSUB    FAT32$DIR_LIST, 1
+                CMP     0, R11
+                RBRA    _MPN_NO, !Z
+                CMP     0, R10
+                RBRA    _MPN_NO, Z
+                OR      0x0004, SR
+                RET
+_MPN_NO         AND     0xFFFB, SR
+                RET
+
+; _MP_PUT: "/" and the name in SHR_DE in front of the path at R4 (caller's
+; bank). C=0 if it does not fit. R8..R10 used.
+_MP_PUT         MOVE    SHR_DE, R8
+                SYSCALL(strlen, 1)              ; R9: its length
+                MOVE    R4, R10                 ; room: R4 - MNT_PATH - 1
+                SUB     MNT_PATH, R10
+                SUB     1, R10
+                CMP     R9, R10
+                RBRA    _MPP_NO, N              ; (R9 > R10)
+                SUB     R9, R4
+                MOVE    R4, R10
+                MOVE    SHR_DE, R8
+_MPP_C          CMP     0, @R8
+                RBRA    _MPP_E, Z
+                MOVE    @R8++, @R10++
+                RBRA    _MPP_C, 1
+_MPP_E          SUB     1, R4
+                MOVE    0x002F, @R4
+                OR      0x0004, SR
+                RET
+_MPP_NO         AND     0xFFFB, SR
+                RET
+
+; _MP_END: the current directory of MNT_DEVP back to R1:R0 (caller's bank);
+; the sector buffer is nobody's if MNT_FDH has it. R8, R9 used.
+_MP_END         MOVE    MNT_DEVP, R8
+                MOVE    @R8, R8
+                ADD     FAT32$DEV_AD_1STCLUS_LO, R8
+                MOVE    R0, @R8++
+                MOVE    R1, @R8
+                MOVE    MNT_DEVP, R8
+                MOVE    @R8, R8
+                ADD     FAT32$DEV_BUFFERED_FDH, R8
+                CMP     MNT_FDH, @R8
+                RBRA    _MPE_RET, !Z
+                MOVE    0, @R8
+_MPE_RET        RET
 
 ; ----------------------------------------------------------------------------
 ; B3_AS_RDSEC (2026-12-17): the ATA server's sector for the CPU - zeros, the driverless
@@ -7447,6 +7747,9 @@ FLP_DDBLK       .BLOCK 2                        ; that driver: block (lo, hi), b
 FLP_DDSIZE      .BLOCK 1
 FLP_DDTYPE      .BLOCK 1
 FLP_DRVPM       .BLOCK 1
+MNT_PATH        .BLOCK 128                      ; the remembered mounts (2026-12-17): a path being made
+MNT_FDH         .BLOCK FAT32$FDH_STRUCT_SIZE    ; MNT_PATHOF's directory handle
+MNT_DEVP        .BLOCK 1                        ; and the device handle
 CD_RAW          .BLOCK 1                        ; cue/bin (2026-12-04): the CD image's sector kind (SCSI_RAW)
 CD_RBASE        .BLOCK 2                        ; and the byte of its block 0 (lo, hi): CD_PREP -> DISK_PREP
 CD_FDH          .BLOCK 15                       ; a cue's FILE: its handle (FAT32$FDH_STRUCT_SIZE; static, hard rule 11)

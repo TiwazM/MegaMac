@@ -8627,3 +8627,28 @@ drive 4 line reads 1,300,456 blocks (dQDrvSz 55272, dQDrvSz2 19), all 16 File Ma
 runs on M9-toc-R6 (Steve, 22:40: the Ouija-board "Choose a Game Option" screen, the game's movies playing from
 the CD image).** The units: 3880 x 512 = 1,986,560 = 970 x 2048 (Steve caught the
 15,520 of an earlier note - that was 3880 x 4, the wrong way round).
+
+### 2026-12-17 (night): the floppy boots - A/UX's kernel runs and panics
+
+**The bootable floppy target (firmware only, commits 10019dc + 7fc4ee9, patched into M9-toc-R6):** the floppy's 128
+virtual blocks carry a synthetic driver descriptor, a three-entry partition map and the Disk: image's own
+Apple_Driver43 (the 2026-11-07 code brought back from aac8054 into bank 3, for BOOTING; the driver looked up at the
+first virtual block after a Disk: mount, FLP_DRVOK; a driverless disk leaves zeros). First board run: the "?" on
+EVERY target - the ROM spinning on the 53C96's status register in the command phase, 82 ms timeouts: the far-call
+stub sat inline in the ROM's `_AS_RDSEC`, and `FAR_CALL` returns by popping the stack, which for a stub reached by
+a branch is `ATA_STEP`'s return - the sector server left without `ATA_COMMIT`, the board stayed busy, every SCSI
+command after it stalled. As a stub subroutine (`AS_RDSEC_B3`) it works: **the ROM loaded the driver for ID 1 and
+mounted the floppy at boot through it** ("Installation Boot Disk" on the 7.6.1 desktop, the Finder rebuilding its
+desktop file: the ROM's driver, no extension). The ROM still booted the hard disk: the PRAM startup device comes
+first, the scan order only after it fails. **Startup Disk set to the floppy + a restart booted the floppy's System
+7.0.1 + Enabler 040, A/UX Startup launched ("Welcome to The Apple Workgroup Server 95 - Launching..."), the A/UX
+3.0.1 kernel ran on the island and panicked:** `Kernel bus error vaddr = 0x22902F59 physaddr = 0xFFFFFFFF ireg = 0x0
+fcode = 0x5 pc = 0x1001D36A sr = 0x2700 up->u_procp = 0x0 pid = 7012 exec = ''`, `panic: kernel memory management
+error` - a supervisor data access at an odd address with no translation, in early kernel init (no process yet).
+Next: the kernel from the CD's root slice, the code at 0x1001D36A (what it probes: RAM sizing by bus error, a TTR
+I/O window, the page-table layout the ROM never uses). Lessons of the evening: the Finder's restart EJECTS an
+extension-mounted floppy (the START STOP in the log), so "mount, then restart" never shows the ROM a floppy - a
+ROM-mounted one survives; the firmware's `r` clears the ring and the `e` flag (re-arm after it); the start-up
+mounts are FIXED names (/megamac/disk.img, cd.iso, floppy.img) - Steve: "it should not be fixed file names" =
+remember the last mounts in the settings file (cfg-strings), with the boot order, for 0.5. The A/UX install CD
+(`.toast`, an Apple_Driver + "A/UX CDInstall" with a System Folder) is ROM-bootable as is, untried.

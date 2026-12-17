@@ -8666,3 +8666,23 @@ file's entry in its directory, then upwards through `..`); `PREP_LOAD_IMAGE`'s b
 followed at once by a power cycle is not remembered. **Board-confirmed 02:00: the Disk: line comes back with
 `disk aux.img` after a long press of the reset button (the core's firmware restart), which it never did before.**
 Limits: start-up paths of at most 63 characters (SER_NAMES), the home card only.
+
+### 2026-12-17 (02:30-04:00): the A/UX panic = a bit-field through a memory-indirect address hit the pointer
+
+The kernel (`/unix` from the install CD's UFS root slice, read with a 60-line 4.3BSD UFS reader in Python; COFF
+with 5856 symbols: pstart at 0x54000 physical, .text 0x10000000, .data 0x11000000, .bss 0x12000000) panicked in
+`memreg_alloc+1A`: it walks the memory-region descriptor list from `pfdat_desc` (.data) and the first node was
+0x22902F3C. The nodes are `on_board_desc` in .bss (4 x 38 bytes), linked by `memregadd`, called from pstart's
+`vadrspace` once per RAM bank; right before each call vadrspace sets four flag bits of the node with
+`bfins d0,([-8,a6],$1c){9:1}`, `{4:4}`, `{8:1}`, `{0:4}` - the node pointer kept in the frame at -8(a6), a
+MEMORY-INDIRECT destination. On the island (`move16_asm/auxbf.s` on tb_dmastress, the misalign.s machine setup):
+a bitfield through `([bd,An],od)` read and wrote the POINTER's bytes, not the node's - after the four inserts
+-8(a6) read 0xF1C3A900 instead of 0x0003A900 and the node's field stayed 0; a plain `move.l` through the same
+indirect <ea> was right, so was a bitfield on `$1c(a0)`. Cause: `ap040_ea_fetch.v`'s `bf_addr` was
+`eac_i.dst_ea + off/8` = the address BEFORE the indirection; now `d_addr_now` (after the pointer read; the reads
+keep their order, the pointer first) - the probes and the full test green, `t_bitfield_mmu` of the upstream
+suite never had a memory-indirect field. In A/UX the corrupted pointer went into memregadd as the node, the
+list head followed it into the void. (The exact 0x22902F3C is the chain of four iterations on an already bent
+pointer; not reproduced bit for bit, not needed.) Lesson: Mac OS and the ROM never use memory-indirect
+addressing with bit fields; a Unix kernel compiled by Apple's C compiler does. Build M9-bf-R6 incremental from
+M9-toc-R6; the battery (upstream, misalign, dmastress, funimp, rand) running.

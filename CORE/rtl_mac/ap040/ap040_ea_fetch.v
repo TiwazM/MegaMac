@@ -515,7 +515,12 @@ wire        bf_mem  = is_bf && (i.dst.kind == EK_MEM);
 wire [31:0] bf_off  = (i.reg_c != R_NONE) ? rd_c : {27'd0, i.ext[10:6]};
 wire  [4:0] bf_w5   = (i.reg_d != R_NONE) ? rd_d[4:0] : i.ext[4:0];
 wire  [5:0] bf_w    = (bf_w5 == 5'd0) ? 6'd32 : {1'b0, bf_w5};
-wire [31:0] bf_addr = eac_i.dst_ea + {{3{bf_off[31]}}, bf_off[31:3]};
+// (MegaMac 2026-12-17, A/UX) the field's byte is at the DESTINATION address: after the
+// memory-indirect pointer read when the <ea> is ([bd,An],od) - d_addr_now below; before,
+// eac_i.dst_ea put a bitfield through a memory-indirect <ea> onto the POINTER's bytes
+// (A/UX 3.0.1's vadrspace: `bfins d0,([-8,a6],$1c){9:1}` set bits of its node pointer,
+// the kernel's memory-region list went into the void, "kernel memory management error").
+// bf_addr is defined below d_addr_now; the reads keep their order (the pointer first).
 wire  [6:0] bf_bits = {4'd0, bf_off[2:0]} + {1'b0, bf_w} + 7'd7;
 wire  [2:0] bf_n    = bf_bits[5:3];               // 1..5 bytes
 wire        bf_modify = (i.alu[2:0] == 3'd2) || (i.alu[2:0] == 3'd4) || (i.alu[2:0] == 3'd6) || (i.alu[2:0] == 3'd7);
@@ -601,6 +606,7 @@ wire [31:0] s_addr_now = done_smi ? s_addr : eac_i.src_ea;
 wire [31:0] d_addr_now = done_dmi ? d_addr :
                          (i.cls == CL_CHK2) ? s_addr_now + ((i.size == SZ_B) ? 32'd1 : (i.size == SZ_W) ? 32'd2 : 32'd4) :
                          eac_i.dst_ea;
+wire [31:0] bf_addr    = d_addr_now + {{3{bf_off[31]}}, bf_off[31:3]};   // (the field's first byte, see the bitfields above)
 
 // next read the instruction needs: {valid, tag, addr, size}
 // (RDQ) a read already issued and not yet captured (ismi .. idld) is skipped; a pointer read

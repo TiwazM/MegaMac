@@ -29,3 +29,11 @@ if [ -n "$1" ]; then run "$@"; exit; fi
 for c in "4 +nodma" "4 +noirq" "4" "2 +nodma" "2 +noirq" "2"; do set -- $c
 	echo "== stack $1 mod 4 ${2:-, DMA + interrupts}"; run "$@"
 done
+# the directed programs on the same bench (misalign.s/misalign_nc.s: every misaligned access, 2026-10-30;
+# auxbf.s: a bitfield through a memory-indirect <ea> and the list head at 2 mod 4, A/UX 2026-12-17)
+( cd move16_asm && for p in misalign misalign_nc auxbf; do vasmm68k_mot -Fbin -m68040 -no-opt -quiet -o $p.bin $p.s && python3 -c "
+d = open('$p.bin', 'rb').read(); d += bytes(-len(d) % 4)
+open('$p.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') for i in range(0, len(d), 4)) + '\n')"; done )
+for p in misalign misalign_nc auxbf; do
+	echo "== $p"; timeout 900 vvp work/tb_dmastress.vvp +hex=move16_asm/$p.hex +nodma +noirq +tmo=400 | grep -E "^PASS|^FAIL" | head -2
+done

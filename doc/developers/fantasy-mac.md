@@ -8686,3 +8686,19 @@ list head followed it into the void. (The exact 0x22902F3C is the chain of four 
 pointer; not reproduced bit for bit, not needed.) Lesson: Mac OS and the ROM never use memory-indirect
 addressing with bit fields; a Unix kernel compiled by Apple's C compiler does. Build M9-bf-R6 incremental from
 M9-toc-R6; the battery (upstream, misalign, dmastress, funimp, rand) running.
+
+### 2026-12-22: A/UX 3.0.1 installs and boots on M9-bf-R6
+
+M9-bf-R6 (the bit-field fix, incremental from M9-toc-R6 at +0.049, 87.4k LUTs; the battery green: upstream 86/86,
+misalign, dmastress 6/6, funimp 6/6, rand 4 seeds) on the board: with `floppy=aux-boot.img` remembered the ROM
+booted the Installation Boot Disk by itself, A/UX Installation asked for the CD (Steve mounted the .toast), Easy
+Install: "Initializing file systems" = the kernel's own SCSI driver doing newfs on the disk image (read 16 sectors,
+write 16, 4 ms apart, the LBA advancing at ~2 MB/s - the drive LED solid the whole time, which looked like a hang:
+a blinker is on the list), then the copy from the CD, then **A/UX booted from the disk: `/etc/sysinitrc: system
+initialization`, `A/UX 3.0.1`, `Today is: Tue Dec 22 13:55:00 PST 2026` (the RTC read right, the zone the default),
+`Swap device = 0x1f01`, `/dev/dsk/c0d0s0: filesystem state OK`, the kernel autoconfig with `network board (id 59)
+addr <9>` = the SONIC found by A/UX's probe, "The kernel has been automatically reconfigured ... must now be
+rebooted"** (normal after an install). So the 68040 island, its MMU with A/UX's page tables, the 53C96 + the DMA
+path and the VIA timers carry a Unix through install and first boot. Next: the reboot into the rebuilt kernel (the
+floppy ejected in the menu first, else the ROM boots the installer again), the CommandShell, the SONIC under A/UX's
+driver, the SCC console.

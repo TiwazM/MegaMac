@@ -8775,3 +8775,6 @@ older_busy, i_rd, eac_v_use, rst_pending, irq_req}, the core adds {eaf_valid, ex
 with ` sr=XXXX iq=XXXX`. A hang with iq showing ph=0, pend=1, hold=1, go=0 and older_busy=1 says a store never
 drained (sb_busy) or an older instruction never retired (eaf/exe_valid); go=1 with no progress says the entry itself
 is refused. Elaboration OK; tb_dmastress rebuilt with the ports passes; the firmware assembles at 32553 words.
+**Build M9-irqdbg-R6 (2026-12-22 19:20): incremental from M9-bf-R6 (`NO_REF_SYNTH=1`), +0.018 after the post-route
+phys_opt (the routed report before it says -0.101: read the physopted one), 87.6k LUTs, 187 BRAM, the four expected
+Synth 8-4767 hits. Saved with its fw/ set in `~/megamac-builds/M9-irqdbg-R6`. Not yet on the board.**

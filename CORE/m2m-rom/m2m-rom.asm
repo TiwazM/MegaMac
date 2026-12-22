@@ -1486,6 +1486,7 @@ OSM_SEL_PRE     XOR     R8, R8
 ; and every wait loop; nothing to do yet. Must preserve all registers.
 ; The serial commands (the MEGA65's USB serial port, 115200 8N1; CORE/tools/tracedump.py):
 ;   t  dump the trace ring (TRACE_DUMP)      r  reset the Macintosh (the core)
+;   q  the retired-PC ring (B3_RETRING, ret-ring 2026-12-23): the last 2048 instructions
 ;   a  record every bus cycle (the default)  v  record only $F9xxxxxx (the video board)
 ;   i  record only $50xxxxxx (the I/O slice) m  record only $00xxxxxx-$03xxxxxx (RAM)
 ;   V  record only $F980xxxx (the DAFB registers, no VRAM)
@@ -1563,6 +1564,8 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_PP, Z
                 CMP     0x0068, R1              ; 'h': 256 samples of the PC (the profiler, 2026-10-27)
                 RBRA    _HCIO_H, Z
+                CMP     0x0071, R1              ; 'q': the retired-PC ring (ret-ring, 2026-12-23, bank 3 B3_RETRING)
+                RBRA    _HCIO_Q, Z
                 CMP     0x0052, R1              ; 'R': 8 hex digits, a Macintosh byte address: 128 words of RAM
                 RBRA    _HCIO_F, Z              ;      (collected like the filters, acted on in _HCIO_HEX)
                 CMP     0x006B, R1              ; the remote control (2026-12-11, bank 3 B3_RC_CMD): 'k' a key
@@ -1593,6 +1596,8 @@ _HCIO_RC        MOVE    R8, @--SP
                 ; status words 8/9), waits for the words to cross, prints, unfreezes; the UART
                 ; paces the samples (~0.8 ms each). CORE/tools/pcprof.py sends it in a loop.
 _HCIO_H         RSUB    PCPROF, 1               ; (bank 3 B3_PCPROF since 2026-12-11: the fixed ROM is full)
+                RBRA    _HCIO_RET, 1
+_HCIO_Q         RSUB    RETRING, 1              ; 'q': the retired-PC ring, oldest first (ret-ring)
                 RBRA    _HCIO_RET, 1
 
 _HCIO_PP        MOVE    R8, @--SP
@@ -2556,6 +2561,8 @@ RC_CMD          RSUB    FAR_CALL, 1             ; a remote-control command: R9 t
                 .DW     BANK_MAC, B3_RC_CMD
 PCPROF          RSUB    FAR_CALL, 1             ; 'h': 256 samples of the PC
                 .DW     BANK_MAC, B3_PCPROF
+RETRING         RSUB    FAR_CALL, 1             ; 'q': the retired-PC ring (ret-ring, 2026-12-23)
+                .DW     BANK_MAC, B3_RETRING
 PREP_START      RSUB    FAR_CALL, 1             ; right before the core starts
                 .DW     BANK_MAC, B3_PREP_START
 #else
@@ -2565,6 +2572,7 @@ ROM_LOAD        MOVE    ROM_E_LOAD, R8          ; (a develop build has no banks:
                 RET
 RC_CMD          RET
 PCPROF          RET
+RETRING         RET
 PREP_START      XOR     R8, R8
                 XOR     R9, R9
                 RET
@@ -6496,6 +6504,70 @@ _HCIO_H2        SUB     1, R5                   ; ~2.5 us for the words to cross
                 MOVE    @SP++, R8
                 DECRB
                 RET
+
+; B3_RETRING (ret-ring, 2026-12-23): 'q' - the retired-PC ring (mac_trace window 3: 2048
+; entries, one per retired instruction, written at the CPU clock, stopped by the freeze):
+; "RET wwww" (the write pointer at the freeze = the oldest entry), the 2048 PCs oldest
+; first, 8 a line, "END". Frozen for the dump unless the ring already was (a watch's
+; freeze): then it stays frozen, so `q` then `t` reads both rings of one moment.
+; CORE/tools/pcring.py reads it. Registers preserved.
+B3_RETRING      INCRB
+                MOVE    R8, @--SP
+                MOVE    M2M$RAMROM_DEV, R0
+                MOVE    MAC_DEV_TRACE, @R0
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    1, @R1
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     5, R2                   ; status word 5, bit 2: frozen already?
+                MOVE    @R2, R7
+                AND     4, R7                   ; R7: 0 = we freeze it (and unfreeze after)
+                MOVE    M2M$RAMROM_DATA, R2
+                ADD     7, R2                   ; R2: the freeze word
+                MOVE    1, @R2
+                MOVE    64, R5
+_RR_W           SUB     1, R5                   ; the snapshot crosses (~10 us)
+                RBRA    _RR_W, !Z
+                MOVE    M2M$RAMROM_DATA, R3
+                ADD     39, R3                  ; status word 39: the ring's write pointer at the freeze
+                MOVE    @R3, R4
+                AND     0x07FF, R4              ; R4: the entry = the oldest
+                MOVE    _RR_HDR, R8
+                SYSCALL(puts, 1)
+                MOVE    R4, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+                MOVE    2048, R5                ; R5: entries left
+                MOVE    3, @R1                  ; window 3: the ring, entry n at word 2n
+_RR_L           MOVE    R4, R3
+                AND     0xFFFD, SR
+                SHL     1, R3
+                ADD     M2M$RAMROM_DATA, R3
+                MOVE    @R3++, R8               ; PC hi
+                SYSCALL(puthex, 1)
+                MOVE    @R3, R8                 ; PC lo
+                SYSCALL(puthex, 1)
+                ADD     1, R4
+                AND     0x07FF, R4
+                MOVE    R4, R6
+                AND     7, R6                   ; 8 a line (lines aligned to the ring's index)
+                RBRA    _RR_NL, Z
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                RBRA    _RR_N, 1
+_RR_NL          SYSCALL(crlf, 1)
+_RR_N           SUB     1, R5
+                RBRA    _RR_L, !Z
+                MOVE    TRACE_UEND, R8          ; "END"
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
+                CMP     0, R7
+                RBRA    _RR_X, !Z               ; it was frozen before: it stays frozen
+                MOVE    1, @R1
+                MOVE    0, @R2                  ; unfreeze
+_RR_X           MOVE    @SP++, R8
+                DECRB
+                RET
+_RR_HDR         .ASCII_W "RET "
 
 ; ----------------------------------------------------------------------------
 ; The mounts the settings file remembers (2026-12-17; Steve: "it should not be

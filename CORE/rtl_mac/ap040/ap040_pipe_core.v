@@ -126,6 +126,7 @@ module ap040_pipe_core
 	output  [4:0] dbg_ccr,
 	output [15:0] dbg_sr,
 	output [15:0] dbg_irq,      // MegaMac 2026-12-22 (irq-dbg): EA-fetch's entry terms + {eaf_valid, exe_valid, sb_busy, a level held}
+	output        dbg_ret,      // MegaMac 2026-12-23 (ret-ring): one clock per RETIRED instruction - the clock it leaves EX; its PC is dbg_ex_pc then
 
 	// memory port (BUS = 1): the reference core's mem_* contract
 	output        mem_req,
@@ -1153,5 +1154,6 @@ assign dbg_eaf_valid = eaf_valid; assign dbg_eaf_pc = eaf_o.pc;
 assign dbg_ex_valid  = exe_valid; assign dbg_ex_pc  = exe_o.pc;
 assign dbg_wb_valid  = wb_valid;  assign dbg_wb_pc  = wb_pc;
 assign dbg_irq = {eaf_dbg_irq, eaf_valid, exe_valid, sb_busy, irq_held};   // (irq-dbg)
+assign dbg_ret = ce && retire && exe_o.last;                                // (ret-ring)
 
 endmodule

@@ -200,6 +200,8 @@ module ap040_pipe_tg68k_compat
 	output        debug_fault,
 	output        debug_halted,
 	output [255:0] debug_status,
+	output         dbg_ret,        // MegaMac 2026-12-23 (ret-ring): an instruction retired this clock, its PC in dbg_ret_pc
+	output  [31:0] dbg_ret_pc,
 	output [127:0] debug_status2,
 
 	// Raw 32-bit master channel, for a wrapper that owns the bus itself
@@ -402,6 +404,8 @@ wire [31:0] fp_ia_wdata;
 wire [31:0] c_dbg_pc, c_dbg_d0, c_dbg_d1, c_dbg_d2, c_dbg_a0, c_dbg_sp, c_dbg_usp, c_dbg_isp;
 wire [15:0] c_dbg_sr;
 wire [15:0] c_dbg_irq;   // (irq-dbg)
+wire        c_dbg_ret; wire [31:0] c_dbg_expc;   // (ret-ring)
+assign dbg_ret = c_dbg_ret; assign dbg_ret_pc = c_dbg_expc;
 wire        c_dbg_halted;
 
 // The store buffer's RAM window (findings/storebuf/plan.md), asked about
@@ -494,10 +498,10 @@ ap040_pipe_core #(
 
 	.dbg_if_valid(), .dbg_if_pc(), .dbg_id_valid(), .dbg_id_pc(),
 	.dbg_eac_valid(), .dbg_eac_pc(), .dbg_eaf_valid(), .dbg_eaf_pc(),
-	.dbg_ex_valid(), .dbg_ex_pc(), .dbg_wb_valid(), .dbg_wb_pc(c_dbg_pc),
+	.dbg_ex_valid(), .dbg_ex_pc(c_dbg_expc), .dbg_wb_valid(), .dbg_wb_pc(c_dbg_pc),
 	.dbg_d0(c_dbg_d0), .dbg_d1(c_dbg_d1), .dbg_d2(c_dbg_d2), .dbg_d3(),
 	.dbg_d4(), .dbg_d5(), .dbg_d6(), .dbg_d7(),
-	.dbg_ccr(), .dbg_sr(c_dbg_sr), .dbg_irq(c_dbg_irq),
+	.dbg_ccr(), .dbg_sr(c_dbg_sr), .dbg_irq(c_dbg_irq), .dbg_ret(c_dbg_ret),
 
 	.mem_req(mem_req),
 	.mem_write(mem_write),

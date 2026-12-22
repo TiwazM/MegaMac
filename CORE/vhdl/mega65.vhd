@@ -549,6 +549,8 @@ signal main_blt_hold          : std_logic;   -- (blit-sweep) busy held until the
 signal main_cpu_pc            : std_logic_vector(31 downto 0);   -- clk_cpu domain
 signal main_cpu_sr            : std_logic_vector(15 downto 0);   -- (irq-dbg) clk_cpu domain
 signal main_cpu_irq           : std_logic_vector(15 downto 0);
+signal main_cpu_ret           : std_logic;                       -- (ret-ring) clk_cpu domain
+signal main_cpu_ret_pc        : std_logic_vector(31 downto 0);
 signal main_cpu_halted        : std_logic;                       -- clk_cpu domain
 signal main_trace_stb         : std_logic;
 signal main_trace_addr        : std_logic_vector(31 downto 0);
@@ -980,6 +982,8 @@ begin
          dbg_cpu_pc_o         => main_cpu_pc,
          dbg_cpu_sr_o         => main_cpu_sr,
          dbg_cpu_irq_o        => main_cpu_irq,
+         dbg_cpu_ret_o        => main_cpu_ret,
+         dbg_cpu_ret_pc_o     => main_cpu_ret_pc,
          dbg_cpu_halted_o     => main_cpu_halted,
          video_ce_o           => video_ce_o,
          video_ce_ovl_o       => video_ce_ovl_o,
@@ -1063,6 +1067,8 @@ begin
          halted_i       => main_cpu_halted,
          sr_i           => main_cpu_sr,
          irq_i          => main_cpu_irq,
+         ret_i          => main_cpu_ret,
+         ret_pc_i       => main_cpu_ret_pc,
          qnice_clk_i    => qnice_clk_i,
          qnice_rst_i    => qnice_rst_i,
          qnice_addr_i   => qnice_dev_addr_i,

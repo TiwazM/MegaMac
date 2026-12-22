@@ -8847,3 +8847,23 @@ reg $18 = RWP in the model's map) - the RBE bit in the ISR (0420) is that corrup
 lives at $5000A060 (a slot card's control word? the Quadra's SONIC has the RWP there) is open. Also: variant 9's
 `move.w #$2200,sr` + the pointer target `$50F3DFE0` and tb_dmastress's scratch register stay in the tree for the
 next shape.
+
+### 2026-12-23: ret-ring - the retired-PC ring for the next hang
+
+The third hang's reading could only INFER the committed stream (an uncommitted SR write, extension-word PCs in
+EX); a ring of the last retired instructions would have shown it. **ret-ring:** `ap040_pipe_core.v` exports
+`dbg_ret = ce && retire && exe_o.last` (the one advancing clock an instruction leaves EX; its PC is `exe_o.pc`
+in that clock) -> the compat (`dbg_ret`/`dbg_ret_pc`, next to debug_status) -> `ap040_island.v` -> `mac_bus.v`
+-> `main.vhd` (`dbg_cpu_ret_o`/`dbg_cpu_ret_pc_o`) -> `mega65.vhd` -> `mac_trace.vhd` `ret_i`/`ret_pc_i`.
+In mac_trace a second ring in the CPU clock domain (`p_ret`, `i_retring`: 2048 x 32, block RAM, QNICE window
+3, entry n at word 2n) takes an entry per pulse while `frozen` (synchronised into the CPU clock, `frz_s`) is
+low; the write pointer at the freeze edge (`s_rwp`, static afterwards) is status word 39 (the vector is 40
+words now). Firmware: `q` (bank 3 `B3_RETRING`) freezes the trace unless a watch already did (then it stays
+frozen: `q` then `t` = both rings of one moment), prints "RET wwww" (the oldest entry), the 2048 PCs oldest
+first, 8 a line, "END", and unfreezes if it froze. `CORE/tools/pcring.py [-n LAST] [-r] [-o raw]` fetches it
+and prints the PCs newest last with runs compressed and the index back from the newest. Fixed ROM 32566/32768
+words, bank 3 2273. ELAB R6 OK; tb_dmastress rebuilt with the new island ports (unconnected in the benches):
+variant 9 and misalign pass. Build M9-pcring-R6 incremental from M9-irqdbg-R6 (NO_REF_SYNTH=1) started 23:35.
+Reading a hang with it: `t` (the words), then `q` - with the `t` dump's `pc=` the last entries say whether the
+committed stream really stopped at 5F364 and what redirected the front end into the window; on a watch freeze,
+`q` first.

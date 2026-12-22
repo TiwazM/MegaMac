@@ -212,6 +212,8 @@ module ap040_island
 	output            dbg_halted,
 	output     [15:0] dbg_sr,       // MegaMac 2026-12-22 (irq-dbg): the SR and the interrupt-entry terms (clk_cpu)
 	output     [15:0] dbg_irq,
+	output            dbg_ret,       // MegaMac 2026-12-23 (ret-ring): an instruction retired this clock (clk_cpu), its PC
+	output     [31:0] dbg_ret_pc,
 	output reg        cache_maint
 );
 
@@ -892,7 +894,7 @@ ap040_pipe_tg68k_compat #(
 	.debug_busy(),
 	.debug_fault(),
 	.debug_halted(dbg_halted),
-	.debug_status(c_dbgs),
+	.debug_status(c_dbgs), .dbg_ret(dbg_ret), .dbg_ret_pc(dbg_ret_pc),
 	.debug_status2(),
 
 	.m_req(m_req),

@@ -175,6 +175,8 @@ entity main is
       dbg_cpu_halted_o        : out std_logic;                      -- clk_cpu domain
       dbg_cpu_sr_o            : out std_logic_vector(15 downto 0);  -- (irq-dbg, 2026-12-22) clk_cpu domain: the SR
       dbg_cpu_irq_o           : out std_logic_vector(15 downto 0);  -- and the interrupt-entry terms (trace words 37, 38)
+      dbg_cpu_ret_o           : out std_logic;                      -- (ret-ring, 2026-12-23) clk_cpu domain: an instruction retired
+      dbg_cpu_ret_pc_o        : out std_logic_vector(31 downto 0);  -- this clock, its PC (the trace's retired-PC ring)
 
       -- video to the framework (core clock)
       video_ce_o              : out std_logic;
@@ -324,6 +326,8 @@ architecture synthesis of main is
          dbg_pc       : out std_logic_vector(31 downto 0);
          dbg_halted   : out std_logic;
          dbg_sr       : out std_logic_vector(15 downto 0);
+         dbg_ret      : out std_logic;
+         dbg_ret_pc   : out std_logic_vector(31 downto 0);
          dbg_irq      : out std_logic_vector(15 downto 0)
       );
    end component mac_bus;
@@ -510,7 +514,9 @@ begin
          dbg_pc       => dbg_cpu_pc_o,
          dbg_halted   => dbg_cpu_halted_o,
          dbg_sr       => dbg_cpu_sr_o,
-         dbg_irq      => dbg_cpu_irq_o
+         dbg_irq      => dbg_cpu_irq_o,
+         dbg_ret      => dbg_cpu_ret_o,
+         dbg_ret_pc   => dbg_cpu_ret_pc_o
       ); -- i_cpu_wrapper
 
    cpu_resetout_n_o <= cpu_reset_out_n;

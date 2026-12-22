@@ -29,6 +29,10 @@
 -- only then are the fp samples and the low-memory writes recorded too (they would flood
 -- a filtered ring: the VBL handler writes low memory six times a frame). Window 2 = the PC ring: entry n at word 2n: [0] PC 31..16,
 -- [1] PC 15..0 - the retired PC at (or just before) the moment the entry was written.
+-- Window 3 (ret-ring, 2026-12-23) = the RETIRED-PC ring: 2048 entries, one per retired
+-- instruction, written at the CPU clock from the island's retire pulse (ret_i/ret_pc_i), stopped
+-- while the trace is frozen; entry n at word 2n: [0] PC 31..16, [1] PC 15..0; status word [39] =
+-- its write pointer at the freeze = the oldest entry. The firmware's 'q' prints it oldest first.
 -- [19] write (sonic-dmatrace, 2026-11-23): bit 0 = record the SONIC's DMA accesses too
 -- (dma_i from mac_sonic): two entries an access like the low-memory writes - the
 -- Macintosh address and the high half (flag bit 9), the address + 2 and the low half
@@ -78,6 +82,8 @@ entity mac_trace is
       halted_i       : in  std_logic;                     -- clk_cpu domain
       sr_i           : in  std_logic_vector(15 downto 0) := (others => '0');  -- (irq-dbg, 2026-12-22) clk_cpu domain: the SR (word 37) and
       irq_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- the interrupt-entry terms (word 38), fetched with the PC
+      ret_i          : in  std_logic := '0';                                  -- (ret-ring, 2026-12-23) clk_cpu domain: an instruction retired
+      ret_pc_i       : in  std_logic_vector(31 downto 0) := (others => '0');  -- this clock, its PC: window 3 = the ring of the last 2048 retired PCs
       dbg_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- status word 11: the interrupt state
       eth2_i         : in  std_logic_vector(79 downto 0) := (others => '0');  -- sonic-dmalat (2026-11-17): the SONIC's DMA counters, words 32..36
       dma_i          : in  std_logic_vector(69 downto 0) := (others => '0');  -- sonic-dmatrace (2026-11-23): the SONIC's DMA accesses (mac_sonic
@@ -127,7 +133,7 @@ architecture synthesis of mac_trace is
    signal filt       : std_logic_vector(127 downto 0);
    signal inc_val, inc_mask, exc_val, exc_mask : std_logic_vector(31 downto 0);
    signal rec_ok     : std_logic;                                          -- the filters let this address through
-   signal status_q   : std_logic_vector(39 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39)
+   signal status_q   : std_logic_vector(40 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39; ret-ring: 40)
    -- MegaMac 2026-10-26: the traffic by kind, snapshotted when the trace freezes (so the
    -- words cross stably): line fills, writes, table walks, other fast-port reads, 16-bit
    -- bus RAM reads (uncached, misaligned), L2 hits - status words 16..27; the VRAM fast-port
@@ -137,7 +143,21 @@ architecture synthesis of mac_trace is
    signal frozen_d   : std_logic := '0';
    signal s_pc       : std_logic_vector(31 downto 0) := (others => '0');   -- the PC at the freeze (MegaMac 2026-10-27: the profiler's sample; pc_last itself never settles for cdc_stable)
    signal dbg_q      : std_logic_vector(15 downto 0) := (others => '0');
-   signal status_c   : std_logic_vector(39 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39)
+   signal status_c   : std_logic_vector(40 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39; ret-ring: 40)
+   attribute async_reg : string;
+   -- (ret-ring, 2026-12-23) the retired-PC ring, written in the CPU clock domain: one entry per retired
+   -- instruction (ret_i/ret_pc_i), 2048 entries, stopped while the trace is frozen (frozen synchronised
+   -- into the CPU clock); the write pointer at the freeze = status word 39 (static then, crosses as is).
+   -- Window 3: entry n at word 2n: [0] PC 31..16, [1] PC 15..0; the oldest entry is the one at wp.
+   signal frz_s      : std_logic_vector(1 downto 0) := (others => '0');   -- frozen, CPU clock
+   signal frz_d      : std_logic := '0';
+   signal rp_wp      : unsigned(10 downto 0) := (others => '0');
+   signal rp_we      : std_logic := '0';
+   signal rp_wa      : std_logic_vector(10 downto 0) := (others => '0');
+   signal rp_wd      : std_logic_vector(31 downto 0) := (others => '0');
+   signal rp_q       : std_logic_vector(31 downto 0);
+   signal s_rwp      : std_logic_vector(10 downto 0) := (others => '0');   -- the write pointer at the freeze (CPU clock)
+   attribute async_reg of frz_s : signal is "true";
    -- the PC fetch: core side
    signal req_t      : std_logic := '0';
    signal cap_busy   : std_logic := '0';
@@ -152,7 +172,6 @@ architecture synthesis of mac_trace is
    signal sr_hold, irq_hold   : std_logic_vector(15 downto 0) := (others => '0');   -- (irq-dbg) with the PC
    signal sr_last, irq_last   : std_logic_vector(15 downto 0) := (others => '0');
    signal s_sr, s_irq         : std_logic_vector(15 downto 0) := (others => '0');   -- at the freeze
-   attribute async_reg : string;
    attribute async_reg of ack_s : signal is "true";
    attribute async_reg of req_s : signal is "true";
    signal pcram_we   : std_logic;
@@ -378,7 +397,8 @@ begin
       end if;
    end process p_trace;
 
-   status_c <= s_irq & s_sr &                                                                         -- 38, 37: the island's interrupt-entry terms and SR at the freeze (irq-dbg)
+   status_c <= "00000" & s_rwp &                                                                     -- 39: the retired-PC ring's write pointer at the freeze (ret-ring)
+               s_irq & s_sr &                                                                         -- 38, 37: the island's interrupt-entry terms and SR at the freeze (irq-dbg)
                eth2_i &                                                                              -- 36..32: the SONIC's DMA counters (sonic-dmalat)
                std_logic_vector(s_vr(31 downto 16)) & std_logic_vector(s_vr(15 downto 0)) &        -- 31, 30
                std_logic_vector(s_vw(31 downto 16)) & std_logic_vector(s_vw(15 downto 0)) &        -- 29, 28
@@ -400,8 +420,45 @@ begin
                "000000" & std_logic_vector(wp);
 
    i_cdc_status : entity work.cdc_stable
-      generic map (G_DATA_SIZE => 39 * 16, G_REGISTER_SRC => true)
+      generic map (G_DATA_SIZE => 40 * 16, G_REGISTER_SRC => true)
       port map (src_clk_i => clk_i, src_data_i => status_c, dst_clk_i => qnice_clk_i, dst_data_o => status_q);
+
+   -- (ret-ring) the retired-PC ring: CPU clock
+   p_ret : process (cpu_clk_i)
+   begin
+      if rising_edge(cpu_clk_i) then
+         frz_s <= frz_s(0) & frozen;
+         frz_d <= frz_s(1);
+         rp_we <= '0';
+         if ret_i = '1' and frz_s(1) = '0' then
+            rp_we <= '1';
+            rp_wa <= std_logic_vector(rp_wp);
+            rp_wd <= ret_pc_i;
+            rp_wp <= rp_wp + 1;
+         end if;
+         if frz_s(1) = '1' and frz_d = '0' then
+            s_rwp <= std_logic_vector(rp_wp);
+         end if;
+      end if;
+   end process p_ret;
+
+   i_retring : entity work.dualport_2clk_ram
+      generic map (
+         ADDR_WIDTH       => 11,
+         DATA_WIDTH       => 32,
+         RAM_STYLE_SELECT => "block",
+         FALLING_B        => true
+      )
+      port map (
+         clock_a   => cpu_clk_i,
+         address_a => rp_wa,
+         data_a    => rp_wd,
+         wren_a    => rp_we,
+         q_a       => open,
+         clock_b   => qnice_clk_i,
+         address_b => qnice_addr_i(11 downto 1),
+         q_b       => rp_q
+      ); -- i_retring
 
    i_ring : entity work.dualport_2clk_ram
       generic map (
@@ -448,7 +505,7 @@ begin
          v_w := to_integer(unsigned(qnice_addr_i(5 downto 0)));
          if qnice_addr_i(27 downto 12) = x"0001" then
             dbg_q <= dbg_i;                                   -- (a snapshot, not synchronised)
-            if v_w <= 10 or (v_w >= 12 and v_w <= 38) then   -- (12..15: the SONIC's words since 2026-10-28; 32..36 its DMA counters; 37, 38 irq-dbg)
+            if v_w <= 10 or (v_w >= 12 and v_w <= 39) then   -- (12..15: the SONIC's words since 2026-10-28; 32..36 its DMA counters; 37, 38 irq-dbg; 39 ret-ring)
                q_win <= status_q(v_w * 16 + 15 downto v_w * 16);
             elsif v_w = 11 then
                q_win <= dbg_q;
@@ -482,6 +539,8 @@ begin
    qnice_data_o <= ram_q when qnice_addr_i(27 downto 12) = x"0000" else
                    pcram_q(31 downto 16) when qnice_addr_i(27 downto 12) = x"0002" and qnice_addr_i(0) = '0' else
                    pcram_q(15 downto 0)  when qnice_addr_i(27 downto 12) = x"0002" else
+                   rp_q(31 downto 16)    when qnice_addr_i(27 downto 12) = x"0003" and qnice_addr_i(0) = '0' else   -- (ret-ring)
+                   rp_q(15 downto 0)     when qnice_addr_i(27 downto 12) = x"0003" else
                    q_win;
 
 end architecture synthesis;

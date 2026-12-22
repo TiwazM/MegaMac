@@ -8719,3 +8719,8 @@ blinker and the Close Menu column).
 memory 61,440K (the kernel sees the 60 MB), the Mac environment's partition 16,384K (A/UX Startup's preference).
 The "zero K available" dialog of the afternoon was the Finder launching from a volume whose medium was already
 gone - not memory.**
+**17:00: Ethernet under A/UX 3.1.** The onboard interface is `ao0` (the kernel's `ao_*` driver; `ae0` is the NuBus
+card). `ifconfig ao0 192.168.50.60 netmask 255.255.255.0` and the Mac pinged it: 4 of 4 answers, ~9 ms round trip, ARP
+08:00:07:95:F0:89. The SONIC's status words under A/UX's driver: CR 0018 (RXEN), ISR 0, link 7 (100 full), the receive
+counter moving with the LAN's broadcasts. So the chip, the DMA and the coherency handshake hold under a second driver.
+`ping` is `/etc/ping` on A/UX; permanent setup = `/etc/HOSTNAME`, `/etc/NETADDRS` (`ao0 <addr> netmask <mask>`), `/etc/hosts`.

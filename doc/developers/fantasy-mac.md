@@ -8714,3 +8714,8 @@ offers "remove the disk from the desktop", and the next image mounts and appears
 takes minutes: its reads come exactly 13 ms apart (8 KB each, 630 KB/s against Mac OS's 3.7 MB/s on the same disk) -
 a per-command wait, the 53C96 interrupt under A/UX's driver the suspect (next round, with the boot order line, the LED
 blinker and the Close Menu column).
+**16:30: A/UX 3.1 (the AWS 95 Software Upgrade, an Apple Installer run inside A/UX) installed and rebooted:
+`uname -a` = `A/UX localhost 3.1 SVR2 mc68040`; About This Macintosh under it: "Macintosh Quadra 800", built-in
+memory 61,440K (the kernel sees the 60 MB), the Mac environment's partition 16,384K (A/UX Startup's preference).
+The "zero K available" dialog of the afternoon was the Finder launching from a volume whose medium was already
+gone - not memory.**

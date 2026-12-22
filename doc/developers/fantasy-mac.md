@@ -8867,3 +8867,7 @@ variant 9 and misalign pass. Build M9-pcring-R6 incremental from M9-irqdbg-R6 (N
 Reading a hang with it: `t` (the words), then `q` - with the `t` dump's `pc=` the last entries say whether the
 committed stream really stopped at 5F364 and what redirected the front end into the window; on a watch freeze,
 `q` first.
+**Build M9-pcring-R6 (2026-12-22 23:57): incremental from M9-irqdbg-R6, 22 min, +0.104 (hold +0.015), 87.7k
+LUTs, 189 BRAM (the ring's two tiles), the four expected Synth 8-4767 hits, fixed ROM 32566, bank 3 2273. Saved
+with its fw/ set in `~/megamac-builds/M9-pcring-R6`. Not on the board (ask first). Next hang: `t`, then `q`
+(`pcring.py -n 300`).**

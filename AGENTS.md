@@ -869,7 +869,9 @@ verbatim so upstream merges stay easy:
   two-extension-group moves with words missing), which the bench's sampler never produces: a front-end/queue/redirect
   fault, no memory access at all. Benches: `irqlvl.s` variant 9 (the window with an I/O-register RMW, tb_dmastress's
   scratch word at $50F3DFE0, devices at 2/1, `-DTURNS=`) PASSES 300 turns with and without DMA; `+pchist` = the PC
-  sampler on the bench. Next: a RETIRED-PC ring in mac_trace's window 2 (dbg_wb_valid/pc) for the next build, and a
+  sampler on the bench. **ret-ring (2026-12-23, build M9-pcring-R6 at +0.104, saved, not yet on the board):** a ring of the last 2048
+  RETIRED PCs (mac_trace window 3, written at the CPU clock from the island's `dbg_ret` pulse, frozen with the ring,
+  status word 39 = its write pointer; firmware `q`, `CORE/tools/pcring.py`) - on the next hang `t` then `q`. Also next: a
   replay bench with the 3.1 kernel's real code (the hung Mac could not be dumped: the board had been switched to the
   Amiga core). Evidence `~/Desktop/megamac/aux-hang-2026-12-22/` (hang3/). RULES: zsh does not word-split an unquoted
   `$a` (write plusargs out); the bench's report register is $50F3DFF8..DFFB; the `t` dump's `iq` word =

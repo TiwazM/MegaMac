@@ -133,7 +133,9 @@ module mac_bus
 	output     [31:0] dbg_addr,
 	output      [1:0] dbg_state,
 	output     [31:0] dbg_pc,       // the last retired instruction (clk_cpu domain!)
-	output            dbg_halted    // the core halted (double fault; clk_cpu domain)
+	output            dbg_halted,   // the core halted (double fault; clk_cpu domain)
+	output     [15:0] dbg_sr,       // (irq-dbg, 2026-12-22) the SR and the interrupt-entry terms (clk_cpu domain)
+	output     [15:0] dbg_irq
 );
 
 // ---------------------------------------------------------------- island
@@ -222,6 +224,7 @@ ap040_island #(
 	.vbr_out(f_vbr),
 	.dbg_pc(dbg_pc),
 	.dbg_halted(dbg_halted),
+	.dbg_sr(dbg_sr), .dbg_irq(dbg_irq),
 	.cache_maint(a_maint)
 );
 

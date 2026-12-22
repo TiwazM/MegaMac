@@ -2916,6 +2916,16 @@ _TRS3_L         MOVE    R5, R8
                 ADD     6, R5                   ; the labels: 6 words each (" xxx=" + 0)
                 SUB     1, R6
                 RBRA    _TRS3_L, !Z
+                MOVE    2, R6                   ; (irq-dbg, 2026-12-22) words 37, 38 (R2 is at 37): the island's SR
+                                                ; and its interrupt-entry terms at the freeze, " sr=" " iq="
+_TRS3_L2        MOVE    R5, R8
+                RSUB    _TR_STRCPY, 1
+                MOVE    @R2, R8
+                RSUB    _TR_HEX4, 1
+                ADD     1, R2
+                ADD     6, R5
+                SUB     1, R6
+                RBRA    _TRS3_L2, !Z
                 MOVE    0, @R9
                 RET
 
@@ -3143,6 +3153,8 @@ TRACE_C3        .ASCII_W " dmn="                ; the SONIC's DMA path (sonic-dm
                 .ASCII_W " dmx="
                 .ASCII_W " lcd="
                 .ASCII_W " lcc="
+                .ASCII_W " sr="                 ; (irq-dbg) word 37: the island's SR at the freeze; word 38 " iq=":
+                .ASCII_W " iq="                 ; {ph[3:0], irq_pend, irq_hold, irq_go, older_busy, i_rd, eac_v_use, rst_pending, irq_req, eaf_valid, exe_valid, sb_busy, held}
 TRACE_UHDR      .ASCII_W "TRACE"
 SCREEN_H1       .ASCII_W "SCREEN1 640 480"
 SCREEN_H8       .ASCII_W "SCREEN8 640 480"

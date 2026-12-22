@@ -210,6 +210,8 @@ module ap040_island
 	// the PC of the last retired instruction and the halted flag (double fault)
 	output     [31:0] dbg_pc,
 	output            dbg_halted,
+	output     [15:0] dbg_sr,       // MegaMac 2026-12-22 (irq-dbg): the SR and the interrupt-entry terms (clk_cpu)
+	output     [15:0] dbg_irq,
 	output reg        cache_maint
 );
 
@@ -262,6 +264,8 @@ reg  [31:0] wk_data;
 wire [31:0] c_cacr, c_vbr;
 wire [255:0] c_dbgs;                       // MegaMac: debug_status, [31:0] = the WB-stage PC
 assign dbg_pc = c_dbgs[31:0];
+assign dbg_sr  = c_dbgs[47:32];   // (irq-dbg)
+assign dbg_irq = c_dbgs[63:48];
 wire        c_resetout, c_maint;
 wire        f_req;                        // the fill channel (FASTRAM = 1)
 wire [31:4] f_addr;

@@ -401,6 +401,7 @@ wire [95:0] fp_din, fp_dout;
 wire [31:0] fp_ia_wdata;
 wire [31:0] c_dbg_pc, c_dbg_d0, c_dbg_d1, c_dbg_d2, c_dbg_a0, c_dbg_sp, c_dbg_usp, c_dbg_isp;
 wire [15:0] c_dbg_sr;
+wire [15:0] c_dbg_irq;   // (irq-dbg)
 wire        c_dbg_halted;
 
 // The store buffer's RAM window (findings/storebuf/plan.md), asked about
@@ -496,7 +497,7 @@ ap040_pipe_core #(
 	.dbg_ex_valid(), .dbg_ex_pc(), .dbg_wb_valid(), .dbg_wb_pc(c_dbg_pc),
 	.dbg_d0(c_dbg_d0), .dbg_d1(c_dbg_d1), .dbg_d2(c_dbg_d2), .dbg_d3(),
 	.dbg_d4(), .dbg_d5(), .dbg_d6(), .dbg_d7(),
-	.dbg_ccr(), .dbg_sr(c_dbg_sr),
+	.dbg_ccr(), .dbg_sr(c_dbg_sr), .dbg_irq(c_dbg_irq),
 
 	.mem_req(mem_req),
 	.mem_write(mem_write),
@@ -670,7 +671,7 @@ assign debug_halted   = c_dbg_halted;
 // the reference's layout (TG68K.vhd slices it): {16'hA040, 6'd0, fault, 0,
 // state[7:0], a0, d2, d1, d0, a7, ir, sr, pc}
 assign debug_status  = {16'hA040, 6'd0, debug_fault, 1'b0, 8'd0, c_dbg_a0, c_dbg_d2, c_dbg_d1, c_dbg_d0,
-                        c_dbg_sp, 16'd0, c_dbg_sr, c_dbg_pc};
+                        c_dbg_sp, c_dbg_irq, c_dbg_sr, c_dbg_pc};   // (irq-dbg: the spare 16 bits = the interrupt-entry terms)
 assign debug_status2 = {32'd0, c_dbg_usp, c_dbg_isp, 16'd0, 8'd0, 5'd0, 1'b0, debug_fault, 1'b0};
 
 // The MMU's table walker writes U/M bits into page descriptors over its

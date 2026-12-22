@@ -76,6 +76,8 @@ entity mac_trace is
       cpu_clk_i      : in  std_logic;                     -- the island's clock
       pc_i           : in  std_logic_vector(31 downto 0); -- clk_cpu domain
       halted_i       : in  std_logic;                     -- clk_cpu domain
+      sr_i           : in  std_logic_vector(15 downto 0) := (others => '0');  -- (irq-dbg, 2026-12-22) clk_cpu domain: the SR (word 37) and
+      irq_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- the interrupt-entry terms (word 38), fetched with the PC
       dbg_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- status word 11: the interrupt state
       eth2_i         : in  std_logic_vector(79 downto 0) := (others => '0');  -- sonic-dmalat (2026-11-17): the SONIC's DMA counters, words 32..36
       dma_i          : in  std_logic_vector(69 downto 0) := (others => '0');  -- sonic-dmatrace (2026-11-23): the SONIC's DMA accesses (mac_sonic
@@ -125,7 +127,7 @@ architecture synthesis of mac_trace is
    signal filt       : std_logic_vector(127 downto 0);
    signal inc_val, inc_mask, exc_val, exc_mask : std_logic_vector(31 downto 0);
    signal rec_ok     : std_logic;                                          -- the filters let this address through
-   signal status_q   : std_logic_vector(37 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words)
+   signal status_q   : std_logic_vector(39 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39)
    -- MegaMac 2026-10-26: the traffic by kind, snapshotted when the trace freezes (so the
    -- words cross stably): line fills, writes, table walks, other fast-port reads, 16-bit
    -- bus RAM reads (uncached, misaligned), L2 hits - status words 16..27; the VRAM fast-port
@@ -135,7 +137,7 @@ architecture synthesis of mac_trace is
    signal frozen_d   : std_logic := '0';
    signal s_pc       : std_logic_vector(31 downto 0) := (others => '0');   -- the PC at the freeze (MegaMac 2026-10-27: the profiler's sample; pc_last itself never settles for cdc_stable)
    signal dbg_q      : std_logic_vector(15 downto 0) := (others => '0');
-   signal status_c   : std_logic_vector(37 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words)
+   signal status_c   : std_logic_vector(39 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39)
    -- the PC fetch: core side
    signal req_t      : std_logic := '0';
    signal cap_busy   : std_logic := '0';
@@ -147,6 +149,9 @@ architecture synthesis of mac_trace is
    signal ack_t      : std_logic := '0';
    signal pc_hold    : std_logic_vector(31 downto 0) := (others => '0');
    signal halt_hold  : std_logic := '0';
+   signal sr_hold, irq_hold   : std_logic_vector(15 downto 0) := (others => '0');   -- (irq-dbg) with the PC
+   signal sr_last, irq_last   : std_logic_vector(15 downto 0) := (others => '0');
+   signal s_sr, s_irq         : std_logic_vector(15 downto 0) := (others => '0');   -- at the freeze
    attribute async_reg : string;
    attribute async_reg of ack_s : signal is "true";
    attribute async_reg of req_s : signal is "true";
@@ -194,6 +199,8 @@ begin
          if req_s(2) /= req_s(1) then
             pc_hold   <= pc_i;
             halt_hold <= halted_i;
+            sr_hold   <= sr_i;
+            irq_hold  <= irq_i;
             ack_t     <= not ack_t;
          end if;
       end if;
@@ -213,6 +220,8 @@ begin
          elsif ack_s(2) /= ack_s(1) then
             pc_last   <= pc_hold;
             halt_last <= halt_hold;
+            sr_last   <= sr_hold;
+            irq_last  <= irq_hold;
             cap_busy  <= '0';
             pcram_we  <= '1';                                -- the entry being written / the next one
             pcram_wa  <= std_logic_vector(wp);
@@ -355,7 +364,7 @@ begin
             s_fp <= fp_cnt; s_fill <= c_fill; s_wr <= c_wr; s_walk <= c_walk;
             s_fpo <= c_fpo; s_busrd <= c_busrd; s_l2 <= unsigned(l2_hits_i);
             s_vw <= c_vw; s_vr <= c_vr;
-            s_pc <= pc_last;
+            s_pc <= pc_last; s_sr <= sr_last; s_irq <= irq_last;
          end if;
          if rst_i = '1' then
             wp       <= (others => '0');
@@ -369,7 +378,8 @@ begin
       end if;
    end process p_trace;
 
-   status_c <= eth2_i &                                                                              -- 36..32: the SONIC's DMA counters (sonic-dmalat)
+   status_c <= s_irq & s_sr &                                                                         -- 38, 37: the island's interrupt-entry terms and SR at the freeze (irq-dbg)
+               eth2_i &                                                                              -- 36..32: the SONIC's DMA counters (sonic-dmalat)
                std_logic_vector(s_vr(31 downto 16)) & std_logic_vector(s_vr(15 downto 0)) &        -- 31, 30
                std_logic_vector(s_vw(31 downto 16)) & std_logic_vector(s_vw(15 downto 0)) &        -- 29, 28
                std_logic_vector(s_l2(31 downto 16)) & std_logic_vector(s_l2(15 downto 0)) &        -- 27, 26
@@ -390,7 +400,7 @@ begin
                "000000" & std_logic_vector(wp);
 
    i_cdc_status : entity work.cdc_stable
-      generic map (G_DATA_SIZE => 37 * 16, G_REGISTER_SRC => true)
+      generic map (G_DATA_SIZE => 39 * 16, G_REGISTER_SRC => true)
       port map (src_clk_i => clk_i, src_data_i => status_c, dst_clk_i => qnice_clk_i, dst_data_o => status_q);
 
    i_ring : entity work.dualport_2clk_ram
@@ -438,7 +448,7 @@ begin
          v_w := to_integer(unsigned(qnice_addr_i(5 downto 0)));
          if qnice_addr_i(27 downto 12) = x"0001" then
             dbg_q <= dbg_i;                                   -- (a snapshot, not synchronised)
-            if v_w <= 10 or (v_w >= 12 and v_w <= 36) then   -- (12..15: the SONIC's words since 2026-10-28; 32..36 its DMA counters)
+            if v_w <= 10 or (v_w >= 12 and v_w <= 38) then   -- (12..15: the SONIC's words since 2026-10-28; 32..36 its DMA counters; 37, 38 irq-dbg)
                q_win <= status_q(v_w * 16 + 15 downto v_w * 16);
             elsif v_w = 11 then
                q_win <= dbg_q;

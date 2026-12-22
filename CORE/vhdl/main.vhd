@@ -173,6 +173,8 @@ entity main is
       dbg_cpu_state_o         : out std_logic_vector(1 downto 0);
       dbg_cpu_pc_o            : out std_logic_vector(31 downto 0);  -- clk_cpu domain
       dbg_cpu_halted_o        : out std_logic;                      -- clk_cpu domain
+      dbg_cpu_sr_o            : out std_logic_vector(15 downto 0);  -- (irq-dbg, 2026-12-22) clk_cpu domain: the SR
+      dbg_cpu_irq_o           : out std_logic_vector(15 downto 0);  -- and the interrupt-entry terms (trace words 37, 38)
 
       -- video to the framework (core clock)
       video_ce_o              : out std_logic;
@@ -320,7 +322,9 @@ architecture synthesis of main is
          dbg_addr     : out std_logic_vector(31 downto 0);
          dbg_state    : out std_logic_vector(1 downto 0);
          dbg_pc       : out std_logic_vector(31 downto 0);
-         dbg_halted   : out std_logic
+         dbg_halted   : out std_logic;
+         dbg_sr       : out std_logic_vector(15 downto 0);
+         dbg_irq      : out std_logic_vector(15 downto 0)
       );
    end component mac_bus;
 
@@ -504,7 +508,9 @@ begin
          dbg_addr     => dbg_cpu_addr_o,
          dbg_state    => dbg_cpu_state_o,
          dbg_pc       => dbg_cpu_pc_o,
-         dbg_halted   => dbg_cpu_halted_o
+         dbg_halted   => dbg_cpu_halted_o,
+         dbg_sr       => dbg_cpu_sr_o,
+         dbg_irq      => dbg_cpu_irq_o
       ); -- i_cpu_wrapper
 
    cpu_resetout_n_o <= cpu_reset_out_n;

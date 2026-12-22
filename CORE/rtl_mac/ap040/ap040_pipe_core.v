@@ -125,6 +125,7 @@ module ap040_pipe_core
 	output [31:0] dbg_d4, output [31:0] dbg_d5, output [31:0] dbg_d6, output [31:0] dbg_d7,
 	output  [4:0] dbg_ccr,
 	output [15:0] dbg_sr,
+	output [15:0] dbg_irq,      // MegaMac 2026-12-22 (irq-dbg): EA-fetch's entry terms + {eaf_valid, exe_valid, sb_busy, a level held}
 
 	// memory port (BUS = 1): the reference core's mem_* contract
 	output        mem_req,
@@ -346,6 +347,8 @@ wire [31:0] redirect_pc    = wb_smc ? exe_o.stf.npc :
 wire sb_full, sb_busy;
 wire pmmu_busy;             // a PTEST/PFLUSH owns the MMU (EA-fetch): IF holds off
 wire irq_req;               // a level above the mask (or an NMI edge) is pending
+wire irq_held;              // (irq-dbg) the sampler holds a level against a later mask raise
+wire [11:0] eaf_dbg_irq;    // (irq-dbg)
 wire [2:0] irq_lvl;
 // The acknowledge toggles when the interrupt's exception micro-op commits:
 // the same edge writes the new mask, as the reference's S_EXC0 does, so the
@@ -502,8 +505,10 @@ wire       irq_live = irq_lvl_live != 3'd0 && irq_lvl_live != 3'd7 && irq_lvl_li
 assign irq_lvl = nmi_pend ? 3'd7 :
                  (irq_live && irq_lvl_live > irq_hold_lvl) ? irq_lvl_live : irq_hold_lvl;
 assign irq_req = !ack_busy && (nmi_pend || irq_live || irq_hold_lvl != 3'd0);
+assign irq_held = irq_hold_lvl != 3'd0;
 end else begin : g_noirq
 assign irq_req = 1'b0;
+assign irq_held = 1'b0;
 assign irq_lvl = 3'd0;
 end endgenerate
 always @(posedge clk)
@@ -1020,6 +1025,7 @@ ap040_ea_fetch #(.STFWD(BUS ? 0 : 1), .CAS2_DC_ORDER_020(CAS2_DC_ORDER_020), .HA
 	.sr_in(sr_now), .vbr_in(vbr), .sfc_in(sfc), .dfc_in(dfc),
 	.older_busy(older_busy), .older_live(older_live), .older_store(older_store),
 	.sync_busy((BUS != 0) && (sb_busy || fw_st_v || (exe_valid && exe_o.st_v))),
+	.dbg_irq(eaf_dbg_irq),
 	.reset_seq(RESET_FROM_VECTORS != 0),
 	.early_v(early_v), .early(early_rd),
 	.ra_a(ra_a), .ra_b(ra_b), .ra_c(ra_c), .ra_d(ra_d), .rd_a(rd_a), .rd_b(rd_b), .rd_c(rd_c), .rd_d(rd_d),
@@ -1146,5 +1152,6 @@ assign dbg_eac_valid = eac_valid; assign dbg_eac_pc = eac_o.i.pc;
 assign dbg_eaf_valid = eaf_valid; assign dbg_eaf_pc = eaf_o.pc;
 assign dbg_ex_valid  = exe_valid; assign dbg_ex_pc  = exe_o.pc;
 assign dbg_wb_valid  = wb_valid;  assign dbg_wb_pc  = wb_pc;
+assign dbg_irq = {eaf_dbg_irq, eaf_valid, exe_valid, sb_busy, irq_held};   // (irq-dbg)
 
 endmodule

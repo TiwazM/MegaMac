@@ -8765,3 +8765,13 @@ refused; and a bench with user mode + traps + the two devices. The CD question (
 Mac environment's `check_CD_ROM` runs every 2 s only for a SCSI id whose kernel type byte is 5 AND whose
 `/dev/dsk/cNd0s31` exists and is owned by the Finder's user - `ls -l /dev/dsk/c1d0s31; id; mount` on the board)
 waits for the board.
+
+**irq-dbg (2026-12-22 night, for the next hang):** the access trace's status words 37 and 38 = the island's SR and
+its interrupt-entry terms at the freeze, fetched with the PC through the trace's request/acknowledge handshake
+(`mac_trace.vhd` sr_i/irq_i, 39 words): `ap040_ea_fetch.v dbg_irq` = {ph[3:0], irq_pend, irq_hold, irq_go,
+older_busy, i_rd, eac_v_use, rst_pending, irq_req}, the core adds {eaf_valid, exe_valid, sb_busy, a level held
+(irq_hold_lvl != 0)}; the compat carries them in debug_status's spare 16 bits [63:48], the island exports
+`dbg_sr`/`dbg_irq`, mac_bus -> main (`dbg_cpu_sr_o/irq_o`) -> mega65 -> mac_trace. The `t` dump's third line ends
+with ` sr=XXXX iq=XXXX`. A hang with iq showing ph=0, pend=1, hold=1, go=0 and older_busy=1 says a store never
+drained (sb_busy) or an older instruction never retired (eaf/exe_valid); go=1 with no progress says the entry itself
+is refused. Elaboration OK; tb_dmastress rebuilt with the ports passes; the firmware assembles at 32553 words.

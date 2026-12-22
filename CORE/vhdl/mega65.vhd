@@ -547,6 +547,8 @@ signal main_blt_hold          : std_logic;   -- (blit-sweep) busy held until the
 -- pdma-fifo trace (2026-12-16): a pseudo-DMA access of the SCSI chip ($50F10100-$50F101FF and the $50F5 mirror) gets the
 -- ESP FIFO's count/2 and read pointer in place of the entry's millisecond byte (the guess hunt: the way in vs the way out)
 signal main_cpu_pc            : std_logic_vector(31 downto 0);   -- clk_cpu domain
+signal main_cpu_sr            : std_logic_vector(15 downto 0);   -- (irq-dbg) clk_cpu domain
+signal main_cpu_irq           : std_logic_vector(15 downto 0);
 signal main_cpu_halted        : std_logic;                       -- clk_cpu domain
 signal main_trace_stb         : std_logic;
 signal main_trace_addr        : std_logic_vector(31 downto 0);
@@ -976,6 +978,8 @@ begin
          dbg_cpu_addr_o       => main_dbg_cpu_addr,
          dbg_cpu_state_o      => main_dbg_cpu_state,
          dbg_cpu_pc_o         => main_cpu_pc,
+         dbg_cpu_sr_o         => main_cpu_sr,
+         dbg_cpu_irq_o        => main_cpu_irq,
          dbg_cpu_halted_o     => main_cpu_halted,
          video_ce_o           => video_ce_o,
          video_ce_ovl_o       => video_ce_ovl_o,
@@ -1057,6 +1061,8 @@ begin
          cpu_clk_i      => main_clkcpu,
          pc_i           => main_cpu_pc,
          halted_i       => main_cpu_halted,
+         sr_i           => main_cpu_sr,
+         irq_i          => main_cpu_irq,
          qnice_clk_i    => qnice_clk_i,
          qnice_rst_i    => qnice_rst_i,
          qnice_addr_i   => qnice_dev_addr_i,

@@ -20,13 +20,20 @@ module tb_dmastress;
 	reg         dc_req = 0, dc_we = 0; reg [31:0] dc_addr = 0; wire dc_ack;
 	reg [31:0] mem [0:(1 << 20) - 1];
 	function [19:0] fpi(input [31:0] a); fpi = (a >> 2) + 20'h40000; endfunction
-	reg  [15:0] mailbox = 0; reg [2:0] ipl = 3'b111; integer n_irq = 0; reg irq_ack = 0; reg [31:0] rep2 = 0;
+	integer irql = 2;                      // +ipl=N: the device's interrupt level (A/UX's SONIC = 3, 2026-12-22)
+	reg  [15:0] mailbox = 0; integer n_irq = 0; reg irq_ack = 0; reg [31:0] rep2 = 0;
+	// (2026-12-22) two devices: +ipl=N (acked at $50F3DFF6) and +ipl2=M (acked at $50F3DFEE), each held
+	// until served; the IPL lines carry the higher one. A read of $50F3DFEC gives the program both levels.
+	reg dev1_on = 0, dev2_on = 0; integer irql2 = 0; integer n_irq2 = 0; reg irq_ack2 = 0;
+	wire [2:0] lvl_mix = (dev1_on && dev2_on) ? ((irql[2:0] > irql2[2:0]) ? irql[2:0] : irql2[2:0]) : dev1_on ? irql[2:0] : dev2_on ? irql2[2:0] : 3'd0;
+	wire [2:0] ipl = ~lvl_mix;
 	reg [15:0] marker = 0; reg marker_v = 0; reg dc_req_q = 0, dc_ack_q = 0;
 	// the Macintosh bus: the mailbox, and the RAM for the accesses that take the 16-bit adapter
 	// (MISLINE: a misaligned store that misses the cache drains this way, as on the board)
 	wire        mb_ram  = addr_out < 32'h08000000;
 	wire [31:0] mb_word = mem[fpi(addr_out)];
 	wire [15:0] data_in = (busstate == 2'b10 && addr_out == 32'h50F3DFF4) ? mailbox :
+	                      (busstate == 2'b10 && addr_out == 32'h50F3DFEC) ? {8'd0, irql2[3:0], irql[3:0]} :
 	                      (busstate == 2'b10 && mb_ram) ? (addr_out[1] ? mb_word[15:0] : mb_word[31:16]) : 16'd0;
 	always @(posedge clk) if (busstate == 2'b11 && mb_ram && !nwr) begin
 		if (!nuds) begin if (addr_out[1]) mem[fpi(addr_out)][15:8]  <= data_write[15:8]; else mem[fpi(addr_out)][31:24] <= data_write[15:8]; end
@@ -147,6 +154,8 @@ module tb_dmastress;
 		else begin rep_lo <= data_write; rep_v <= 1; end
 	end
 	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF6) irq_ack <= 1;
+	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFEE) irq_ack2 <= 1;
+	always @(posedge clk) if ($test$plusargs("iolog") && busstate == 2'b11 && addr_out[31:8] == 24'h50F3DF) $display("%0t IOLOG write %h data %h pc %h", $time, addr_out, data_write, dbg_pc);   // (2026-12-22) the program's report/ack writes
 	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:8] == 8'hFA) begin
 		$display("FAIL: tb_dmastress - the program took exception vector %h (08 bus error, 0C address error, 10 illegal, 2C F-line) at PC %h, fault address %h, iteration marker %0d; last PCs:",
 		         data_write[7:0], {rep_hi, rep_lo}, rep2, marker); pchist; evlog; $finish;
@@ -242,6 +251,26 @@ module tb_dmastress;
 		if (`CA.store_inv_lost) $display("%0t   store_inv_lost set %0d", $time, `CA.store_inv_set);
 	end
 	// level 2 interrupts at random intervals (held 8 bus clocks: level, autovectored)
+	// the second device (+ipl2=M): its own pace, held until the handler writes $50F3DFEE
+	initial begin   // the levels at time 0: the program reads them from $50F3DFEC before its first marker
+		if (!$value$plusargs("ipl=%d", irql)) irql = 2;
+		if (!$value$plusargs("ipl2=%d", irql2)) irql2 = 0;
+		$display("  device 1 at level %0d, device 2 at level %0d", irql, irql2);
+	end
+	reg [31:0] iseed2 = 32'h5EED0002; integer i2;
+	initial begin
+		wait (nreset); wait (marker == 1);
+		if (irql2 == 0 || noirq) wait (0);
+		forever begin
+			iseed2 = iseed2 * 32'h41C64E6D + 32'h3039;
+			repeat (30 + iseed2[24:16]) @(posedge clk);
+			dev2_on = 1; n_irq2 = n_irq2 + 1; irq_ack2 = 0;
+			i2 = 0;
+			while (!irq_ack2 && i2 < 200000) begin @(posedge clk); i2 = i2 + 1; end
+			if (!irq_ack2) begin errors = errors + 1; $display("FAIL: device 2 interrupt %0d (level %0d) not taken within 200000 bus clocks, pc %h", n_irq2, irql2, dbg_pc); $finish; end
+			dev2_on = 0;
+		end
+	end
 	reg [31:0] iseed = 32'h0BADF00D;
 	initial begin
 		wait (nreset); wait (marker == 1);
@@ -253,12 +282,12 @@ module tb_dmastress;
 			iseed = iseed * 32'h41C64E6D + 32'h3039;
 			repeat (20 + iseed[23:16]) @(posedge clk);
 			if (n_irq >= nirq_max) wait (0);
-			ipl = 3'b101; n_irq = n_irq + 1; irq_ack = 0;
+			dev1_on = 1; n_irq = n_irq + 1; irq_ack = 0;
 			if (n_irq == logirq) begin logpc = 40; logfp = 40; $display("  irq %0d raised at %0t, pc %h", n_irq, $time, dbg_pc); end
 			i = 0;
 			while (!irq_ack && i < 200000) begin @(posedge clk); i = i + 1; end     // the device holds the line until served
 			if (!irq_ack) begin errors = errors + 1; $display("FAIL: interrupt %0d not taken within 200000 bus clocks, pc %h", n_irq, dbg_pc); $finish; end
-			ipl = 3'b111;
+			dev1_on = 0;
 		end
 	end
 	always @(posedge clk) if (rep_v) begin

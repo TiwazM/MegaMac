@@ -8724,3 +8724,44 @@ card). `ifconfig ao0 192.168.50.60 netmask 255.255.255.0` and the Mac pinged it:
 08:00:07:95:F0:89. The SONIC's status words under A/UX's driver: CR 0018 (RXEN), ISR 0, link 7 (100 full), the receive
 counter moving with the LAN's broadcasts. So the chip, the DMA and the coherency handshake hold under a second driver.
 `ping` is `/etc/ping` on A/UX; permanent setup = `/etc/HOSTNAME`, `/etc/NETADDRS` (`ao0 <addr> netmask <mask>`), `/etc/hosts`.
+
+## 2026-12-22 (evening): A/UX idle hang - the island stops with a level-3 interrupt pending
+
+**Symptom (twice, M9-bf-R6, A/UX 3.1 idle at the Finder, the Ethernet cable in, ~15 min each):** the mouse dies.
+Read without touching the board (`tracedump.py`, `pcprof.py`, `ramdump.py`): the island's fill/write/fast-port
+counters stop dead, mac_bus's 591 ms bus watchdog never fired (`be=0`), no halt (`h=0`), the SONIC shows PKTRX+RBE
+pending (ISR 0420) and keeps DMAing the LAN's frames into RAM (so the dc_* coherency handshake still answers), and
+every PC sample (5888 in 5 s) lies in one 48-byte window of the kernel. The ring, with the SONIC's DMA records off
+(`E`) and the filter off, holds the last cycles: the `ao` driver's interrupt handler finishing a received packet
+(descriptor writes, ISR read/write 0400, the RWP register write = the LAST bus cycle), a return to user mode
+(PC 0005451C), a syscall into gdioctl. The hang window, dumped from the running 3.1 kernel (physical = virtual -
+$10000000; `~/Desktop/megamac/aux-hang-2026-12-22/`): gdioctl's 'G'14 branch,
+`andi.l #$fffffffd,([$30,a2])` / `move.w #$2000,sr` / moveq / `move.l d0,(sp)` / `jsr kmem_alloc` /
+`move.l d0,$1c(a2)` / `move.l #$40244714,$18(a2)` / ... / `jsr queuecmd` / `move.w #$2200,sr`. So the mask is
+lowered to 0 with the SONIC's level 3 pending, and nothing retires afterwards: no frame push, no vector fetch, no
+fill - the pipe sits (or livelocks in cache) at an instruction boundary with the request pending. Not `STOP`: the
+kernel has none. The A/UX kernel's UI_devices / the Mac environment's restart were a wrong reading from the 3.0.1
+symbol file (the 3.1 kernel is laid out differently; the dump decides).
+
+**Bench (tb_dmastress + move16_asm/irqlvl.s, new):** the benches had only ever raised LEVEL 2; `+ipl=N` picks the
+level, `+ipl2=M` adds a second device (A/UX: SONIC 3, timer 6, VIA2 2) held until its own acknowledge, the program
+reads both levels from the bench ($50F3DFEC) and installs a handler per level. Variants: the interrupt pending behind
+mask 7 then `move.w #imm,sr` / `andi` / `move.w dn,sr` / `rte` / `eori` / lowered to 2 then 0 / the store first;
+variant 8 = the kernel window as dumped (mask 2, two memory-indirect RMWs, the SR write, the stack store, the calls).
+Every valid run PASSES: levels 2 and 3 alone, 3+6, 3+2, 2+6, with and without the DMA storm, 40 and 300 turns. Two
+lessons cost hours: (1) zsh does not word-split an unquoted `$a` - every run launched with the plusargs in one
+variable got ONE mangled argument (`+nodma`/`+ipl2` silently ignored, "marker 0" stalls from a stale/odd state) and
+the early "FAIL: interrupt 1 not taken" and "timeout, marker 0" verdicts were all of that kind; a lone run with
+explicit arguments passes every time, and the sim is deterministic (two identical runs diff clean). (2) the bench's
+report register is $50F3DFF8..DFFB - an acknowledge at DFFA is a report. Also found: the island takes vasm's
+`$60(d0.w)` = full-format EA with the base suppressed and a word displacement fine (sr1.s T=7); a start-up stall
+blamed on it was the zsh case too. The dmastress programs run entirely in supervisor mode and never leave it: the
+ring's user-mode excursion (RTE to user, trap back) is the one shape of the hang not yet in a bench.
+
+**Next:** the next core build gets the island's SR (mask), EA-fetch's phase and the irq_pend/irq_hold/older_busy
+terms into the trace's status words (`c_dbgs` has SR; the rest is a few bits through mac_bus), so the next hang says
+whether the request is held at a boundary with `older_busy` stuck (a store that never drained) or the entry is
+refused; and a bench with user mode + traps + the two devices. The CD question (A/UX never polls the CD target: the
+Mac environment's `check_CD_ROM` runs every 2 s only for a SCSI id whose kernel type byte is 5 AND whose
+`/dev/dsk/cNd0s31` exists and is owned by the Finder's user - `ls -l /dev/dsk/c1d0s31; id; mount` on the board)
+waits for the board.

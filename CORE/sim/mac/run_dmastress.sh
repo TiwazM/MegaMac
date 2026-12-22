@@ -37,3 +37,15 @@ open('$p.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') for
 for p in misalign misalign_nc auxbf; do
 	echo "== $p"; timeout 900 vvp work/tb_dmastress.vvp +hex=move16_asm/$p.hex +nodma +noirq +tmo=400 | grep -E "^PASS|^FAIL" | head -2
 done
+# (2026-12-22, A/UX idle hang) IRQLVL=1: move16_asm/irqlvl.s - an interrupt pending behind the mask, then every
+# way the mask is lowered, A/UX's store-and-call behind it, gdioctl's memory-indirect RMW window (variant 8);
+# two devices (+ipl=N acked at $50F3DFF6, +ipl2=M acked at $50F3DFEE; the program reads both levels at $50F3DFEC)
+# - A/UX's SONIC at 3 and its timer at 6. ~5 min a run. Plusargs must be separate words (zsh does not split $a).
+if [ -n "$IRQLVL" ]; then ( cd move16_asm && vasmm68k_mot -Fbin -m68040 -no-opt -quiet -DVARS=255 -o irqlvl.bin irqlvl.s && python3 -c "
+d = open('irqlvl.bin', 'rb').read(); d += bytes(-len(d) % 4)
+open('irqlvl.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') for i in range(0, len(d), 4)) + '\n')" )
+	for c in "3 6" "3 2" "2 6"; do set -- $c
+		echo "== irqlvl: devices at levels $1 and $2, DMA + interrupts"
+		timeout 1500 vvp work/tb_dmastress.vvp +hex=move16_asm/irqlvl.hex +ipl=$1 +ipl2=$2 +tmo=400 | grep -E "^PASS|^FAIL" | head -1
+	done
+fi

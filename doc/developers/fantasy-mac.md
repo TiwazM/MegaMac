@@ -8706,3 +8706,11 @@ driver, the SCC console.
 CD on the desktop, in monochrome (A/UX's own video driver and Monitors panel decide the depth). A/UX 3.0.1 runs on
 MegaMac. Next to try: the CommandShell, the Monitors panel (colour on the DAFB under A/UX's driver), the SONIC under
 A/UX's driver (ifconfig/ping), the SCC console.
+**15:30, CD ejects under A/UX (firmware 66bd438, board-confirmed):** A/UX's Finder never ejects the install CD
+(two trash drags, not one SCSI command: it treats the CD as a fixed disk although the INQUIRY is type 5 with RMB -
+its sd driver's vendor table, to read), so the help menu no longer refuses a locked disc (DISK_EJECT/DISK_PREP's
+PREVENT MEDIUM REMOVAL check gone): <No disk> pulls the medium, A/UX's 203 ms poll sees NOT READY, the Finder then
+offers "remove the disk from the desktop", and the next image mounts and appears. A/UX's fsck after an unclean stop
+takes minutes: its reads come exactly 13 ms apart (8 KB each, 630 KB/s against Mac OS's 3.7 MB/s on the same disk) -
+a per-command wait, the 53C96 interrupt under A/UX's driver the suspect (next round, with the boot order line, the LED
+blinker and the Close Menu column).

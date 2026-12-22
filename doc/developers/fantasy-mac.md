@@ -8871,3 +8871,12 @@ committed stream really stopped at 5F364 and what redirected the front end into 
 LUTs, 189 BRAM (the ring's two tiles), the four expected Synth 8-4767 hits, fixed ROM 32566, bank 3 2273. Saved
 with its fw/ set in `~/megamac-builds/M9-pcring-R6`. Not on the board (ask first). Next hang: `t`, then `q`
 (`pcring.py -n 300`).**
+**M9-pcring-R6 on the board (2026-12-23 00:02, Steve's go): boots, A/UX up, `t` prints `sr=2000 iq=` with the
+label's space, `q` reads the ring on the live Mac (kernel and user PCs, the syscall boundaries; the first read showed
+END sharing the last entries' line when the oldest index is not 8-aligned - pcring.py takes it, the firmware's
+line break is in the source for the next patch) = the REF.** The idle wait from 00:05: alive at 00:10/15/21/31/42
+(the mouse moves, Steve), but the SONIC's receive counter and DMA counter stood still from 00:10 on (eth=2EA6,
+dmn=3523; CR 0018 = RXEN, lnk 0007): not one frame from the wire in 32 minutes, where the earlier hangs came
+under a steady ~100-200 frames per five minutes - the cable or the switch port, to be checked; the hang needs the
+receive traffic. The ring is static once the island stops retiring, so a hang found later (no reset!) is read with
+`q` first, then `t`.

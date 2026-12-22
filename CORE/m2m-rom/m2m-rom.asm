@@ -59,17 +59,14 @@ PREP_LOAD_IMAGE RSUB    FAR_CALL, 1             ; (bank 3, B3_PLI: the mounts an
 
 ; DISK_EJECT (2026-12-04): the "<No disk>" entry of the CD: line - the disc leaves the
 ; drive: sectors 0 (MEDIUM NOT PRESENT: the AppleCD driver's poll sees it), the engine
-; off, the image file free for the shared folder - unless the Macintosh holds the disc
-; (PREVENT MEDIUM REMOVAL): the Finder's eject first, as DISK_PREP says.
+; off, the image file free for the shared folder. Whether the Macintosh holds the disc
+; (PREVENT MEDIUM REMOVAL) is no longer asked (2026-12-22, Steve: the menu is the hand
+; that pulls the disc; A/UX's Finder never ejects the install CD and Mac OS's CD-ROM
+; driver unmounts a vanished disc at its next poll): the medium just goes.
 ; Output as DISK_PREP: R8 = 0 or an error code with R9 = the message.
 DISK_EJECT      INCRB
                 MOVE    1, R8
                 RSUB    SCSI_UNIT, 1            ; R8: unit 1's SCSI words (the device selected)
-                MOVE    SCSI_U0, R1
-                ADD     6, R1                   ; word 6 bit 1: the Mac holds the CD
-                MOVE    @R1, R1
-                AND     0x0002, R1
-                RBRA    _DE_LOCKED, !Z
                 ADD     1, R8
                 MOVE    0, @R8++                ; sectors lo, hi = 0: no medium
                 MOVE    0, @R8
@@ -82,10 +79,6 @@ DISK_EJECT      INCRB
                 MOVE    0, @R1
                 XOR     R8, R8
                 XOR     R9, R9
-                DECRB
-                RET
-_DE_LOCKED      MOVE    DISK_E_LOCK, R8
-                MOVE    DISK_ERR_LOCK, R9
                 DECRB
                 RET
 
@@ -180,13 +173,6 @@ _DP_SZOK        MOVE    R2, R4                  ; R5:R4 = size >> 9 (sectors)
                 ;    way out is the Finder's eject, like a real tray
                 MOVE    R6, R8
                 RSUB    SCSI_UNIT, 1            ; R8: the unit's SCSI words
-                CMP     1, R6
-                RBRA    _DP_NOTCD, !Z
-                MOVE    SCSI_U0, R1
-                ADD     6, R1
-                MOVE    @R1, R1
-                AND     0x0002, R1
-                RBRA    _DP_LOCKED, !Z
 _DP_NOTCD       CMP     1, R6
                 RBRA    _DP_CDAWAY, Z
                 MOVE    0, @R8                  ; flags = 0 (RAMROM: the SCSI device)
@@ -380,9 +366,6 @@ _DP_NORST       XOR     R8, R8
 
 _DP_BADSZ       MOVE    DISK_E_SIZE, R8
                 MOVE    DISK_ERR_SIZE, R9
-                RBRA    _DP_RET, 1
-_DP_LOCKED      MOVE    DISK_E_LOCK, R8
-                MOVE    DISK_ERR_LOCK, R9
                 RBRA    _DP_RET, 1
 _DP_FRAG        MOVE    DISK_E_FRAG, R8
                 MOVE    DISK_ERR_FRAG, R9
@@ -988,13 +971,11 @@ SCSI_RAW        .EQU    0x800E                  ; cue/bin (2026-12-04): the CD i
 SCSI_RBASE      .EQU    0x8010                  ; 1 MODE1/2352, 2 MODE2/2352, 3 MODE2/2336), block 0's byte lo/hi
 DISK_E_SIZE     .EQU    0x0E01
 DISK_E_FRAG     .EQU    0x0E02
-DISK_E_LOCK     .EQU    0x0E03                  ; M5: the Mac holds the CD (PREVENT MEDIUM REMOVAL)
 ROM_E_LOAD      .EQU    0x0E04                  ; 2026-12-11: the hardware ROM loader failed
 ROM_ERR_LOAD    .ASCII_W "The ROM did not load.\n"
 ; the error screen is 38 columns wide inside at 640x480 (2026-11-15: the CD line wrapped mid-word at 800x600): every line under 37
 DISK_ERR_SIZE   .ASCII_W "The image is not a whole number of\n512-byte sectors.\n"
 DISK_ERR_FRAG   .ASCII_W "The image is too fragmented (more\nthan 511 extents): copy it to a\nfreshly formatted card.\n"
-DISK_ERR_LOCK   .ASCII_W "The Macintosh holds the CD that is\nin the drive: eject it in the Finder\nfirst (drag it to the Trash).\n"
 DISK_ERR_FAT    .ASCII_W "Reading the image's cluster chain\nfailed.\n"
 CD_E_CUE        .EQU    0x0E0A                  ; cue/bin (2026-12-04)
 CD_E_FILE       .EQU    0x0E0B

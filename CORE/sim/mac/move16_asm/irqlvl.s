@@ -80,7 +80,10 @@ start:	move.l	#$80008000,d0
 	cpusha	dc
 	move.w	#$2000,sr
 	move.w	#1,$50F3DFF0		; the device may start
-	move.l	#40,d7
+	ifnd	TURNS
+TURNS	equ	40
+	endif
+	move.l	#TURNS,d7
 loop:	bsr	masked			; variant 1: move.w #imm,sr
 	move.w	#$2000,sr
 	moveq	#$24,d0
@@ -150,6 +153,33 @@ loop:	bsr	masked			; variant 1: move.w #imm,sr
 	addq.l	#4,sp
 	move.w	#$2200,sr
 	move.l	$3B200,d0
+	cmp.l	#$12345678,d0		; the RMWs' result: bit 3 set, bit 1 cleared
+	bne	fail8
+	endif
+	if (VARS&(1<<8))
+	move.w	#$2200,sr		; variant 9 (the 2026-12-22 night hang, read with irq-dbg): the window at mask 2 with the
+	lea	$3B100,a2		; devices BELOW the mask (A/UX 3.1 runs the classic levels: VIA1 1, the SONIC through VIA2 2,
+	move.l	#$50F3DFE0,$30(a2)	; +ipl=2 +ipl2=1), the pointer to an I/O REGISTER on the Macintosh bus (the bench's scratch
+	move.l	#$12345672,$50F3DFE0	; word = the SONIC's RWP), the RMWs, the mask to 0 (the pending devices come in right there),
+	bset.b	#3,([$30,a2],$3)	; the kernel's call, stores, the second call, the mask back to 2, an I/O read through the
+	andi.l	#$fffffffd,([$30,a2])	; pointer - the island stopped committing at the `move.w #$2000,sr` on the board
+	move.w	#$2000,sr
+	moveq	#$24,d0
+	move.l	d0,(sp)
+	jsr	sub(pc)
+	move.l	d0,$1c(a2)
+	move.l	#$40244714,$18(a2)
+	moveq	#0,d0
+	move.w	$e(a2),d0
+	move.l	d0,(sp)
+	move.l	a2,-(sp)
+	jsr	sub(pc)
+	addq.l	#4,sp
+	move.l	$24(a2),-(sp)
+	addq.l	#4,sp
+	move.w	#$2200,sr
+	btst.b	#6,([$30,a2])
+	move.l	$50F3DFE0,d0
 	cmp.l	#$12345678,d0		; the RMWs' result: bit 3 set, bit 1 cleared
 	bne	fail8
 	endif

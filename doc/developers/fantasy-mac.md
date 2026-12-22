@@ -8778,3 +8778,72 @@ is refused. Elaboration OK; tb_dmastress rebuilt with the ports passes; the firm
 **Build M9-irqdbg-R6 (2026-12-22 19:20): incremental from M9-bf-R6 (`NO_REF_SYNTH=1`), +0.018 after the post-route
 phys_opt (the routed report before it says -0.101: read the physopted one), 87.6k LUTs, 187 BRAM, the four expected
 Synth 8-4767 hits. Saved with its fw/ set in `~/megamac-builds/M9-irqdbg-R6`. Not yet on the board.**
+
+### 2026-12-22 (night): the third hang, read with irq-dbg - the island cycles the window behind an uncommitted SR write
+
+**M9-irqdbg-R6 on the board (22:08, Steve's go): boots to the Finder; A/UX up at 22:13; the `t` dump prints
+`sr=`/`iq=` (the `iq` label lost its leading space: the firmware stepped the labels by 6 words and " sr=" is 5 -
+fixed in the source, `_TRS3_L2` ADD 5, for the next firmware patch).** Polled every 5 min with the `t` dump (fill
+counter + frames): alive at 22:21/27/32/37/42; **hung by 22:45** (Steve: "the mouse is stuck") - ~30 min idle with
+the cable in, the two earlier hangs took ~15. Evidence in `~/Desktop/megamac/aux-hang-2026-12-22/hang3/`
+(`stuck1.txt` = the whole dump, `samples.txt` = 30 pc/sr/iq samples + the 10 s profile, `ramdump_94CC00.txt`).
+
+What the new words say, 30 samples over ten minutes (the counters fp/fi/wr/or/br/l2 and the ring's wp=00FF frozen
+throughout, h=00, be=0):
+- **The committed SR is $2200/$2209: supervisor, mask 2.** The island reports NO interrupt: irq_req, irq_pend,
+  irq_hold and the held level are 0 in every sample. That is consistent, not a fault: **this A/UX 3.1 runs the
+  CLASSIC interrupt levels** - `mac_io.vhd auxmode <= via1_pb_eff(6)` (VIA1 port B bit 6, as QEMU's q800 glue), and
+  the ring's own ADB/RTC port-B writes carry bit 6 SET (DE/E6/F6) - so VIA1 (the VBL tick) is level 1 and the SONIC
+  comes through VIA2's slot line at level 2, both BELOW a mask of 2. (The earlier entries' "level-3 SONIC pending"
+  assumed A/UX mode.) Nothing is wrong with the request path; the kernel at spl2 simply sees nothing, and the ISR's
+  0420 (PKTRX + RBE) waits behind the mask like the ticks.
+- **The committed stream stopped at gdioctl's `move.w #$2000,sr` ($1005F364).** The ring's newest entry is the
+  `andi.l #$fffffffd,([$30,a2])` RMW's write of the SONIC's RWP (C108 at $5000A062, recorded with pc 5F362; the
+  live captures show the same one-entry footprint for that RMW, so it completed normally); the mask is still 2, so
+  the SR write never retired; and the kernel's stack pushes ARE recorded as bus cycles (the ring holds `1005F23E`
+  pushed by the jsr at 5F238, data and all), so the `move.l d0,(a7)` at 5F36A and the pushes at 5F384/5F386/5F388
+  never committed either.
+- **Yet EX is busy with the instructions BEHIND it, forever:** the sampled PC (`exe_o.pc` latched into WB whether
+  the instruction is valid or not) cycles through 1005F372 (16 %), 5F376/7A/7C (10 %), 5F37E (25 %), 5F386 (20 %),
+  5F390/92 (29 %) - the same distribution as the first hang's profile - with ph = P_START/P_OPS only (never P_EXC/
+  P_RTE), older_busy 1 in most samples (eaf_valid/exe_valid/sb_busy toggling: stores enter and leave the FIFO),
+  i_rd 1 in half, and the committed CCR flips N+C <-> 0 exactly when EX holds 5F37E. Those PCs lie past the jsr to
+  kmem_alloc (5F36C) whose body never appears, and 5F37A/5F37C/5F390/5F392 are EXTENSION-WORD addresses. So the
+  island is in a periodic hardware cycle with no memory access at all for ten minutes: the front end runs through
+  5F372..5F394 again and again, nothing commits. The two earlier hangs looked identical (same profile; their "island
+  stopped dead" was read without the SR/iq words).
+
+**The bench shape (variant 9 of `irqlvl.s`, tb_dmastress with a 32-bit scratch REGISTER on the Macintosh bus at
+$50F3DFE0 = the SONIC's RWP, read back as written):** the window at mask 2 with the devices BELOW it (`+ipl=2
++ipl2=1`), the pointer to the I/O register, `bset.b #3,([$30,a2],$3)`, `andi.l #$fffffffd,([$30,a2])`, the mask
+to 0 (the pending devices come in right there), the call, the stores, the second call, `move.l $24(a2),-(sp)`, the
+mask back to 2, `btst.b #6,([$30,a2])` (an I/O read through the pointer); variant 8 had the RMWs on cached RAM
+and the device above the mask. `TURNS` selects the loop count (-DTURNS=300). Runs: 40 turns 2/1 + DMA, 300 turns
+2/1 with and without DMA - results below.
+
+**Results (23:30):** variant 9 PASSES - 40 turns 2/1 + DMA, 300 turns 2/1 with DMA (586 raised, 960 taken) and
+without (574/938): the window's shape with the devices below the mask does not reproduce it. **The sampler on the
+bench** (`+pchist` in tb_dmastress: dbg_pc sampled every 97 CPU clocks, the top word addresses at the end, built
+as `work/tb_dmastress_pc.vvp`): 732 samples of variant 9, every one an INSTRUCTION START (the I/O stalls at $58A,
+$594, $59E, $5DA, the masked delay loop, the handlers) - so the board's 5F37A/5F37C/5F390/5F392 are abnormal:
+they are the next_pc of the two-extension-group instructions `move.l #$40244714,$18(a2)` (5F376: +4, +6 and the
+right +8 = 5F37E) and `move.l $24(a2),-$c(a6)` (5F38E: +2, +4 and the right +6 = 5F394) computed with extension
+words MISSING - EX holds instruction records whose PC is an extension word's. Nothing commits (the committed CCR
+never shows the moveq's Z), so these records never retire; the front end restarts at 5F372 (the kmem_alloc return
+address, the oldest PC in the set) over and over. The mechanism is in the front end / the queue / a redirect target,
+not in the bus side (no memory access at all), and the shape bench cannot catch it without the real stream: the
+kernel's code around the window (kmem_alloc at 1001B4A0, queuecmd at 1006009C, the level-2 handler at 1005E218..)
+and the exact interrupt timing. **The kernel could not be dumped:** by 23:25 the HDMI showed the Amiga core (Steve
+had switched the MEGA65 to his other core; the serial port streams that core's words), so the hung state is gone -
+the `R` reads failed with "no answer" / a stale "mode" word for that reason, not a firmware fault. The A/UX 3.1
+kernel (`/unix` on the installed disk image) is the next input for a replay bench.
+
+**Next build's instrument:** a RETIRED-PC ring - `dbg_wb_valid` + `dbg_wb_pc` (both exported by the compat
+already, the valid bit unconnected in the island) into mac_trace's PC ring (window 2, today the PC at each bus
+entry's start), 1024 entries, with the SR; a `t`-style dump of it after a hang gives the committed stream's last
+thousand instructions, which today's reading could only infer. Also: the SONIC's `rwp` is written by A/UX's 'G'
+driver as a FLAG word (`bset.b #3`, `andi.l #~2`, `btst.b #6`, `clr.l` at 5F3AE on the word at $5000A060, which is
+reg $18 = RWP in the model's map) - the RBE bit in the ISR (0420) is that corrupted pointer; what the driver thinks
+lives at $5000A060 (a slot card's control word? the Quadra's SONIC has the RWP there) is open. Also: variant 9's
+`move.w #$2200,sr` + the pointer target `$50F3DFE0` and tb_dmastress's scratch register stay in the tree for the
+next shape.

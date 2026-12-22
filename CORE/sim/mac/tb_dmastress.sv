@@ -32,8 +32,16 @@ module tb_dmastress;
 	// (MISLINE: a misaligned store that misses the cache drains this way, as on the board)
 	wire        mb_ram  = addr_out < 32'h08000000;
 	wire [31:0] mb_word = mem[fpi(addr_out)];
+	// (2026-12-22 night, the A/UX hang) a 32-bit scratch REGISTER on the Macintosh bus at $50F3DFE0, read
+	// back as written (byte enables): the SONIC's RWP for a program's memory-indirect RMW of an I/O word
+	reg [31:0] scratch = 0;
+	always @(posedge clk) if (busstate == 2'b11 && addr_out[31:2] == 30'h143CF7F8 && !nwr) begin
+		if (!nuds) begin if (addr_out[1]) scratch[15:8]  <= data_write[15:8]; else scratch[31:24] <= data_write[15:8]; end
+		if (!nlds) begin if (addr_out[1]) scratch[7:0]   <= data_write[7:0];  else scratch[23:16] <= data_write[7:0];  end
+	end
 	wire [15:0] data_in = (busstate == 2'b10 && addr_out == 32'h50F3DFF4) ? mailbox :
 	                      (busstate == 2'b10 && addr_out == 32'h50F3DFEC) ? {8'd0, irql2[3:0], irql[3:0]} :
+	                      (busstate == 2'b10 && addr_out[31:2] == 30'h143CF7F8) ? (addr_out[1] ? scratch[15:0] : scratch[31:16]) :
 	                      (busstate == 2'b10 && mb_ram) ? (addr_out[1] ? mb_word[15:0] : mb_word[31:16]) : 16'd0;
 	always @(posedge clk) if (busstate == 2'b11 && mb_ram && !nwr) begin
 		if (!nuds) begin if (addr_out[1]) mem[fpi(addr_out)][15:8]  <= data_write[15:8]; else mem[fpi(addr_out)][31:24] <= data_write[15:8]; end
@@ -155,6 +163,23 @@ module tb_dmastress;
 	end
 	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF6) irq_ack <= 1;
 	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFEE) irq_ack2 <= 1;
+	// (2026-12-22 night) +pchist: the board's PC sampler on the bench - dbg_pc (WB's copy of exe_o.pc, valid or
+	// not) sampled every 97 CPU clocks, counted by its word address inside the program's 8 KB (pc[12:1]), the top
+	// values printed at the end: which addresses show up while a window runs
+	integer pcs [0:4095]; integer pcs_n = 0; integer pcs_i;
+	initial for (pcs_i = 0; pcs_i < 4096; pcs_i = pcs_i + 1) pcs[pcs_i] = 0;
+	always @(posedge clk_cpu) if ($test$plusargs("pchist")) begin
+		pcs_n = pcs_n + 1;
+		if (pcs_n % 97 == 0) pcs[dbg_pc[12:1]] = pcs[dbg_pc[12:1]] + 1;
+	end
+	task pcsamp_print; integer best, bv, i, k; begin
+		$display("pcsamp: %0d samples", pcs_n / 97);
+		for (i = 0; i < 24; i = i + 1) begin
+			bv = 0; best = 0;
+			for (k = 0; k < 4096; k = k + 1) if (pcs[k] > bv) begin bv = pcs[k]; best = k; end
+			if (bv == 0) i = 24; else begin $display("  %08h %6d", best * 2, bv); pcs[best] = 0; end
+		end
+	end endtask
 	always @(posedge clk) if ($test$plusargs("iolog") && busstate == 2'b11 && addr_out[31:8] == 24'h50F3DF) $display("%0t IOLOG write %h data %h pc %h", $time, addr_out, data_write, dbg_pc);   // (2026-12-22) the program's report/ack writes
 	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:8] == 8'hFA) begin
 		$display("FAIL: tb_dmastress - the program took exception vector %h (08 bus error, 0C address error, 10 illegal, 2C F-line) at PC %h, fault address %h, iteration marker %0d; last PCs:",
@@ -164,6 +189,7 @@ module tb_dmastress;
 	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write == 16'h600D) begin
 		if (errors == 0) $display("PASS: tb_dmastress (%0d DMA writes, %0d reads, max latency %0d)", n_wr, n_rd, max_lat);
 		else $display("FAIL: tb_dmastress, %0d errors", errors);
+		if ($test$plusargs("pchist")) pcsamp_print;
 		$finish;
 	end
 	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write[15:4] == 12'hBAD) begin

@@ -859,17 +859,22 @@ verbatim so upstream merges stay easy:
   run_fpout_isl.sh` (10 cases, the ROM-shaped handler checks the frame; red on 9677bd0). The upstream suite's two frame programs
   pinned the old frames: re-pinned copies in `CORE/sim/mac/upstream_exp/`. Known divergence: the live arm stacks the NEXT
   instruction's PC at once where a 68040 waits for the next FP instruction. History "2026-12-13: fp-post, round 2".
-- **A/UX idle hang (2026-12-22, OPEN):** A/UX 3.1 idle at the Finder with the Ethernet cable in hangs in ~15 min
-  (twice on M9-bf-R6): the island stops dead (no fills, no bus cycles, no watchdog, no halt) with the SONIC's level-3
-  interrupt pending and every PC sample inside gdioctl's 'G'14 window right after its `move.w #$2000,sr`; the ring's
-  last cycles are the `ao` handler's RWP write, a return to user mode and the syscall into gdioctl. Evidence in
-  `~/Desktop/megamac/aux-hang-2026-12-22/`. Bench: `tb_dmastress` has `+ipl=N` and a second device `+ipl2=M` (the
-  benches only ever raised level 2 before), `move16_asm/irqlvl.s` (`IRQLVL=1 run_dmastress.sh`) = every way the mask
-  is lowered with the request pending, A/UX's shapes, two devices, DMA - all PASS, so the trigger is still open
-  (user mode + traps are the shape not yet benched). RULES learned: zsh does not word-split an unquoted `$a` - a
-  vvp launched with its plusargs in one variable gets ONE mangled argument (`+nodma`, `+ipl2` silently lost) - write
-  them out; the bench's report register is $50F3DFF8..DFFB. Next: SR/phase/irq-hold bits in the trace's status words
-  (next build) and a user-mode bench. History: fantasy-mac.md "2026-12-22 (evening)".
+- **A/UX idle hang (2026-12-22, OPEN; third hang read with irq-dbg on M9-irqdbg-R6 = the loaded build, the night
+  entry):** A/UX 3.1 idle at the Finder with the cable in hangs in 15-30 min. **This A/UX runs the CLASSIC interrupt
+  levels** (`mac_io.vhd auxmode <= via1_pb_eff(6)`; the kernel's port-B writes carry bit 6 set): VIA1 1, the SONIC
+  through VIA2 at 2 - the earlier "level-3 pending" was wrong. At the hang the committed SR is $2200 (the level-2
+  handler's mask), the island sees no request (correct, all below 2), the ring's last cycle is gdioctl's RMW on the
+  SONIC's RWP ($5000A062 - the 'G' driver uses that word as flags), the `move.w #$2000,sr` behind it never retires,
+  and EX cycles through 5F372..5F392 forever - including EXTENSION-WORD PCs (5F37A/7C/90/92 = next_pc of the two
+  two-extension-group moves with words missing), which the bench's sampler never produces: a front-end/queue/redirect
+  fault, no memory access at all. Benches: `irqlvl.s` variant 9 (the window with an I/O-register RMW, tb_dmastress's
+  scratch word at $50F3DFE0, devices at 2/1, `-DTURNS=`) PASSES 300 turns with and without DMA; `+pchist` = the PC
+  sampler on the bench. Next: a RETIRED-PC ring in mac_trace's window 2 (dbg_wb_valid/pc) for the next build, and a
+  replay bench with the 3.1 kernel's real code (the hung Mac could not be dumped: the board had been switched to the
+  Amiga core). Evidence `~/Desktop/megamac/aux-hang-2026-12-22/` (hang3/). RULES: zsh does not word-split an unquoted
+  `$a` (write plusargs out); the bench's report register is $50F3DFF8..DFFB; the `t` dump's `iq` word =
+  {ph[3:0], irq_pend, irq_hold, irq_go, older_busy, i_rd, eac_v_use, rst_pending, irq_req, eaf_valid, exe_valid,
+  sb_busy, held}. History: fantasy-mac.md "2026-12-22 (evening)" and "(night)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

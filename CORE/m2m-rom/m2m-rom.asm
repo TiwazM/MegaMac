@@ -2923,7 +2923,7 @@ _TRS3_L2        MOVE    R5, R8
                 MOVE    @R2, R8
                 RSUB    _TR_HEX4, 1
                 ADD     1, R2
-                ADD     6, R5
+                ADD     5, R5                   ; these two labels are 5 words (" sr=" + 0)
                 SUB     1, R6
                 RBRA    _TRS3_L2, !Z
                 MOVE    0, @R9

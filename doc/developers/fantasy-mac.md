@@ -8702,3 +8702,7 @@ rebooted"** (normal after an install). So the 68040 island, its MMU with A/UX's 
 path and the VIA timers carry a Unix through install and first boot. Next: the reboot into the rebuilt kernel (the
 floppy ejected in the menu first, else the ROM boots the installer again), the CommandShell, the SONIC under A/UX's
 driver, the SCC console.
+**14:10: after the reboot into the rebuilt kernel, A/UX's Finder is up** - "/" (the Unix root), MacPartition and the
+CD on the desktop, in monochrome (A/UX's own video driver and Monitors panel decide the depth). A/UX 3.0.1 runs on
+MegaMac. Next to try: the CommandShell, the Monitors panel (colour on the DAFB under A/UX's driver), the SONIC under
+A/UX's driver (ifconfig/ping), the SCC console.

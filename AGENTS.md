@@ -442,6 +442,15 @@ verbatim so upstream merges stay easy:
   MDB, bitmap, extents and catalog headers, as a Quadra would, and says unreadable. The cue/bin path still
   needs a real Mac hybrid image as its test. `tb_scsi` has the FIFO-way READ(10) with ATN. History
   "2026-12-04 (night)".
+- **A/UX 3.0.1 RUNS (2026-12-22, build M9-bf-R6 at +0.049 = the REF, board-confirmed):** the kernel's panic was the
+  island - a bit-field through a memory-indirect <ea> (`bfins d0,([-8,a6],$1c){9:1}` in the kernel's vadrspace)
+  read and wrote the POINTER's bytes: `ap040_ea_fetch.v` `bf_addr` from `eac_i.dst_ea` (before the indirection),
+  now `d_addr_now` (after the pointer read); directed test `move16_asm/auxbf.s` (in run_dmastress.sh), battery
+  green. Then: the installer floppy boots by itself (the remembered floppy), Easy Install from the CD (the kernel's
+  own SCSI driver: newfs at ~2 MB/s with the drive LED solid, then the copy), the first boot to sysinitrc (the RTC
+  right, the SONIC found at slot 9 by A/UX's autoconfig), the rebuilt kernel boots to A/UX's Finder. History:
+  fantasy-mac.md "2026-12-17 (02:30-04:00)" and "2026-12-22". Next: CommandShell, colour, the SONIC and SCC under
+  A/UX's drivers; a drive LED blinker and the Close Menu column for the next build.
 - **Bootable floppy + remembered mounts (2026-12-17, firmware only, in M9-toc-R6's fw/patched.bit):** the floppy
   target's 128 virtual blocks carry a synthetic partition map with the Disk: image's own Apple_Driver43 again (bank 3
   `B3_AS_RDSEC`/`B3_FLOP_DRIVER`/`B3_FLOP_VBLOCK`; the driver looked up at the first virtual block after a Disk:

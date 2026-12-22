@@ -6557,7 +6557,11 @@ _RR_L           MOVE    R4, R3
 _RR_NL          SYSCALL(crlf, 1)
 _RR_N           SUB     1, R5
                 RBRA    _RR_L, !Z
-                MOVE    TRACE_UEND, R8          ; "END"
+                MOVE    R4, R6                  ; (the first board read: END shared the last line when the
+                AND     7, R6                   ; oldest entry was not 8-aligned - a line break first then)
+                RBRA    _RR_E, Z
+                SYSCALL(crlf, 1)
+_RR_E           MOVE    TRACE_UEND, R8          ; "END"
                 SYSCALL(puts, 1)
                 SYSCALL(crlf, 1)
                 CMP     0, R7

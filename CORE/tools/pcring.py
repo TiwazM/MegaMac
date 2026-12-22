@@ -39,7 +39,7 @@ while time.time() - t0 < a.timeout and not done:
         line, buf = buf.split(b'\n', 1)
         line = line.decode('latin1').strip()
         lines.append(line)
-        if line == 'END': done = True; break
+        if line == 'END' or line.endswith(' END'): done = True; break   # (the firmware's END shares the last line unless the ring's index was 8-aligned)
 os.close(fd)
 if a.out:
     with open(a.out, 'w') as f: f.write('\n'.join(lines) + '\n')
@@ -50,7 +50,7 @@ if a.raw:
 hdr = [l for l in lines if l.startswith('RET ')]
 pcs = []
 for l in lines:
-    if l.startswith('RET ') or l == 'END': continue
+    if l.startswith('RET '): continue
     for tok in l.split():
         if len(tok) == 8:
             try: pcs.append(int(tok, 16))

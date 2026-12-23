@@ -9054,3 +9054,6 @@ Rule: nothing QNICE writes into the IDE device's windows can be read back; build
 debugging aids stay for now: the `EX` report at every mount (the disk's extents, the count before, the result,
 files, MAP0_END lo, the count after, spc, total, alblst, catblks, nn, vsects) and `X` + 8 hex digits. Fixed ROM
 32723/32768 (45 words left), HEAP 0xC3E2 (334 words to the stack). Firmware-only from here: fw/patched8.bit.
+**00:12: copying the files off the volume works and is fast (Steve) - the files' path through the engine's map
+is right too. M9-exch-R6 + fw/patched8.bit = the REF. Next: the eject question (the Finder's Put Away on a locked
+removable; a Finder eject is not seen by the firmware), write-back, a menu line, the debugging aids out of the ROM.**

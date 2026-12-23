@@ -25,7 +25,12 @@
 -- and mask); [13]/[14] (M4, 2026-10-22) value / mask of address bits 15..0 (0 = the old
 -- 16-bit filter); [15..18] an EXCLUDE filter in the same layout (value hi, mask hi, value
 -- lo, mask lo): a cycle whose address matches it is not recorded while its mask is not
--- 0 (the ROM's status polls flood a ring otherwise). Include mask 0 = everything, and
+-- 0 (the ROM's status polls flood a ring otherwise); [20..23] (frz-trig, 2026-12-23) a FREEZE
+-- TRIGGER in the same layout: the first bus cycle whose address matches it (mask not 0) freezes
+-- the trace in that clock - the ring, the PC ring and the retired-PC ring all stop with the
+-- access as their newest entry (the firmware's watches scan the ring from QNICE and freeze a
+-- millisecond late, which a tight loop fills); [5] bit 4 = that trigger fired; a write of 0 to
+-- word 7 (unfreeze) clears it. Include mask 0 = everything, and
 -- only then are the fp samples and the low-memory writes recorded too (they would flood
 -- a filtered ring: the VBL handler writes low memory six times a frame). Window 2 = the PC ring: entry n at word 2n: [0] PC 31..16,
 -- [1] PC 15..0 - the retired PC at (or just before) the moment the entry was written.
@@ -127,11 +132,17 @@ architecture synthesis of mac_trace is
    signal dma_addr   : std_logic_vector(31 downto 0) := (others => '0');
    signal dma_data   : std_logic_vector(31 downto 0) := (others => '0');
    signal frozen_q   : std_logic := '0';                  -- QNICE clock
-   signal frozen     : std_logic;                         -- core clock
-   -- the filters (QNICE clock -> core clock): include value/mask, exclude value/mask
-   signal filt_q     : std_logic_vector(127 downto 0) := (others => '0');
-   signal filt       : std_logic_vector(127 downto 0);
-   signal inc_val, inc_mask, exc_val, exc_mask : std_logic_vector(31 downto 0);
+   signal frozen_sw  : std_logic;                         -- core clock: the firmware's freeze
+   signal frozen     : std_logic;                         -- core clock: the firmware's or the trigger's
+   signal frz_hw     : std_logic := '0';                  -- (frz-trig) the trigger fired, until an unfreeze
+   signal unfrz_t_q  : std_logic := '0';                  -- toggles on every unfreeze write (QNICE clock)
+   signal unfrz_s    : std_logic;                         -- core clock
+   signal unfrz_d    : std_logic := '0';
+   -- the filters (QNICE clock -> core clock): include value/mask, exclude value/mask,
+   -- (frz-trig) the freeze trigger's value/mask
+   signal filt_q     : std_logic_vector(191 downto 0) := (others => '0');
+   signal filt       : std_logic_vector(191 downto 0);
+   signal inc_val, inc_mask, exc_val, exc_mask, trg_val, trg_mask : std_logic_vector(31 downto 0);
    signal rec_ok     : std_logic;                                          -- the filters let this address through
    signal status_q   : std_logic_vector(40 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39; ret-ring: 40)
    -- MegaMac 2026-10-26: the traffic by kind, snapshotted when the trace freezes (so the
@@ -193,20 +204,28 @@ begin
 
    i_cdc_freeze : entity work.cdc_stable
       generic map (G_DATA_SIZE => 1, G_REGISTER_SRC => true)
-      port map (src_clk_i => qnice_clk_i, src_data_i(0) => frozen_q, dst_clk_i => clk_i, dst_data_o(0) => frozen);
+      port map (src_clk_i => qnice_clk_i, src_data_i(0) => frozen_q, dst_clk_i => clk_i, dst_data_o(0) => frozen_sw);
+
+   i_cdc_unfreeze : entity work.cdc_stable
+      generic map (G_DATA_SIZE => 1, G_REGISTER_SRC => true)
+      port map (src_clk_i => qnice_clk_i, src_data_i(0) => unfrz_t_q, dst_clk_i => clk_i, dst_data_o(0) => unfrz_s);
+
+   frozen <= frozen_sw or frz_hw;
 
    i_cdc_dmaon : entity work.cdc_stable
       generic map (G_DATA_SIZE => 1)
       port map (src_clk_i => qnice_clk_i, src_data_i(0) => dma_on_q, dst_clk_i => clk_i, dst_data_o(0) => dma_on);
 
    i_cdc_filter : entity work.cdc_stable
-      generic map (G_DATA_SIZE => 128, G_REGISTER_SRC => true)
+      generic map (G_DATA_SIZE => 192, G_REGISTER_SRC => true)
       port map (src_clk_i => qnice_clk_i, src_data_i => filt_q, dst_clk_i => clk_i, dst_data_o => filt);
    e_lo     <= aux_i when auxv_i = '1' else std_logic_vector(ms_cnt(7 downto 0));
    inc_val  <= filt(31 downto 0);
    inc_mask <= filt(63 downto 32);
    exc_val  <= filt(95 downto 64);
    exc_mask <= filt(127 downto 96);
+   trg_val  <= filt(159 downto 128);
+   trg_mask <= filt(191 downto 160);
    rec_ok   <= '1' when (addr_i and inc_mask) = (inc_val and inc_mask) and
                         not (exc_mask /= x"00000000" and (addr_i and exc_mask) = (exc_val and exc_mask)) else '0';
 
@@ -378,6 +397,15 @@ begin
          end if;
          if vw_i = '1' then c_vw <= c_vw + 1; end if;
          if vr_i = '1' then c_vr <= c_vr + 1; end if;
+         -- (frz-trig) the freeze trigger: the matching cycle is still recorded (frozen is 0 in
+         -- its clock), everything after it is not; an unfreeze write re-arms it
+         unfrz_d <= unfrz_s;
+         if stb_i = '1' and trg_mask /= x"00000000" and (addr_i and trg_mask) = (trg_val and trg_mask) then
+            frz_hw <= '1';
+         end if;
+         if unfrz_s /= unfrz_d or rst_i = '1' then
+            frz_hw <= '0';
+         end if;
          frozen_d <= frozen;
          if frozen = '1' and frozen_d = '0' then              -- the snapshot at the freeze
             s_fp <= fp_cnt; s_fill <= c_fill; s_wr <= c_wr; s_walk <= c_walk;
@@ -414,7 +442,7 @@ begin
                s_pc(15 downto 0) & s_pc(31 downto 16) &                                              -- 9, 8: the PC at the freeze
                x"0000" &
                std_logic_vector(berr_cnt) &
-               "000000000000" & dma_on & frozen & (not resetout_n_i) & overlay_i &                           -- 5: flags (bit 3 = DMA entries on)
+               "00000000000" & frz_hw & dma_on & frozen & (not resetout_n_i) & overlay_i &                  -- 5: flags (bit 3 = DMA entries on, bit 4 = the freeze trigger fired)
                "000000" & fp_last(25 downto 16) & fp_last(15 downto 2) & "00" &
                std_logic_vector(fp_cnt(31 downto 16)) & std_logic_vector(fp_cnt(15 downto 0)) &
                "000000" & std_logic_vector(wp);
@@ -515,6 +543,7 @@ begin
             if qnice_ce_i = '1' and qnice_we_i = '1' then
                case v_w is
                   when 7      => frozen_q <= qnice_data_i(0);
+                                 if qnice_data_i(0) = '0' then unfrz_t_q <= not unfrz_t_q; end if;   -- (frz-trig) clears the trigger's freeze
                   when 11     => filt_q(31 downto 16)   <= qnice_data_i;   -- include: value hi
                   when 12     => filt_q(63 downto 48)   <= qnice_data_i;   -- include: mask hi
                   when 13     => filt_q(15 downto 0)    <= qnice_data_i;   -- include: value lo
@@ -524,6 +553,10 @@ begin
                   when 17     => filt_q(79 downto 64)   <= qnice_data_i;   -- exclude: value lo
                   when 18     => filt_q(111 downto 96)  <= qnice_data_i;   -- exclude: mask lo
                   when 19     => dma_on_q <= qnice_data_i(0);             -- sonic-dmatrace: the SONIC's DMA into the ring
+                  when 20     => filt_q(159 downto 144) <= qnice_data_i;   -- (frz-trig) trigger: value hi
+                  when 21     => filt_q(191 downto 176) <= qnice_data_i;   -- trigger: mask hi
+                  when 22     => filt_q(143 downto 128) <= qnice_data_i;   -- trigger: value lo
+                  when 23     => filt_q(175 downto 160) <= qnice_data_i;   -- trigger: mask lo
                   when others => null;
                end case;
             end if;

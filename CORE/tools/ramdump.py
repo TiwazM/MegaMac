@@ -21,21 +21,32 @@ attr[4] = termios.B115200; attr[5] = termios.B115200
 attr[6][termios.VMIN] = 0; attr[6][termios.VTIME] = 0
 termios.tcsetattr(fd, termios.TCSANOW, attr)
 data = b''
+def read_block(addr):
+    """one 'R' request; the reply line must carry 128 words - a short or missing line is
+    retried (a dropped reply used to shift every later block's bytes by 256, unmarked)"""
+    for attempt in range(4):
+        termios.tcflush(fd, termios.TCIFLUSH)
+        os.write(fd, ('R%08X' % addr).encode())
+        buf = b''; line = None; t0 = time.time()
+        while time.time() - t0 < 6.0:
+            r, _, _ = select.select([fd], [], [], 0.2)
+            if r:
+                try: buf += os.read(fd, 4096)
+                except BlockingIOError: pass
+            if b'\n' in buf:
+                line, buf = buf.split(b'\n', 1); break
+        if line is None: continue
+        words = [int(t, 16) for t in line.decode('latin1').split() if len(t) == 4]
+        if len(words) == 128:
+            return b''.join(w.to_bytes(2, 'big') for w in words)
+        print('block %08X: %d words, retry' % (addr, len(words)), file=sys.stderr)
+    return None
 for b in range(a.blocks):
     addr = base + 256 * b
-    os.write(fd, ('R%08X' % addr).encode())
-    buf = b''; line = None; t0 = time.time()
-    while time.time() - t0 < 6.0:
-        r, _, _ = select.select([fd], [], [], 0.2)
-        if r:
-            try: buf += os.read(fd, 4096)
-            except BlockingIOError: pass
-        if b'\n' in buf:
-            line, buf = buf.split(b'\n', 1); break
-    if line is None:
-        print('no answer for block %d' % b, file=sys.stderr); break
-    words = [int(t, 16) for t in line.decode('latin1').split() if len(t) == 4]
-    data += b''.join(w.to_bytes(2, 'big') for w in words)
+    blk = read_block(addr)
+    if blk is None:
+        print('no answer for block %08X' % addr, file=sys.stderr); break
+    data += blk
 os.close(fd)
 if a.out:
     open(a.out, 'wb').write(data)

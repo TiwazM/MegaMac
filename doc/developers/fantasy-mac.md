@@ -8880,3 +8880,74 @@ dmn=3523; CR 0018 = RXEN, lnk 0007): not one frame from the wire in 32 minutes, 
 under a steady ~100-200 frames per five minutes - the cable or the switch port, to be checked; the hang needs the
 receive traffic. The ring is static once the island stops retiring, so a hang found later (no reset!) is read with
 `q` first, then `t`.
+
+### 2026-12-23 (afternoon): Transmit 1.6 hangs after its registration dialog; a hardware freeze trigger for the trace
+
+The wire was fine today: System 7 up on M9-pcring-R6 with frames arriving (last night's silence was the
+switch port or cable). The plan was big FTP transfers, because another user had reported "crashes with
+Transmit" - which turned out to be the APPLICATION Transmit 1.6 (Panic), not the send direction. Steve typed
+Transmit's serial number, it thanked him, and the Mac stood still before any transfer.
+
+**Reading (no reset):** `q` = 2048 retired PCs, all of them a ten-instruction loop at 036F1318..1332; `t`
+alive (sr=2008, interrupts taken: pcprof shows the ROM's VBL handlers at 0.9 %, the SONIC's receive count
+moving), the bus ring = four reads a turn: a longword at FF408100 (two halves, FFFF), a byte at FFFFFFFF, a
+word at FF408108, the PC column at 1332/1322. The code (ramdump at 036F1300, MacsBug names behind the RTS) is
+PowerPlant's `LMenuBar::FetchMenu(short)`: `link a6,#-4; movea.l 8(a6),a0; movea.l 4(a0),a1; bra .test;
+.loop: move.l (a1),-4(a6); movea.l -4(a6),a1; .test: move.l a1,d0; beq .out; move.w 8(a1),d0; move.w 12(a6),d1;
+ext.l; ext.l; cmp.l d1,d0; bne .loop` - a walk of the menu list for an ID. The byte read at FFFFFFFF is the
+loop's own `-4(a6)` slot, so a6 = 3: the function runs on a garbage frame with the STACK POINTER at the bottom of
+memory. Low memory: longwords 0 and 4 = 40810000 (pushed ROM-range values), vectors 2.. intact (000366C6 = the
+System's bus error handler, 40802704 the ROM's) - the SP was not walked down through the table, it was SET
+near 0 in one step (an UNLK through a corrupted a6, or a bad RTD). The next pointer read from FF408100 (an
+unmapped address; mac_bus answers FFFF) does not change RAM 0..2 (40 81 00), i.e. the island drops a
+line-crossing store across FFFFFFFF -> 0 while the read of it works - an address-wrap curiosity, not the cause.
+Transmit's strings around the hang: "Thank you for purchasing Transmit!" / "Your web browser could not be
+found" - after the thanks it tries to open the browser (Internet Config), then the menu update dies. The
+registration was saved before the hang (no dialog after a reload): to reproduce, trash "Transmit Preferences".
+
+**ramdump.py fix:** the 1 MB dump of Transmit's partition (03680000, four minutes at 4 KB/s) came back with
+65504 lines = 4094 blocks: two replies were short/lost and the tool labelled every later byte by its own
+counter, 0x200 off, unmarked (`FetchMenu`'s name at 036F113B in the dump against 036F133A on the Mac). Now a
+reply must carry 128 words, a short or missing one is retried four times, and a block that never answers
+stops the dump with its address. The saved dump (`~/Desktop/megamac/ftp-2026-12-23/`) keeps its holes.
+
+**frz-trig** (`mac_trace.vhd`, firmware `H`): the firmware's watches ('g'/'G'/'w') scan the ring from QNICE
+and freeze up to a millisecond after the match - this loop fills the 2048-entry retired-PC ring in under a
+millisecond (four fast bus cycles a turn), so a software watch would have shown the loop again. Now the trace
+has a THIRD filter pair, the freeze trigger (status words 20..23 write: value hi, mask hi, value lo, mask lo;
+192-bit filter vector through the same cdc): the first bus cycle with (address and mask) = (value and mask)
+sets `frz_hw` in that clock; `frozen = frozen_sw or frz_hw` stops the bus ring, the PC ring and the
+retired-PC ring together, with the matching cycle as the newest entry (it is still recorded: frozen is 0 in
+its clock). A write of 0 to word 7 (the firmware's unfreeze) toggles `unfrz_t_q`, synchronised into the core
+clock, and clears `frz_hw` (so does the core reset); status word 5 bit 4 = the trigger fired (`fl=0014` in
+the `t` dump). Firmware: `H` + 16 hex digits (`_HX_NR`, TRF_WRITE with words 20..; mask 0 = off), a copy in
+`FILT_TRG` that `TRF_RESTORE` re-applies after a Mac reset like the two filters; `_TR_FREEZE` reads status
+word 5 bit 2 first (`TR_WASFRZ`) and `_TR_UNFREEZE` leaves a ring frozen that was frozen already - a `t` after
+a trigger hit would otherwise unfreeze, re-arm the trigger and the loop would re-fire it before `q`. ROM
+32613/32768 words. For Transmit: `H FE000000 FE000000` (nothing legitimate lives above FE000000: the ROM is at
+40800000, the VRAM at F9000000) before the serial is entered; on the hang `q` = the 2048 instructions INTO
+the garbage frame. ELAB R6 OK (17:38); build M9-frztrig-R6 incremental from M9-pcring-R6 started 17:39.
+
+Meanwhile the FTP test ran: Transmit's data connection failed in both modes until macOS let Retro FTP
+Server's data ports through (the control connection was fine; "Could not establish data connection"); then
+a 502 MB ISO get at ~520 KB/s (ETA 16 min), the DMA counters saturated at FFFF, sampled every three minutes.
+**Build M9-frztrig-R6 (18:03): incremental from M9-pcring-R6, 24 min next to another container's xsim run,
++0.104 (hold +0.015), 87.8k LUTs, 189 BRAM, the four expected Synth 8-4767, fixed ROM 32614 (bank 3 unchanged;
+the firmware's crlf before `q`'s END is in it too). Saved with fw/ in `~/megamac-builds/M9-frztrig-R6`; not on
+the board (ask first). The FTP test on M9-pcring-R6 meanwhile: the 502 MB ISO get at ~520 KB/s and the put at
+~800 KB/s, 25 minutes under 11 samples (17:40-18:09): never a freeze, no bus error, the frame counters wrapping
+in both directions, the CPU in the System's code and the ROM's driver - the SONIC path is clean for a transfer
+of either direction under MacTCP on System 7. What the other user ran (System, stack, direction, what the
+crash looked like, whether he had just registered) is asked.**
+**M9-frztrig-R6 on the board (18:33, Steve's go) = the REF:** boots; `H` taken; the fire test on the VIA1 page
+(`H50F00000FFFFE000`, the VBL handler reads it every frame) froze within the second: `fl=0014`, the newest bus
+entry the VIA read at 50F00000 from 408B2D80, `q` of the same moment ends at 408B2D7E (the instruction that
+issued it), the re-arm (`HFE000000FE000000`) unfroze it and the ring runs again (`fl=0004`). The SONIC as a
+target was moot: AppleTalk idle, not one SONIC access in the ring's three seconds. **The Transmit hang did not
+come back:** with the preferences trashed Transmit asked only about its mailing list (the registration lives
+elsewhere, in the application most likely), "Enter Serial Number" from its menu accepted the serial twice without
+a hang - once with the Ethernet driver closed (this boot opened it only on MacTCP's first use; the hanging boot
+had EtherTalk open from the start), once with a connection to the server open. So the first run had something
+these did not: the first-launch flow, or whatever ran after the thanks (the browser attempt). The trigger stays
+armed on FE000000..FFFFFFFF as a free trap while Steve uses the board: a garbage frame like the first freezes
+the rings by itself, and `q` then `t` read it (no reset before that).

@@ -1493,6 +1493,9 @@ OSM_SEL_PRE     XOR     R8, R8
 ;   f VVVVVVVVMMMMMMMM  include filter: record only (address and mask) = (value and mask)
 ;   x VVVVVVVVMMMMMMMM  exclude filter: never record where it matches (mask 0 = off)
 ;   w AAAAAAAADDDD      freeze the trace when the newest 8 entries are address A with data D (a loop)
+;   H VVVVVVVVMMMMMMMM  hardware freeze trigger (frz-trig, 2026-12-23): the first bus cycle with
+;                       (address and mask) = (value and mask) freezes the rings in its clock (mask 0 = off;
+;                       fl bit 4 in the t dump = it fired; t and q leave such a ring frozen, 'a'/'f' unfreeze)
 ;   e / E  the SONIC's DMA accesses into the ring on / off (sonic-dmatrace, 2026-11-23; re-applied after 'r')
 ;   D  announce a SCSI disk of 4096 sectors without an image (M4 bench)  d  print the SCSI words
 ;   s  dump the packed 1-bit screen (VRAM + $1000, 480 rows x 80 bytes, stride 1024) as hex
@@ -1523,6 +1526,8 @@ HANDLE_CORE_IO  INCRB
                 CMP     0x006A, R1              ; 'j': the same watch, polled by the main loop (no spin: the
                 RBRA    _HCIO_F, Z              ; menu stays usable), 12 hex digits (2026-12-04)
                 CMP     0x0047, R1              ; 'G': masked single-shot watch, 16 hex digits (address, mask), any data (2026-11-04)
+                RBRA    _HCIO_F, Z
+                CMP     0x0048, R1              ; 'H': the hardware freeze trigger, 16 hex digits (address, mask); mask 0 = off (frz-trig, 2026-12-23)
                 RBRA    _HCIO_F, Z
                 CMP     0x0079, R1              ; 'y': 1 hex digit = matches the next 'g' skips before it freezes (2026-12-13)
                 RBRA    _HCIO_F, Z
@@ -2076,13 +2081,16 @@ _HX_RC4         CMP     4, @R3
                 RBRA    _HCIO_RET, 1
 _HX_NR          CMP     16, @R3
                 RBRA    _HCIO_RET, !Z
-                MOVE    TRF_STATE, R3           ; all 16: write words 11.. ('f') / 15.. ('x')
+                MOVE    TRF_STATE, R3           ; all 16: write words 11.. ('f') / 15.. ('x') / 20.. ('H')
                 MOVE    @R3, R2
                 MOVE    0, @R3
                 MOVE    11, R1
                 CMP     0x0066, R2
                 RBRA    _HX_WR, Z
                 MOVE    15, R1
+                CMP     0x0078, R2
+                RBRA    _HX_WR, Z
+                MOVE    20, R1                  ; 'H': the freeze trigger (frz-trig)
 _HX_WR          RSUB    TRF_WRITE, 1
                 RBRA    _HCIO_RET, 1
 _HX_BAD         MOVE    TRF_STATE, R3
@@ -2280,6 +2288,9 @@ TRF_WRITE       MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they w
                 CMP     11, R1                  ; (the reset clears the trace's filters)
                 RBRA    _TW_C, Z
                 MOVE    FILT_EXC, R6
+                CMP     15, R1
+                RBRA    _TW_C, Z
+                MOVE    FILT_TRG, R6            ; 20: the freeze trigger (frz-trig)
 _TW_C           MOVE    TRF_BUF, R7
                 MOVE    1, @R6++
                 MOVE    @R7++, @R6++
@@ -2310,7 +2321,17 @@ _TR_X           MOVE    FILT_EXC, R7
                 MOVE    @R7, @R6
                 MOVE    15, R1
                 RSUB    TRF_WRITE, 1
-_TR_RET         RSUB    TRC_DMA_WR, 1           ; sonic-dmatrace: the DMA entries flag too
+_TR_RET         MOVE    FILT_TRG, R7            ; (frz-trig) the freeze trigger too
+                CMP     0, @R7++
+                RBRA    _TR_RET2, Z
+                MOVE    TRF_BUF, R6
+                MOVE    @R7++, @R6++
+                MOVE    @R7++, @R6++
+                MOVE    @R7++, @R6++
+                MOVE    @R7, @R6
+                MOVE    20, R1
+                RSUB    TRF_WRITE, 1
+_TR_RET2        RSUB    TRC_DMA_WR, 1           ; sonic-dmatrace: the DMA entries flag too
                 RET
 
 ; TRC_DMA_WR: TRC_DMA (0/1) into the trace's status word 19 (the SONIC's DMA accesses
@@ -2853,16 +2874,25 @@ _SD_W           MOVE    @R3++, R8
 ; freeze / unfreeze the ring (status window word 7); R0/R1 = the device registers
 _TR_FREEZE      MOVE    MAC_DEV_TRACE, @R0
                 MOVE    1, @R1
+                MOVE    M2M$RAMROM_DATA, R2     ; (frz-trig, 2026-12-23) already frozen - a trigger or
+                ADD     5, R2                   ; watch hit - stays frozen after the dump (status
+                MOVE    @R2, R3                 ; word 5 bit 2), as 'q' does; an unfreeze would
+                AND     0x0004, R3              ; re-arm the trigger and the loop would re-fire it
+                MOVE    TR_WASFRZ, R2
+                MOVE    R3, @R2
                 MOVE    M2M$RAMROM_DATA, R2
                 ADD     7, R2
                 MOVE    1, @R2
                 RET
-_TR_UNFREEZE    MOVE    MAC_DEV_TRACE, @R0
+_TR_UNFREEZE    MOVE    TR_WASFRZ, R2
+                CMP     0, @R2
+                RBRA    _TRU_X, !Z
+                MOVE    MAC_DEV_TRACE, @R0
                 MOVE    1, @R1
                 MOVE    M2M$RAMROM_DATA, R2
                 ADD     7, R2
                 MOVE    0, @R2
-                RET
+_TRU_X          RET
 
 ; the status line into TRACE_LINE, R7 = wp (R0/R1 = the device registers)
 ; _TR_STATUS2: "fi=... wr=... wk=... or=... br=... l2=..." - the memory traffic since the
@@ -7786,6 +7816,8 @@ TRF_CNT         .BLOCK 1
 TRF_BUF         .BLOCK 4
 FILT_INC        .BLOCK 5                        ; set flag + the include filter words as entered
 FILT_EXC        .BLOCK 5                        ; the same for the exclude filter
+FILT_TRG        .BLOCK 5                        ; the same for the hardware freeze trigger (frz-trig, 2026-12-23)
+TR_WASFRZ       .BLOCK 1                        ; 't': the trace was frozen already (a trigger/watch hit): left frozen
 WATCH_ON        .BLOCK 1                        ; 'w': the trace freezes at the access in TRF_BUF
 WATCH_WP        .BLOCK 1                        ; the write pointer at the last look
 WATCH_N         .BLOCK 1                        ; entries that must match (1 for 'W', 8 for 'w')

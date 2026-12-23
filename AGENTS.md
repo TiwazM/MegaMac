@@ -877,6 +877,18 @@ verbatim so upstream merges stay easy:
   `$a` (write plusargs out); the bench's report register is $50F3DFF8..DFFB; the `t` dump's `iq` word =
   {ph[3:0], irq_pend, irq_hold, irq_go, older_busy, i_rd, eac_v_use, rst_pending, irq_req, eaf_valid, exe_valid,
   sb_busy, held}. History: fantasy-mac.md "2026-12-22 (evening)" and "(night)".
+- **Transmit 1.6 registration hang + frz-trig (2026-12-23; build M9-frztrig-R6 incremental from M9-pcring-R6 at +0.104, 87.8k LUTs, 189 BRAM, saved, not yet on the board; a 502 MB FTP get and put on M9-pcring-R6 ran clean, so the SONIC path is cleared for plain transfers):**
+  the reported "crashes with Transmit" = the application: after its serial dialog's thanks the Mac spins in
+  PowerPlant's `LMenuBar::FetchMenu` on a garbage frame (a6 = 3, the SP set near 0 in one step, longwords 0/4 =
+  40810000, the vector table intact; the loop reads unmapped FF408100 and the byte at FFFFFFFF); `q` showed only
+  the loop (2048 instructions = under a millisecond), and the firmware's watches freeze a millisecond late. So
+  `mac_trace.vhd` got a HARDWARE freeze trigger: status words 20..23 (value hi, mask hi, value lo, mask lo), the
+  first bus cycle matching under the mask freezes the three rings in its clock (status word 5 bit 4 = fired; an
+  unfreeze write re-arms it); firmware `H` + 16 hex digits (mask 0 = off, kept in `FILT_TRG` across a Mac reset),
+  and `t` leaves an already-frozen ring frozen (as `q` did). To catch it: trash "Transmit Preferences", arm
+  `H FE000000 FE000000`, enter the serial, then `q`. `ramdump.py` now verifies 128 words a block and retries (a
+  dropped reply shifted a 1 MB dump by 0x200, unmarked). Transmit's partition dump and the hang's readings:
+  `~/Desktop/megamac/ftp-2026-12-23/`. History: fantasy-mac.md "2026-12-23 (afternoon)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

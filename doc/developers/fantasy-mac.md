@@ -8951,3 +8951,32 @@ had EtherTalk open from the start), once with a connection to the server open. S
 these did not: the first-launch flow, or whatever ran after the thanks (the browser attempt). The trigger stays
 armed on FE000000..FFFFFFFF as a free trap while Steve uses the board: a garbage frame like the first freezes
 the rings by itself, and `q` then `t` read it (no reset before that).
+
+### 2026-12-23 (evening): the exchange volume - decided
+
+Steve wants the card's folder in the Finder without PC Exchange (System 7.5's reads FAT12/16 only; the card is
+FAT32). Decided: `/megamac/exchange` as a synthetic HFS volume on a fourth SCSI target, mounted by the ROM's own
+Apple HD driver like the floppy line, READ-ONLY first, write-back later. Design: the firmware builds the volume's
+metadata at mount (MDB, bitmap, an empty extents tree, a catalog tree with a record per file and one level of
+folders, sorted the HFS way), the file data is MAPPED - each file's blocks are its FAT32 extents through the
+engine's extent maps, as disk images are - type/creator from the extension, a remount (medium changed, as the
+floppy's swap) picks up changes on the card. Steps: a Python reference builder (`CORE/tools/hfsgen.py`) validated
+against an independent HFS reader, then the QNICE bank producing byte-identical metadata, then the core's fourth
+target + engine unit.
+**The reference builder works on the real ROM (19:15):** `CORE/tools/hfsgen.py` (a folder -> the volume: MDB,
+bitmap, an empty extents tree, the catalog tree built bottom-up from the sorted leaf records with 512-byte
+nodes, one contiguous run of allocation blocks per file, type/creator by extension, the volume software-locked;
+`-m` writes the block map the firmware will need, `--sectors` pads with free blocks) validated three ways: hfsutils
+lists and copies every file byte-identical (a 401-file folder with awkward names = a three-level catalog of 122
+nodes, every file found by name through the tree, so the order table - the Linux hfs driver's `caseorder` - is
+right); `CORE/tools/hfswrap.py` wraps the volume into a SCSI disk image with the floppy line's synthetic map and
+the System disk's own Apple_Driver43 (the layout of B3_FLOP_VBLOCK), and QEMU's Quadra 800 mounts it at SCSI
+ID 1: "MegaMac Exchange" on the desktop, the Finder window with the lock, four items, the icons by type.
+Two lessons on the way: (1) the ROM's File Manager finds a catalog record at 1 + keyLength, so the pad byte
+that keeps the record on an even boundary COUNTS in the key length (key lengths are always odd); hfsutils
+tolerates an uncounted pad, the Mac says "This disk is unreadable" - found by comparing against a volume
+hfsutils formatted and filled itself; (2) a bare HFS volume on a CD is refused by this System (the
+hfsutils-made reference too), and QEMU's q800 has no floppy interface, so the SCSI disk with the borrowed
+driver is the test path - which is the MegaMac target's own layout anyway. Next: the QNICE bank that
+produces the same metadata (compare byte for byte with hfsgen's `--meta-only` output for the same folder),
+then the fourth target. Test material: `~/megamac-builds/quake-test/exch-disk.img`, screenshots exch4..7.

@@ -228,14 +228,14 @@ def idx_key(parent, name):
     return bytes([37]) + body
 
 # ---------------------------------------------------------------------------- the volume
-def build(folder, volname, verbose=False, min_sectors=0):
+def build(folder, volname, verbose=False, min_sectors=0, alblk_fixed=0, now_mac=None):
     files, folders = walk(folder)
     now = time.time()
-    vol_t = mac_time(now)
+    vol_t = mac_time(now) if now_mac is None else now_mac
     # the data size decides the allocation block size
     nfiles = len(files)
     # provisional: the metadata size depends on the block size only through rounding; iterate
-    alblk = SECTOR
+    alblk = alblk_fixed or SECTOR
     while True:
         def rb(n): return (n + alblk - 1) // alblk
         cat = build_catalog(files, folders, volname, vol_t, alblk, 0)   # geometry pass
@@ -243,7 +243,7 @@ def build(folder, volname, verbose=False, min_sectors=0):
         ext_blocks = 1
         data_blocks = sum(rb(f[2]) for f in files)
         total = ext_blocks + cat_blocks + data_blocks
-        if total <= MAX_ALBLKS: break
+        if total <= MAX_ALBLKS or alblk_fixed: break
         alblk += SECTOR
     # layout; a requested minimum size (a floppy's 2880 sectors for a test in an emulator)
     # is met with FREE allocation blocks behind the files
@@ -369,7 +369,9 @@ def write_image(layout, out, meta_only=False):
             f.write(bytes((layout['total'] - layout['used']) * alblk))
             f.write(layout['mdb']); f.write(bytes(SECTOR))
         else:
+            # the alternate MDB too, so the metadata sectors can be compared on their own
             f.truncate(layout['sectors'] * SECTOR)
+            f.seek((layout['sectors'] - 2) * SECTOR); f.write(layout['mdb'])
     return out
 
 def write_map(layout, out):
@@ -391,7 +393,9 @@ if __name__ == '__main__':
     ap.add_argument('--meta-only', action='store_true')
     ap.add_argument('-v', '--verbose', action='store_true')
     ap.add_argument('--sectors', type=int, default=0, help='pad the volume to at least this many sectors (2880 = a 1.4 MB floppy)')
+    ap.add_argument('--alblk', type=int, default=0, help='a fixed allocation block size (the firmware: the card\'s cluster)')
+    ap.add_argument('--now', type=int, default=None, help='the volume\'s date as Mac seconds (the firmware test)')
     a = ap.parse_args()
-    lay = build(a.folder, a.name, a.verbose, a.sectors)
+    lay = build(a.folder, a.name, a.verbose, a.sectors, a.alblk, a.now)
     if a.out: write_image(lay, a.out, a.meta_only); print('wrote', a.out)
     if a.map: write_map(lay, a.map); print('wrote', a.map)

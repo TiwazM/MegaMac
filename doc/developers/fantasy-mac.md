@@ -8980,3 +8980,23 @@ hfsutils-made reference too), and QEMU's q800 has no floppy interface, so the SC
 driver is the test path - which is the MegaMac target's own layout anyway. Next: the QNICE bank that
 produces the same metadata (compare byte for byte with hfsgen's `--meta-only` output for the same folder),
 then the fourth target. Test material: `~/megamac-builds/quake-test/exch-disk.img`, screenshots exch4..7.
+**The firmware builder (20:45): `CORE/m2m-rom/exchange.asm` + `exchange_vars.asm`, byte-identical to hfsgen.**
+The module (for a code bank; EXC_MAX entries x 24 words in RAM) walks the folder with FAT32$DIR_LIST in two
+passes (the root: files and folders, then each folder's files through its cluster; "." and ".." skipped),
+makes one entry per catalog record (the root's record and thread, a record + thread per folder, one per file;
+names packed two bytes a word, ':' -> '-', non-ASCII -> '_'; FAT dates to Mac seconds; type/creator by a packed
+extension table), maps every file's extents behind the engine map through a scratch file handle (FILE_MAP needs
+only the device, the size and the start cluster), sorts an index array by insertion with the HFS order table,
+lays the catalog out (the leaf packing, index levels of 11, nodes, blocks = ceil(nodes / spc), the bitmap, the
+volume's sectors) and serves any metadata sector on demand (`EXC_SECTOR`: MDB, bitmap, the extents header, a
+catalog node computed from the sorted walk - leaf ranges, index records with the first key below -, the
+alternate MDB). One allocation block = one FAT32 cluster, so the engine map is the files' extents one after
+the other and a file's first block is the running cluster count. **Bench `CORE/sim/exchange/run.sh`**: the
+QNICE emulator with a mtools-made card image (gen.py; the folders' FAT times stamped by hand, mtools cannot)
+against hfsgen's volume of the same folder (`--alblk`, `--now`): PASS at 512-byte, 4 KB and 32 KB clusters
+and with 40 extra files (a three-level catalog, 15 leaves). Found on the way, all by the diff: QNICE's
+`CMP a, b` sets N from b - a (ten comparisons were backwards), the two byte-packers had their halves
+swapped, `_EXC_PNAMEN` clobbered the leaf writer's R4/R5, the multiply's high word landed on the parked year
+(31 days short), the alternate MDB sat on the high-word path only. Not yet in the firmware: the bank, the
+mount flow (a menu line, the fourth engine unit's map/skip/sects, the partition-map blocks as the floppy's),
+the ATA server's hand-off to EXC_SECTOR, and the core's fourth SCSI target.

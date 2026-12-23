@@ -55,7 +55,19 @@ T_MOUNTED       MOVE    _SD$DEVICEHANDLE, R8
                 MOVE    R9, R8
                 RSUB    IO$PUT_W_HEX, 1
                 HALT
-T_CD            MOVE    _SD$DEVICEHANDLE, R8
+T_CD            MOVE    T_MAPBUF, R0            ; the firmware's case: two extents in the map already
+                MOVE    2, @R0++                ; (the disk's and the floppy's): the files go behind
+                MOVE    0x0100, @R0++           ; extent 0: first cluster 0x00010100, 0x00011342 clusters
+                MOVE    0x0001, @R0++
+                MOVE    0x1342, @R0++
+                MOVE    0x0001, @R0++
+                MOVE    0x1242, @R0++           ; extent 1: first 0x1242, 2000 clusters
+                MOVE    0x0000, @R0++
+                MOVE    0x07D0, @R0++
+                MOVE    0x0000, @R0++
+                MOVE    EXC_MAPN, R0
+                MOVE    2, @R0
+                MOVE    _SD$DEVICEHANDLE, R8
                 MOVE    T_MAPBUF, R9
                 MOVE    1025, R10
                 MOVE    T_NOW_LO, R11
@@ -94,6 +106,10 @@ T_BUILT         MOVE    T_S_LAYOUT, R8
                 MOVE    EXC_NLEAF, R8
                 RSUB    T_PUTV, 1
                 MOVE    EXC_DEPTH, R8
+                RSUB    T_PUTV, 1
+                MOVE    EXC_MAPN, R8
+                RSUB    T_PUTV, 1
+                MOVE    T_MAPBUF, R8
                 RSUB    T_PUTV, 1
                 RSUB    IO$PUT_CRLF, 1
                 ; the table in the sorted order: "T i e: 24 words" and the record size

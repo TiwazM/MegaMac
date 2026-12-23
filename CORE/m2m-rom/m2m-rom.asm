@@ -87,6 +87,12 @@ DISK_EJECT      INCRB
 ; target stays (FLP_ON), the next mount's 0 -> n step is the insertion. R8 = 0, R9 = 0.
 AS_RDSEC_B3     RSUB    FAR_CALL, 1             ; the ATA server's sector (bank 3)
                 .DW     BANK_MAC, B3_AS_RDSEC
+EXC_MOUNT       RSUB    FAR_CALL, 1             ; the exchange volume: build and mount (bank 5, 2026-12-23)
+                .DW     BANK_EXCH, B5_EXC_MOUNT
+EXC_RDSEC       RSUB    FAR_CALL, 1             ; one of its metadata sectors (AS_EXCBLK) into the IDE buffer
+                .DW     BANK_EXCH, B5_EXC_RDSEC
+EXC_SHOW        RSUB    FAR_CALL, 1             ; 'X': that sector as hex over the UART
+                .DW     BANK_EXCH, B5_EXC_SHOW
 
 FLOP_EJECT      INCRB
                 MOVE    FLP_ON, R0
@@ -100,7 +106,8 @@ FLOP_EJECT      INCRB
                 ADD     1, R8
                 MOVE    0, @R8++
                 MOVE    0, @R8
-_FE_RET         XOR     R8, R8
+_FE_RET         RSUB    EXC_MOUNT, 1            ; the exchange volume again (2026-12-23)
+                XOR     R8, R8
                 XOR     R9, R9
                 DECRB
                 RET
@@ -128,6 +135,11 @@ DISK_PREP       INCRB
                 MOVE    R11, @--SP              ; R12 across PREP_LOAD_IMAGE
                 MOVE    R12, @--SP
                 MOVE    R8, R0                  ; R0: the handle
+                CMP     0, R9                   ; unit 0's map is rewritten: the exchange's
+                RBRA    _DP_X1, !Z              ; extents go (EXC_MOUNT at the end, 2026-12-23)
+                MOVE    EXC_ON, R1
+                MOVE    0, @R1
+_DP_X1
                 MOVE    R9, R6                  ; R6: the unit
                 MOVE    DISK_CLUS, R1           ; M5: the image's first cluster, so
                 ADD     R6, R1                  ; that the shared folder refuses to
@@ -213,6 +225,22 @@ _DP_MAPOK       CMP     0, R6                   ; the floppy (2026-11-07): unit 
                 MOVE    DISK0_SECTS, R1         ; goes away with the disk's old map
                 MOVE    R4, @R1++
                 MOVE    R5, @R1
+                MOVE    MAP0_N, R1              ; unit 0's map for the exchange volume (2026-12-23):
+                MOVE    R10, @R1                ; its extents and the end of its clusters in sectors
+                MOVE    R0, R1                  ; (the window is write-only: the firmware keeps count)
+                MOVE    @R1, R1                 ; the device handle
+                ADD     FAT32$DEV_SECT_PER_CLUS, R1
+                MOVE    @R1, R2
+                SUB     1, R2                   ; R2: the mask
+                MOVE    R4, R1
+                MOVE    R5, R3
+                ADD     R2, R1
+                ADDC    0, R3
+                NOT     R2, R2
+                AND     R2, R1
+                MOVE    MAP0_END, R2
+                MOVE    R1, @R2++
+                MOVE    R3, @R2
                 MOVE    R0, R1
                 MOVE    DISK0_FDH, R2
                 MOVE    FAT32$FDH_STRUCT_SIZE, R3
@@ -360,7 +388,8 @@ _DP_NOFLP
 _DP_SEEKOK      CMP     1, R6
                 RBRA    _DP_NORST, Z
                 RSUB    MAC_RESET, 1
-_DP_NORST       XOR     R8, R8
+_DP_NORST       RSUB    EXC_MOUNT, 1            ; the exchange volume again (2026-12-23)
+                XOR     R8, R8
                 XOR     R9, R9
                 RBRA    _DP_RET, 1
 
@@ -407,6 +436,8 @@ FLOP_PREP       INCRB
                 MOVE    R11, @--SP
                 MOVE    R12, @--SP
                 MOVE    R8, R0                  ; R0: the handle
+                MOVE    EXC_ON, R1              ; unit 0's map is rewritten: the exchange's extents
+                MOVE    0, @R1                  ; go (EXC_MOUNT at the end puts them back)
                 MOVE    DISK_UNITS, R1          ; the disk must be mounted (its driver)
                 MOVE    @R1, R1
                 AND     0x0001, R1
@@ -482,6 +513,8 @@ _FP_SZOK        MOVE    R2, R4                  ; R5:R4 = the floppy's sectors
                 ADD     R6, R10
                 MOVE    M2M$RAMROM_DATA, R1
                 MOVE    R10, @R1                ; word 0: all the extents
+                MOVE    MAP0_N, R1              ; (kept for the exchange volume, 2026-12-23)
+                MOVE    R10, @R1
                 MOVE    M2M$RAMROM_4KWIN, R1
                 MOVE    0, @R1
 
@@ -508,6 +541,16 @@ _FP_SZOK        MOVE    R2, R4                  ; R5:R4 = the floppy's sectors
                 MOVE    FLP_VBASE, R1
                 MOVE    R4, @R1++
                 MOVE    R5, @R1
+                MOVE    R4, R8                  ; MAP0_END = the floppy's end rounded up to clusters
+                MOVE    R5, R9                  ; (the exchange volume's files start there)
+                MOVE    R2, R3
+                NOT     R3, R3                  ; R3: the mask (R2 holds its complement)
+                ADD     R3, R8
+                ADDC    0, R9
+                AND     R2, R8
+                MOVE    MAP0_END, R3
+                MOVE    R8, @R3++
+                MOVE    R9, @R3
                 XOR     R8, R8
                 RSUB    ENG_UNIT, 1             ; R8: unit 0's engine registers (window 0)
                 ADD     1, R8
@@ -544,6 +587,7 @@ _FP_SZOK        MOVE    R2, R4                  ; R5:R4 = the floppy's sectors
                 ADD     FAT32$FDH_SIZE_HI, R10
                 MOVE    @R10, R10
                 RSUB    FAT32$FILE_SEEK, 1
+                RSUB    EXC_MOUNT, 1            ; the exchange volume behind the floppy (2026-12-23)
                 XOR     R8, R8
                 XOR     R9, R9
                 RBRA    _FP_RET, 1
@@ -813,6 +857,11 @@ _AS_WRMORE      MOVE    0x0058, R1
 _AS_RDSEC       RSUB    AS_RDSEC_B3, 1          ; (a stub reached by RSUB: FAR_CALL's return pops the
                                                 ; caller's address - inline, it returned out of ATA_STEP
                                                 ; without the commit, every SCSI command then stalled)
+                MOVE    AS_EXC, R0              ; the exchange volume's metadata (bank 3 found the
+                CMP     0, @R0                  ; block, bank 5 builds it, 2026-12-23)
+                RBRA    _AS_NODDR, Z
+                MOVE    0, @R0
+                RSUB    EXC_RDSEC, 1
 _AS_NODDR       MOVE    ATA_LBA_LO, R0
                 MOVE    ATA_LBA_HI, R1
                 ADD     1, @R0                  ; the next sector
@@ -883,11 +932,16 @@ SCSI_UNIT       INCRB
                 RBRA    _SU_0, Z
                 CMP     2, R8
                 RBRA    _SU_2, Z
+                CMP     3, R8
+                RBRA    _SU_3, Z
                 MOVE    SCSI_U1, R8
                 DECRB
                 RET
 _SU_2           MOVE    SCSI_U2, R8             ; the floppy target (2026-11-07): word 7 flags, 8/9
                 DECRB                           ; sectors, 10/11 vbase, 12/13 ibase
+                RET
+_SU_3           MOVE    SCSI_U3, R8             ; the exchange target (2026-12-23)
+                DECRB
                 RET
 _SU_0           MOVE    SCSI_U0, R8
                 DECRB
@@ -964,6 +1018,7 @@ ENG_MAP_WORDS   .EQU    2048                    ; the extent map of a unit (wind
 SCSI_U0         .EQU    0x8000                  ; flags, sectors lo, sectors hi
 SCSI_U1         .EQU    0x8003
 SCSI_U2         .EQU    0x8007                  ; the floppy target (word 6 is the read-only state)
+SCSI_U3         .EQU    0x8012                  ; the exchange target (2026-12-23): flags, sectors lo/hi, vbase lo/hi, vcount, ibase lo/hi
 SCSI_FL_PRESENT .EQU    1
 SCSI_FL_CDROM   .EQU    2
 SCSI_FL_WPROT   .EQU    4
@@ -1529,6 +1584,8 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_F, Z
                 CMP     0x0048, R1              ; 'H': the hardware freeze trigger, 16 hex digits (address, mask); mask 0 = off (frz-trig, 2026-12-23)
                 RBRA    _HCIO_F, Z
+                CMP     0x0058, R1              ; 'X': an exchange volume sector, 8 hex digits, as hex (2026-12-23)
+                RBRA    _HCIO_F, Z
                 CMP     0x0079, R1              ; 'y': 1 hex digit = matches the next 'g' skips before it freezes (2026-12-13)
                 RBRA    _HCIO_F, Z
                 CMP     0x007A, R1              ; 'z': 4 hex digits = the PC's low word a 'g' match must have (0 = any)
@@ -2051,7 +2108,19 @@ _HX_NGM         CMP     0x0077, @R4             ; 'w' takes 12 digits
                 MOVE    WATCH_ON, R0            ; the access - a loop detector, so that one poll
                 MOVE    1, @R0                  ; of the value during an init does not freeze it
                 RBRA    _HCIO_RET, 1
-_HX_NW          CMP     0x0052, @R4             ; 'R' takes 8 digits: a Macintosh byte address
+_HX_NW          CMP     0x0058, @R4             ; 'X' takes 8 digits: a volume sector of the exchange
+                RBRA    _HX_NX, !Z
+                CMP     8, @R3
+                RBRA    _HCIO_RET, !Z
+                MOVE    0, @R4
+                MOVE    TRF_BUF, R0             ; (address hi, lo)
+                MOVE    AS_EXCBLK, R1
+                MOVE    @R0++, R2
+                MOVE    @R0, @R1++
+                MOVE    R2, @R1
+                RSUB    EXC_SHOW, 1
+                RBRA    _HCIO_RET, 1
+_HX_NX          CMP     0x0052, @R4             ; 'R' takes 8 digits: a Macintosh byte address
                 RBRA    _HX_RC, !Z
                 CMP     8, @R3
                 RBRA    _HCIO_RET, !Z
@@ -2555,6 +2624,7 @@ BANK_F32F       .EQU    1                       ; FAT32 write layer: files
 BANK_SHARE      .EQU    2                       ; M5: the shared folder (the SD card application)
 BANK_MAC        .EQU    3                       ; M5: MegaMac's own code: the boot picture (SPLASH_LOAD)
 BANK_CD         .EQU    4                       ; cue/bin (2026-12-04): CD images beyond the ISO (CD_PREP)
+BANK_EXCH       .EQU    5                       ; the exchange volume (2026-12-23): /megamac/exchange as a read-only HFS disk
 
 ; M5: the shared folder's entry points (Megamiga 0.6.1): code bank BANK_SHARE;
 ; a develop build has no banks, so the folder does nothing there
@@ -6151,6 +6221,12 @@ _BPS_NOROM      MOVE    1, R8                   ; M5: the CD drive is always the
                 MOVE    R0, @R8                 ; restart (mac_scsi.vhd, 2026-10-25)
                 RSUB    CFG_SIGWARN, 1          ; a settings file was reset
                 RSUB    PRAM_LOAD, 1            ; the PRAM from the card, the clock
+                MOVE    EXC_ON, R0              ; the exchange volume's state (2026-12-23)
+                MOVE    0, @R0
+                MOVE    EXC_PRESENT, R0
+                MOVE    0, @R0
+                MOVE    AS_EXC, R0
+                MOVE    0, @R0
                 MOVE    DISK_AUTO_DISK, R8      ; the mounts the settings file remembers, else
                 XOR     R9, R9                  ; these fixed names (MNT_START, 2026-12-17)
                 RSUB    MNT_START, 1
@@ -6160,6 +6236,7 @@ _BPS_NOROM      MOVE    1, R8                   ; M5: the CD drive is always the
                 MOVE    DISK_AUTO_FLP, R8       ; the floppy image (2026-11-07)
                 MOVE    2, R9
                 RSUB    MNT_START, 1
+                RSUB    EXC_MOUNT, 1            ; the exchange volume behind them (2026-12-23)
                 MOVE    ROM_LOADED, R0
                 CMP     1, @R0
                 RBRA    _BPS_REL, !Z
@@ -6967,12 +7044,70 @@ _B3R_Z          MOVE    0, @R0++
                 RBRA    _B3R_Z, !Z
                 MOVE    ATA_LBA_LO, R0
                 MOVE    ATA_LBA_HI, R1
-                MOVE    FLP_ON, R2
-                CMP     0, @R2
-                RBRA    _B3R_DDR, Z
                 MOVE    ATA_UNIT, R2
                 CMP     0, @R2
                 RBRA    _B3R_DDR, !Z
+                ; the exchange volume (2026-12-23), unit 0 beyond the files: its two tail sectors
+                ; (the alternate MDB) right behind the engine's count, then its virtual blocks
+                ; (EXC_VBASE: 128 of partition map with the disk's driver, then the HFS metadata
+                ; that bank 5 builds - AS_EXC tells the fixed ROM to fetch it after this returns)
+                MOVE    EXC_ON, R2
+                CMP     0, @R2
+                RBRA    _B3R_FLP, Z
+                MOVE    @R0, R2                 ; R3:R2 = LBA - the engine's count
+                MOVE    @R1, R3
+                MOVE    EXC_U0SECTS, R4
+                SUB     @R4++, R2
+                SUBC    @R4, R3
+                RBRA    _B3R_FLP, N
+                CMP     0, R3
+                RBRA    _B3R_EX1, !Z
+                CMP     R2, 1
+                RBRA    _B3R_EX1, N             ; 1 - R2 < 0: not one of the two tail sectors
+                MOVE    EXC_VSECTS, R4          ; the volume's sector vsects - 2 + R2
+                MOVE    @R4++, R8
+                MOVE    @R4, R9
+                SUB     2, R8
+                SUBC    0, R9
+                ADD     R2, R8
+                ADDC    0, R9
+                RBRA    _B3R_EXS, 1
+_B3R_EX1        MOVE    @R0, R2                 ; R3:R2 = LBA - EXC_VBASE
+                MOVE    @R1, R3
+                MOVE    EXC_VBASE, R4
+                SUB     @R4++, R2
+                SUBC    @R4, R3
+                RBRA    _B3R_FLP, N
+                CMP     0, R3
+                RBRA    _B3R_FLP, !Z
+                MOVE    EXC_VCOUNT, R4
+                CMP     @R4, R2
+                RBRA    _B3R_FLP, !N            ; R2 - vcount >= 0: beyond the virtual blocks
+                CMP     R2, 127
+                RBRA    _B3R_EXM, N             ; 127 - R2 < 0: the metadata (block - 128)
+                MOVE    FLP_DRVOK, R4           ; the partition map with the disk's driver
+                CMP     0, @R4
+                RBRA    _B3R_EXV, !Z
+                RSUB    B3_FLOP_DRIVER, 1
+_B3R_EXV        CMP     1, @R4
+                RBRA    _B3R_RET, !Z            ; no usable driver: zeros
+                MOVE    VB_SECTS, R4
+                MOVE    EXC_VSECTS, @R4
+                MOVE    R2, R8
+                RSUB    B3_FLOP_VBLOCK, 1
+                RBRA    _B3R_RET, 1
+_B3R_EXM        MOVE    R2, R8
+                SUB     128, R8
+                XOR     R9, R9
+_B3R_EXS        MOVE    AS_EXCBLK, R4           ; the volume sector for bank 5
+                MOVE    R8, @R4++
+                MOVE    R9, @R4
+                MOVE    AS_EXC, R4
+                MOVE    1, @R4
+                RBRA    _B3R_RET, 1
+_B3R_FLP        MOVE    FLP_ON, R2
+                CMP     0, @R2
+                RBRA    _B3R_DDR, Z
                 MOVE    @R0, R2                 ; R3:R2 = LBA - vbase
                 MOVE    @R1, R3
                 MOVE    FLP_VBASE, R4
@@ -6989,6 +7124,8 @@ _B3R_Z          MOVE    0, @R0++
                 RSUB    B3_FLOP_DRIVER, 1       ; the first virtual block since the disk's mount
 _B3R_VB         CMP     1, @R4
                 RBRA    _B3R_RET, !Z            ; no usable driver: zeros
+                MOVE    VB_SECTS, R4            ; (the floppy's size for the map, 2026-12-23)
+                MOVE    FLP_SECTS, @R4
                 MOVE    R2, R8
                 RSUB    B3_FLOP_VBLOCK, 1
                 RBRA    _B3R_RET, 1
@@ -7214,7 +7351,8 @@ _FV_DDR         XOR     R8, R8                  ; block 0: the disk's DDR with o
                 RSUB    DISK0_RDBLK, 1
                 MOVE    M2M$RAMROM_DATA, R3
                 ADD     2, R3
-                MOVE    FLP_SECTS, R4           ; sbBlkCount = 128 + the image
+                MOVE    VB_SECTS, R4            ; sbBlkCount = 128 + the image (VB_SECTS: the
+                MOVE    @R4, R4                 ; floppy's or the exchange's size, 2026-12-23)
                 MOVE    @R4++, R5
                 MOVE    @R4, R6
                 ADD     128, R5
@@ -7278,7 +7416,8 @@ _FV_HFS         MOVE    M2M$RAMROM_DATA, R3     ; block 3: the HFS partition = t
                 MOVE    3, @R3++
                 MOVE    0, @R3++                ; pmPyPartStart 128
                 MOVE    128, @R3++
-                MOVE    FLP_SECTS, R4           ; pmPartBlkCnt = the image
+                MOVE    VB_SECTS, R4            ; pmPartBlkCnt = the image
+                MOVE    @R4, R4
                 MOVE    @R4++, R5
                 MOVE    @R4, @R3++
                 MOVE    R5, @R3++
@@ -7289,7 +7428,8 @@ _FV_HFS         MOVE    M2M$RAMROM_DATA, R3     ; block 3: the HFS partition = t
                 RSUB    FLOP_PMSTR, 1
                 MOVE    M2M$RAMROM_DATA, R3
                 ADD     42, R3                  ; pmDataCnt = the image, pmPartStatus 0xB7 (a bootable HFS partition's, as HD SC Setup writes it)
-                MOVE    FLP_SECTS, R4
+                MOVE    VB_SECTS, R4
+                MOVE    @R4, R4
                 MOVE    @R4++, R5
                 MOVE    @R4, @R3++
                 MOVE    R5, @R3++
@@ -7801,6 +7941,323 @@ CDK_SSIZE       .DW     2048, 2352, 2352, 2336  ; the sector size of each kind
 ; ----------------------------------------------------------------------------
 
 #ifdef RELEASE
+                .ORG    0x9000                  ; M2M$CODE_WIN
+                .DW     0x4B05                  ; bank 5: BANK_EXCH (the exchange volume, 2026-12-23)
+; ----------------------------------------------------------------------------
+; The exchange volume (2026-12-23): /megamac/exchange on the home card as a read-only HFS
+; disk for the ROM's own driver (SCSI ID 4, mac_scsi's fourth target), in unit 0's address
+; space behind the disk and the floppy: [disk][floppy][the exchange's files' clusters]
+; [2 tail sectors: the HFS alternate MDB] [EXC_VCOUNT virtual blocks: 128 of partition map
+; with the disk's driver, then the HFS metadata] [the floppy's 128 virtual blocks]. The
+; files come through the engine's map (their extents behind the disk's and the floppy's),
+; everything else through the firmware's ATA server (B3_AS_RDSEC -> AS_EXC -> EXC_RDSEC).
+; B5_EXC_MOUNT runs after the start-up mounts and after every floppy mount/eject and disk
+; mount (they rewrite unit 0's map; FLOP_PREP/DISK_PREP clear EXC_ON first); the target's
+; medium goes (sectors 0) and comes back, so the Mac re-reads the volume. Registers kept.
+; ----------------------------------------------------------------------------
+B5_EXC_MOUNT    INCRB
+                MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    R10, @--SP
+                MOVE    R11, @--SP
+                MOVE    R12, @--SP
+                MOVE    3, R8                   ; the target goes while the volume changes
+                RSUB    SCSI_UNIT, 1
+                MOVE    R8, R7                  ; R7: its words (window 0 of the SCSI device)
+                MOVE    EXC_PRESENT, R0
+                CMP     0, @R0
+                RBRA    _EM_OFF1, Z
+                MOVE    0, @R7                  ; flags: not present
+                MOVE    R7, R1
+                ADD     1, R1
+                MOVE    0, @R1++                ; sectors 0: the medium is gone
+                MOVE    0, @R1
+                MOVE    0, @R0
+_EM_OFF1        MOVE    EXC_ON, R0              ; the previous extents off the map
+                CMP     0, @R0
+                RBRA    _EM_OFF2, Z
+                MOVE    0, @R0
+                MOVE    M2M$RAMROM_DEV, R1
+                MOVE    MAC_DEV_IDE, @R1
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    1, @R1
+                MOVE    MAP0_N, R1              ; the count as the disk's/floppy's mount left it
+                MOVE    M2M$RAMROM_DATA, R2
+                MOVE    @R1, @R2
+_EM_OFF2        MOVE    EXC_DBG, R8             ; "EX " + the disk's extents (a serial report of
+                SYSCALL(puts, 1)                ; every mount, 2026-12-23)
+                MOVE    DISK0_N, R0
+                MOVE    @R0, R8
+                SYSCALL(puthex, 1)
+                MOVE    DISK0_N, R0             ; the disk must be mounted (its driver, unit 0)
+                CMP     0, @R0
+                RBRA    _EM_RET2, Z
+                RSUB    SDC$HOMEDEV, 1          ; the home card, the folder
+                CMP     0, R9
+                RBRA    _EM_RET, !Z
+                MOVE    R8, R0                  ; R0: the device
+                MOVE    EXC_PATH, R9
+                XOR     R10, R10
+                RSUB    FAT32$CD, 1
+                CMP     0, R9
+                RBRA    _EM_RET2, !Z            ; no such folder: no volume
+                MOVE    M2M$RAMROM_DEV, R1      ; unit 0's map: window 1 of the IDE device
+                MOVE    MAC_DEV_IDE, @R1
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    1, @R1
+                MOVE    M2M$RAMROM_DATA, R9
+                MOVE    MAP0_N, R1              ; the count before the files (the window is
+                MOVE    EXC_MAPN, R2            ; write-only: never read back)
+                MOVE    @R1, @R2
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    @R1, R8                 ; the report: the count before
+                SYSCALL(puthex, 1)
+                MOVE    R0, R8
+                MOVE    ENG_MAP_WORDS, R10
+                MOVE    EXC_NOWLO, R11          ; the volume's date (a constant: no clock here)
+                MOVE    EXC_NOWHI, R12
+                RSUB    EXC_BUILD, 1
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    0, @R1
+                MOVE    R8, R6                  ; (the result; the card's directory back to its root)
+                MOVE    R0, R8
+                MOVE    EXC_ROOT, R9
+                XOR     R10, R10
+                RSUB    FAT32$CD, 1
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    R6, R8                  ; the report: the build's result, the files, the
+                SYSCALL(puthex, 1)              ; base clusters lo, the count after
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    EXC_NFILES, R8
+                MOVE    @R8, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    MAP0_END, R8
+                MOVE    @R8, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    EXC_MAPN, R8
+                MOVE    @R8, R8
+                SYSCALL(puthex, 1)
+                MOVE    EXC_SPC, R8             ; then spc, total, alblst, catblks, nn, vsects lo
+                RSUB    _EM_PUTV, 1
+                MOVE    EXC_TOTAL, R8
+                RSUB    _EM_PUTV, 1
+                MOVE    EXC_ALBLST, R8
+                RSUB    _EM_PUTV, 1
+                MOVE    EXC_CATBLKS, R8
+                RSUB    _EM_PUTV, 1
+                MOVE    EXC_NN, R8
+                RSUB    _EM_PUTV, 1
+                MOVE    EXC_VSECTS, R8
+                RSUB    _EM_PUTV, 1
+                SYSCALL(crlf, 1)
+                CMP     0, R6
+                RBRA    _EM_RET, !Z
+                MOVE    EXC_ON, R1
+                MOVE    1, @R1
+                ; ibase = MAP0_END (the disk's and the floppy's clusters, in sectors), the files =
+                ; NEXTBLK << shift, the engine's count = ibase + files, vbase = count + 2,
+                ; vcount = 128 + alblst + (1 + catblks) * spc
+                MOVE    EXC_SHIFT, R1
+                MOVE    @R1, R6                 ; R6: the shift
+                MOVE    MAP0_END, R1
+                MOVE    @R1++, R2               ; R3:R2 ibase
+                MOVE    @R1, R3
+                MOVE    EXC_NEXTBLK, R1
+                MOVE    @R1, R4                 ; R5:R4 the files' sectors
+                XOR     R5, R5
+                CMP     0, R6
+                RBRA    _EM_SH1, Z
+_EM_SH          AND     0xFFFD, SR
+                SHL     1, R4                   ; a 32-bit shift: the carry of the low word into
+                                                ; the high one (SHL puts the bit shifted out in C)
+                RBRA    _EM_SC, !C
+                AND     0xFFFD, SR
+                SHL     1, R5
+                OR      1, R5
+                RBRA    _EM_SD, 1
+_EM_SC          AND     0xFFFD, SR
+                SHL     1, R5
+_EM_SD          SUB     1, R6
+                RBRA    _EM_SH, !Z
+_EM_SH1         MOVE    EXC_IBASE, R1
+                MOVE    R2, @R1++
+                MOVE    R3, @R1
+                ADD     R2, R4                  ; R5:R4 = the engine's count
+                ADDC    R3, R5
+                MOVE    EXC_U0SECTS, R1
+                MOVE    R4, @R1++
+                MOVE    R5, @R1
+                XOR     R8, R8
+                RSUB    ENG_UNIT, 1             ; unit 0's engine registers: sectors lo/hi
+                ADD     1, R8
+                MOVE    R4, @R8++
+                MOVE    R5, @R8
+                ADD     2, R4                   ; vbase = count + 2 (the tail sectors)
+                ADDC    0, R5
+                MOVE    EXC_VBASE, R1
+                MOVE    R4, @R1++
+                MOVE    R5, @R1
+                MOVE    EXC_CATBLKS, R1         ; vcount
+                MOVE    @R1, R8
+                ADD     1, R8
+                MOVE    EXC_SPC, R1
+                MOVE    @R1, R9
+                SYSCALL(mulu, 1)
+                MOVE    EXC_ALBLST, R1
+                ADD     @R1, R10
+                ADD     128, R10
+                MOVE    EXC_VCOUNT, R1
+                MOVE    R10, @R1
+                MOVE    FLP_ON, R1              ; the floppy's virtual blocks move behind ours
+                CMP     0, @R1
+                RBRA    _EM_NOFLP, Z
+                MOVE    R4, R2
+                MOVE    R5, R3
+                ADD     R10, R2
+                ADDC    0, R3
+                MOVE    FLP_VBASE, R1
+                MOVE    R2, @R1++
+                MOVE    R3, @R1
+                MOVE    2, R8
+                RSUB    SCSI_UNIT, 1
+                ADD     3, R8                   ; words 10/11: vbase
+                MOVE    R2, @R8++
+                MOVE    R3, @R8
+_EM_NOFLP       ; the target: sectors (vcount + the files), vbase, vcount, ibase, then present
+                MOVE    3, R8
+                RSUB    SCSI_UNIT, 1
+                MOVE    R8, R7
+                MOVE    R7, R1
+                ADD     1, R1
+                MOVE    EXC_NEXTBLK, R2         ; the files' sectors again (NEXTBLK << shift)
+                MOVE    @R2, R2
+                XOR     R3, R3
+                MOVE    EXC_SHIFT, R8
+                MOVE    @R8, R6
+                CMP     0, R6
+                RBRA    _EM_FS1, Z
+_EM_FS          AND     0xFFFD, SR
+                SHL     1, R2
+                RBRA    _EM_FSA, !C
+                AND     0xFFFD, SR
+                SHL     1, R3
+                OR      1, R3
+                RBRA    _EM_FSB, 1
+_EM_FSA         AND     0xFFFD, SR
+                SHL     1, R3
+_EM_FSB         SUB     1, R6
+                RBRA    _EM_FS, !Z
+_EM_FS1         ADD     R10, R2
+                ADDC    0, R3
+                ADD     2, R2                   ; + the two tail sectors (the alternate MDB): the
+                ADDC    0, R3                   ; HFS partition must end inside the device
+                MOVE    R2, @R1++               ; sectors lo/hi
+                MOVE    R3, @R1++
+                MOVE    EXC_VBASE, R2
+                MOVE    @R2++, @R1++            ; vbase lo/hi
+                MOVE    @R2, @R1++
+                MOVE    R10, @R1++              ; vcount
+                MOVE    EXC_IBASE, R2
+                MOVE    @R2++, @R1++            ; ibase lo/hi
+                MOVE    @R2, @R1
+                MOVE    1, @R7                  ; present: the medium arrives
+                MOVE    EXC_PRESENT, R1
+                MOVE    1, @R1
+_EM_RET         MOVE    @SP++, R12
+                MOVE    @SP++, R11
+                MOVE    @SP++, R10
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
+                DECRB
+                RET
+_EM_RET2        SYSCALL(crlf, 1)                ; (the report's line end on an early return)
+                RBRA    _EM_RET, 1
+_EM_PUTV        MOVE    @R8, R8                 ; " " + the word at R8
+                MOVE    R8, @--SP
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                MOVE    @SP++, R8
+                SYSCALL(puthex, 1)
+                RET
+
+; B5_EXC_SHOW: volume sector AS_EXCBLK as the firmware serves it, 256 hex words on one line
+; (the serial command 'X' + 8 hex digits, 2026-12-23: what the Mac reads)
+B5_EXC_SHOW     INCRB
+                MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    R10, @--SP
+                MOVE    R11, @--SP
+                MOVE    R12, @--SP
+                MOVE    M2M$RAMROM_DEV, R0      ; the ATA server's way: the IDE device, window 0,
+                MOVE    @R0, R2                 ; B5_EXC_RDSEC into the sector buffer, read back
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    @R1, R3
+                MOVE    MAC_DEV_IDE, @R0
+                MOVE    0, @R1
+                RSUB    B5_EXC_RDSEC, 1
+                MOVE    EXC_SECBUF, R0          ; (the IDE buffer itself reads back as zeros)
+                MOVE    256, R1
+_ES_L           MOVE    @R0++, R8
+                SYSCALL(puthex, 1)
+                SUB     1, R1
+                RBRA    _ES_L, !Z
+                SYSCALL(crlf, 1)
+                MOVE    M2M$RAMROM_DEV, R0      ; the device registers as they were
+                MOVE    R2, @R0
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    R3, @R1
+                MOVE    @SP++, R12
+                MOVE    @SP++, R11
+                MOVE    @SP++, R10
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
+                DECRB
+                RET
+
+; B5_EXC_RDSEC: the volume sector AS_EXCBLK into the IDE buffer (window 0 of the IDE device
+; selected by the ATA server)
+B5_EXC_RDSEC    INCRB
+                MOVE    R8, @--SP
+                MOVE    R9, @--SP
+                MOVE    R10, @--SP
+                MOVE    R11, @--SP
+                MOVE    R12, @--SP
+                MOVE    AS_EXCBLK, R0
+                MOVE    @R0++, R8
+                MOVE    @R0, R9
+                MOVE    EXC_SECBUF, R10         ; built in RAM (the byte writer reads back), then
+                RSUB    EXC_SECTOR, 1           ; whole words into the IDE buffer, which QNICE
+                MOVE    EXC_SECBUF, R0          ; cannot read (an OR into it lost every first byte:
+                MOVE    M2M$RAMROM_DATA, R1     ; the Mac saw zeros, 2026-12-23)
+                MOVE    256, R2
+_ERS_C          MOVE    @R0++, @R1++
+                SUB     1, R2
+                RBRA    _ERS_C, !Z
+                MOVE    @SP++, R12
+                MOVE    @SP++, R11
+                MOVE    @SP++, R10
+                MOVE    @SP++, R9
+                MOVE    @SP++, R8
+                DECRB
+                RET
+
+EXC_PATH        .ASCII_W "/megamac/exchange"
+EXC_ROOT        .ASCII_W "/"
+EXC_DBG         .ASCII_W "EX "
+EXC_NOWLO       .EQU    0x8E00                  ; 2026-01-01 00:00:00 as Mac seconds (0xE57B8E00)
+EXC_NOWHI       .EQU    0xE57B
+
+#include "exchange.asm"
+
+; End of the exchange bank
+
                 .ORG    0xA000                  ; RAM starts at 0xA000: the 4k device
                                                 ; window takes 0x8000-0x8FFF (M2M-UPSTREAM
                                                 ; rom-32k), the code window 0x9000-0x9FFF
@@ -7857,6 +8314,30 @@ CD_FDH          .BLOCK 15                       ; a cue's FILE: its handle (FAT3
 CD_XFRM         .BLOCK 2                        ; the cue's frames beyond the data file (lo, hi): audio tracks, gaps
 FLP_IBASE       .BLOCK 2                        ; unit 0 LBA of the image, of the virtual blocks
 FLP_VBASE       .BLOCK 2
+VB_SECTS        .BLOCK 1                        ; B3_FLOP_VBLOCK: the address of the HFS part's sectors (FLP_SECTS / EXC_VSECTS)
+; the exchange volume (2026-12-23, bank 5 and exchange_vars.asm)
+EXC_ON          .BLOCK 1                        ; the files' extents are in unit 0's map (behind EXC_MAPN0)
+EXC_PRESENT     .BLOCK 1                        ; the SCSI target is present
+MAP0_N          .BLOCK 1                        ; unit 0's map: its extents (DISK_PREP, FLOP_PREP keep it: the window is write-only)
+MAP0_END        .BLOCK 2                        ; the end of its clusters in sectors (lo/hi) = where the exchange's files start
+EXC_U0SECTS     .BLOCK 2                        ; the engine's unit 0 count with the files (lo/hi)
+EXC_VBASE       .BLOCK 2                        ; unit 0 LBA of the virtual blocks
+EXC_VCOUNT      .BLOCK 1                        ; the virtual blocks: 128 + the metadata
+EXC_IBASE       .BLOCK 2                        ; unit 0 LBA of the files
+AS_EXC          .BLOCK 1                        ; the ATA server: bank 5 fills the buffer with sector AS_EXCBLK
+AS_EXCBLK       .BLOCK 2
+#ifdef RELEASE
+EXC_MAX         .EQU    200
+EXC_MAXDIRS     .EQU    16
+EXC_DIRCLS_W    .EQU    32
+EXC_TAB_W       .EQU    4800
+#else
+EXC_MAX         .EQU    16
+EXC_MAXDIRS     .EQU    4
+EXC_DIRCLS_W    .EQU    8
+EXC_TAB_W       .EQU    384
+#endif
+#include "exchange_vars.asm"
 ATA_UNIT        .BLOCK 1                        ; the ATA server's command: unit 0 / 1 (0x10)
 PRAM_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; /megamac/pram.bin
 PRAM_PB         .BLOCK FAT32$PB_SIZE            ; its creation
@@ -7930,7 +8411,7 @@ SHR_RNOBJ       .BLOCK 8                        ; RENAME: the object
 MENU_HEAP_SIZE  .EQU 768                        ; 34 items, 4 manual loads (Floppy:, 2026-11-07): demand 756 (33 items: 716)
 
 #ifndef RELEASE
-HEAP_SIZE       .EQU 5024                       ; 7168 - 768 - 1152 - 32 - 192 (the remote mounts' names, 2026-12-11) (M5: the shared folder's variables, ~960 words; the floppy's 31, 2026-11-07)
+HEAP_SIZE       .EQU 3744                       ; 7168 - 768 - 1152 - 32 - 192 - 1280 (the exchange volume's table at EXC_MAX 16 + its sector buffer, 2026-12-23)
 HEAP            .BLOCK 1
 #else
 ; The combined total (MENU_HEAP_SIZE + HEAP_SIZE) must leave STACK_SIZE words
@@ -7938,7 +8419,7 @@ HEAP            .BLOCK 1
 ; variables end around 0xA5xx, so 0xFED0 - 0x600 (stack) - 0xA600 = 0x58D0 =
 ; 22736 words would fit; 20480 keeps 2000 words of margin. Recheck HEAP in
 ; m2m-rom.lis whenever variables are added.
-HEAP_SIZE       .EQU 18336                      ; 20480 - 768 - 1152 - 32 - 192 (the remote mounts' names, 2026-12-11) (M5: the shared folder's variables, ~960 words; the floppy's 31 words, 2026-11-07: recheck HEAP in m2m-rom.lis)
+HEAP_SIZE       .EQU 12448                      ; 20480 - 768 - 1152 - 32 - 192 - 5888 (2026-12-23: the exchange volume's table, EXC_MAX 200 x 24 words + its buffers; recheck HEAP in m2m-rom.lis)
 HEAP            .BLOCK 1
 
 ; Megamiga: 0xFED0 since the FAT32 write layer grew the device handle

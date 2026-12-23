@@ -9000,3 +9000,57 @@ swapped, `_EXC_PNAMEN` clobbered the leaf writer's R4/R5, the multiply's high wo
 (31 days short), the alternate MDB sat on the high-word path only. Not yet in the firmware: the bank, the
 mount flow (a menu line, the fourth engine unit's map/skip/sects, the partition-map blocks as the floppy's),
 the ATA server's hand-off to EXC_SECTOR, and the core's fourth SCSI target.
+
+### 2026-12-23 (evening): the exchange volume wired in - the core's fourth target and the firmware's bank 5
+
+**Core (mac_scsi.vhd, mac_io.vhd, main.vhd, mega65.vhd):** a fourth target, `G_ID_EXC` = SCSI ID 4, the floppy's
+scheme generalised: it lives in UNIT 0's address space with a VARIABLE number of virtual blocks in front
+(`u3_vcount_i`: 128 of partition map + the HFS metadata, served by the firmware's ATA server as "beyond the
+engine's count") and the files behind (`u3_ibase_i`, the engine's map); always write-protected, removable
+(RMB); per-target arrays grew to four. The SCSI device's words $12..$19 (mega65.vhd `p_scsi_cfg`, 316-bit
+vector): flags, sectors lo/hi, vbase lo/hi, vcount, ibase lo/hi, readable back. ELAB R6 OK. Unit 0's LBA space
+is now [disk][floppy][the exchange's files' clusters][2 tail sectors = the HFS alternate MDB][EXC_VCOUNT virtual
+blocks][the floppy's 128 virtual blocks]: the engine's count ends after the files, EXC_VBASE = count + 2,
+FLP_VBASE moves behind the exchange's virtual blocks (the SCSI U2 word rewritten) whenever the exchange mounts.
+**Firmware:** bank 5 `BANK_EXCH` = `exchange.asm` + `B5_EXC_MOUNT` (the target off and the previous extents off
+the map - EXC_MAPN0 - when a remount; the home card's `/megamac/exchange` by FAT32$CD, EXC_BUILD straight into
+unit 0's map window behind the disk's and the floppy's extents, the card's directory back to "/", then ibase =
+EXC_BASECL << shift, the engine's count, vbase, vcount = 128 + alblst + (1 + catblks) x spc, the SCSI words
+with the sectors first and the flags last; the volume's date is a constant, 2026-01-01: the firmware has no
+clock) and `B5_EXC_RDSEC` (EXC_SECTOR into the IDE buffer). `B3_AS_RDSEC` recognises the exchange's ranges
+before the floppy's: the two tail sectors (vsects - 2 + n) and the virtual blocks (0..127 the partition map
+through `B3_FLOP_VBLOCK`, whose sizes come through the pointer `VB_SECTS` now - FLP_SECTS or EXC_VSECTS; 128.. the
+metadata) and leaves AS_EXC + AS_EXCBLK for the fixed ROM's `_AS_RDSEC`, which FAR_CALLs bank 5 (bank code
+cannot call another bank). The mount runs at the end of the start-up mounts (B3_PREP_START, the Mac still held),
+after FLOP_PREP, FLOP_EJECT and DISK_PREP (the first two rewrite unit 0's map: they clear EXC_ON first, the
+remount drops the medium and brings it back so the Mac re-reads the volume). EXC_MAX 200 entries (16 folders)
+in RAM: HEAP_SIZE 18336 -> 12704, HEAP 0xC2E1, 335 words to the stack. Fixed ROM 32658/32768, bank 5 to 0x9D58.
+A trap on the way: the container's assembler ABORTS (SIGABRT, "asm exit 255", nothing else) on a source line
+beyond ~200 characters, and the native one silently stops its listing there - my 235-character HEAP_SIZE
+comment; keep lines under 180. Build M9-exch-R6 incremental from M9-frztrig-R6 started 21:12.
+**Build M9-exch-R6 (21:28): incremental from M9-frztrig-R6, 27 min, +0.104 (hold +0.015), 88.0k LUTs, 189 BRAM,
+the four expected Synth 8-4767, fixed ROM 32658. Saved with fw/; the two fixes made after the build started (the
+card's directory back to "/" after the walk, the exchange flags cleared at start-up) patched in as fw/patched.bit.
+Not on the board (ask first).**
+**On the board (2026-12-23 21:42 - 2026-12-24 00:05, eight firmware patches on M9-exch-R6): "MegaMac Exchange" on the
+desktop with the folder's files - the volume mounts.** Three faults, each read off the board: (1) the IDE board's
+map window is WRITE-ONLY for QNICE (header: "window 1 W:") - the mount read the disk map's count as 0, remembered
+it and truncated the disk's map on the next mount (the Mac at the "?" icon); the firmware's own `d` dump never
+read that window either. Now DISK_PREP and FLOP_PREP keep `MAP0_N` (unit 0's extents) and `MAP0_END` (the end
+of its clusters in sectors) when they write the map, the mount hands the builder the count (`EXC_MAPN`) and takes
+the files' base from MAP0_END, and the builder writes the map's count word from its variable without reading.
+(2) The target was two sectors shorter than its partition map (the alternate MDB's tail sectors). (3) After both,
+"This disk is unreadable, Macintosh 4.1 MB": the ROM read the map (blocks 1, 3), the MDB (130) four times and gave
+up, never touching the catalog (the SCSI log, ring confined with `f FFFFFFF0 FFFFFFFF` + `e`, dumped 14 s after
+a reset - after the boot nothing asks ID 4 again, the floppy line's old lesson). QEMU rejected hfsgen's own
+volume with 16 KB allocation blocks too: an HFS B-tree header must count EVERY node of the tree FILE
+(bthNNodes = the file's length / 512, bthFree = the unused ones), not the used nodes - right by accident
+with 512-byte blocks, where the file is exactly the used nodes. hfsgen and the firmware fixed; the board's
+own served sectors (the new `X` command: a volume sector as hex) then mounted in QEMU - but not on the board,
+until `X` was made to deliver through the real path: the IDE board's SECTOR BUFFER is write-only too, and the
+byte writer ORs bytes into words (a read-modify-write) - every word lost its first byte, the Mac saw zeros. Now
+EXC_SECTOR builds into `EXC_SECBUF` (RAM, 256 words) and B5_EXC_RDSEC copies whole words into the IDE buffer.
+Rule: nothing QNICE writes into the IDE device's windows can be read back; build in RAM, copy with MOVEs. The
+debugging aids stay for now: the `EX` report at every mount (the disk's extents, the count before, the result,
+files, MAP0_END lo, the count after, spc, total, alblst, catblks, nn, vsects) and `X` + 8 hex digits. Fixed ROM
+32723/32768 (45 words left), HEAP 0xC3E2 (334 words to the stack). Firmware-only from here: fw/patched8.bit.

@@ -581,9 +581,9 @@ signal main_pram_secs         : std_logic_vector(31 downto 0);
 signal main_pram_dirty        : std_logic;
 
 -- M4: the SCSI targets' configuration (C_DEV_MAC_SCSI -> mac_scsi.vhd)
-signal qnice_scsi_cfg         : std_logic_vector(202 downto 0) := (others => '0');
+signal qnice_scsi_cfg         : std_logic_vector(315 downto 0) := (others => '0');
 signal qnice_scsi_data        : std_logic_vector(15 downto 0);
-signal main_scsi_cfg          : std_logic_vector(202 downto 0);
+signal main_scsi_cfg          : std_logic_vector(315 downto 0);
 signal main_scsi_state        : std_logic_vector(5 downto 0);    -- the units: locked, medium, ejected
 signal qnice_scsi_state       : std_logic_vector(5 downto 0);    -- (word 6 of the device)
 -- M5: the boot picture's register (C_DEV_MAC_SPLASH -> main -> mac_dafb.vhd)
@@ -1160,6 +1160,17 @@ begin
          if qnice_dev_ce_i = '1' and qnice_dev_we_i = '1' and qnice_dev_id_i = C_DEV_MAC_SCSI and
             qnice_dev_addr_i(27 downto 12) = x"0000" then
             case qnice_dev_addr_i(4 downto 0) is
+               -- the exchange target (2026-12-23): $12 flags (bit 0 present), $13/$14 its sectors lo/hi
+               -- (the virtual blocks + the files' sectors), $15/$16 the unit-0 LBA of its virtual block
+               -- 0, $17 the virtual blocks, $18/$19 the unit-0 LBA of its first file sector
+               when "10010" => qnice_scsi_cfg(203)            <= qnice_dev_data_i(0);
+               when "10011" => qnice_scsi_cfg(219 downto 204) <= qnice_dev_data_i;
+               when "10100" => qnice_scsi_cfg(235 downto 220) <= qnice_dev_data_i;
+               when "10101" => qnice_scsi_cfg(251 downto 236) <= qnice_dev_data_i;
+               when "10110" => qnice_scsi_cfg(267 downto 252) <= qnice_dev_data_i;
+               when "10111" => qnice_scsi_cfg(283 downto 268) <= qnice_dev_data_i;
+               when "11000" => qnice_scsi_cfg(299 downto 284) <= qnice_dev_data_i;
+               when "11001" => qnice_scsi_cfg(315 downto 300) <= qnice_dev_data_i;
                when "00000" => qnice_scsi_cfg(34 downto 32) <= qnice_dev_data_i(2 downto 0);
                when "00001" => qnice_scsi_cfg(15 downto 0)  <= qnice_dev_data_i;
                when "00010" => qnice_scsi_cfg(31 downto 16) <= qnice_dev_data_i;
@@ -1206,6 +1217,14 @@ begin
          when "01010" => qnice_scsi_data <= qnice_scsi_cfg(120 downto 105);
          when "01011" => qnice_scsi_data <= qnice_scsi_cfg(136 downto 121);
          when "01100" => qnice_scsi_data <= qnice_scsi_cfg(152 downto 137);
+         when "10010" => qnice_scsi_data <= x"000" & "000" & qnice_scsi_cfg(203);   -- the exchange target (2026-12-23)
+         when "10011" => qnice_scsi_data <= qnice_scsi_cfg(219 downto 204);
+         when "10100" => qnice_scsi_data <= qnice_scsi_cfg(235 downto 220);
+         when "10101" => qnice_scsi_data <= qnice_scsi_cfg(251 downto 236);
+         when "10110" => qnice_scsi_data <= qnice_scsi_cfg(267 downto 252);
+         when "10111" => qnice_scsi_data <= qnice_scsi_cfg(283 downto 268);
+         when "11000" => qnice_scsi_data <= qnice_scsi_cfg(299 downto 284);
+         when "11001" => qnice_scsi_data <= qnice_scsi_cfg(315 downto 300);
          when "01101" => qnice_scsi_data <= qnice_scsi_cfg(168 downto 153);
          when "01110" => qnice_scsi_data <= x"000" & "00" & qnice_scsi_cfg(170 downto 169);
          when "10000" => qnice_scsi_data <= qnice_scsi_cfg(186 downto 171);
@@ -1228,7 +1247,7 @@ begin
 
    i_cdc_scsi_cfg : entity work.cdc_stable
       generic map (
-         G_DATA_SIZE    => 203,
+         G_DATA_SIZE    => 316,
          G_REGISTER_SRC => false              -- qnice_scsi_cfg is a register
       )
       port map (

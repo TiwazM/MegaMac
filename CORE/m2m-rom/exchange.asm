@@ -23,7 +23,9 @@
 ; byte first (a thread's KEY name is empty; its record carries the folder's name).
 ;
 ; EXC_BUILD: R8 = the FAT32 device handle with the exchange folder as its current directory,
-;   R9 = the extent map buffer (the engine's: word 0 the count, then 4 words an extent),
+;   R9 = the extent map buffer (the engine's: word 0 the count, then 4 words an extent; extents
+;   already there - the firmware's disk and floppy - stay, the files' go behind them and
+;   EXC_BASECL = their clusters = the files' first cluster),
 ;   R10 = its size in words, R11:R12 = "now" lo/hi (the volume's dates). Returns R8 = 0 ok,
 ;   else a FAT32 error; the results in EXC_N (entries), EXC_NFILES, EXC_NDIRS, EXC_SPC,
 ;   EXC_TOTAL (allocation blocks), EXC_ALBLST (the first allocation block's sector),
@@ -52,7 +54,13 @@ EXC_BUILD       INCRB
                 MOVE    EXC_NOW, R1
                 MOVE    R11, @R1++
                 MOVE    R12, @R1
-                MOVE    0, @R9                  ; the map: no extents yet
+                ; the map may hold extents already (the firmware: the disk's and the floppy's
+                ; in unit 0's map; the files go behind them): the caller says how many in
+                ; EXC_MAPN - the map is NOT read back (the IDE board's window is write-only
+                ; for QNICE: a read gave 0 on the board, 2026-12-23); the count word is written
+                ; from EXC_MAPN after every file, and the files' first block is relative
+                MOVE    EXC_MAPN, R1
+                MOVE    @R1, @R9
                 MOVE    EXC_N, R1               ; counters
                 MOVE    0, @R1
                 MOVE    EXC_NFILES, R1
@@ -517,15 +525,19 @@ _EXW_MAP        MOVE    R1, @--SP
                 MOVE    EXC_MAP, R1             ; room behind the map's extents?
                 MOVE    @R1++, R2               ; R2: the map
                 MOVE    @R1, R3                 ; R3: its words
-                MOVE    @R2, R8                 ; R8: extents so far
+                MOVE    EXC_MAPN, R8
+                MOVE    @R8, R8                 ; R8: extents so far (never read from the map)
                 ADD     R10, R8
+                AND     0xFFFD, SR
                 SHL     2, R8
                 ADD     1, R8                   ; words needed
                 CMP     R8, R3
                 RBRA    _EXMP_NO, N             ; R3 - R8 < 0: no room
                 ; append: the temp map's extents (4 words each) behind the map's, the count up,
                 ; and the clusters summed (R12:R11)
-                MOVE    @R2, R8
+                MOVE    EXC_MAPN, R8
+                MOVE    @R8, R8
+                AND     0xFFFD, SR
                 SHL     2, R8
                 ADD     1, R8
                 ADD     R8, R2                  ; R2: the first free map word
@@ -543,9 +555,11 @@ _EXMP_C         CMP     0, R3
                 MOVE    @R1++, @R2++
                 SUB     1, R3
                 RBRA    _EXMP_C, 1
-_EXMP_D         MOVE    EXC_MAP, R1
-                MOVE    @R1, R1
-                ADD     R10, @R1                ; the count
+_EXMP_D         MOVE    EXC_MAPN, R1
+                ADD     R10, @R1                ; the count, in RAM and in the map's word 0
+                MOVE    EXC_MAP, R2
+                MOVE    @R2, R2
+                MOVE    @R1, @R2
                 MOVE    R11, R8
                 XOR     R9, R9
                 RBRA    _EXMP_RET, 1
@@ -1159,9 +1173,13 @@ _EXC_XTHDR      RSUB    _EXC_HDRDESC, 1         ; the node descriptor
                 RSUB    _EXC_PW, 1              ; bthNodeSize
                 MOVE    7, R8
                 RSUB    _EXC_PW, 1              ; bthKeyLen
-                MOVE    1, R8
-                XOR     R9, R9
-                RSUB    _EXC_PL, 1              ; bthNNodes 1
+                MOVE    EXC_SPC, R2             ; bthNNodes = the nodes the FILE holds (one block =
+                MOVE    @R2, R8                 ; spc nodes), bthFree = all but the header: the ROM
+                XOR     R9, R9                  ; refuses a header that counts only the used nodes
+                RSUB    _EXC_PL, 1              ; when the block is bigger than a node (2026-12-23)
+                MOVE    @R2, R8
+                SUB     1, R8
+                RSUB    _EXC_PL, 1              ; bthFree
                 MOVE    248, R8
                 RSUB    _EXC_SEEK, 1
                 MOVE    0x8000, R8              ; the map: node 0 used
@@ -1227,11 +1245,20 @@ _EXCN_H1        RSUB    _EXC_PL, 1              ; bthFNode (1, or 0 without leav
                 RSUB    _EXC_PW, 1
                 MOVE    37, R8
                 RSUB    _EXC_PW, 1              ; bthKeyLen
-                MOVE    EXC_NN, R2
-                MOVE    @R2, R8
+                MOVE    EXC_CATBLKS, R2         ; bthNNodes = the catalog FILE's nodes (blocks x spc),
+                MOVE    @R2, R8                 ; bthFree = those not used (see the extents header)
+                MOVE    EXC_SPC, R2
+                MOVE    @R2, R9
+                SYSCALL(mulu, 1)
+                MOVE    R10, R8
+                XOR     R9, R9
+                MOVE    R10, @--SP
                 RSUB    _EXC_PL, 1              ; bthNNodes
-                XOR     R8, R8
-                RSUB    _EXC_PL, 1              ; bthFree 0
+                MOVE    @SP++, R8
+                MOVE    EXC_NN, R2
+                SUB     @R2, R8
+                XOR     R9, R9
+                RSUB    _EXC_PL, 1              ; bthFree
                 MOVE    248, R8                 ; the map: bits 0..nn-1 set
                 RSUB    _EXC_SEEK, 1
                 MOVE    EXC_NN, R2

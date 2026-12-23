@@ -180,13 +180,19 @@ class BTree:
     def leaf_count(self):
         return len(self.recs)
 
-    def serialize(self):
+    def serialize(self, file_nodes=None):
+        """file_nodes: the nodes the B-tree FILE holds (its physical length / 512): the header
+        counts them all (bthNNodes) with the unused ones free (bthFree) - a header that counts
+        only the used nodes is refused by the ROM when the allocation block is bigger than the
+        node (16 KB: "This disk is unreadable", QEMU 2026-12-23), it is right only for 512-byte
+        blocks where the file is exactly the used nodes"""
         out = bytearray()
         nn = len(self.nodes)
+        total = file_nodes or nn
         # header node
         hdr = struct.pack('>IIBBHH', 0, 0, 1, 0, 3, 0)
         bth = struct.pack('>HIIIIHHII', self.depth, self.root, self.leaf_count(), self.first_leaf,
-                          self.last_leaf, NODE, self.keylen_max, nn, 0) + bytes(76)
+                          self.last_leaf, NODE, self.keylen_max, total, total - nn) + bytes(76)
         user = bytes(128)
         mapbits = bytearray(256)
         for i in range(nn): mapbits[i >> 3] |= 0x80 >> (i & 7)
@@ -262,9 +268,9 @@ def build(folder, volname, verbose=False, min_sectors=0, alblk_fixed=0, now_mac=
     for i, f in enumerate(files):
         starts[i] = b; b += rb(f[2])
     cat = build_catalog(files, folders, volname, vol_t, alblk, ext_blocks, starts, cat_blocks)
-    cat_bytes = cat.serialize()
+    cat_bytes = cat.serialize(file_nodes=cat_blocks * alblk // SECTOR)
     assert len(cat_bytes) <= cat_blocks * alblk
-    ext_tree = BTree([], 7).serialize()
+    ext_tree = BTree([], 7).serialize(file_nodes=ext_blocks * alblk // SECTOR)
     # MDB
     nxt_cnid = 16 + len(folders) + nfiles
     drAtrb = 0x8100                     # software locked + unmounted cleanly

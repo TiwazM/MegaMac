@@ -59,6 +59,7 @@ entity mac_scsi is
       G_ID_DISK   : natural := 0;
       G_ID_CD     : natural := 3;
       G_ID_FLP    : natural := 1;
+      G_ID_EXC    : natural := 4;     -- the exchange volume (2026-12-23): the card's folder as a read-only HFS disk
       G_TMO_LOG2  : natural := 26
    );
    port (
@@ -85,6 +86,14 @@ entity mac_scsi is
       u2_sects_i     : in  std_logic_vector(31 downto 0) := (others => '0');   -- 128 virtual blocks + the image
       u2_vbase_i     : in  std_logic_vector(31 downto 0) := (others => '0');   -- unit 0 LBA of its virtual block 0
       u2_ibase_i     : in  std_logic_vector(31 downto 0) := (others => '0');   -- unit 0 LBA of its image's block 0
+      -- the exchange target (2026-12-23): the floppy's scheme with a VARIABLE number of virtual
+      -- blocks (the partition map and the HFS metadata the firmware builds), then the files'
+      -- clusters through the engine's map; always write-protected, removable
+      u3_present_i   : in  std_logic := '0';
+      u3_sects_i     : in  std_logic_vector(31 downto 0) := (others => '0');   -- virtual blocks + the files' sectors
+      u3_vbase_i     : in  std_logic_vector(31 downto 0) := (others => '0');   -- unit 0 LBA of its virtual block 0
+      u3_vcount_i    : in  std_logic_vector(15 downto 0) := (others => '0');   -- the virtual blocks
+      u3_ibase_i     : in  std_logic_vector(31 downto 0) := (others => '0');   -- unit 0 LBA of its first file sector
 
       -- the units' state for the firmware (2026-10-25): 1..0 the tray locked (PREVENT MEDIUM
       -- REMOVAL: the Mac holds the disc, a mount must wait for its eject), 3..2 a medium,
@@ -177,7 +186,7 @@ architecture synthesis of mac_scsi is
 
    -- the connection
    signal unit      : std_logic := '0';                      -- the ATA unit of the command
-   signal tgt       : natural range 0 to 2 := 0;             -- the target: 0 disk, 1 CD, 2 floppy
+   signal tgt       : natural range 0 to 3 := 0;             -- the target: 0 disk, 1 CD, 2 floppy, 3 exchange
    signal lun       : unsigned(2 downto 0) := (others => '0');
    signal phase     : std_logic_vector(2 downto 0) := PH_DO;
    signal bsy       : std_logic := '0';
@@ -200,21 +209,22 @@ architecture synthesis of mac_scsi is
    -- only sets the sectors, no restart); a START STOP UNIT with LoEj ejects it until the
    -- sectors change; the first command after a medium arrived gets UNIT ATTENTION, medium
    -- changed, which is what the CD-ROM extension's poll waits for
-   signal ejected   : std_logic_vector(2 downto 0) := "000";
-   signal attn      : std_logic_vector(2 downto 0) := "000";
-   signal medium    : std_logic_vector(2 downto 0) := "000";  -- registered: present, sectors, not ejected
-   signal sects_q   : std_logic_vector(95 downto 0) := (others => '0');
+   signal ejected   : std_logic_vector(3 downto 0) := "0000";
+   signal attn      : std_logic_vector(3 downto 0) := "0000";
+   signal medium    : std_logic_vector(3 downto 0) := "0000";  -- registered: present, sectors, not ejected
+   signal sects_q   : std_logic_vector(127 downto 0) := (others => '0');
    signal attn_clr, eject_set : std_logic := '0';
-   signal attn_tgt  : natural range 0 to 2 := 0;
-   signal locked    : std_logic_vector(2 downto 0) := "000";  -- PREVENT ALLOW MEDIUM REMOVAL
+   signal attn_tgt  : natural range 0 to 3 := 0;
+   signal locked    : std_logic_vector(3 downto 0) := "0000";  -- PREVENT ALLOW MEDIUM REMOVAL
    signal lock_set, lock_clr : std_logic := '0';
-   type t_shift_arr is array (0 to 2) of natural range 0 to 2;
-   signal bs_shift  : t_shift_arr := (0, 2, 0);
+   type t_shift_arr is array (0 to 3) of natural range 0 to 2;
+   signal bs_shift  : t_shift_arr := (0, 2, 0, 0);
 
    -- the unit of the current command
    signal u_cdrom, u_wprot : std_logic := '0';
    signal u_sects   : unsigned(31 downto 0) := (others => '0');
-   signal u_vbase, u_ibase : unsigned(31 downto 0) := (others => '0');   -- the floppy's two pieces in unit 0
+   signal u_vbase, u_ibase : unsigned(31 downto 0) := (others => '0');   -- the floppy's / the exchange's two pieces in unit 0
+   signal u_vcount  : unsigned(31 downto 0) := (others => '0');          -- the virtual blocks in front (128 for the floppy)
    signal u_rmb     : std_logic := '0';                           -- the floppy: a removable disk (INQUIRY RMB), so the
                                                                   -- Mac's driver watches it for a medium like a cartridge drive
    signal u_shift   : natural range 0 to 2 := 0;
@@ -399,12 +409,12 @@ begin
    rx_valid_o <= rx_valid;
    rx_data_o  <= rx_data;
    p_medium : process (clk_i)
-      variable v_sects : std_logic_vector(95 downto 0);
-      variable v_med   : std_logic_vector(2 downto 0);
+      variable v_sects : std_logic_vector(127 downto 0);
+      variable v_med   : std_logic_vector(3 downto 0);
    begin
       if rising_edge(clk_i) then
-         v_sects := u2_sects_i & u1_sects_i & u0_sects_i;
-         for u in 0 to 2 loop
+         v_sects := u3_sects_i & u2_sects_i & u1_sects_i & u0_sects_i;
+         for u in 0 to 3 loop
             if v_sects(32 * u + 31 downto 32 * u) /= sects_q(32 * u + 31 downto 32 * u) then
                ejected(u) <= '0';                                   -- a mount (or an unmount) ends an eject
             end if;
@@ -413,7 +423,8 @@ begin
          v_med(0) := u0_present_i and not ejected(0) when unsigned(u0_sects_i) /= 0 else '0';
          v_med(1) := u1_present_i and not ejected(1) when unsigned(u1_sects_i) /= 0 else '0';
          v_med(2) := u2_present_i and not ejected(2) when unsigned(u2_sects_i) /= 0 else '0';
-         for u in 0 to 2 loop
+         v_med(3) := u3_present_i and not ejected(3) when unsigned(u3_sects_i) /= 0 else '0';
+         for u in 0 to 3 loop
             if v_med(u) = '1' and medium(u) = '0' then attn(u) <= '1'; end if;   -- a medium arrived
          end loop;
          medium <= v_med;
@@ -425,7 +436,7 @@ begin
          if lock_set = '1' then locked(attn_tgt) <= '1'; end if;
          if lock_clr = '1' then locked(attn_tgt) <= '0'; end if;
          if rst_i = '1' then
-            ejected <= "000"; attn <= "000"; locked <= "000";
+            ejected <= "0000"; attn <= "0000"; locked <= "0000";
          end if;
       end if;
    end process p_medium;
@@ -466,7 +477,8 @@ begin
 
    sel_ok     <= '1' when (unsigned(sel_id_i) = G_ID_DISK and u0_present_i = '1') or
                           (unsigned(sel_id_i) = G_ID_CD   and u1_present_i = '1') or
-                          (unsigned(sel_id_i) = G_ID_FLP  and u2_present_i = '1') else '0';
+                          (unsigned(sel_id_i) = G_ID_FLP  and u2_present_i = '1') or
+                          (unsigned(sel_id_i) = G_ID_EXC  and u3_present_i = '1') else '0';
    sel_ok_o   <= sel_ok;
    log_o      <= log_stb & '0' & log_be & log_addr & log_data;   -- scsi-log
 
@@ -570,7 +582,8 @@ begin
                   if sel_stb_i = '1' and sel_ok = '1' then
                      if unsigned(sel_id_i) = G_ID_DISK then unit <= '0'; tgt <= 0;
                      elsif unsigned(sel_id_i) = G_ID_CD then unit <= '1'; tgt <= 1;
-                     else unit <= '0'; tgt <= 2; end if;                 -- the floppy: unit 0 from block 0
+                     elsif unsigned(sel_id_i) = G_ID_FLP then unit <= '0'; tgt <= 2;   -- the floppy: unit 0 from block 0
+                     else unit <= '0'; tgt <= 3; end if;                 -- the exchange: unit 0 too
                      lun   <= (others => '0');
                      bsy   <= '1';
                      cdb_n <= 0;
@@ -634,12 +647,21 @@ begin
                   elsif tgt = 1 then
                      u_cdrom <= u1_cdrom_i; u_wprot <= u1_wprot_i or u1_cdrom_i; u_sects <= unsigned(u1_sects_i);
                      u_raw <= u1_raw_i; u_rbase <= unsigned(u1_rbase_i);
-                  else
+                  elsif tgt = 2 then
                      u_cdrom <= '0'; u_wprot <= u2_wprot_i; u_sects <= unsigned(u2_sects_i);
+                  else
+                     u_cdrom <= '0'; u_wprot <= '1'; u_sects <= unsigned(u3_sects_i);
                   end if;
-                  if tgt = 2 then u_rmb <= '1'; else u_rmb <= '0'; end if;
-                  u_vbase <= unsigned(u2_vbase_i);
-                  u_ibase <= unsigned(u2_ibase_i);
+                  if tgt >= 2 then u_rmb <= '1'; else u_rmb <= '0'; end if;
+                  if tgt = 3 then
+                     u_vbase  <= unsigned(u3_vbase_i);
+                     u_ibase  <= unsigned(u3_ibase_i);
+                     u_vcount <= resize(unsigned(u3_vcount_i), 32);
+                  else
+                     u_vbase  <= unsigned(u2_vbase_i);
+                     u_ibase  <= unsigned(u2_ibase_i);
+                     u_vcount <= to_unsigned(128, 32);
+                  end if;
                   u_shift <= bs_shift(v_u);
                   status  <= x"00";                                      -- GOOD unless told otherwise
                   inq_lun <= '0';
@@ -1017,9 +1039,9 @@ begin
                      state   <= S_RAW_CALC;
                   else
                      rw_on <= '0';
-                     if tgt /= 2 then lba <= v_lba;                      -- the floppy: its two pieces in unit 0 (a transfer
-                     elsif v_lba < 128 then lba <= v_lba + u_vbase;      -- never spans the two: the Mac reads the map and
-                     else lba <= v_lba - 128 + u_ibase; end if;          -- the driver block by block, the HFS partition starts at 128)
+                     if tgt < 2 then lba <= v_lba;                       -- the floppy / the exchange: two pieces in unit 0 (a transfer
+                     elsif v_lba < u_vcount then lba <= v_lba + u_vbase; -- never spans the two: the Mac reads the map, the driver
+                     else lba <= v_lba - u_vcount + u_ibase; end if;     -- and the metadata block by block; the files start at vcount)
                      remain  <= v_n;
                      if v_n > 256 then chunk <= to_unsigned(256, 9); else chunk <= v_n(8 downto 0); end if;
                      tf_step <= 0;
@@ -1288,7 +1310,7 @@ begin
                ata_st   <= A_IDLE;
                ata_sel  <= '0';
                sense    <= (others => (x"0", x"00", x"00"));
-               bs_shift <= (0, 2, 0);
+               bs_shift <= (0, 2, 0, 0);
             end if;
          end if;
       end if;

@@ -877,6 +877,20 @@ verbatim so upstream merges stay easy:
   `$a` (write plusargs out); the bench's report register is $50F3DFF8..DFFB; the `t` dump's `iq` word =
   {ph[3:0], irq_pend, irq_hold, irq_go, older_busy, i_rd, eac_v_use, rst_pending, irq_req, eaf_valid, exe_valid,
   sb_busy, held}. History: fantasy-mac.md "2026-12-22 (evening)" and "(night)".
+- **Exchange volume (2026-12-23/24, build M9-exch-R6 at +0.104 + fw/patched8.bit, board-confirmed: "MegaMac Exchange"
+  on the desktop):** the card's `/megamac/exchange` as a read-only HFS volume for the ROM's own driver - `CORE/tools/
+  hfsgen.py` (the reference builder, validated with hfsutils and on the ROM in QEMU's Quadra via `hfswrap.py`),
+  `CORE/m2m-rom/exchange.asm` (the QNICE builder, byte-identical to hfsgen in `CORE/sim/exchange/run.sh`), bank 5
+  `B5_EXC_MOUNT`/`B5_EXC_RDSEC`, mac_scsi's fourth target (ID 4, the floppy's scheme with a variable virtual-block count
+  `u3_vcount_i`, SCSI words $12..$19) in unit 0's address space: [disk][floppy][the files' clusters][2 tail sectors]
+  [vcount virtual blocks: 128 of partition map + the HFS metadata][the floppy's 128]. One allocation block = one FAT32
+  cluster; the files' extents go behind the disk's and the floppy's in unit 0's map; a floppy mount/eject or disk mount
+  remounts it. RULES learned: the IDE board's windows (the map, the sector buffer) are WRITE-ONLY for QNICE - keep counts
+  in variables (`MAP0_N`, `MAP0_END`), build sectors in RAM (`EXC_SECBUF`) and copy whole words; an HFS B-tree header
+  counts every node of the tree FILE (bthNNodes/bthFree), catalog key lengths are odd (the pad counts); QNICE `CMP a, b`
+  sets N from b - a; the assembler aborts on lines over ~200 chars; after the boot nothing asks a SCSI target again.
+  Serial: `X` + 8 hex digits = a volume sector as served. Not yet: write-back, a menu line, more than 200 entries /
+  64 extents a file, names beyond ASCII. History: fantasy-mac.md "2026-12-23 (evening)" and the board entry.
 - **Transmit 1.6 registration hang + frz-trig (2026-12-23; build M9-frztrig-R6 incremental from M9-pcring-R6 at +0.104, 87.8k LUTs, 189 BRAM, saved, not yet on the board; a 502 MB FTP get and put on M9-pcring-R6 ran clean, so the SONIC path is cleared for plain transfers):**
   the reported "crashes with Transmit" = the application: after its serial dialog's thanks the Mac spins in
   PowerPlant's `LMenuBar::FetchMenu` on a garbage frame (a6 = 3, the SP set near 0 in one step, longwords 0/4 =

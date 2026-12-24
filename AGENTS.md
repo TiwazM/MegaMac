@@ -907,6 +907,18 @@ verbatim so upstream merges stay easy:
   `H FE000000 FE000000`, enter the serial, then `q`. `ramdump.py` now verifies 128 words a block and retries (a
   dropped reply shifted a 1 MB dump by 0x200, unmarked). Transmit's partition dump and the hang's readings:
   `~/Desktop/megamac/ftp-2026-12-23/`. History: fantasy-mac.md "2026-12-23 (afternoon)".
+- **Morning round 2026-12-24 (build M9-morning-R6 from M9-exchin-R6; the overnight A/UX idle test on M9-pcring-R6 ran
+  10 h with frames arriving and no hang):** (1) `mac_scsi.vhd` target 3 (the inbox) TAKES and DROPS writes (`S_SINK_B0/B1`,
+  GOOD) - A/UX's boot looped on its refused MDB-area write; the per-target sense array is 0..3 (was 0..2: target 3
+  indexed past it); tb_scsi has the inbox and a 12-bit state signal. (2) config.vhd `OPTM_ROWS := (0 => 254)`: 255 =
+  OPTM_G_CLOSE, so Close Menu (and the submenus' Back lines) were drawn as row options one column in. (3) the drive LED
+  blinks under continuous activity (`mega65.vhd` p_hd_led: 150 ms on / 50 off). (4) firmware `B3_MNT_STEP` (bank 3, from
+  HANDLE_CORE_IO): a Finder eject of the CD/floppy (mac_scsi's state word $8006 bits 5/6 rising) runs DISK_EJECT/
+  FLOP_EJECT, the line to <Load>, the key to "-"; a settings text changed outside the menu is saved once the menu is
+  closed - **M2M exception 30 `optm-active`** (`options.asm` HELP_MENU sets/clears `OPTM_ACTIVE` in shell_vars.asm around
+  the menu run); DISK_AUTO logs "MOUNT: cannot open". **M9-morning-R6 (+0.055) on the board 2026-12-24 15:18 = the REF:
+  the remembered `disk aux.img` came back after the load, Close Menu aligned, A/UX boots with the inbox on its desktop;
+  the LED blink and a Finder floppy eject under Mac OS not yet seen.** History: fantasy-mac.md "2026-12-24".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

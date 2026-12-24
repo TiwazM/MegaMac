@@ -93,6 +93,10 @@ EXC_RDSEC       RSUB    FAR_CALL, 1             ; one of its metadata sectors (A
                 .DW     BANK_EXCH, B5_EXC_RDSEC
 EXC_SHOW        RSUB    FAR_CALL, 1             ; 'X': that sector as hex over the UART
                 .DW     BANK_EXCH, B5_EXC_SHOW
+MNT_STEP        RSUB    FAR_CALL, 1             ; the main loop's mount slice (bank 3, 2026-12-24)
+                .DW     BANK_MAC, B3_MNT_STEP
+MNT_LOG_FAIL    RSUB    FAR_CALL, 1             ; DISK_AUTO: "cannot open" on the serial log (bank 3)
+                .DW     BANK_MAC, B3_MNT_LOGF
 
 FLOP_EJECT      INCRB
                 MOVE    FLP_ON, R0
@@ -1019,6 +1023,8 @@ SCSI_U0         .EQU    0x8000                  ; flags, sectors lo, sectors hi
 SCSI_U1         .EQU    0x8003
 SCSI_U2         .EQU    0x8007                  ; the floppy target (word 6 is the read-only state)
 SCSI_U3         .EQU    0x8012                  ; the exchange target (2026-12-23): flags, sectors lo/hi, vbase lo/hi, vcount, ibase lo/hi
+SCSI_STATE      .EQU    0x8006                  ; the read-only state word (mac_scsi state_o): bits 1..0 locked, 3..2 medium, 5..4 ejected
+                                                ; of the disk / the CD; 7..6 ejected, 9..8 medium, 11..10 locked of the floppy / the inbox
 SCSI_FL_PRESENT .EQU    1
 SCSI_FL_CDROM   .EQU    2
 SCSI_FL_WPROT   .EQU    4
@@ -1092,7 +1098,7 @@ DISK_AUTO       INCRB
                 XOR     R11, R11                ; / separates the path
                 SYSCALL(f32_fopen, 1)
                 CMP     0, R10                  ; R10: 0 = open
-                RBRA    _DA_RET, !Z
+                RBRA    _DA_NOPEN, !Z
                 MOVE    DISK_FDH, R8
                 MOVE    R1, R9
                 CMP     2, R1
@@ -1114,6 +1120,9 @@ _DA_NAME        MOVE    R1, R8                  ; mounted: the line's device get
                 ADD     R1, R8                  ; menu has its buffers (OSM_HEAP_READY):
                 ADD     1, R8                   ; manual load 1 = Disk, 2 = CD, 3 = Floppy
                 MOVE    R0, @R8
+                RBRA    _DA_RET, 1
+_DA_NOPEN       MOVE    R0, R8                  ; the path cannot be opened: say so (2026-12-24; silent before)
+                RSUB    MNT_LOG_FAIL, 1
 _DA_RET         MOVE    R0, R8
                 MOVE    R1, R9
                 MOVE    R2, R10
@@ -1560,6 +1569,7 @@ HANDLE_CORE_IO  INCRB
                 RSUB    PRAM_STEP, 1            ; the PRAM to the card a second after a write
                 RSUB    SHARE_STEP, 1           ; M5: the shared folder (the SD card application)
                 RSUB    ATA_STEP, 1             ; M4 bench: the zero-sector ATA server
+                RSUB    MNT_STEP, 1             ; a Finder eject, the settings text saved outside the menu (bank 3, 2026-12-24)
                 RSUB    TRACE_WATCH, 1          ; 'w': freeze the trace at an access
                 MOVE    IO$UART_SRA, R0
                 MOVE    @R0, R1
@@ -6227,6 +6237,12 @@ _BPS_NOROM      MOVE    1, R8                   ; M5: the CD drive is always the
                 MOVE    0, @R0
                 MOVE    AS_EXC, R0
                 MOVE    0, @R0
+                MOVE    SCSI_EJ_Q, R0           ; the mount slice's state (2026-12-24)
+                MOVE    0, @R0
+                MOVE    MNT_SAVE_PEND, R0
+                MOVE    0, @R0
+                MOVE    OPTM_ACTIVE, R0         ; (a reset inside the menu left it set)
+                MOVE    0, @R0
                 MOVE    DISK_AUTO_DISK, R8      ; the mounts the settings file remembers, else
                 XOR     R9, R9                  ; these fixed names (MNT_START, 2026-12-17)
                 RSUB    MNT_START, 1
@@ -6788,6 +6804,8 @@ _MN_SET         MOVE    R9, R2                  ; R2: the value
                 RSUB    MNT_KEY, 1              ; R8: the unit's key
                 MOVE    R2, R9
                 RSUB    CFGS_SET, 1
+                MOVE    MNT_SAVE_PEND, R8       ; saved by the main loop once the menu is closed
+                MOVE    1, @R8                  ; (B3_MNT_STEP, 2026-12-24)
 _MN_RET         SYSCALL(leave, 1)
                 RET
 
@@ -6797,6 +6815,8 @@ MNT_NOTE_PATH   SYSCALL(enter, 1)
                 RSUB    MNT_KEY, 1
                 MOVE    R0, R9
                 RSUB    CFGS_SET, 1
+                MOVE    MNT_SAVE_PEND, R8       ; (B3_MNT_STEP)
+                MOVE    1, @R8
                 SYSCALL(leave, 1)
                 RET
 
@@ -7455,6 +7475,105 @@ FLP_S_APPLE     .DW     0x4170, 0x706C, 0x6500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 FLP_S_MAPTYPE   .DW     0x4170, 0x706C, 0x655F, 0x7061, 0x7274, 0x6974, 0x6974, 0x6F6E, 0x5F6D, 0x6170, 0, 0, 0, 0, 0, 0   ; "Apple_partition_map"
 FLP_S_MACOS     .DW     0x4D61, 0x634F, 0x5300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0          ; "MacOS"
 FLP_S_HFSTYPE   .DW     0x4170, 0x706C, 0x655F, 0x4846, 0x5300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; "Apple_HFS"
+
+; ----------------------------------------------------------------------------
+; B3_MNT_STEP (2026-12-24): the main loop's slice for the mounts (HANDLE_CORE_IO).
+; (1) A Finder eject of the CD or the floppy (a START STOP UNIT from the Mac:
+; mac_scsi's ejected bit in the state word) takes the medium out of the
+; firmware's hands too, as the menu's <No disk> does: the image goes
+; (DISK_EJECT / FLOP_EJECT), the line to <Load>, the settings file to "no disk"
+; - before, the line kept the name and the next start mounted the ejected image
+; again (A/UX's installer floppy had to be ejected in the menu). An eject made
+; by the firmware itself (the sectors to 0) raises no edge: mac_scsi clears the
+; bit when the size changes. (2) A settings text changed outside the menu (a
+; remote-control mount or eject, such a Finder eject) is saved as soon as the
+; menu is closed (OPTM_ACTIVE, M2M-UPSTREAM optm-active): the menu's own close
+; saves what changed inside it, and nothing else did - the Disk: line's mount
+; of 2026-12-24 night was not in the file at the next core start.
+; Registers preserved.
+; ----------------------------------------------------------------------------
+B3_MNT_STEP     INCRB
+                MOVE    R8, R0
+                MOVE    R9, R1
+                MOVE    R10, R2
+                MOVE    M2M$RAMROM_DEV, R3      ; the state word; the device and the window
+                MOVE    @R3, R4                 ; selected are put back
+                MOVE    M2M$RAMROM_4KWIN, R5
+                MOVE    @R5, R6
+                MOVE    MAC_DEV_SCSI, @R3
+                MOVE    0, @R5
+                MOVE    SCSI_STATE, R7
+                MOVE    @R7, R7
+                MOVE    R6, @R5
+                MOVE    R4, @R3
+                AND     0x0060, R7              ; bit 5: the CD ejected, bit 6: the floppy
+                MOVE    SCSI_EJ_Q, R3
+                MOVE    @R3, R4                 ; R4: the bits last time
+                MOVE    R7, @R3
+                XOR     R4, R7                  ; changed ...
+                AND     @R3, R7                 ; ... and set now: a new eject
+                RBRA    _MST_SAVE, Z
+                MOVE    R7, R6                  ; R6: the new ejects
+                AND     0x0020, R6
+                RBRA    _MST_FLP, Z
+                MOVE    1, R5
+                RSUB    _MST_GONE, 1
+_MST_FLP        AND     0x0040, R7
+                RBRA    _MST_SAVE, Z
+                MOVE    2, R5
+                RSUB    _MST_GONE, 1
+_MST_SAVE       MOVE    MNT_SAVE_PEND, R3       ; a text to save, and the menu closed?
+                CMP     0, @R3
+                RBRA    _MST_RET, Z
+                MOVE    OPTM_ACTIVE, R4
+                CMP     0, @R4
+                RBRA    _MST_RET, !Z
+                MOVE    0, @R3
+                RSUB    ROSM_SAVE, 1
+_MST_RET        MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R10
+                DECRB
+                RET
+
+; the unit R5 (1 CD, 2 floppy) is gone: as the remote control's eject (_RC_EJ2)
+_MST_GONE       MOVE    R5, R8
+                CMP     1, R8
+                RBRA    _MSG_CD, Z
+                RSUB    FLOP_EJECT, 1
+                RBRA    _MSG_LINE, 1
+_MSG_CD         RSUB    DISK_EJECT, 1
+_MSG_LINE       MOVE    R5, R8                  ; the line: not loaded, no name pending
+                RSUB    DISK_DEV, 1
+                MOVE    CRTROM_CSR_STATUS, R9
+                MOVE    CRTROM_CSR_ST_IDLE, R10
+                RSUB    CRTROM_CSR_W, 1
+                MOVE    AUTO_NAMES, R8
+                ADD     R5, R8
+                ADD     1, R8
+                MOVE    0, @R8
+                XOR     R8, R8                  ; the settings file: no disk
+                MOVE    R5, R9
+                RSUB    B3_MOUNT_NOTE, 1
+                MOVE    MNT_LOG_FEJ, R8
+                SYSCALL(puts, 1)
+                MOVE    R5, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+                RET
+MNT_LOG_FEJ     .ASCII_W "MOUNT: unit ejected by the Macintosh: "
+
+; B3_MNT_LOGF: DISK_AUTO could not open the remembered path R8: the serial log
+B3_MNT_LOGF     INCRB
+                MOVE    R8, R0
+                MOVE    MNT_LOG_NOPE, R8
+                SYSCALL(puts, 1)
+                MOVE    R0, R8
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
+                DECRB
+                RET
+MNT_LOG_NOPE    .ASCII_W "MOUNT: cannot open "
 
 ; End of MegaMac's bank
 
@@ -8315,6 +8434,8 @@ CD_XFRM         .BLOCK 2                        ; the cue's frames beyond the da
 FLP_IBASE       .BLOCK 2                        ; unit 0 LBA of the image, of the virtual blocks
 FLP_VBASE       .BLOCK 2
 VB_SECTS        .BLOCK 1                        ; B3_FLOP_VBLOCK: the address of the HFS part's sectors (FLP_SECTS / EXC_VSECTS)
+SCSI_EJ_Q       .BLOCK 1                        ; B3_MNT_STEP (2026-12-24): the state word's eject bits last seen
+MNT_SAVE_PEND   .BLOCK 1                        ; a settings text to save once the menu is closed
 ; the exchange volume (2026-12-23, bank 5 and exchange_vars.asm)
 EXC_ON          .BLOCK 1                        ; the files' extents are in unit 0's map (behind EXC_MAPN0)
 EXC_PRESENT     .BLOCK 1                        ; the SCSI target is present

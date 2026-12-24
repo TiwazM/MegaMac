@@ -23,6 +23,8 @@ OPTM_ICOUNT     .BLOCK 1                        ; amount of menu items
 OPTM_SCOUNT     .BLOCK 1                        ; amount of submenus
 OPTM_START      .BLOCK 1                        ; initially selected menu item
 OPTM_SELECTED   .BLOCK 1                        ; last options menu selection
+OPTM_ACTIVE     .BLOCK 1                        ; M2M-UPSTREAM optm-active: 1 while HELP_MENU runs the menu
+                                                ; (a core's main-loop task that writes the card waits)
 OPTM_MNT_STATUS .BLOCK 1                        ; drive mount status; all drvs
 OPTM_DTY_STATUS .BLOCK 1                        ; cache dirty status; all drvs
 

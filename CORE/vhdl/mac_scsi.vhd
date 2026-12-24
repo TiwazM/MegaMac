@@ -168,7 +168,7 @@ architecture synthesis of mac_scsi is
 
    type t_state is (
       S_FREE, S_MSGOUT, S_CMD, S_DECODE, S_BUILD, S_DIN, S_DOUT, S_MSEL,
-      S_XFER_SETUP, S_ATA_TF, S_ATA_POLL, S_RD_WORD, S_RD_CHK, S_RD_LPOLL, S_RD_B0, S_RD_B1, S_WR_B0, S_WR_B1, S_WR_WORD,
+      S_XFER_SETUP, S_ATA_TF, S_ATA_POLL, S_RD_WORD, S_RD_CHK, S_RD_LPOLL, S_RD_B0, S_RD_B1, S_WR_B0, S_WR_B1, S_WR_WORD, S_SINK_B0, S_SINK_B1,
       S_SECT_END, S_RAW_CALC, S_RD_NEXT, S_STATUS, S_MSGIN, S_WAIT_ACC
    );
    signal state     : t_state := S_FREE;
@@ -202,7 +202,7 @@ architecture synthesis of mac_scsi is
 
    -- per unit: sense, block size shift (0 = 512, 2 = 2048)
    type t_sense is record key : std_logic_vector(3 downto 0); asc, ascq : std_logic_vector(7 downto 0); end record;
-   type t_sense_arr is array (0 to 2) of t_sense;
+   type t_sense_arr is array (0 to 3) of t_sense;   -- one per target (the inbox since 2026-12-23; 0 to 2 until 2026-12-24: target 3 indexed past the array)
    signal sense     : t_sense_arr := (others => (x"0", x"00", x"00"));
    -- the medium (M5, 2026-10-25): a present unit with zero sectors has no medium (the CD
    -- drive without a disc: the firmware keeps the CD target present from the start, a mount
@@ -498,7 +498,7 @@ begin
 
    p_main : process (clk_i)
       variable v_byte  : std_logic_vector(7 downto 0);
-      variable v_u     : natural range 0 to 2;
+      variable v_u     : natural range 0 to 3;
       variable v_n     : unsigned(32 downto 0);
       variable v_lba   : unsigned(31 downto 0);
       variable v_sec   : unsigned(31 downto 0);                     -- cue/bin: the raw sector of the block
@@ -1024,7 +1024,7 @@ begin
                   -- blocks -> ATA sectors; range check
                   v_n   := shift_left(remain, u_shift);
                   v_lba := shift_left(lba, u_shift);
-                  if is_write = '1' and u_wprot = '1' then
+                  if is_write = '1' and u_wprot = '1' and tgt /= 3 then
                      set_sense(SK_PROTECT, x"27", x"00");                 -- WRITE PROTECTED
                      to_status;
                   elsif resize(v_lba, 33) + v_n > resize(u_sects, 33) then
@@ -1032,6 +1032,18 @@ begin
                      to_status;
                   elsif v_n = 0 then
                      to_status;
+                  elsif is_write = '1' and tgt = 3 then
+                     -- the inbox (2026-12-24): the Mac is told the disk is write-protected (MODE
+                     -- SENSE), but A/UX's kernel retries a REFUSED write of the volume's MDB area
+                     -- forever at boot (WRITE(6) 16 blocks at 128 -> DATA PROTECT -> REQUEST SENSE
+                     -- -> again, the boot never finishes): the target TAKES the data and drops it -
+                     -- DATA OUT of every byte, then GOOD; nothing reaches the card (the volume is
+                     -- read-only, README)
+                     remain <= v_n;
+                     words  <= (others => '0');
+                     phase  <= PH_DO;
+                     tx_rdy <= '1';
+                     state  <= S_SINK_B0;
                   elsif tgt = 1 and u_raw /= "00" then
                      -- cue/bin: block by block (lba, remain stay in the unit's blocks: 2048, or 512
                      -- after a MODE SELECT - then a block is a quarter of a raw sector's data)
@@ -1248,6 +1260,25 @@ begin
                      words  <= words + 1;
                      tx_rdy <= '1';
                      state  <= S_WR_B0;
+                  end if;
+
+               when S_SINK_B0 =>                                       -- the inbox's write sink: a byte,
+                  if tx_stb_i = '1' then state <= S_SINK_B1; end if;    -- its word's second byte, 256 words
+               when S_SINK_B1 =>                                       -- a sector; GOOD after the last
+                  if tx_stb_i = '1' then
+                     if words = 255 then
+                        words <= (others => '0');
+                        if remain = 1 then
+                           tx_rdy <= '0';
+                           to_status;
+                        else
+                           remain <= remain - 1;
+                           state  <= S_SINK_B0;
+                        end if;
+                     else
+                        words <= words + 1;
+                        state <= S_SINK_B0;
+                     end if;
                   end if;
 
                when S_SECT_END =>

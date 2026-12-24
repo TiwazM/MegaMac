@@ -291,13 +291,15 @@ end function OPTM_DEP2;
 -- item. The items of a row group must be consecutive, a row group is a radio group (no
 -- OPTM_G_SINGLESEL), and the row must fit inside the frame (OPTM_DX - 2 columns).
 type OPTM_RTYPE is array (natural range <>) of natural;
-constant OPTM_ROWS : OPTM_RTYPE := (0 => 255);        -- MegaMac: no rows (255 is no group)
+constant OPTM_ROWS : OPTM_RTYPE := (0 => 254);        -- MegaMac: no rows (254 is no group; 255 was wrong:
+                                                      -- OPTM_G_CLOSE is 255, so Close Menu was drawn as a row
+                                                      -- option, one column in - Steve, 2026-12-24)
 
 type OPTM_AREC is record
    grp, items, mother, mask : natural;
 end record;
 type OPTM_ATYPE is array (natural range <>) of OPTM_AREC;
-constant OPTM_AVAIL : OPTM_ATYPE := (0 => (255, 0, 255, 0));   -- MegaMac: no greyed-out rules
+constant OPTM_AVAIL : OPTM_ATYPE := (0 => (254, 0, 254, 0));   -- MegaMac: no greyed-out rules (254 is no group)
 
 -- A headline gets a separator line drawn below it (M2M-UPSTREAM menu-rows): the
 -- separator is no menu item of its own, which saves an item per headline.

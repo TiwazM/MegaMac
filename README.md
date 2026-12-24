@@ -87,9 +87,10 @@ disk "MegaMac Inbox", mounted by the Mac's own driver at every start (the
 disk images, text or pictures there from any computer, with one level of
 subfolders; the Mac gets a file type from the extension (`.sit`, `.hqx`,
 `.bin`, `.img`, `.iso`, `.txt`, `.gif`, ...), so StuffIt Expander and Disk
-Copy open them by double-click. It is a one-way road and **read-only**: the
-Mac cannot write to it, and the card's folder is read once when the core
-starts, so changing it means taking the card out and then restarting the
+Copy open them by double-click. It is a one-way road and **read-only**: what
+the Mac writes to it is dropped (A/UX writes its volume header at every boot
+and expects that to work; nothing reaches the card), and the card's folder is
+read once when the core starts, so changing it means taking the card out and then restarting the
 core: a **long press** of the reset button or a power cycle (a Finder restart
 or a short press restarts only the Macintosh and keeps the old inbox). Up to
 about 200 files

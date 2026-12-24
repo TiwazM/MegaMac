@@ -185,12 +185,17 @@ architecture sim of tb_scsi is
    signal u1_sects   : std_logic_vector(31 downto 0) := std_logic_vector(to_unsigned(C_U1_SECTS, 32));
    signal u1_raw     : std_logic_vector(1 downto 0) := "00";                  -- cue/bin
    signal u1_rbase   : std_logic_vector(31 downto 0) := (others => '0');
-   signal ustate     : std_logic_vector(5 downto 0);
+   signal ustate     : std_logic_vector(11 downto 0);
    signal log_o      : std_logic_vector(69 downto 0);
    signal slog       : std_logic_vector(63 downto 0) := (others => '0');   -- the last scsi-log record (addr & data)
    -- the floppy target (2026-11-07): its virtual blocks and its image in unit 0 behind the disk
    constant C_FLP_SECTS : natural := 3008;     -- 128 virtual blocks + a 1440 KB image
    signal u2_present : std_logic := '0';
+   constant C_EXC_VCOUNT : natural := 160;         -- the inbox (ID 4, 2026-12-24): 128 map blocks + 32 of metadata
+   constant C_EXC_SECTS  : natural := 160 + 300 + 2;
+   constant C_EXC_VBASE  : natural := 20000 + 2880 + 300 + 2;
+   constant C_EXC_IBASE  : natural := 20000 + 2880;
+   signal u3_present : std_logic := '0';
    constant C_FLP_IBASE : natural := 20000;    -- (the bench's ATA model serves sectors below $10000: the
    constant C_FLP_VBASE : natural := 20000 + 2880;   -- bases are small here; on the board they follow the disk)
 begin
@@ -214,6 +219,11 @@ begin
                 u2_sects_i => std_logic_vector(to_unsigned(C_FLP_SECTS, 32)),
                 u2_vbase_i => std_logic_vector(to_unsigned(C_FLP_VBASE, 32)),
                 u2_ibase_i => std_logic_vector(to_unsigned(C_FLP_IBASE, 32)),
+                u3_present_i => u3_present,
+                u3_sects_i => std_logic_vector(to_unsigned(C_EXC_SECTS, 32)),
+                u3_vbase_i => std_logic_vector(to_unsigned(C_EXC_VBASE, 32)),
+                u3_vcount_i => std_logic_vector(to_unsigned(C_EXC_VCOUNT, 16)),
+                u3_ibase_i => std_logic_vector(to_unsigned(C_EXC_IBASE, 32)),
                 sel_stb_i => sel_stb, sel_id_i => sel_id, sel_atn_i => sel_atn, sel_ok_o => sel_ok, bsy_o => bsy,
                 phase_o => phase, tx_stb_i => tx_stb, tx_data_i => tx_data, tx_rdy_o => tx_rdy,
                 rx_valid_o => rx_valid, rx_data_o => rx_data, rx_ack_i => rx_ack, msgacc_i => msgacc, busrst_i => busrst,
@@ -237,6 +247,7 @@ begin
       variable w    : std_logic_vector(15 downto 0);
       type t_bytes is array (natural range <>) of std_logic_vector(7 downto 0);
       variable buf  : t_bytes(0 to 4095);          -- (cue/bin: two 2048-byte blocks)
+      variable v_wr : natural;
       variable n    : natural;
 
       procedure check(cond : boolean; what : string) is
@@ -810,6 +821,35 @@ begin
       select_cmd(1, cdb10, "011");
       finish(x"02", "READ(10) floppy past its end: CHECK CONDITION");
       u2_present <= '0'; wait for 3*T;
+
+      ---------------------------------------------------------------- the inbox (ID 4, 2026-12-24): a write is taken and dropped
+      u3_present <= '1'; wait for 3*T;
+      cdb6 := (x"00", x"00", x"00", x"00", x"00", x"00");
+      select_cmd(4, cdb6, "011");                                       -- TUR: UNIT ATTENTION first (a medium arrived)
+      finish(x"02", "inbox: first command CHECK CONDITION");
+      select_cmd(4, cdb6, "011");
+      finish(x"00", "inbox TUR");
+      v_wr := wr_cnt;
+      cdb6 := (x"0A", x"00", x"00", x"80", x"02", x"00");               -- WRITE(6) 2 blocks at 128: A/UX's MDB-area write
+      for i in 0 to 1023 loop buf(i) := std_logic_vector(to_unsigned((i * 7) mod 256, 8)); end loop;
+      select_cmd(4, cdb6, "000");
+      data_out(1024);
+      finish(x"00", "inbox WRITE(6): GOOD, the data taken");
+      check(wr_cnt = v_wr, "inbox WRITE(6): nothing written to the board (" & integer'image(wr_cnt) & ")");
+      cdb6 := (x"0A", x"00", x"01", x"C8", x"10", x"00");               -- WRITE(6) 16 blocks at 456: past the end (462)
+      select_cmd(4, cdb6, "011");
+      finish(x"02", "inbox WRITE(6) past the end: CHECK CONDITION");
+      cdb10 := (x"28", x"00", x"00", x"00", x"00", x"05", x"00", x"00", x"01", x"00");   -- READ(10) virtual block 5
+      select_cmd(4, cdb10, "001");
+      data_in(512);
+      ok := true;
+      for i in 0 to 255 loop
+         w := std_logic_vector(to_unsigned(((C_EXC_VBASE + 5) * 256 + i) mod 65536, 16));
+         if buf(2 * i) /= w(15 downto 8) or buf(2 * i + 1) /= w(7 downto 0) then ok := false; end if;
+      end loop;
+      check(ok, "READ(10) inbox block 5: unit 0's sector vbase + 5");
+      finish(x"00", "READ(10) inbox metadata");
+      u3_present <= '0'; wait for 3*T;
 
       ---------------------------------------------------------------- a bus reset while connected
       cdb6 := (x"12", x"00", x"00", x"00", x"24", x"00");

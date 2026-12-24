@@ -9108,3 +9108,74 @@ fixed ROM 32723. Saved with fw/. Not on the board (ask first); the card's folder
 first boot found no `/megamac/inbox` (the folder was still "exchange"); after the rename a Finder restart and the
 short reset did nothing - the inbox is built by the firmware at ITS start (and after a Disk:/Floppy: mount), so the
 re-read needs the long reset press or a power cycle; README says so now.
+
+### 2026-12-24: the overnight idle test, and the morning's four fixes (build M9-morning-R6)
+
+**The A/UX idle test on M9-pcring-R6: 10 hours, no hang.** 40 `t` samples from 02:04 to 11:59 (`~/Desktop/megamac/
+aux-idle-2026-12-24/samples.log`): the fetch counter grew at a steady rate in every interval, 36 samples caught the
+idle loop at PC $548DC and 4 kernel code, the SONIC's CR read $0018 (RXEN) throughout and the received-frame counter
+advanced every sample (100-250 frames a quarter hour, the LAN's broadcasts) - the wire was alive, which the earlier
+hangs needed. Not a proof of a fix (the hang runs were on the irqdbg-era builds, this one has the chip and SD fixes
+since), a clean sample; the retired-PC ring stays armed on the loaded build.
+
+Then Steve's list, one core build + the firmware:
+
+1. **The inbox under A/UX: a write sink** (`mac_scsi.vhd`). A/UX's boot with the inbox target present hung in a loop
+   (scsi_boot.txt of the night: WRITE(6) 16 blocks at LBA 128 of ID 4 -> DATA PROTECT -> REQUEST SENSE -> again, 464
+   of 512 records): the kernel's HFS code writes the volume's MDB area whatever MODE SENSE says. Now target 3 TAKES a
+   write's data (states `S_SINK_B0/B1`: DATA OUT of every byte, 256 words a sector, GOOD after the last) and drops it;
+   the range check stays, the other targets' DATA PROTECT stays. Found on the way: the per-target sense array and the
+   `v_u` index were still `0 to 2` from the floppy era - target 3's REQUEST SENSE indexed past the array (synthesis made
+   something of it; the bench stopped with a range fault). `tb_scsi` has the inbox: the first command's UNIT ATTENTION,
+   a two-block write taken with nothing reaching the board, a write past the end refused, a metadata read at vbase + 5;
+   its state signal was still 6 bits (the 12-bit word of 2026-12-24 night had not been bench-run). PASS.
+2. **Close Menu one column in** (Steve: "just a bit offset compared to the others"; seen on an HDMI capture of the
+   menu). config.vhd's "no rows" sentinel `OPTM_ROWS := (0 => 255)` - but OPTM_G_CLOSE IS 255, so `optmLayout` tagged
+   the Close Menu item (and the submenus' "Back to main menu", group 255 too) as a row option and `OPTR_PRINT` drew it
+   at the option column. The sentinel is 254 now (OPTM_AVAIL's too). A build.
+3. **The drive LED blinks** (`mega65.vhd` `p_hd_led`): an access lights it for 50 ms as before; while accesses keep
+   coming it goes dark 50 ms in every 200 (`C_HD_LED_PERIOD/ON`), so A/UX's newfs or a 500 MB FTP get blinks at 5 Hz
+   instead of standing solid like a hang (the 2026-12-22 install looked hung for that reason).
+4. **The remembered Disk: mount that did not come back** after last night's core switch (the firmware mounted
+   `disk.img` where the line had `disk aux.img`), and Steve's wish that the help menu sees a Finder eject of the
+   floppy - one firmware piece, `B3_MNT_STEP` in bank 3, called from HANDLE_CORE_IO's slice every iteration:
+   (a) mac_scsi's state word (SCSI words $8006; the firmware never read it before) is polled for a rising ejected bit
+   of the CD (bit 5) or the floppy (bit 6) = a START STOP UNIT from the Mac (the Finder's trash drag, the floppy
+   extension, A/UX's eject): the image goes as the menu's <No disk> does (DISK_EJECT / FLOP_EJECT), the line's STATUS
+   to IDLE (the framework's poll shows <Load>), AUTO_NAMES cleared, the settings file's key to "-" - before, the line
+   kept the name and the next core start mounted the ejected image again. A firmware eject raises no edge (mac_scsi
+   clears the bit when the size changes), and a Finder restart's eject of an extension-mounted floppy now forgets it,
+   as a real Mac's drive would. (b) A settings text changed OUTSIDE the menu is saved as soon as the menu is closed:
+   `B3_MOUNT_NOTE`/`MNT_NOTE_PATH` set `MNT_SAVE_PEND`, the slice calls `ROSM_SAVE` when `OPTM_ACTIVE` is 0 -
+   **M2M exception 30 `optm-active`**: `options.asm` HELP_MENU sets `OPTM_ACTIVE` (shell_vars.asm) before OPTM_SHOW
+   and clears it after ROSM_SAVE, so the core's main-loop task keeps off the card (and the browser's buffers) while
+   the menu runs. The remote control's mount/eject and the Finder ejects were saved only at the NEXT menu close
+   before. Whether (b) explains last night is open: the Disk: line's mount closes the menu through HELP_MENU, which
+   saves CFGS_DIRTY - the test is a core restart on the current firmware (asked of Steve); if the mount comes back,
+   the loss was the night's sequence (exchin's reset of the file at its first boot + the interrupted load). Also:
+   DISK_AUTO's open failure was silent - it logs "MOUNT: cannot open <path>" now (`B3_MNT_LOGF`), and a Finder eject
+   logs "MOUNT: unit ejected by the Macintosh: n". Fixed ROM 32746/32768 (22 free), bank 3 to $9A16, HEAP $C3E5.
+   The `X`/`EX` aids stay in the ROM (the `X` parse is 16 words; nothing needs the room yet).
+
+Build M9-morning-R6 incremental from M9-exchin-R6 (mac_scsi, mega65 and config.vhd changed; the firmware rides in).
+**Build M9-morning-R6 (13:18-13:40, 22 min): +0.055 (hold +0.015), 88.0k LUTs, 189 BRAM, the four known Synth 8-4767
+hits only; fixed ROM 32746, bank 3 2592 words. Saved with fw/.**
+
+**On the board 15:18 (Steve's go) = the REF:** the firmware's boot log says `MOUNT: cannot open /megamac/cd.iso` and
+`/megamac/floppy.img` (the fixed names, nothing remembered for those lines - the first time a failed auto-mount is
+visible) and the Disk: line reads `disk aux.img`: the remembered mount CAME BACK after this load. So last night's loss
+was not the save path (the file held the key through the night's menu closes, or the test today saved it): the open
+case is the interrupted load / the settings file reset at exchin's first boot, and the logging now tells the next time.
+Close Menu sits in the column of the lines above it (HDMI capture `~/Desktop/megamac/menu-morning.png`). A/UX 3.1 boots
+from aux.img with the inbox mounted - "MegaMac Inbox" on A/UX's desktop, the kernel's PCs then the idle loop at $548DC
+within two minutes, `scr=0018` with frames arriving (`boot-morning.png`): the write sink holds. Still to see: the LED
+blinking (Steve's eye during a transfer) and a Finder eject of a floppy under Mac OS (the firmware's `MOUNT: unit
+ejected by the Macintosh: 2` and the line's `<Load>`).
+
+**A/UX's screen depth (afternoon):** A/UX had come up in 256 greys after restarts where 256 colours had been set.
+Facts: A/UX's Monitors panel never writes the PRAM (two `pramdump.py` readings, greys and colours, byte-identical;
+the VIA1-filtered ring held only the ROM's RTC clock reads at kernel PCs), it writes the `scrn` resource into
+`/mac/sys/System Folder/System` (mtime = the minute of the switch, seen in CommandShell), and the ROM's own apply
+routine (ROM $27BA0: per entry gdFlags from the record, then InitGDevice with the saved mode, unconditionally) is
+not the one at fault. 16 colours, thousands and - on a clean restart - 256 colours all came back; the losses were
+restarts after crashes (the System file's write still in A/UX's buffer cache). Not a core matter.

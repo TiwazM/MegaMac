@@ -257,6 +257,8 @@ _HLP_HEAP1_OK   MOVE    MENU_HEAP_SIZE, R8
 
                 ; run the menu
 _HLP_HEAP2_OK   RSUB    ROSM_REM_OLD, 1         ; remember current settings
+                MOVE    OPTM_ACTIVE, R0         ; M2M-UPSTREAM optm-active: the menu owns the
+                MOVE    1, @R0                  ; screen and the card until ROSM_SAVE is done
                 RSUB    OPTM_SHOW, 1            ; fill VRAM
                 RSUB    SCR$OSM_O_ON, 1         ; make overlay visible
                 MOVE    OPTM_SELECTED, R9       ; use recently selected line
@@ -264,6 +266,8 @@ _HLP_HEAP2_OK   RSUB    ROSM_REM_OLD, 1         ; remember current settings
                 RSUB    OPTM_RUN, 1             ; run menu
                 RSUB    SCR$OSM_OFF, 1          ; make overlay invisible
                 RSUB    ROSM_SAVE, 1            ; save settings if appropriate
+                MOVE    OPTM_ACTIVE, R0         ; M2M-UPSTREAM optm-active
+                MOVE    0, @R0
 
                 ; Smart handling of last-recently-selected: only remember
                 ; LRS when the menu is closed via pressing the Help key again.

@@ -529,9 +529,12 @@ signal qnice_shr_ce           : std_logic;
 signal qnice_shr_data         : std_logic_vector(15 downto 0);
 signal main_iderom_read       : std_logic;
 signal main_iderom_valid      : std_logic := '0';
-constant C_HD_LED_HOLD        : natural := CORE_CLK_SPEED / 20;  -- 50 ms
+constant C_HD_LED_HOLD        : natural := CORE_CLK_SPEED / 20;      -- 50 ms: an access lights the LED this long
+constant C_HD_LED_PERIOD      : natural := CORE_CLK_SPEED / 5;       -- 200 ms: the blink period under continuous activity
+constant C_HD_LED_ON          : natural := CORE_CLK_SPEED * 3 / 20;  -- 150 ms of it lit (the blinker, 2026-12-24)
 signal main_hd_led            : std_logic := '0';
 signal main_hd_led_cnt        : unsigned(23 downto 0) := (others => '0');
+signal main_hd_blink          : unsigned(23 downto 0) := (others => '0');
 
 -- RTG registers (main.vhd) and the blitter
 signal main_rtg_format        : std_logic_vector(5 downto 0);
@@ -833,16 +836,28 @@ begin
    main_drive_led_o     <= main_hd_led;
    main_drive_led_col_o <= x"FF0000";
 
+   -- the drive LED (the blinker, 2026-12-24): an access lights it for C_HD_LED_HOLD; while
+   -- accesses keep coming it goes dark for 50 ms every 200 ms, so that a long transfer
+   -- (A/UX's newfs, a 500 MB FTP get) blinks instead of standing solid like a hang
    p_hd_led : process (main_clk)
+      variable v_recent : boolean;
    begin
       if rising_edge(main_clk) then
          if main_ide_activity = '1' then
             main_hd_led_cnt <= to_unsigned(C_HD_LED_HOLD, main_hd_led_cnt'length);
-            main_hd_led     <= '1';
          elsif main_hd_led_cnt /= 0 then
             main_hd_led_cnt <= main_hd_led_cnt - 1;
+         end if;
+         v_recent := main_ide_activity = '1' or main_hd_led_cnt /= 0;
+         if not v_recent or main_hd_blink = C_HD_LED_PERIOD - 1 then
+            main_hd_blink <= (others => '0');
          else
-            main_hd_led     <= '0';
+            main_hd_blink <= main_hd_blink + 1;
+         end if;
+         if v_recent and main_hd_blink < C_HD_LED_ON then
+            main_hd_led <= '1';
+         else
+            main_hd_led <= '0';
          end if;
       end if;
    end process p_hd_led;

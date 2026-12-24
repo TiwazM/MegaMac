@@ -9180,3 +9180,29 @@ the VIA1-filtered ring held only the ROM's RTC clock reads at kernel PCs), it wr
 routine (ROM $27BA0: per entry gdFlags from the record, then InitGDevice with the saved mode, unconditionally) is
 not the one at fault. 16 colours, thousands and - on a clean restart - 256 colours all came back; the losses were
 restarts after crashes (the System file's write still in A/UX's buffer cache). Not a core matter.
+
+**The browser's fatal after a second mount (16:10, firmware only, fw/patched.bit):** under 7.6.1 Steve mounted a CD
+from the browser, ejected it in the Finder (the new eject path logged `unit ejected by the Macintosh: 0001`, the line
+went to `<Load>`), and the NEXT selection in the browser stopped the core with the framework's "File selected in the
+browser not found, error 0002". Not the eject: `B5_EXC_MOUNT` (2026-12-23) changes the home card handle's directory to
+`/megamac/inbox` to build the inbox volume and afterwards put it back to the ROOT - but the file browser keeps its
+listing cached between two openings (`_S_CONT_CHECK` reuses `FB_HEAD`) and `LOAD_IMAGE` opens the chosen name relative
+to the handle's CURRENT directory, so after any mount or eject (each remounts the inbox) a second pick from a subfolder
+listing opened in the root. Now the handle's `FAT32$DEV_AD_1STCLUS` pair is saved at the mount's entry (`EXC_ADSAVE`)
+and restored at every exit (`_EM_ADRES`, also behind a missing folder); `EXC_ROOT` is gone. RULE: nothing outside the
+browser may leave the browser's card handle in another directory - save and restore the AD words around any
+`FAT32$CD`. (A path `f32_fopen`, as PRAM_SAVE's, is safe: the library's CD_OR_OF opens without moving the handle,
+or the PRAM saves of every Mac OS session would have broken the browser long ago.)
+
+**And the same bug is the "disk= not remembered" of last night (16:20):** Steve's own switch (shut down, the Disk:
+line to the other HD image, the Mac reboots itself) to 7.6.1 at 15:55 was not saved either - the reload at 16:05
+booted A/UX again. `B3_PLI` runs `DISK_PREP` (which remounts the inbox: the handle to the root) BEFORE
+`B3_MOUNT_NOTE`, and `MNT_PATHOF` builds the path by scanning the handle's CURRENT directory for the file's entry: an
+image in a subfolder is not found in the root, `_MP_FAIL`, no note, the old key stays (silently). All of Steve's
+HD images live in `/megamac`, so EVERY Disk: note since the inbox (2026-12-23) failed, and `disk=aux.img` is a key
+saved before it: this morning's "the remembered mount came back" was that stale key, last night's "loss" the same
+failure. The AD restore in `B5_EXC_MOUNT` fixes the three symptoms; the test is a Disk: switch followed by a core
+reload. **Board 16:30 (fw/patched.bit):** a CD mounted from the browser, trashed in the Finder (the line empty in
+the help menu), another mounted - the fatal is gone. **16:14: the Disk: switch to 7.6.1 and a reload of the bitstream came back in
+7.6.1 with the remembered CD (the inbox report's disk extents 0045 -> 001C): the note is saved again. Fix
+board-confirmed for all three symptoms; fw/patched.bit on M9-morning-R6 = the REF's firmware.**

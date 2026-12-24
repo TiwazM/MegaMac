@@ -8115,11 +8115,21 @@ _EM_OFF2        MOVE    EXC_DBG, R8             ; "EX " + the disk's extents (a 
                 CMP     0, R9
                 RBRA    _EM_RET, !Z
                 MOVE    R8, R0                  ; R0: the device
+                ; the card's current directory is the file browser's (its listing
+                ; stays cached between two openings and a chosen name is opened
+                ; relative to it): saved here, put back at every exit below -
+                ; the "back to the root" of 2026-12-23 made the second mount
+                ; after a browse of a subfolder a fatal "not found" (2026-12-24)
+                MOVE    R0, R1
+                ADD     FAT32$DEV_AD_1STCLUS_LO, R1
+                MOVE    EXC_ADSAVE, R2
+                MOVE    @R1++, @R2++
+                MOVE    @R1, @R2
                 MOVE    EXC_PATH, R9
                 XOR     R10, R10
                 RSUB    FAT32$CD, 1
                 CMP     0, R9
-                RBRA    _EM_RET2, !Z            ; no such folder: no volume
+                RBRA    _EM_RET3, !Z            ; no such folder: no volume
                 MOVE    M2M$RAMROM_DEV, R1      ; unit 0's map: window 1 of the IDE device
                 MOVE    MAC_DEV_IDE, @R1
                 MOVE    M2M$RAMROM_4KWIN, R1
@@ -8139,11 +8149,9 @@ _EM_OFF2        MOVE    EXC_DBG, R8             ; "EX " + the disk's extents (a 
                 RSUB    EXC_BUILD, 1
                 MOVE    M2M$RAMROM_4KWIN, R1
                 MOVE    0, @R1
-                MOVE    R8, R6                  ; (the result; the card's directory back to its root)
+                MOVE    R8, R6                  ; (the result; the card's directory back to what it was)
                 MOVE    R0, R8
-                MOVE    EXC_ROOT, R9
-                XOR     R10, R10
-                RSUB    FAT32$CD, 1
+                RSUB    _EM_ADRES, 1
                 MOVE    0x0020, R8
                 SYSCALL(putc, 1)
                 MOVE    R6, R8                  ; the report: the build's result, the files, the
@@ -8298,6 +8306,15 @@ _EM_RET         MOVE    @SP++, R12
                 RET
 _EM_RET2        SYSCALL(crlf, 1)                ; (the report's line end on an early return)
                 RBRA    _EM_RET, 1
+_EM_RET3        MOVE    R0, R8                  ; the folder is missing: the directory back, then out
+                RSUB    _EM_ADRES, 1
+                RBRA    _EM_RET2, 1
+_EM_ADRES       MOVE    R8, R9                  ; the card's directory back to the saved one (R8 = the device)
+                ADD     FAT32$DEV_AD_1STCLUS_LO, R9
+                MOVE    EXC_ADSAVE, R10
+                MOVE    @R10++, @R9++
+                MOVE    @R10, @R9
+                RET
 _EM_PUTV        MOVE    @R8, R8                 ; " " + the word at R8
                 MOVE    R8, @--SP
                 MOVE    0x0020, R8
@@ -8368,7 +8385,6 @@ _ERS_C          MOVE    @R0++, @R1++
                 RET
 
 EXC_PATH        .ASCII_W "/megamac/inbox"
-EXC_ROOT        .ASCII_W "/"
 EXC_DBG         .ASCII_W "EX "
 EXC_NOWLO       .EQU    0x8E00                  ; 2026-01-01 00:00:00 as Mac seconds (0xE57B8E00)
 EXC_NOWHI       .EQU    0xE57B
@@ -8438,6 +8454,7 @@ SCSI_EJ_Q       .BLOCK 1                        ; B3_MNT_STEP (2026-12-24): the 
 MNT_SAVE_PEND   .BLOCK 1                        ; a settings text to save once the menu is closed
 ; the exchange volume (2026-12-23, bank 5 and exchange_vars.asm)
 EXC_ON          .BLOCK 1                        ; the files' extents are in unit 0's map (behind EXC_MAPN0)
+EXC_ADSAVE      .BLOCK 2                        ; the card's directory (AD first cluster lo/hi) across a mount
 EXC_PRESENT     .BLOCK 1                        ; the SCSI target is present
 MAP0_N          .BLOCK 1                        ; unit 0's map: its extents (DISK_PREP, FLOP_PREP keep it: the window is write-only)
 MAP0_END        .BLOCK 2                        ; the end of its clusters in sectors (lo/hi) = where the exchange's files start

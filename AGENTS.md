@@ -918,7 +918,15 @@ verbatim so upstream merges stay easy:
   closed - **M2M exception 30 `optm-active`** (`options.asm` HELP_MENU sets/clears `OPTM_ACTIVE` in shell_vars.asm around
   the menu run); DISK_AUTO logs "MOUNT: cannot open". **M9-morning-R6 (+0.055) on the board 2026-12-24 15:18 = the REF:
   the remembered `disk aux.img` came back after the load, Close Menu aligned, A/UX boots with the inbox on its desktop;
-  a Finder eject of the CD under 7.6.1 reached the menu (`<Load>`, the log line); the LED blink looks right.** History: fantasy-mac.md "2026-12-24".
+  a Finder eject of the CD under 7.6.1 reached the menu (`<Load>`, the log line); the LED blink looks right.**
+  **inbox-ad (afternoon, firmware only, fw/patched.bit board-confirmed):** `B5_EXC_MOUNT` put the home card handle's
+  directory back to the ROOT after building the volume; the file browser keeps its listing cached and opens a chosen
+  name relative to that handle, and `MNT_PATHOF` scans the handle's directory for the image's entry - so since
+  2026-12-23 a second browser pick after any mount/eject was a fatal "File selected in the browser not found" and every
+  Disk:/CD:/Floppy: note of an image in `/megamac` failed silently (the "disk= not remembered"). Now the handle's AD
+  words are saved and restored (`EXC_ADSAVE`, `_EM_ADRES`). RULE: nothing outside the browser may leave the browser's
+  card handle in another directory. Also that afternoon: A/UX's depth setting is not the core (A/UX never writes the
+  PRAM, its `scrn` write lands in the System file; the losses were crash restarts). History: fantasy-mac.md "2026-12-24".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

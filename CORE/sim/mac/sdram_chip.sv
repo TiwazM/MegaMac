@@ -5,13 +5,14 @@
 // REFRESH only with every bank precharged, CL 2, a sequential burst of four, the DQM
 // latencies (reads 2, writes 0), auto precharge, and the mode register's write burst length
 // (single or four: what lat3 changes). Every violation prints "SDRAM: ..." and counts in
-// `errors`. The memory is 256K words: banks 0..3, rows 0..63, every column (a bench keeps its
-// addresses there).
+// `errors`. The memory: all four banks, rows 0..2^ROWB-1 (higher rows alias), every column.
 //
 // Timing in SDRAM clocks (sd_clk = 56.75 MHz, 17.6 ns): tRCD 15 ns = 1, tRP 15 ns = 1,
 // tRAS 42 ns = 3, tRC 60 ns = 4, tWR (tDPL) = 2, tRFC 60 ns = 4.
 `timescale 1ns/1ps
-module sdram_chip (
+module sdram_chip #(
+	parameter ROWB = 12                  // row bits kept (12 = 16M words: the island benches' 4 MB in bank 0 and more)
+) (
 	input             clk,
 	input             cke,
 	input             cs_n,
@@ -25,7 +26,7 @@ module sdram_chip (
 );
 	localparam T_RCD = 1, T_RP = 1, T_RAS = 3, T_RC = 4, T_WR = 2, T_RFC = 4;
 
-	reg [15:0] mem [0:(1 << 18) - 1];
+	reg [15:0] mem [0:(1 << (2 + ROWB + 10)) - 1];
 	integer errors = 0;
 	integer reads = 0, writes = 0, acts = 0, refs = 0;
 
@@ -61,15 +62,15 @@ module sdram_chip (
 	reg        dq_oe = 0;
 	assign dq = dq_oe ? dq_out : 16'hzzzz;
 
-	function [17:0] idx(input [1:0] b, input [12:0] r, input [9:0] c);
-		idx = {b, r[5:0], c};
+	function [2 + ROWB + 10 - 1:0] idx(input [1:0] b, input [12:0] r, input [9:0] c);
+		idx = {b, r[ROWB-1:0], c};
 	endfunction
 
 	integer i;
 	initial begin
 		for (i = 0; i < 4; i = i + 1) begin b_open[i] = 0; b_row[i] = 0; b_act_t[i] = -100; b_free_t[i] = 0; b_wr_t[i] = -100; b_rd_t[i] = -100; end
 		for (i = 0; i < 4; i = i + 1) begin rd_v[i] = 0; rd_q[i] = 0; dqm_q[i] = 0; end
-		for (i = 0; i < (1 << 18); i = i + 1) mem[i] = 16'h0000;
+		for (i = 0; i < (1 << (2 + ROWB + 10)); i = i + 1) mem[i] = 16'h0000;
 	end
 
 	task err(input [8*96-1:0] what);
@@ -170,6 +171,9 @@ module sdram_chip (
 					end
 				end
 				CMD_PRE: begin
+					// (lat3 5b/5c) a PRECHARGE while that bank's READ burst is still being issued truncates it
+					if (bst_v && !bst_we && (addr[10] || bst_ba == ba)) err("PRECHARGE during a read burst");
+					if (bst_v && bst_we && (addr[10] || bst_ba == ba)) err("PRECHARGE during a write burst");
 					if (addr[10]) begin
 						for (i = 0; i < 4; i = i + 1) if (b_open[i]) begin
 							if (t - b_act_t[i] < T_RAS) err("PRECHARGE ALL before tRAS");

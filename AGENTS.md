@@ -947,6 +947,22 @@ verbatim so upstream merges stay easy:
   identical. RULES: an allocation must not be decided in a clock that pushes a store (the pipeline's tag read would
   read around it); entries the bus side interprets together must be pushed with nothing between them and verified
   there. History: fantasy-mac.md "2026-12-24 (evening)".
+- **lat3 5b/5c - the SDRAM scheduler (2026-12-24 night; M9-lat3c-R6 failed timing by 1.6 ns with the selection and
+  the step in one cycle; M9-lat3d-R6 = the selection registered a cycle ahead + exact countdowns, +0.042, 89.0k LUTs,
+  board-confirmed 2026-12-24 23:15 = the REF: boots 7.5.3, Speedometer flat where the loops fit the caches - 8 bit
+  1.94, 16 bit 2.16, CPU 2.58, integer 3.16; Quake/unstuff not yet measured):**
+  `sdram_ctrl.v`'s 16-state slot machine is an event-driven scheduler: commands in even sysclk cycles whenever the
+  chip's timing allows (no 7 MHz grid; `sdram_state` free-running with a reset value, sd_clk = its bit 0), every
+  bank keeps its row open (no auto precharge; a row change = PRECHARGE, ACTIVE, CAS), per-bank countdowns for tRCD/
+  tRAS/tWR/tRP/the read burst out, bus countdowns (READ -> READ 4, READ -> WRITE 6, WRITE -> any 4), a two-entry read
+  queue (rb0/rb1) with the captures routed to fp/dm/chipRD/the cache's fill pulse, a three-word write pipeline, a
+  256-sysclk refresh timer (PRECHARGE ALL, REFRESH, tRFC). Priority: a refresh due, the access in progress, the
+  chipset port (once per presentation), the write buffer, fp/dm, the cache read. Reads burst from their 8-byte half,
+  single writes from the longword's column (its halves = words 0/1, 2/3 masked), lines = two CAS four clocks apart.
+  `tb_move16` runs the REAL controller on `sdram_chip.sv` now (sd_load/sd_sync; run_lat.sh/run_move16.sh compile
+  them); the other island benches keep the behavioural slot model. run_lat.sh: a strided SDRAM load 37.6 -> 29.8
+  CPU clocks a turn, sequential loads 24.9 -> 19.0, the code stream 25.0 -> 19.1, MOVE16 cold 29.7 -> 25.9; tb_sdram_ctrl
+  840 checks clean, 1552 activates for 2307. History: fantasy-mac.md "2026-12-24 (night)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

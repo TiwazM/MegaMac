@@ -117,6 +117,36 @@ module tb_sdram_ctrl;
 		end
 	endtask
 
+	// +trace: the scheduler's state every even cycle (the first 400 after init), for a hang
+	integer tr_on = 0, tr_n = 0, tr_c = 0;
+	always @(posedge sysclk) if (tr_on) begin
+		tr_c = tr_c + 1;
+		if (tr_c % 2000 == 0 && tr_c < 40000) $display("%0t: reset %b x %0d initstate %0d init_done %b state %0d c_7m %b", $time, dut.reset, 0, dut.initstate, dut.init_done, dut.sdram_state, c_7m);
+	end
+	initial if ($test$plusargs("trace")) tr_on = 1;
+	always @(posedge sysclk) if (tr_on && dut.init_done && !dut.sdram_state[0] && tr_n < 400) begin
+		tr_n = tr_n + 1;
+		$display("%0t: cur_v %b t %0d ba %0d row %h col %h open %b cas_ok %b pre_ok %b act_ok %b | sel_v %b t %0d | rb0 %b w%0d n%0d rb1 %b | p_pend %b served %b fpReq %b fpAck %b | ref %b rfc %0d | ras %0d%0d%0d%0d rp %0d%0d%0d%0d rdok %0d wrok %0d | cmd ras%b cas%b we%b",
+			$time, dut.cur_v, dut.cur_t, dut.cur_ba, dut.cur_row, dut.cur_col, dut.nx_open, dut.nx_cas_ok, dut.nx_pre_ok, dut.nx_act_ok, dut.sel_v, dut.sel_t,
+			dut.rb0_v, dut.rb0_wait, dut.rb0_n, dut.rb1_v, dut.p_pend, dut.p_served, fpReq, fpAck, dut.ref_due, dut.c_rfc,
+			dut.c_ras[0], dut.c_ras[1], dut.c_ras[2], dut.c_ras[3], dut.c_rp[0], dut.c_rp[1], dut.c_rp[2], dut.c_rp[3], dut.c_rdok, dut.c_wrok, dut.sd_ras, dut.sd_cas, dut.sd_we);
+	end
+	// +rdtrace: the first fp read, every sysclk
+	integer rt_on = 0, rt_n = 0;
+	initial if ($test$plusargs("rdtrace")) rt_on = 1;
+	always @(posedge sysclk) if (rt_on && dut.init_done && !fpWE && fpReq != fpAck && rt_n < 40) begin
+		rt_n = rt_n + 1;
+		$display("%0t st%0d cmd ras%b cas%b we%b dqm %b | dq %h oe_ctl %b oe_chip %b | sdata_reg %h | rb0 %b w%0d n%0d | rd_dqm %0d",
+			$time, dut.sdram_state, dut.sd_ras, dut.sd_cas, dut.sd_we, dut.sd_dqm, sd_data, dut.sd_data_oe, chip.dq_oe, dut.sdata_reg, dut.rb0_v, dut.rb0_wait, dut.rb0_n, dut.rd_dqm);
+	end
+	integer wt_on = 0;
+	always @(posedge sysclk) if (wt_on) begin
+		$display("%0t st%0d ras%b cas%b we%b ba%0d a%h dqm %b dq %h oe %b | sdata %h | cur %b t%0d cas_ok %b act_ok %b pre_ok %b open %b | wv %b%b%b | rb0 %b w%0d n%0d | req %b ack %b pend %b served %b | rdok %0d wrok %0d rcd %0d",
+			$time, dut.sdram_state, dut.sd_ras, dut.sd_cas, dut.sd_we, dut.sd_ba, dut.sd_addr, dut.sd_dqm, sd_data, dut.sd_data_oe, dut.sdata_reg,
+			dut.cur_v, dut.cur_t, dut.nx_cas_ok, dut.nx_act_ok, dut.nx_pre_ok, dut.nx_open, dut.wv1, dut.wv2, dut.wv3, dut.rb0_v, dut.rb0_wait, dut.rb0_n,
+			fpReq, fpAck, dut.p_pend, dut.p_served, dut.c_rdok, dut.c_wrok, dut.c_rcd[dut.nx_ba]);
+	end
+	reg [28:0] op_log [0:7]; integer op_k [0:7]; integer op_shown = 0;
 	integer k, n;
 	reg [31:0] r, r2;
 	reg [25:2] a;
@@ -127,6 +157,15 @@ module tb_sdram_ctrl;
 		while (!dut.init_done) @(negedge sysclk);
 		repeat (64) @(negedge sysclk);
 		$display("init done at %0t; mode: burst %0d, write burst single %0d", $time, chip.mr_bl, chip.mr_wbl);
+		if ($test$plusargs("wrtest")) begin
+			// a write followed at once by a read of the same longword, traced every sysclk
+			wt_on = 1;
+			fp_write(24'h0003f04, 4'b1111, 32'h12345678);
+			fp_read(24'h0003f04, "wrtest");
+			fp_read(24'h0003f04, "wrtest again");
+			wt_on = 0;
+			$display("wrtest: %0d errors", errs); $finish;
+		end
 		if (chip.mr_wbl) $display("FAIL: the mode register still programs single-location writes");
 
 		// 1. single writes with every byte-enable pattern, then every one read back
@@ -174,6 +213,11 @@ module tb_sdram_ctrl;
 		// 5. everything mixed
 		for (k = 0; k < 600; k = k + 1) begin
 			r = $random(seed); r2 = $random(seed); a = raddr(r);
+			op_log[k % 8] = {r2[31:29], a, 2'b00}; op_k[k % 8] = k;
+			if (errs != 0 && !op_shown) begin
+				op_shown = 1;
+				for (n = 1; n <= 8; n = n + 1) $display("  op %0d: case %0d addr %h", op_k[(k + n) % 8], op_log[(k + n) % 8][28:26], op_log[(k + n) % 8][25:0]);
+			end
 			case (r2[31:29])
 				0: fp_write(a, r2[3:0], $random(seed));
 				1: begin ld = {$random(seed), $random(seed), $random(seed), $random(seed)}; fp_wline(a, ld); end

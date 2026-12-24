@@ -24,5 +24,5 @@ open('lat.hex', 'w').write('\n'.join('%08x' % int.from_bytes(d[i:i+4], 'big') fo
 TR=""; V=$W/tb_lat.vvp
 [ -n "$1" ] && TR="-P tb_lat_trace.LAT_PASS=$1 -P tb_lat_trace.LAT_FROM=$2 -P tb_lat_trace.LAT_LEN=$3" && V=$W/tb_lat_$1_$2_$3.vvp
 python3 hoist_iverilog13.py iverilog -g2012 -I $W/work/rtl -DSRC_ADDR=131072 -DDST_ADDR=131072 \
-	-P tb_move16.P_L1_KB=${L1KB:-16} $TR -o $V tb_move16.sv tb_lat_trace.sv esp_model.sv $W/work/rtl/ap040_pipe_pkg.sv $W/work/rtl/*.v 2>&1 | grep -v "warning\|hoisted" | head -20
+	-P tb_move16.P_L1_KB=${L1KB:-16} $TR -o $V tb_move16.sv tb_lat_trace.sv esp_model.sv sdram_chip.sv dpram_stub.v ../../rtl_mac/sdram_ctrl.v ../../rtl_mac/cpu_cache_new.v $W/work/rtl/ap040_pipe_pkg.sv $W/work/rtl/*.v 2>&1 | grep -v "warning\|hoisted" | head -20
 timeout 900 vvp $V +hex=move16_asm/lat.hex | grep -E "^PERF|^     fills|^     SDRAM|^PASS|^FAIL|^[CBS] "

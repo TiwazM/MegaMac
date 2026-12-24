@@ -9342,3 +9342,68 @@ M9-esp2/morning: CPU 2.51, integer 3.10, FPU 1.18, 8 bit 1.74, 16 bit 2.03, Colo
 1.36. The colour rows are the system's MOVE16 copy loop (its destination lines now two SDRAM slots instead of four),
 the CPU and integer rows the pushes. Quake demo1 not measured yet. **Committed as the lat3 round.** Next in the plan:
 5b (free-running slots) and 5c (open row) on tb_sdram_ctrl, then the second branch prediction.
+
+
+### 2026-12-24 (night): round 3, items 5b and 5c - free-running slots and the open row (sdram_ctrl's scheduler)
+
+**Why:** the round-1 accounting: a fast-port access waits 0..5.9 CPU clocks for the 7 MHz grid's state 0 (3 on
+average), and every access ends with an auto precharge, so a line in the row just used costs two full slots again.
+The grid is Amiga chipset legacy: in MegaMac the chipset port is mac_sdram's maintenance writer and the firmware's
+read window (both hold a request for whole 7 MHz periods and are idempotent), the 16-bit CPU port carries the
+island's misaligned accesses through cpu_cache_new (a handshake, no grid), and the fp/dm ports are toggles.
+
+**The design: an event-driven scheduler on the same IOB timing.** `sdram_state` keeps running (sd_clk = its bit 0, a
+56.75 MHz clock; no re-sync to c_7m any more), commands and write data go out in EVEN sysclk cycles and are sampled
+at the end of the following odd one, read data is sampled at the end of odd cycles into `sdata_reg` exactly as
+before (a READ issued in even cycle t has its words in sdata_reg at t+6, t+8, t+10, t+12). Per bank: open flag and
+row, countdowns in SDRAM clocks for tRCD (1), tRAS (3), tWR (CAS+5 for the burst's last word + 2), tRP (1), and
+"the read burst is out" (CAS+5) before a PRECHARGE; two bus countdowns: after a READ at t the next READ may go at
+t+4 and the next WRITE at t+6 (one clock of turnaround behind the read's last word), after a WRITE at w the next
+READ or WRITE at w+4; tRFC 4 after a REFRESH. An access is bank/row/column/words: the row open = CAS at once (the
+open-row policy: no auto precharge, A10 = 0; a different row = PRECHARGE, ACTIVE, CAS), a line = two CAS four clocks
+apart in the one open row. Reads in flight are a two-entry queue (`rb0` receiving, `rb1` issued) with their
+captures routed to the fp/dm line registers, chipRD/chip48 or the TG68K cache's fill pulse; writes feed a
+three-word data pipeline behind the CAS word. Refresh every ~2.25 us (a 256-sysclk timer, as the old 16-slot count):
+PRECHARGE ALL once every bank's tRAS/tWR/read-out countdowns are at 0, REFRESH once tRP is, then tRFC. Priority: a
+refresh due, the access in progress, then the chipset port (served once per presentation: `chip_done` until the
+port goes idle), the write buffer, the fp/dm front end, the cache's read. The acks keep their meaning: a write at
+its (last) CAS, a read at its last word. The init sequence is untouched. The chip model (sdram_chip.sv) gets the
+bank-PRECHARGE-during-a-burst check and tRRD; bus contention shows as X in the data compare.
+
+**Built and proven (22:00):** `sdram_ctrl.v`'s slot machine is the scheduler. On the way: the slot counter had
+no reset value (the c_7m re-sync was what zeroed it in simulation), the read receiver waited one even cycle too
+long (the first word is in sdata_reg three even cycles after the CAS cycle), and a single write must burst from
+the longword's own column where a read bursts from its 8-byte half (the first version wrote the upper longword of
+a half two columns low). `tb_sdram_ctrl`: 840 checks, no data error, no timing violation; the same traffic in 350 ms
+of simulated time instead of 484, 1552 activates instead of 2307 (the open row), 155 refreshes.
+**`tb_move16` runs the REAL controller on the chip model now** (sd_load/sd_sync copy the bench's image into and
+out of `chip.mem`, the 16-bit bus path reads and writes the chip; `run_lat.sh`/`run_move16.sh` compile sdram_ctrl.v,
+cpu_cache_new.v, sdram_chip.sv, dpram_stub.v; tb_lat_trace's S line shows the scheduler): `run_lat.sh`, lat3b ->
+with the scheduler: 1 L1 hit 4.07 -> 4.06, 2 L2 hit 12.52 -> 12.23, **3 a strided SDRAM load 37.56 -> 29.77,
+4 sequential loads 24.94 -> 19.01, 5 the code stream 24.97 -> 19.07**, 6 code from the L2 18.05, **7 MOVE16 strided
+43.66 (49.13), 8 MOVE16 from the L2 16.08, 9 MOVE16 cold 29.68 -> 25.90**; a line read's toggle-to-ack 11.1 -> 6.6
+bus clocks, the destination verified, no chip error. Round 1's proposal for 5b + 5c said -3 average per access and
+half a line's cost in a stream: the strided load got 7.8, the sequential 5.9.
+
+**Build M9-lat3c-R6 (22:06-22:41, incremental from M9-lat3b-R6) FAILED timing by 1.58 ns** on the 113.5 MHz
+clock: the cache's read request through the selection's priority chain and address decode, the bank timers indexed
+by the chosen bank, into the command and data registers - 11 logic levels and 7.3 ns of routing (the incremental
+placement scattered the new cells). Fix: the selection is registered a cycle ahead (a chosen request goes into
+`cur_*` in one even cycle, its first command follows in the next; the step logic sees registers only), and the
+countdowns are exact (a value N-1 set in cycle t allows the action in cycle t+N; they were one cycle conservative).
+`tb_sdram_ctrl` 840 checks clean, 137 refreshes (309 ms of traffic). Build M9-lat3d-R6 from M9-lat3b-R6 next.
+`run_lat.sh` on it: 1 4.06, 2 12.17, **3 29.14, 4 19.00, 5 19.05**, 6 18.05, **7 40.01, 8 16.08, 9 22.62** (lat3b:
+4.07 / 12.52 / 37.56 / 24.94 / 24.97 / 18.05 / 49.13 / 16.09 / 29.68) - the registered selection costs nothing visible
+(the bus countdowns hide it) and the exact countdowns gain another clock or two; a line read's toggle-to-ack 5.8 bus
+clocks (11.1 under the slot machine).
+**Build M9-lat3d-R6 (22:43-23:08, incremental from M9-lat3b-R6): +0.042 (hold +0.018), 89.0k LUTs, saved with
+fw/ = the candidate for the board.** Not yet loaded.
+**On the board (23:15): M9-lat3d-R6 boots 7.5.3 to the Finder** - the ROM came in through the scheduler's
+chipset port, the disk and the CD mounted. Speedometer 7.5.3 against lat3b: CPU 2.58 (2.58), Graf 0.83, Disk 2.98
+(3.60; that row has swung 3.06..3.87 lately - to be repeated), Math 30.44, PR 1.71; KWhet 10.49, Dhry 2.22, Towers
+2.42, Quicksort 2.28, Bubble 1.98, Queens 2.02, Puzzle 2.48, Permute 2.08, Int. Matrix 3.20, Sieve 2.49, integer
+average 3.16 (3.16); FPU 1.19 (1.19); B&W 0.88, 2 bit 0.76, 4 bit 1.12, 8 bit 1.94 (1.88), 16 bit 2.16 (2.18), Color
+Ave. 1.37 (1.36). Flat where the loops fit the caches, as the windows said; the scheduler's gains are the streams
+that miss the L2 - Quake demo1 and the unstuff are the board measures still to take. M9-lat3d-R6 = the REF. Next in
+the plan: a second outstanding branch prediction, then Quake. Noted for a later round: the cache's CPUSHA sweep
+holding the DMA's lookup (~1650-1960 bus clocks worst in pfstress).

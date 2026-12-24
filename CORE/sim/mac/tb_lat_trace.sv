@@ -43,6 +43,8 @@ module tb_lat_trace;
 		         `D.b_fp, `D.b_pf, `D.b_fill, `T.fp_req, `T.fp_ack, `T.fp_line, {`T.fp_addr, 2'b00}, `D.b_ack_tr, `D.b_pf_tr);
 	end
 	always @(posedge `T.sysclk) if (on) begin
-		$display("S %0d      | st %2d rcnt %2d p_req %b ack %b pend %b slot %b second %b", $time / 1000, `T.st, `T.rcnt, `T.p_req, `T.ack_r, `T.p_pend, `T.slot, `T.second);
+		$display("S %0d      | st %2d p_pend %b served %b cur %b t%0d cas_ok %b act_ok %b pre_ok %b | rb0 %b w%0d n%0d rb1 %b | rdok %0d wrok %0d | ras%b cas%b we%b",
+		         $time / 1000, `T.sdc.sdram_state, `T.sdc.p_pend, `T.sdc.p_served, `T.sdc.cur_v, `T.sdc.cur_t, `T.sdc.nx_cas_ok, `T.sdc.nx_act_ok, `T.sdc.nx_pre_ok,
+		         `T.sdc.rb0_v, `T.sdc.rb0_wait, `T.sdc.rb0_n, `T.sdc.rb1_v, `T.sdc.c_rdok, `T.sdc.c_wrok, `T.sdc.sd_ras, `T.sdc.sd_cas, `T.sdc.sd_we);
 	end
 endmodule

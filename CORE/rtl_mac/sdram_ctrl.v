@@ -196,7 +196,7 @@ localparam [2:0]
 reg        cache_fill;
 reg  [3:0] initstate;
 reg        init_done;
-reg  [3:0] sdram_state;
+reg  [3:0] sdram_state = 4'd0;   // (lat3: no c_7m re-sync any more - the initial value is the reset)
 reg  [2:0] slot_type = IDLE;
 reg [15:0] sdata_reg;
 reg        chipWE;
@@ -265,16 +265,7 @@ cpu_cache_new cpu_cache
 	.snoop_bs         (snoopBS)                // snoop byte selects
 );
 
-//reg cache_fill;
-always @ (posedge sysclk) begin
-	cache_fill <= 0;
-
-	if(init_done && slot_type == CPU_READCACHE) begin
-		case(sdram_state)
-		   7, 9, 11, 13: cache_fill <= 1;
-		endcase
-	end
-end
+// (cache_fill: driven by the scheduler below since lat3's free-running slots, 2026-12-24)
 
 // write buffer, enables CPU to continue while a write is in progress
 reg        write_ena;
@@ -321,29 +312,10 @@ end
 
 assign ramready = cache_rd_ack || write_ena;
 
-//// chip line read ////
+//// chip line read: the scheduler below routes the burst's words (the floppy port is gone) ////
 reg [15:0] chip48_1, chip48_2, chip48_3;
-
-always @ (posedge sysclk) begin
-	reg [15:0] sdata_chip;
-
-	sdata_chip <= sdata_reg;
-	// Megamiga: the floppy port takes the first word of the burst, like chipRD
-	if(slot_type == FLOPPY && sdram_state == 9) begin
-		flpRD  <= sdata_chip;
-		flpAck <= ~flpAck;
-	end
-	if(slot_type == CHIP) begin
-		case(sdram_state)
-			 9: chipRD   <= sdata_chip;
-			11: chip48_1 <= sdata_chip;
-			13: chip48_2 <= sdata_chip;
-			15: chip48_3 <= sdata_chip;
-		endcase
-	end
-end
-
 assign chip48 = {chip48_1, chip48_2, chip48_3};
+initial flpRD = 16'd0;
 
 
 ////////////////////////////////////////
@@ -369,58 +341,159 @@ end
 
 //// sdram state ////
 //reg [3:0] sdram_state;
+// MegaMac 2026-12-24 (lat3, free-running slots): the counter is no longer re-synchronised to
+// c_7m - the 7 MHz grid was the Amiga chipset's; here it only clocks the SDRAM (sd_clk = bit 0)
+// and paces the init sequence. The scheduler below issues commands in even cycles whenever
+// the chip's timing allows, not at a slot's state 0.
 always @ (posedge sysclk) begin
-	reg old_7m;
-
 	sdram_state <= sdram_state + 1'd1;
-
-	old_7m <= c_7m;
-	if(~old_7m & c_7m) sdram_state <= 0;
 end
 
-//// sdram control ////
+//// sdram control: the scheduler ////
+// MegaMac 2026-12-24 (lat3, items 5b + 5c): free-running slots and the open row. Commands and
+// write data go out in EVEN cycles of sysclk (sampled by the chip at the end of the odd cycle
+// after, as the 16-state slot machine did at its even states); read data is sampled at the end
+// of odd cycles into sdata_reg (a READ issued in even cycle t has its words there at t+6, t+8,
+// t+10, t+12). Every bank keeps its row open (no auto precharge); a row change is PRECHARGE,
+// ACTIVE, CAS. Countdowns in SDRAM clocks (one per even cycle) keep tRCD 1, tRAS 3, tWR 2 after
+// the burst's last word, tRP 1, the read burst out before a precharge, tRFC 4 (a countdown set to N-1
+// in cycle t allows the action in cycle t+N), and the data bus:
+// after a READ the next READ four clocks later and the next WRITE six (one clock of turnaround
+// behind the read's last word), after a WRITE the next of either four. Reads in flight are a
+// two-entry queue (rb0 receiving, rb1 issued); a write's words 1..3 ride a three-word pipeline
+// behind its CAS. The init sequence above is untouched (its commands at sdram_state == 0).
+localparam [2:0] CT_FP_RD = 3'd0, CT_FP_WR = 3'd1, CT_CHIP_RD = 3'd2, CT_CHIP_WR = 3'd3, CT_CPU_RD = 3'd4, CT_CPU_WR = 3'd5;
 
-//reg  [2:0] slot_type = IDLE;
-//reg [15:0] sdata_reg;
-//reg        chipWE;
+reg  [2:0] c_rcd [0:3];        // ACTIVE -> CAS
+reg  [2:0] c_ras [0:3];        // ACTIVE -> PRECHARGE
+reg  [2:0] c_wr  [0:3];        // WRITE -> PRECHARGE (the burst's last word + tWR)
+reg  [2:0] c_rp  [0:3];        // PRECHARGE -> ACTIVE
+reg  [2:0] c_rdp [0:3];        // READ -> PRECHARGE (the burst out)
+reg        b_open [0:3];
+reg [12:0] b_row  [0:3];
+reg  [2:0] c_rdok, c_wrok, c_rfc, rd_dqm;
+reg  [7:0] ref_cnt;
+reg        ref_due;
+reg        cur_v, cur_rd, cur_line, cur_half, cur_dm;
+reg  [2:0] cur_t;
+reg  [1:0] cur_ba;
+reg [12:0] cur_row;
+reg  [9:0] cur_col;
+reg [15:0] cur_w0, cur_w1, cur_w2, cur_w3;
+reg  [1:0] cur_m0, cur_m1, cur_m2, cur_m3;
+reg [15:0] wd1, wd2, wd3;      // the write pipeline
+reg  [1:0] wm1, wm2, wm3;
+reg        wv1, wv2, wv3;
+reg        wsn1;               // ... and the snoop of the single write's low half
+reg        rb0_v, rb1_v, rb0_half, rb1_half, rb0_dm, rb1_dm, rb0_last, rb1_last;
+reg  [2:0] rb0_t, rb1_t;
+reg  [2:0] rb0_wait, rb1_wait;
+reg  [1:0] rb0_n;
+reg [47:0] fp_sh;
+reg        chip_done;
+reg        p_served;           // the fp/dm request at hand has been taken (until its ack)
+integer    k;
+
+wire       even = ~sdram_state[0];
+wire       chip_req = (~chipDMA | ~chipRW) & ~chip_done;
+wire       cpu_rd_busy = (rb0_v && rb0_t == CT_CPU_RD) || (rb1_v && rb1_t == CT_CPU_RD) || (cur_v && cur_t == CT_CPU_RD);
+wire       all_closed = !(b_open[0] | b_open[1] | b_open[2] | b_open[3]);
+wire       pre_all_ok = (c_ras[0] == 0) && (c_ras[1] == 0) && (c_ras[2] == 0) && (c_ras[3] == 0) &&
+                        (c_wr[0]  == 0) && (c_wr[1]  == 0) && (c_wr[2]  == 0) && (c_wr[3]  == 0) &&
+                        (c_rdp[0] == 0) && (c_rdp[1] == 0) && (c_rdp[2] == 0) && (c_rdp[3] == 0);
+wire       all_rp0 = (c_rp[0] == 0) && (c_rp[1] == 0) && (c_rp[2] == 0) && (c_rp[3] == 0);
+
+// the request chosen when none is in progress (priority: chipset, the write buffer, fp/dm, the cache)
+reg        sel_v, sel_rd, sel_line, sel_dm, sel_half;
+reg  [2:0] sel_t;
+reg  [1:0] sel_ba;
+reg [12:0] sel_row;
+reg  [9:0] sel_col;
+reg [15:0] sel_w0, sel_w1, sel_w2, sel_w3;
+reg  [1:0] sel_m0, sel_m1, sel_m2, sel_m3;
+always @(*) begin
+	sel_v = 0; sel_rd = 0; sel_line = 0; sel_dm = 0; sel_half = 0; sel_t = CT_FP_RD;
+	sel_ba = 0; sel_row = 0; sel_col = 0;
+	sel_w0 = 0; sel_w1 = 0; sel_w2 = 0; sel_w3 = 0; sel_m0 = 2'b11; sel_m1 = 2'b11; sel_m2 = 2'b11; sel_m3 = 2'b11;
+	if (chip_req) begin
+		sel_v = 1; sel_rd = chipRW; sel_t = chipRW ? CT_CHIP_RD : CT_CHIP_WR;
+		sel_ba = chipAddr[24:23]; sel_row = chipAddr[22:10]; sel_col = {chipAddr[25], chipAddr[9:1]};
+		sel_w0 = chipWR; sel_m0 = {chipU, chipL};
+	end
+	else if (write_req) begin
+		sel_v = 1; sel_rd = 0; sel_t = CT_CPU_WR;
+		sel_ba = writeAddr[24:23]; sel_row = writeAddr[22:10]; sel_col = {writeAddr[25], writeAddr[9:1]};
+		sel_w0 = writeDat; sel_m0 = write_dqm;
+	end
+	else if (p_pend && !p_served) begin
+		sel_v = 1; sel_rd = ~p_we; sel_t = p_we ? CT_FP_WR : CT_FP_RD; sel_line = p_line; sel_dm = p_selq;
+		sel_half = p_line ? 1'b0 : p_addr[3];                 // a single read: which half of the line register
+		sel_ba = p_addr[24:23]; sel_row = p_addr[22:10];
+		// a read bursts from its 8-byte half (the line register fills in natural order), a
+		// single write from the longword's own column (its two halves = burst words 0, 1;
+		// words 2, 3 wrap inside the four-word block, masked), a line write from the line
+		sel_col = p_we ? (p_line ? {p_addr[25], p_addr[9:4], 3'b000} : {p_addr[25], p_addr[9:2], 1'b0})
+		               : {p_addr[25], p_addr[9:4], p_line ? 1'b0 : p_addr[3], 2'b00};
+		if (p_line) begin
+			sel_w0 = p_wr[31:16]; sel_w1 = p_wr[15:0]; sel_w2 = p_wl[95:80]; sel_w3 = p_wl[79:64];
+			sel_m0 = 2'b00; sel_m1 = 2'b00; sel_m2 = 2'b00; sel_m3 = 2'b00;
+		end
+		else begin
+			sel_w0 = p_wr[31:16]; sel_w1 = p_wr[15:0];
+			sel_m0 = ~p_be[3:2]; sel_m1 = ~p_be[1:0];
+		end
+	end
+	else if (cache_req && !cpu_rd_busy) begin
+		sel_v = 1; sel_rd = 1; sel_t = CT_CPU_RD;
+		sel_ba = cpuAddr[24:23]; sel_row = cpuAddr[22:10]; sel_col = {cpuAddr[25], cpuAddr[9:1]};
+	end
+end
+
+// the access worked on this cycle: the one in progress (a chosen request is registered into
+// cur_* one even cycle before its first command - the selection's priority chain and address
+// decode are a cycle of their own; the first build with the selection and the step in one cycle
+// failed timing by 1.6 ns on the 113.5 MHz clock: the cache's request to the command registers)
+wire        nx_v    = cur_v;
+wire        nx_rd   = cur_rd;
+wire        nx_line = cur_line;
+wire        nx_half = cur_half;
+wire        nx_dm   = cur_dm;
+wire  [2:0] nx_t    = cur_t;
+wire  [1:0] nx_ba   = cur_ba;
+wire [12:0] nx_row  = cur_row;
+wire  [9:0] nx_col  = cur_col;
+wire [15:0] nx_w0   = cur_w0;
+wire [15:0] nx_w1   = cur_w1;
+wire [15:0] nx_w2   = cur_w2;
+wire [15:0] nx_w3   = cur_w3;
+wire  [1:0] nx_m0   = cur_m0;
+wire  [1:0] nx_m1   = cur_m1;
+wire  [1:0] nx_m2   = cur_m2;
+wire  [1:0] nx_m3   = cur_m3;
+wire        nx_open  = b_open[nx_ba] && (b_row[nx_ba] == nx_row);
+wire        nx_cas_ok = nx_open && (c_rcd[nx_ba] == 0) && (nx_rd ? (c_rdok == 0) : (c_wrok == 0)) && !wv1;
+wire        nx_pre_ok = b_open[nx_ba] && !nx_open && (c_ras[nx_ba] == 0) && (c_wr[nx_ba] == 0) && (c_rdp[nx_ba] == 0);
+wire        nx_act_ok = !b_open[nx_ba] && (c_rp[nx_ba] == 0);
+wire        ref_hold = ref_due && !cur_v;         // a refresh due: no new access until it is done
+wire        rb0_free = !rb0_v || (rb0_wait == 0 && rb0_n == 2'd3);   // (receiving its last word this cycle)
 
 always @ (posedge sysclk) begin
-	reg        cas_sd_cas;
-	reg        cas_sd_we;
-	reg  [1:0] cas_dqm;
-	reg [15:0] datawr;
-	reg  [9:0] casaddr;
-	reg  [3:0] rcnt;
-	reg        flp_last;     // Megamiga: the previous slot went to the floppy port
-	reg        fp_done0;     // Megamiga: the 68040 port's first slot is done
-	reg        fp_fin;       // Megamiga: this slot finishes the 68040 port's access
-	reg        fp_blk;       // Megamiga: which 8 bytes of the line this read slot gets
-	reg        fp_two;       // Megamiga: this write slot writes both halves of the long (lat3: the low half has bytes - its snoop)
-	reg [63:0] fp_sh;        // Megamiga: the read slot's four words
-	reg [15:0] wr_w1, wr_w2, wr_w3;   // (lat3) a write burst's words 1..3 and their masks, captured at RAS
-	reg  [1:0] wr_m1, wr_m2, wr_m3;
-	
 	sd_clk <= sdram_state[0];
-
-	if(~sdram_state[0]) begin
-		sd_ras                <= 1;
-		sd_cas                <= 1;
-		sd_we                 <= 1;
-		//sd_data               <= 16'hZZZZ;
-		sd_data_oe            <= 0;
-		chipWE                <= 0;
-	end
-
 	if(sdram_state[0]) sdata_reg <= sd_data;
 
 	if(!init_done) begin
-		slot_type             <= IDLE;
-		casaddr               <= 0;
-		rcnt                  <= 0;
-		fp_done0              <= 0;    // Megamiga
-		fp_two                <= 0;
-		sd_dqm                <= 3;
-		sd_ba                 <= 0;
+		for (k = 0; k < 4; k = k + 1) begin
+			c_rcd[k] <= 0; c_ras[k] <= 0; c_wr[k] <= 0; c_rp[k] <= 0; c_rdp[k] <= 0; b_open[k] <= 0; b_row[k] <= 0;
+		end
+		c_rdok <= 0; c_wrok <= 0; c_rfc <= 0; rd_dqm <= 0; ref_cnt <= 0; ref_due <= 0;
+		cur_v <= 0; wv1 <= 0; wv2 <= 0; wv3 <= 0; wsn1 <= 0;
+		rb0_v <= 0; rb1_v <= 0; rb0_n <= 0;
+		chip_done <= 0; p_served <= 0;
+		cache_fill <= 0; write_ack <= 0; chipWE <= 0;
+		sd_dqm <= 3; sd_ba <= 0; sd_data_oe <= 0;
+		if(~sdram_state[0]) begin
+			sd_ras <= 1; sd_cas <= 1; sd_we <= 1;
+		end
 		if(sdram_state == 0) begin
 			case(initstate)
 				4 : begin // PRECHARGE
@@ -439,222 +512,183 @@ always @ (posedge sysclk) begin
 					sd_cas       <= 0;
 					sd_we        <= 0;
 					// MegaMac 2026-12-24 (lat3): bit 9 (write burst = single location) cleared - writes burst
-					// four words like the reads: a 68040 port line is two slots of four words, a single
+					// four words like the reads: a 68040 port line is two bursts of four words, a single
 					// write presents its two halves as burst words 0 and 1 and masks words 2 and 3 with DQM
 					// (every other writer masks words 1..3). Was 13'b0001000100010.
 					sd_addr      <= 13'b0000000100010; // CL=2, BURST=4, write burst 4
 				end
 			endcase
 		end
-	end else begin
+	end
+	else begin
+		// the refresh timer (free-running sysclks: 256 = 2.25 us, as the 16-slot count was)
+		ref_cnt <= ref_cnt + 1'd1;
+		if (&ref_cnt) ref_due <= 1;
+		// the chipset port is served once per presentation
+		if (chipDMA & chipRW) chip_done <= 0;
+		write_ack <= 0;
+		chipWE    <= 0;
 
-		case(sdram_state)
+		if (!even) begin
+			// the odd cycle: the fill pulse for the cache's word arriving in the next even cycle
+			cache_fill <= rb0_v && (rb0_t == CT_CPU_RD) && (rb0_wait == 0);
+		end
+		else begin
+			cache_fill <= 0;
+			// ---- the countdowns
+			for (k = 0; k < 4; k = k + 1) begin
+				if (c_rcd[k] != 0) c_rcd[k] <= c_rcd[k] - 1'd1;
+				if (c_ras[k] != 0) c_ras[k] <= c_ras[k] - 1'd1;
+				if (c_wr[k]  != 0) c_wr[k]  <= c_wr[k]  - 1'd1;
+				if (c_rp[k]  != 0) c_rp[k]  <= c_rp[k]  - 1'd1;
+				if (c_rdp[k] != 0) c_rdp[k] <= c_rdp[k] - 1'd1;
+			end
+			if (c_rdok != 0) c_rdok <= c_rdok - 1'd1;
+			if (c_wrok != 0) c_wrok <= c_wrok - 1'd1;
+			if (c_rfc  != 0) c_rfc  <= c_rfc  - 1'd1;
+			if (rd_dqm != 0) rd_dqm <= rd_dqm - 1'd1;
+			if (rb0_v && rb0_wait != 0) rb0_wait <= rb0_wait - 1'd1;
+			if (rb1_v && rb1_wait != 0) rb1_wait <= rb1_wait - 1'd1;
 
-			// RAS
-			0 : begin
-				cas_sd_cas      <= 1;
-				cas_sd_we       <= 1;
-				cas_dqm         <= 0;
-				sd_dqm          <= 3;
-				slot_type       <= IDLE;
-
-				if(~&rcnt) rcnt <= rcnt + 1'd1;
-				flp_last        <= 0;
-				casaddr[9]      <= 0;    // Megamiga: Amiga ports use columns 0..511 (0.7: the
-				                         // chipset; the CPU/fp/dm slots set it from bit 25)
-				chipWE          <= 0;    // Megamiga 0.7: only a chipset or fp_* write slot snoops
-
-				// we give the chipset first priority
-				// (this includes anything on the "motherboard" - chip RAM, slow RAM and Kickstart, turbo modes notwithstanding)
-				if(~chipDMA | ~chipRW) begin
-					slot_type    <= CHIP;
-					//{sd_ba,sd_addr,casaddr[8:0]} <= chipAddr;
-					{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= chipAddr;   // MegaMac 2026-11-06
-					sd_ras       <= 0;
-					cas_dqm      <= {chipU,chipL};
-					cas_sd_cas   <= 0;
-					cas_sd_we    <= chipRW;
-					datawr       <= chipWR;
-					chipWE       <= !chipRW;
-					snoopAddr    <= chipAddr;    // Megamiga 0.7: what the snoop uses
-					snoopWR      <= chipWR;
-					snoopBS      <= {!chipU, !chipL};
+			// ---- the default command: NOP; the data bus: the write pipeline's next word
+			sd_ras <= 1; sd_cas <= 1; sd_we <= 1;
+			sd_data_oe <= 0;
+			sd_dqm <= (rd_dqm != 0) ? 2'b00 : 2'b11;
+			if (wv1) begin
+				sd_data_out <= wd1; sd_data_oe <= 1; sd_dqm <= wm1;
+				if (wsn1) begin                                  // the single write's low half: the snoop
+					chipWE <= 1; snoopAddr <= {p_addr, 1'b1}; snoopWR <= wd1; snoopBS <= ~wm1;
 				end
-				// Megamiga 0.7: the floppy/IDE ROM port is unused since floppy-direct (adf_sd.vhd,
-				// the IDE ROM in block RAM; amiga_sdram ties it off), and its area - bank 0, columns
-				// 512..1023 - is now part of the 32 MB Zorro III board, so the slot is gone
-//				// Megamiga: floppy/IDE ROM port (see the port list)
-//				//else if((flpReq ^ flpAck) && ~&rcnt && ~(flp_last & (write_req | cache_req))) begin
-//				else if((flpReq ^ flpAck) && ~&rcnt && ~(flp_last & (write_req | cache_req | p_pend))) begin
-//					slot_type    <= FLOPPY;
-//					flp_last     <= 1;
-//					{sd_ba,sd_addr,casaddr[8:0]} <= {2'b00, flpAddr};
-//					casaddr[9]   <= 1;
-//					sd_ras       <= 0;
-//					cas_dqm      <= {flpU,flpL};
-//					cas_sd_cas   <= 0;
-//					cas_sd_we    <= ~flpWE;
-//					datawr       <= flpWR;
-//				end
-				else if(write_req) begin
-					slot_type    <= CPU_WRITECACHE;
-					//{sd_ba,sd_addr,casaddr[8:0]} <= writeAddr;
-					{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= writeAddr;   // Megamiga 0.7
-					sd_ras       <= 0;
-					cas_dqm      <= write_dqm;
-					cas_sd_we    <= 0;
-					cas_sd_cas   <= 0;
-					write_ack    <= 1; // let the write buffer know we're about to write
-					datawr       <= writeDat;
+			end
+			wd1 <= wd2; wm1 <= wm2; wv1 <= wv2;
+			wd2 <= wd3; wm2 <= wm3; wv2 <= wv3;
+			wv3 <= 0; wsn1 <= 0;
+
+			// ---- a read word arrives (rb0): route it
+			if (rb0_v && rb0_wait == 0) begin
+				rb0_n <= rb0_n + 1'd1;
+				case (rb0_t)
+					CT_FP_RD: begin
+						fp_sh <= {fp_sh[31:0], sdata_reg};
+						if (rb0_n == 2'd3) begin
+							if (rb0_half) fpRD[63:0]   <= {fp_sh, sdata_reg};
+							else          fpRD[127:64] <= {fp_sh, sdata_reg};
+							if (rb0_last) begin
+								if (rb0_dm) begin
+									dmAck <= ~dmAck;
+									dmRD  <= rb0_half ? {fpRD[127:64], fp_sh, sdata_reg} : {fp_sh, sdata_reg, fpRD[63:0]};
+								end
+								else fpAck <= ~fpAck;
+								p_last   <= rb0_dm;
+								p_served <= 0;
+							end
+						end
+					end
+					CT_CHIP_RD: case (rb0_n)
+						2'd0: chipRD   <= sdata_reg;
+						2'd1: chip48_1 <= sdata_reg;
+						2'd2: chip48_2 <= sdata_reg;
+						2'd3: chip48_3 <= sdata_reg;
+					endcase
+					default: ;                                   // CT_CPU_RD: cache_fill pulsed, the cache takes sdata_reg
+				endcase
+				if (rb0_n == 2'd3) begin
+					rb0_v <= rb1_v; rb0_t <= rb1_t; rb0_wait <= (rb1_wait != 0) ? rb1_wait - 1'd1 : 3'd0; rb0_n <= 0;
+					rb0_half <= rb1_half; rb0_dm <= rb1_dm; rb0_last <= rb1_last;
+					rb1_v <= 0;
 				end
-				// Megamiga: the 68040's Fast RAM port (see the port list)
-				else if(p_pend && ~&rcnt) begin
-					sd_ras       <= 0;
-					cas_sd_cas   <= 0;
-					fp_done0     <= 1;
-					fp_two       <= 0;
-					if(p_we) begin
-						// MegaMac 2026-12-24 (lat3): ONE write burst of four words from the long's
-						// high half: a single write = its two halves as words 0 and 1 (a half without
-						// byte enables masked), words 2 and 3 masked; a line write (p_line) = the
-						// line's longwords 0, 1 in this slot and 2, 3 in a second slot (fp_done0),
-						// like the line read, acknowledged at the second slot's CAS. Before: one
-						// slot a longword, the two halves as two CAS into the open row, four slots a
-						// line (one slot = 16 states of 113.5 MHz = 5.9 CPU clocks).
-						slot_type    <= FP_WRITE;
-						cas_sd_we    <= 0;
-						// Megamiga 0.7 (IDE DMA shares this port): the write snoops
-						// cpu_cache_new like a chipset write, one word per chipWE pulse - the
-						// high half here, the low half at state 4 (a line's other words are not
-						// snooped: MegaMac has no TG68K cache behind this port)
-						chipWE       <= 1;
-						if(p_line) begin
-							{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= {p_addr[25:4], fp_done0, 2'b00};
-							cas_dqm  <= 2'b00;
-							datawr   <= fp_done0 ? p_wl[63:48] : p_wr[31:16];
-							wr_w1    <= fp_done0 ? p_wl[47:32] : p_wr[15:0];
-							wr_w2    <= fp_done0 ? p_wl[31:16] : p_wl[95:80];
-							wr_w3    <= fp_done0 ? p_wl[15:0]  : p_wl[79:64];
-							wr_m1    <= 2'b00;
-							wr_m2    <= 2'b00;
-							wr_m3    <= 2'b00;
-							fp_fin   <= fp_done0;
-							fp_two   <= 0;
-							snoopAddr <= {p_addr[25:4], fp_done0, 2'b00};
-							snoopWR   <= fp_done0 ? p_wl[63:48] : p_wr[31:16];
-							snoopBS   <= 2'b11;
+			end
+
+			// ---- one command this cycle
+			if (c_rfc != 0) begin
+				// tRFC: nothing
+			end
+			else if (ref_hold) begin
+				if (!all_closed) begin
+					if (pre_all_ok) begin                        // PRECHARGE ALL
+						sd_ras <= 0; sd_cas <= 1; sd_we <= 0; sd_addr[10] <= 1;
+						for (k = 0; k < 4; k = k + 1) begin b_open[k] <= 0; c_rp[k] <= 0; end   // tRP 1: ACTIVE next cycle
+					end
+				end
+				else if (all_rp0) begin                          // AUTO REFRESH
+					sd_ras <= 0; sd_cas <= 0; sd_we <= 1;
+					c_rfc   <= 3;                                    // tRFC 4
+					ref_due <= 0;
+				end
+			end
+			else if (!cur_v) begin
+				if (sel_v) begin                                 // take the chosen request: its first command next cycle
+					cur_v <= 1; cur_rd <= sel_rd; cur_line <= sel_line; cur_half <= sel_half; cur_dm <= sel_dm; cur_t <= sel_t;
+					cur_ba <= sel_ba; cur_row <= sel_row; cur_col <= sel_col;
+					cur_w0 <= sel_w0; cur_w1 <= sel_w1; cur_w2 <= sel_w2; cur_w3 <= sel_w3;
+					cur_m0 <= sel_m0; cur_m1 <= sel_m1; cur_m2 <= sel_m2; cur_m3 <= sel_m3;
+					if (sel_t == CT_FP_RD || sel_t == CT_FP_WR) p_served <= 1;
+				end
+			end
+			else begin
+				if (nx_cas_ok) begin
+					// READ or WRITE: the row is open, the bus is free
+					sd_ras <= 1; sd_cas <= 0; sd_we <= nx_rd;
+					sd_ba  <= nx_ba;
+					sd_addr <= {3'b000, nx_col};                 // A10 = 0: the row stays open
+					if (nx_rd) begin
+						sd_dqm <= 2'b00; rd_dqm <= 3;
+						c_rdok <= 3; c_wrok <= 5; c_rdp[nx_ba] <= 4;    // READ -> READ 4, -> WRITE 6, -> PRECHARGE 5
+						if (rb0_free) begin
+							rb0_v <= 1; rb0_t <= nx_t; rb0_wait <= 2; rb0_n <= 0; rb0_half <= nx_half; rb0_dm <= nx_dm;
+							rb0_last <= !nx_line || nx_half;
 						end
 						else begin
-							{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= {p_addr, 1'b0};
-							cas_dqm  <= ~p_be[3:2];
-							datawr   <= p_wr[31:16];
-							wr_w1    <= p_wr[15:0];
-							wr_m1    <= ~p_be[1:0];
-							wr_m2    <= 2'b11;
-							wr_m3    <= 2'b11;
-							fp_fin   <= 1;
-							fp_two   <= |p_be[1:0];
-							snoopAddr <= {p_addr, 1'b0};
-							snoopWR   <= p_wr[31:16];
-							snoopBS   <= p_be[3:2];
+							rb1_v <= 1; rb1_t <= nx_t; rb1_wait <= 2; rb1_half <= nx_half; rb1_dm <= nx_dm;
+							rb1_last <= !nx_line || nx_half;
 						end
 					end
 					else begin
-						slot_type    <= FP_READ;
-						fp_blk       <= p_line ? fp_done0 : p_addr[3];
-						{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= {p_addr[25:4], p_line ? fp_done0 : p_addr[3], 2'b00};
-						fp_fin       <= ~p_line | fp_done0;
+						sd_data_out <= nx_w0; sd_data_oe <= 1; sd_dqm <= nx_m0;
+						wd1 <= nx_w1; wm1 <= nx_m1; wv1 <= 1;
+						wd2 <= nx_w2; wm2 <= nx_m2; wv2 <= 1;
+						wd3 <= nx_w3; wm3 <= nx_m3; wv3 <= 1;
+						c_rdok <= 3; c_wrok <= 3; c_wr[nx_ba] <= 4;      // WRITE -> any 4, -> PRECHARGE 5 (the last word + tWR)
+						case (nx_t)
+							CT_CPU_WR: write_ack <= 1;
+							CT_CHIP_WR: begin
+								chip_done <= 1;
+								chipWE <= 1; snoopAddr <= chipAddr; snoopWR <= chipWR; snoopBS <= {!chipU, !chipL};
+							end
+							CT_FP_WR: begin
+								// the snoop of the high half here, the low half with word 1 (a single write)
+								chipWE <= 1; snoopAddr <= {p_addr, 1'b0}; snoopWR <= nx_w0; snoopBS <= ~nx_m0;
+								wsn1 <= !nx_line;
+								if (!nx_line || nx_half) begin           // the (last) CAS acknowledges a write
+									if (nx_dm) dmAck <= ~dmAck; else fpAck <= ~fpAck;
+									p_last   <= nx_dm;
+									p_served <= 0;
+								end
+							end
+							default: ;
+						endcase
 					end
-				end
-				// request from read cache
-				else if(cache_req) begin
-					slot_type    <= CPU_READCACHE;
-					//{sd_ba,sd_addr,casaddr[8:0]} <= cpuAddr;
-					{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= cpuAddr;   // Megamiga 0.7
-					sd_ras       <= 0;
-					cas_sd_cas   <= 0;
-				end
-				else if(&rcnt) begin
-					// REFRESH
-					sd_ras       <= 0;
-					sd_cas       <= 0;
-					rcnt         <= 0;
-				end
-			end
-
-			// CAS
-			2 : begin
-				sd_addr         <= {1'b1, casaddr}; // AUTO PRECHARGE
-				sd_cas          <= cas_sd_cas;
-				sd_dqm          <= 0;
-				if(!cas_sd_we) begin
-					//sd_data      <= datawr;
-					sd_data_out  <= datawr;
-					sd_data_oe   <= 1;
-					sd_addr[12:11]<= cas_dqm;
-					sd_dqm       <= cas_dqm;
-					sd_we        <= 0;
-				end
-				write_ack       <= 0; // indicate to write that it's safe to accept the next write
-				// Megamiga: a 68040 port write is done with its CAS (lat3: its words are in
-				// registers; a line's first slot goes on to the second)
-				if(slot_type == FP_WRITE && fp_fin) begin
-					fp_done0     <= 0;
-					if(p_selq) dmAck <= ~dmAck; else fpAck <= ~fpAck;   // Megamiga 0.7: the slot's client
-					p_last <= p_selq;
-				end
-			end
-
-			// (lat3) the write burst's words 1..3 - the 68040 port's from their registers, every
-			// other writer's masked (DQM 11, the bus driven with the stale word: no float)
-			4 : if(!cas_sd_we) begin
-				sd_data_oe      <= 1;
-				if(slot_type == FP_WRITE) begin
-					sd_data_out <= wr_w1;
-					sd_dqm      <= wr_m1;
-					if(fp_two) begin
-						chipWE    <= 1;    // Megamiga 0.7: the snoop of the low half
-						snoopAddr <= {p_addr, 1'b1};
-						snoopWR   <= wr_w1;
-						snoopBS   <= p_be[1:0];
+					if (nx_t == CT_CHIP_RD) chip_done <= 1;
+					// the line's second half, or done
+					if (nx_line && !nx_half) begin
+						cur_half <= 1;
+						cur_col  <= nx_col + 10'd4;
+						if (!nx_rd) begin
+							cur_w0 <= p_wl[63:48]; cur_w1 <= p_wl[47:32]; cur_w2 <= p_wl[31:16]; cur_w3 <= p_wl[15:0];
+							cur_m0 <= 0; cur_m1 <= 0; cur_m2 <= 0; cur_m3 <= 0;
+						end
 					end
+					else cur_v <= 0;
 				end
-				else sd_dqm <= 2'b11;
+				else if (nx_pre_ok) begin                        // PRECHARGE the bank (another row)
+					sd_ras <= 0; sd_cas <= 1; sd_we <= 0; sd_ba <= nx_ba; sd_addr[10] <= 0;
+					b_open[nx_ba] <= 0; c_rp[nx_ba] <= 0;            // tRP 1
+				end
+				else if (nx_act_ok) begin                        // ACTIVE
+					sd_ras <= 0; sd_cas <= 1; sd_we <= 1; sd_ba <= nx_ba; sd_addr <= nx_row;
+					b_open[nx_ba] <= 1; b_row[nx_ba] <= nx_row; c_rcd[nx_ba] <= 0; c_ras[nx_ba] <= 2;   // tRCD 1, tRAS 3
+				end
 			end
-			6 : if(!cas_sd_we) begin
-				sd_data_oe      <= 1;
-				if(slot_type == FP_WRITE) begin
-					sd_data_out <= wr_w2;
-					sd_dqm      <= wr_m2;
-				end
-				else sd_dqm <= 2'b11;
-			end
-			8 : if(!cas_sd_we) begin
-				sd_data_oe      <= 1;
-				if(slot_type == FP_WRITE) begin
-					sd_data_out <= wr_w3;
-					sd_dqm      <= wr_m3;
-				end
-				else sd_dqm <= 2'b11;
-			end
-		endcase
-
-		// Megamiga: the 68040 port's read slot takes the burst where the cache fill does
-		// (sdata_reg holds word n at state 8 + 2n), then answers after the last slot
-		if(slot_type == FP_READ) begin
-			case(sdram_state)
-				8, 10, 12, 14: fp_sh <= {fp_sh[47:0], sdata_reg};
-				15: begin
-					if(fp_blk) fpRD[63:0]   <= fp_sh;
-					else       fpRD[127:64] <= fp_sh;
-					if(fp_fin) begin
-						fp_done0 <= 0;
-						if(p_selq) dmAck <= ~dmAck; else fpAck <= ~fpAck;   // Megamiga 0.7: the slot's client
-						if(p_selq) dmRD <= fp_blk ? {fpRD[127:64], fp_sh} : {fp_sh, fpRD[63:0]};   // MegaMac (ram-copy)
-						p_last <= p_selq;
-					end
-				end
-			endcase
 		end
 	end
 end

@@ -100,10 +100,10 @@ module tb_move16;
 	wire        mb_ram  = (addr_out[31:22] == 10'd0);                      // CPU 0..4 MB
 	wire        mb_rom  = (addr_out[31:20] == 12'h408);                    // the ROM's MB
 	wire [19:0] mb_idx  = mb_rom ? {2'b00, addr_out[19:2]} : ({2'b00, addr_out[19:2]} + 20'h40000) + {addr_out[21:20], 18'd0};
-	wire [31:0] mb_word = mem[mb_idx];
+	wire [31:0] mb_word = {chip.mem[widx(mb_idx, 1'b0)], chip.mem[widx(mb_idx, 1'b1)]};   // (lat3: the chip model's memory)
 	always @(posedge clk) if (busstate == 2'b11 && mb_ram && !nwr) begin
-		if (!nuds) begin if (addr_out[1]) mem[mb_idx][15:8] <= data_write[15:8]; else mem[mb_idx][31:24] <= data_write[15:8]; end
-		if (!nlds) begin if (addr_out[1]) mem[mb_idx][7:0]  <= data_write[7:0];  else mem[mb_idx][23:16] <= data_write[7:0];  end
+		if (!nuds) begin if (addr_out[1]) chip.mem[widx(mb_idx, 1'b1)][15:8] <= data_write[15:8]; else chip.mem[widx(mb_idx, 1'b0)][15:8] <= data_write[15:8]; end
+		if (!nlds) begin if (addr_out[1]) chip.mem[widx(mb_idx, 1'b1)][7:0]  <= data_write[7:0];  else chip.mem[widx(mb_idx, 1'b0)][7:0]  <= data_write[7:0];  end
 	end
 	wire [15:0] bus_din = esp_sel ? esp_rdata : via2_ifr_sel ? {via2_ifr, via2_ifr} : via2_ier_sel ? {via2_ier, via2_ier} :
 	                      (busstate == 2'b10 && (mb_ram || mb_rom)) ? (addr_out[1] ? mb_word[15:0] : mb_word[31:16]) :
@@ -142,63 +142,49 @@ module tb_move16;
 	);
 
 	// ---------------------------------------------------------------------------------
-	// the SDRAM (sdram_ctrl.v's fast port): 4 MB of longwords - the ROM's MB at fp 0, RAM
-	// from fp byte 1 MB (the island adds it) - as sdram_ctrl's slots time them
+	// the SDRAM: the REAL controller (sdram_ctrl.v, lat3's scheduler) on the chip model
+	// (sdram_chip.sv, with its timing checks) - until 2026-12-24 a behavioural model of the
+	// 16-state slots. The bench's longword array `mem` is the image loaded at the start and
+	// copied into the chip (sd_load), and copied back for the verification (sd_sync); the
+	// 16-bit Macintosh bus path reads and writes the chip directly. fp longword i lives in the
+	// chip's words widx(i, 0) (the high word) and widx(i, 1).
 	// ---------------------------------------------------------------------------------
-	reg  [3:0] st = 0;                     // sdram_state
-	reg  [3:0] rcnt = 0;                   // slots since the last refresh
-	reg        p_req = 0, p_we, p_line; reg [25:2] p_addr; reg [3:0] p_be; reg [31:0] p_wr; reg [95:0] p_wl;
-	reg        ack_r = 0; assign fp_ack = ack_r;
-	reg        slot = 0, slot_we, slot_two, second;
-	reg [127:0] rd_r; assign fp_rdata = rd_r;
-	wire       p_pend = p_req ^ ack_r;
-	integer    sd_reads = 0, sd_lines = 0, sd_writes = 0, sd_wait = 0;   // slots waited for (sysclk)
-	integer    sd_req_t;
+	wire [12:0] sd_addr; wire [1:0] sd_ba; wire sd_cs, sd_we, sd_ras, sd_cas, sd_clk, sd_cke; wire [1:0] sd_dqm; wire [15:0] sd_data;
+	wire [15:0] cpuRD_u, chipRD_u, flpRD_u; wire [47:0] chip48_u; wire ramready_u, flpAck_u, dmAck_u; wire [127:0] dmRD_u;
+	sdram_ctrl sdc (
+		.sysclk(sysclk), .c_7m(1'b0), .reset_n(nreset), .cache_rst(1'b1), .cache_inhibit(1'b1), .cpu_cache_ctrl(4'd0),
+		.sd_addr(sd_addr), .sd_ba(sd_ba), .sd_cs(sd_cs), .sd_we(sd_we), .sd_ras(sd_ras), .sd_cas(sd_cas), .sd_dqm(sd_dqm),
+		.sd_data(sd_data), .sd_clk(sd_clk), .sd_cke(sd_cke),
+		.chipAddr(25'd0), .chipL(1'b1), .chipU(1'b1), .chipRW(1'b1), .chipDMA(1'b1), .chipWR(16'd0), .chipRD(chipRD_u), .chip48(chip48_u),
+		.cpuAddr(25'd0), .cpuCS(1'b0), .cpustate(2'd0), .cpuL(1'b1), .cpuU(1'b1), .cpuWR(16'd0), .cpuRD(cpuRD_u), .ramready(ramready_u),
+		.flpReq(1'b0), .flpAddr(22'd0), .flpWE(1'b0), .flpL(1'b0), .flpU(1'b0), .flpWR(16'd0), .flpRD(flpRD_u), .flpAck(flpAck_u),
+		.fpReq(fp_req), .fpWE(fp_we), .fpLine(fp_line), .fpAddr(fp_addr), .fpBE(fp_be), .fpWR(fp_wdata), .fpWL(fp_wline), .fpRD(fp_rdata), .fpAck(fp_ack),
+		.dmReq(1'b0), .dmWE(1'b0), .dmLine(1'b0), .dmAddr(24'd0), .dmBE(4'd0), .dmWR(32'd0), .dmAck(dmAck_u), .dmRD(dmRD_u)
+	);
+	sdram_chip #(.ROWB(12)) chip (.clk(sd_clk), .cke(sd_cke), .cs_n(sd_cs), .ras_n(sd_ras), .cas_n(sd_cas), .we_n(sd_we),
+	                              .ba(sd_ba), .addr(sd_addr), .dqm(sd_dqm), .dq(sd_data));
+	function [23:0] widx(input [19:0] i, input h);   // fp longword i (the bench's 4 MB) -> the chip's word
+		widx = {2'b00, i[19:8], 1'b0, i[7:0], h};     // bank 0, row = i[19:8], column = {i[23]=0, i[7:0], h}
+	endfunction
+	function [31:0] rdl(input [19:0] i); rdl = {chip.mem[widx(i, 1'b0)], chip.mem[widx(i, 1'b1)]}; endfunction
+	task sd_load; integer li; begin
+		for (li = 0; li < (1 << 20); li = li + 1) begin chip.mem[widx(li, 1'b0)] = mem[li][31:16]; chip.mem[widx(li, 1'b1)] = mem[li][15:0]; end
+	end endtask
+	task sd_sync; integer li; begin
+		for (li = 0; li < (1 << 20); li = li + 1) mem[li] = rdl(li);
+	end endtask
+	// the counters the PERF line reports: fast-port transactions by kind
+	integer    sd_reads = 0, sd_lines = 0, sd_writes = 0, sd_wait = 0;
+	reg        fp_req_c = 0;
 	always @(posedge sysclk) begin
-		st <= st + 1'd1;
-		p_req <= fp_req; p_we <= fp_we; p_line <= fp_line; p_addr <= fp_addr; p_be <= fp_be; p_wr <= fp_wdata; p_wl <= fp_wline;
-		if (st == 0) begin
-			if (!slot) begin
-				if (&rcnt) rcnt <= 0;                                   // the refresh slot
-				else begin
-					if (!(~&rcnt)) ; else rcnt <= rcnt + 1'd1;
-					if (p_pend) begin
-						slot <= 1; slot_we <= p_we;
-						slot_two <= p_we && (|p_be[3:2]) && (|p_be[1:0]);
-					end
-				end
-			end
-			else if (second) begin slot <= 1; end                    // the line's second half
-		end
-		// (lat3, 2026-12-24) sdram_ctrl's burst writes: a single write is acknowledged at its CAS (state 2),
-		// a line write (p_line) is two slots - longwords 0, 1 in the first, 2, 3 in the second, acknowledged
-		// at the second's CAS
-		if (slot && slot_we && !p_line && st == 2) begin
-			slot <= 0; ack_r <= ~ack_r; sd_writes <= sd_writes + 1;
-			if (p_be[3]) mem[p_addr][31:24] <= p_wr[31:24];
-			if (p_be[2]) mem[p_addr][23:16] <= p_wr[23:16];
-			if (p_be[1]) mem[p_addr][15:8]  <= p_wr[15:8];
-			if (p_be[0]) mem[p_addr][7:0]   <= p_wr[7:0];
-		end
-		if (slot && slot_we && p_line && st == 2) begin
-			if (!second) begin
-				second <= 1; slot <= 0;
-				mem[{p_addr[25:4], 2'b00}] <= p_wr; mem[{p_addr[25:4], 2'b01}] <= p_wl[95:64];
-			end
-			else begin
-				second <= 0; slot <= 0; ack_r <= ~ack_r; sd_writes <= sd_writes + 1;
-				mem[{p_addr[25:4], 2'b10}] <= p_wl[63:32]; mem[{p_addr[25:4], 2'b11}] <= p_wl[31:0];
-			end
-		end
-		if (slot && !slot_we && st == 15) begin
-			if (p_line && !second) second <= 1;
-			else begin
-				second <= 0; slot <= 0; ack_r <= ~ack_r;
-				if (p_line) sd_lines <= sd_lines + 1; else sd_reads <= sd_reads + 1;
-				rd_r <= {mem[{p_addr[25:4], 2'b00}], mem[{p_addr[25:4], 2'b01}], mem[{p_addr[25:4], 2'b10}], mem[{p_addr[25:4], 2'b11}]};
-			end
+		fp_req_c <= fp_req;
+		if (fp_req != fp_req_c) begin
+			if (fp_we) sd_writes <= sd_writes + 1;
+			else if (fp_line) sd_lines <= sd_lines + 1;
+			else sd_reads <= sd_reads + 1;
 		end
 	end
+	always @(posedge sd_clk) if (chip.errors != 0 && chip.errors < 2) $display("FAIL: the SDRAM chip model counts a timing violation (see SDRAM: lines)");
 
 	// ---------------------------------------------------------------------------------
 	// the VRAM adapter (mac_vramfp.vhd): 256 KB of the 2 MB window
@@ -405,7 +391,7 @@ module tb_move16;
 				$display("PASS: ESP - the program verified every block, the target decoded %0d commands, the last opcode $%02X, %0d interrupts", esp_cmds, esp_cdb0, n_irq);
 				if ($test$plusargs("dumpcode")) begin   // the SCSI Manager's compiled TIB code (RAM $6B00..$6F00 on this dump)
 					$display("DUMPCODE");
-					for (vi = 32'h6B00 / 4; vi < 32'h6F00 / 4; vi = vi + 1) $display("%08x", mem[32'h40000 + vi]);
+					for (vi = 32'h6B00 / 4; vi < 32'h6F00 / 4; vi = vi + 1) $display("%08x", rdl(32'h40000 + vi));
 					$display("ENDDUMP");
 				end
 				$finish;
@@ -414,7 +400,7 @@ module tb_move16;
 			vfail = 0;
 			for (vi = 0; vi < N * 32; vi = vi + 1) begin
 				vexp = (SRC[31:24] == 8'hF9) ? (SRC[21:2] + vi) : (32'hA5000000 + vi);
-				vgot = (DST[31:24] == 8'hF9) ? vram[DST[21:2] + vi] : mem[32'h40000 + DST[21:2] + vi];
+				vgot = (DST[31:24] == 8'hF9) ? vram[DST[21:2] + vi] : rdl(32'h40000 + DST[21:2] + vi);
 				if (vgot !== vexp) begin
 					if (vfail < 4) $display("FAIL: destination longword %0d (%h) = %h, expected %h", vi, DST + 4 * vi, vgot, vexp);
 					vfail = vfail + 1;
@@ -632,6 +618,7 @@ module tb_move16;
 		mem[32'h200] = SRC; mem[32'h201] = DST; mem[32'h202] = N; mem[32'h203] = PASSES;
 		// the source: distinct longwords (RAM: fp byte 1 MB + address)
 		if (!esp_on) for (i = 0; i < 16384; i = i + 1) mem[(32'h40000) + (SRC[21:2]) + i] = 32'hA5000000 + i;
+		sd_load;                                         // (lat3) the image into the chip model
 		#200000 nreset = 1;
 		if ($value$plusargs("tmo=%d", tmo_ns)) #(tmo_ns);   // (2026-12-16) +tmo=<ns>: a shorter timeout, so a hung run still flushes its trace
 		else #300000000000;   // (2026-12-05: 300 ms - pipe4.s with the bubble-sort windows runs past 60 ms)

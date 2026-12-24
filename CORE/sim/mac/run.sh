@@ -17,6 +17,8 @@ for cfg in "-gG_SEED=1 -gG_DEPTH=01" "-gG_SEED=2 -gG_DEPTH=00"; do
     nvc --std=2008 --work=work:"$W"/work -r --stop-time=200ms tb_vstress 2>&1 | grep -E 'PASS|FAIL' | sed 's/^.*Report //'
 done
 iverilog -g2012 -o "$W"/tb_rammap.vvp $R/vhdl/mac_rammap.v tb_rammap.v && vvp "$W"/tb_rammap.vvp | grep -E "PASS|FAIL"
+# the SDRAM controller against the chip model (lat3, 2026-12-24): burst writes, lines in two slots, every writer
+iverilog -g2012 -o "$W"/tb_sdram_ctrl.vvp tb_sdram_ctrl.sv sdram_chip.sv dpram_stub.v $R/rtl_mac/sdram_ctrl.v $R/rtl_mac/cpu_cache_new.v 2>/dev/null && vvp "$W"/tb_sdram_ctrl.vvp | grep -E "^PASS|^FAIL"
 iverilog -g2012 -o "$W"/tb_l2.vvp -I $R/rtl_mac/ap040 $R/rtl_mac/ap040/ap040_l2.v $R/rtl_mac/ap040/ap040_dpram.v tb_l2.v && vvp "$W"/tb_l2.vvp | grep -E "PASS|FAIL"
 # the DMA coherency handshake on the whole island (sonic-coh): the program needs vasmm68k_mot
 if command -v vasmm68k_mot > /dev/null; then

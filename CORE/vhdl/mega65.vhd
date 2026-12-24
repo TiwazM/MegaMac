@@ -391,6 +391,7 @@ signal main_fp_line           : std_logic;
 signal main_fp_addr           : std_logic_vector(25 downto 2);
 signal main_fp_be             : std_logic_vector(3 downto 0);
 signal main_fp_wdata          : std_logic_vector(31 downto 0);
+signal main_fp_wline          : std_logic_vector(95 downto 0);   -- (lat3) a line write's longwords 1..3
 signal main_fp_rdata          : std_logic_vector(127 downto 0);
 signal main_fp_ack            : std_logic;
 -- M5 (2026-10-27): the VRAM through the fast port (mac_vramfp.vhd): the island's VRAM toggle
@@ -897,6 +898,7 @@ begin
          fp_addr_o            => main_fp_addr,
          fp_be_o              => main_fp_be,
          fp_data_o            => main_fp_wdata,
+         fp_wline_o           => main_fp_wline,
          fp_data_i            => main_fp_rdata,
          fp_ack_i             => main_fp_ack,
          fpv_req_o            => main_fpv_req,
@@ -1364,6 +1366,7 @@ begin
          fp_addr_i      => main_fp_addr,
          fp_be_i        => main_fp_be,
          fp_data_i      => main_fp_wdata,
+         fp_wline_i     => main_fp_wline,
          fp_data_o      => main_fp_rdata,
          fp_ack_o       => main_fp_ack,
          dm_req_i       => sn_dm_req,                  -- M5: the SONIC's DMA (the IDE board's engine never used the port)

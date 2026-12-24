@@ -112,6 +112,7 @@ module sdram_ctrl
 	input      [25:2] fpAddr,       // Megamiga 0.7: bit 25 = column bit 9, like cpuAddr
 	input       [3:0] fpBE,
 	input      [31:0] fpWR,
+	input      [95:0] fpWL,         // MegaMac 2026-12-24 (lat3): a line write's longwords 1..3 (fpLine with fpWE)
 	output reg [127:0] fpRD,
 	output reg        fpAck,
 	// Megamiga 0.7: the IDE board's DMA (ide_board.vhd) - a second client of the fp_* slots,
@@ -147,6 +148,7 @@ reg        p_req = 0, p_we = 0, p_line = 0;
 reg [25:2] p_addr;
 reg  [3:0] p_be;
 reg [31:0] p_wr;
+reg [95:0] p_wl;        // (lat3) the fp client's line write: longwords 1..3 (the dm port writes no lines)
 wire       p_pend = p_req ^ (p_selq ? dmAck : fpAck);
 always @(posedge sysclk) begin
 	p_selq <= p_sel;
@@ -156,6 +158,7 @@ always @(posedge sysclk) begin
 	p_addr <= p_sel ? dmAddr : fpAddr;
 	p_be   <= p_sel ? dmBE   : fpBE;
 	p_wr   <= p_sel ? dmWR   : fpWR;
+	p_wl   <= fpWL;
 	// switch only while the selected client has nothing pending (and no switch is on its way),
 	// judged by its LIVE request: p_req takes the same sample at this edge, so a request that
 	// arrives now is either seen here (no switch) or not in p_req either (no slot starts for it
@@ -392,8 +395,10 @@ always @ (posedge sysclk) begin
 	reg        fp_done0;     // Megamiga: the 68040 port's first slot is done
 	reg        fp_fin;       // Megamiga: this slot finishes the 68040 port's access
 	reg        fp_blk;       // Megamiga: which 8 bytes of the line this read slot gets
-	reg        fp_two;       // Megamiga: this write slot writes both halves of the long
+	reg        fp_two;       // Megamiga: this write slot writes both halves of the long (lat3: the low half has bytes - its snoop)
 	reg [63:0] fp_sh;        // Megamiga: the read slot's four words
+	reg [15:0] wr_w1, wr_w2, wr_w3;   // (lat3) a write burst's words 1..3 and their masks, captured at RAS
+	reg  [1:0] wr_m1, wr_m2, wr_m3;
 	
 	sd_clk <= sdram_state[0];
 
@@ -433,7 +438,11 @@ always @ (posedge sysclk) begin
 					sd_ras       <= 0;
 					sd_cas       <= 0;
 					sd_we        <= 0;
-					sd_addr      <= 13'b0001000100010; // CL=2, BURST=4
+					// MegaMac 2026-12-24 (lat3): bit 9 (write burst = single location) cleared - writes burst
+					// four words like the reads: a 68040 port line is two slots of four words, a single
+					// write presents its two halves as burst words 0 and 1 and masks words 2 and 3 with DQM
+					// (every other writer masks words 1..3). Was 13'b0001000100010.
+					sd_addr      <= 13'b0000000100010; // CL=2, BURST=4, write burst 4
 				end
 			endcase
 		end
@@ -505,33 +514,49 @@ always @ (posedge sysclk) begin
 					fp_done0     <= 1;
 					fp_two       <= 0;
 					if(p_we) begin
-						// the high half first, a half without byte enables not at all;
-						// both halves in one slot: a second WRITE into the open row two
-						// states after the first, which then leaves out its auto precharge
+						// MegaMac 2026-12-24 (lat3): ONE write burst of four words from the long's
+						// high half: a single write = its two halves as words 0 and 1 (a half without
+						// byte enables masked), words 2 and 3 masked; a line write (p_line) = the
+						// line's longwords 0, 1 in this slot and 2, 3 in a second slot (fp_done0),
+						// like the line read, acknowledged at the second slot's CAS. Before: one
+						// slot a longword, the two halves as two CAS into the open row, four slots a
+						// line (one slot = 16 states of 113.5 MHz = 5.9 CPU clocks).
 						slot_type    <= FP_WRITE;
 						cas_sd_we    <= 0;
 						// Megamiga 0.7 (IDE DMA shares this port): the write snoops
 						// cpu_cache_new like a chipset write, one word per chipWE pulse - the
-						// first half here, a second half at state 4 (both lie in one line)
+						// high half here, the low half at state 4 (a line's other words are not
+						// snooped: MegaMac has no TG68K cache behind this port)
 						chipWE       <= 1;
-						if(~fp_done0 & |p_be[3:2]) begin
+						if(p_line) begin
+							{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= {p_addr[25:4], fp_done0, 2'b00};
+							cas_dqm  <= 2'b00;
+							datawr   <= fp_done0 ? p_wl[63:48] : p_wr[31:16];
+							wr_w1    <= fp_done0 ? p_wl[47:32] : p_wr[15:0];
+							wr_w2    <= fp_done0 ? p_wl[31:16] : p_wl[95:80];
+							wr_w3    <= fp_done0 ? p_wl[15:0]  : p_wl[79:64];
+							wr_m1    <= 2'b00;
+							wr_m2    <= 2'b00;
+							wr_m3    <= 2'b00;
+							fp_fin   <= fp_done0;
+							fp_two   <= 0;
+							snoopAddr <= {p_addr[25:4], fp_done0, 2'b00};
+							snoopWR   <= fp_done0 ? p_wl[63:48] : p_wr[31:16];
+							snoopBS   <= 2'b11;
+						end
+						else begin
 							{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= {p_addr, 1'b0};
 							cas_dqm  <= ~p_be[3:2];
 							datawr   <= p_wr[31:16];
+							wr_w1    <= p_wr[15:0];
+							wr_m1    <= ~p_be[1:0];
+							wr_m2    <= 2'b11;
+							wr_m3    <= 2'b11;
 							fp_fin   <= 1;
 							fp_two   <= |p_be[1:0];
 							snoopAddr <= {p_addr, 1'b0};
 							snoopWR   <= p_wr[31:16];
 							snoopBS   <= p_be[3:2];
-						end
-						else begin
-							{casaddr[9],sd_ba,sd_addr,casaddr[8:0]} <= {p_addr, 1'b1};
-							cas_dqm  <= ~p_be[1:0];
-							datawr   <= p_wr[15:0];
-							fp_fin   <= 1;
-							snoopAddr <= {p_addr, 1'b1};
-							snoopWR   <= p_wr[15:0];
-							snoopBS   <= p_be[1:0];
 						end
 					end
 					else begin
@@ -571,30 +596,46 @@ always @ (posedge sysclk) begin
 					sd_we        <= 0;
 				end
 				write_ack       <= 0; // indicate to write that it's safe to accept the next write
-				// Megamiga: a 68040 port write is done once its last half has its CAS
-				if(slot_type == FP_WRITE && fp_two) sd_addr[10] <= 0;  // the row stays open
-				if(slot_type == FP_WRITE && fp_fin && !fp_two) begin
+				// Megamiga: a 68040 port write is done with its CAS (lat3: its words are in
+				// registers; a line's first slot goes on to the second)
+				if(slot_type == FP_WRITE && fp_fin) begin
 					fp_done0     <= 0;
 					if(p_selq) dmAck <= ~dmAck; else fpAck <= ~fpAck;   // Megamiga 0.7: the slot's client
 					p_last <= p_selq;
 				end
 			end
 
-			// Megamiga: the second WRITE of a 68040 port long (fp_two), with auto precharge
-			4 : if(slot_type == FP_WRITE && fp_two) begin
-				sd_addr         <= {~p_be[1:0], 1'b1, casaddr[9:1], 1'b1};
-				sd_cas          <= 0;
-				sd_we           <= 0;
-				sd_data_out     <= p_wr[15:0];
+			// (lat3) the write burst's words 1..3 - the 68040 port's from their registers, every
+			// other writer's masked (DQM 11, the bus driven with the stale word: no float)
+			4 : if(!cas_sd_we) begin
 				sd_data_oe      <= 1;
-				sd_dqm          <= ~p_be[1:0];
-				fp_done0        <= 0;
-				if(p_selq) dmAck <= ~dmAck; else fpAck <= ~fpAck;   // Megamiga 0.7: the slot's client
-				p_last <= p_selq;
-				chipWE          <= 1;    // Megamiga 0.7: the snoop of the second half
-				snoopAddr       <= {p_addr, 1'b1};
-				snoopWR         <= p_wr[15:0];
-				snoopBS         <= p_be[1:0];
+				if(slot_type == FP_WRITE) begin
+					sd_data_out <= wr_w1;
+					sd_dqm      <= wr_m1;
+					if(fp_two) begin
+						chipWE    <= 1;    // Megamiga 0.7: the snoop of the low half
+						snoopAddr <= {p_addr, 1'b1};
+						snoopWR   <= wr_w1;
+						snoopBS   <= p_be[1:0];
+					end
+				end
+				else sd_dqm <= 2'b11;
+			end
+			6 : if(!cas_sd_we) begin
+				sd_data_oe      <= 1;
+				if(slot_type == FP_WRITE) begin
+					sd_data_out <= wr_w2;
+					sd_dqm      <= wr_m2;
+				end
+				else sd_dqm <= 2'b11;
+			end
+			8 : if(!cas_sd_we) begin
+				sd_data_oe      <= 1;
+				if(slot_type == FP_WRITE) begin
+					sd_data_out <= wr_w3;
+					sd_dqm      <= wr_m3;
+				end
+				else sd_dqm <= 2'b11;
 			end
 		endcase
 

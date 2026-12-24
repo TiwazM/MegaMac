@@ -927,6 +927,26 @@ verbatim so upstream merges stay easy:
   words are saved and restored (`EXC_ADSAVE`, `_EM_ADRES`). RULE: nothing outside the browser may leave the browser's
   card handle in another directory. Also that afternoon: A/UX's depth setting is not the core (A/UX never writes the
   PRAM, its `scrn` write lands in the System file; the losses were crash restarts). History: fantasy-mac.md "2026-12-24".
+- **lat3 - L2 and SDRAM latency round 3, the stores (2026-12-24 evening; builds M9-lat3-R6 +0.025 and M9-lat3b-R6
+  +0.090, 88.8k LUTs, 189 BRAM; bench battery green; **M9-lat3b-R6 board-confirmed on 7.5.3 = the REF: Speedometer
+  8 bit 1.74 -> 1.88, 16 bit 2.03 -> 2.18, CPU 2.51 -> 2.58, integer average 3.10 -> 3.16, FPU 1.19**):** (1) `ap040_l2.v` stores are a two-stage
+  pipeline, one a clock (tag read in the presentation clock, lanes written in the next; a crossing store one clock
+  more; new `s_quiet` = no store in flight, which the island's lookups and allocations wait for; the store push needs
+  `l2_srdy` alone). (2) the island: a line store's four pieces carry a piece bit and the bus side coalesces a RAM
+  line's four into ONE fast-port line write (`fp_line` with `fp_we`, `fp_wline[95:0]` = longwords 1..3, threaded
+  mac_bus -> main -> mega65 -> mac_sdram -> sdram_ctrl `fpWL`), popping the other three behind it (`b_skip`); the
+  pieces stay contiguous (`ln_busy` holds the walker and the fill back) and the bus side verifies the siblings; VRAM
+  pieces go one by one as before. (3) `ap040_cache.v`: a dirty push is ONE line store (p_wb 3, pbuf1..3 on
+  `m_wline`). (4) `sdram_ctrl.v`: burst writes (mode register bit 9 cleared), a single write = words 0/1 + two masked
+  words, a line write = two slots of ACTIVE + WRITE + four words, the ack at the second slot's CAS; other writers
+  mask words 1..3. (5) `dc-mark`: the DMA coherency handshake waits for the entries queued before it (`c_dc_mark` /
+  `b_dc_mark`), not for an empty queue. Benches: `tb_sdram_ctrl.sv` + `sdram_chip.sv` (the controller against a
+  timing-checking chip model, in run.sh; `dpram_stub.v` for cpu_cache_new), tb_l2's pipeline cases, the island
+  benches' port models take line writes, `run_lat.sh` compiles esp_model.sv (FRESH=1 for a new snapshot). Windows:
+  MOVE16 from the L2 25.4 -> 16.1 CPU clocks a line, sequential cold 43.9 -> 29.7, loads unchanged, pipe4/pipe4c
+  identical. RULES: an allocation must not be decided in a clock that pushes a store (the pipeline's tag read would
+  read around it); entries the bus side interprets together must be pushed with nothing between them and verified
+  there. History: fantasy-mac.md "2026-12-24 (evening)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

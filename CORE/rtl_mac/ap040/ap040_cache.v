@@ -964,14 +964,17 @@ assign m_size  = dr_active   ? dr_size :
                  push_out    ? `AP040_SZ_L :
                  fill_active ? `AP040_SZ_L : (st_held ? r_size : c_size);
 assign m_addr  = dr_active   ? dr_addr :
-                 push_out    ? {p_tag, p_set[5:0], p_wb, 2'b00} :   // (l1-size: the tag carries the set's bits above 9)
+                 push_out    ? {p_tag, p_set[5:0], 4'b0000} :       // (l1-size: the tag carries the set's bits above 9) (lat3: the line's address)
                  fill_active ? {r_addr[31:4], r_beat, 2'b00}
                              : (st_held ? r_addr : c_addr);
-assign m_wdata = dr_active ? dr_wdata : push_out ? pbuf_w : (st_held ? r_wdata : c_wdata);
+assign m_wdata = dr_active ? dr_wdata : push_out ? pbuf0 : (st_held ? r_wdata : c_wdata);   // (lat3: longword 0 of the line)
 assign m_fc    = dr_active ? dr_fc    : push_out ? 3'd5   : (st_held ? r_fc    : c_fc);
 // (move16line) a line store on the master: the drain's, the posted one's, or the held request's
-assign m_line  = dr_active ? dr_line  : push_out ? 1'b0 : fill_active ? 1'b0 : (st_held ? r_line : (pass_active & c_line & c_write));
-assign m_wline = dr_active ? dr_wline : (st_held ? r_wline : c_wline);
+// (lat3, 2026-12-24) a push is ONE line store: its four longwords are in pbuf0..3 before it is
+// presented, the island takes them as four pieces in consecutive clocks and acknowledges once
+// (p_wb is 3 from the start: the ack ends the way). Before: four longword stores, a handshake each.
+assign m_line  = dr_active ? dr_line  : push_out ? 1'b1 : fill_active ? 1'b0 : (st_held ? r_line : (pass_active & c_line & c_write));
+assign m_wline = dr_active ? dr_wline : push_out ? {pbuf1, pbuf2, pbuf3} : (st_held ? r_wline : c_wline);
 
 // A posted store was acknowledged from ack_r at acceptance; the memory
 // acknowledge that ends its drain must NOT reach the core, which by then
@@ -1712,7 +1715,7 @@ always @(posedge clk) begin
 					if (p_rb == 3'd4) begin
 						p_tag <= p_tsel;
 						p_ph  <= 1'b1;
-						p_wb  <= 2'd0;
+						p_wb  <= 2'd3;                // (lat3) the line goes out whole: one ack ends the way
 						p_req <= 1'b1;
 					end
 				end

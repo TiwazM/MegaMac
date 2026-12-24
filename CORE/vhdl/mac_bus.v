@@ -64,6 +64,7 @@ module mac_bus
 	output     [25:2] fp_addr,
 	output      [3:0] fp_be,
 	output     [31:0] fp_wdata,
+	output     [95:0] fp_wline,     // MegaMac 2026-12-24 (lat3): a line write's longwords 1..3
 	input     [127:0] fp_rdata,
 	input             fp_ack,
 	output            fpv_req,      // MegaMac 2026-10-27: the VRAM's own fast-port toggle (mac_vramfp.vhd)
@@ -211,6 +212,7 @@ ap040_island #(
 	.fp_addr(fp_addr),
 	.fp_be(fp_be),
 	.fp_wdata(fp_wdata),
+	.fp_wline(fp_wline),
 	.fp_rdata(fp_rdata),
 	.fp_ack(fp_ack),
 	.fpv_req(fpv_req), .fpv_ack(fpv_ack), .fpv_rdata(fpv_rdata), .fpv_rline(fpv_rline),

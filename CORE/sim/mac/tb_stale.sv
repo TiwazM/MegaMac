@@ -19,7 +19,7 @@ module tb_stale;
 	reg nreset = 0;
 
 	wire [31:0] addr_out; wire [15:0] data_write; wire nwr, nuds, nlds, longword; wire [1:0] busstate;
-	wire        fp_req, fp_we, fp_line, fp_walk; wire [25:2] fp_addr; wire [3:0] fp_be; wire [31:0] fp_wdata;
+	wire        fp_req, fp_we, fp_line, fp_walk; wire [25:2] fp_addr; wire [3:0] fp_be; wire [31:0] fp_wdata; wire [95:0] fp_wline;
 	wire [127:0] fp_rdata; wire fp_ack;
 	wire        fpv_req, fpv_wr; wire [31:0] l2_hits, cacr_out, vbr_out, dbg_pc;
 	wire        nresetout, dbg_halted, cache_maint, ids_rdy, mac_overlay; wire [1:0] ids_cons;
@@ -81,7 +81,7 @@ module tb_stale;
 		.fp_addr(fp_addr), .fp_be(fp_be), .fp_wdata(fp_wdata),
 		.fpv_req(fpv_req), .fpv_ack(fpv_req), .fpv_rdata(32'd0), .fpv_rline(128'd0),
 		.fpv_wr(fpv_wr), .fpv_wfull(1'b0),
-		.fp_rdata(fp_rdata), .fp_ack(fp_ack),
+		.fp_rdata(fp_rdata), .fp_ack(fp_ack), .fp_wline(fp_wline),
 		.ide_win(9'd0), .ids_rdy(ids_rdy), .ids_we(1'b0), .ids_data(16'd0), .ids_last(1'b0), .ids_cons(ids_cons),
 		.nresetout(nresetout), .cacr_out(cacr_out), .vbr_out(vbr_out), .dbg_pc(dbg_pc), .dbg_halted(dbg_halted),
 		.cache_maint(cache_maint)
@@ -89,14 +89,14 @@ module tb_stale;
 
 	// the SDRAM (as tb_move16.sv)
 	reg  [3:0] st = 0, rcnt = 0;
-	reg        p_req = 0, p_we, p_line; reg [25:2] p_addr; reg [3:0] p_be; reg [31:0] p_wr;
+	reg        p_req = 0, p_we, p_line; reg [25:2] p_addr; reg [3:0] p_be; reg [31:0] p_wr; reg [95:0] p_wl;
 	reg        ack_r = 0; assign fp_ack = ack_r;
 	reg        slot = 0, slot_we, slot_two, second = 0;
 	reg [127:0] rd_r; assign fp_rdata = rd_r;
 	wire       p_pend = p_req ^ ack_r;
 	always @(posedge sysclk) begin
 		st <= st + 1'd1;
-		p_req <= fp_req; p_we <= fp_we; p_line <= fp_line; p_addr <= fp_addr; p_be <= fp_be; p_wr <= fp_wdata;
+		p_req <= fp_req; p_we <= fp_we; p_line <= fp_line; p_addr <= fp_addr; p_be <= fp_be; p_wr <= fp_wdata; p_wl <= fp_wline;
 		if (st == 0) begin
 			if (!slot) begin
 				if (&rcnt) rcnt <= 0;
@@ -107,19 +107,25 @@ module tb_stale;
 			end
 			else if (second) slot <= 1;
 		end
-		if (slot && slot_we && st == 2 && !slot_two) begin
+		// (lat3, 2026-12-24) sdram_ctrl's burst writes: a single write is acknowledged at its CAS (state 2),
+		// a line write (p_line) is two slots - longwords 0, 1 in the first, 2, 3 in the second, acknowledged
+		// at the second's CAS
+		if (slot && slot_we && !p_line && st == 2) begin
 			slot <= 0; ack_r <= ~ack_r;
 			if (p_be[3]) mem[p_addr][31:24] <= p_wr[31:24];
 			if (p_be[2]) mem[p_addr][23:16] <= p_wr[23:16];
 			if (p_be[1]) mem[p_addr][15:8]  <= p_wr[15:8];
 			if (p_be[0]) mem[p_addr][7:0]   <= p_wr[7:0];
 		end
-		if (slot && slot_we && st == 4 && slot_two) begin   // (per byte, as sdram_ctrl's dqm: a word at 1 mod 4 is be 0110)
-			slot <= 0; ack_r <= ~ack_r;
-			if (p_be[3]) mem[p_addr][31:24] <= p_wr[31:24];
-			if (p_be[2]) mem[p_addr][23:16] <= p_wr[23:16];
-			if (p_be[1]) mem[p_addr][15:8]  <= p_wr[15:8];
-			if (p_be[0]) mem[p_addr][7:0]   <= p_wr[7:0];
+		if (slot && slot_we && p_line && st == 2) begin
+			if (!second) begin
+				second <= 1; slot <= 0;
+				mem[{p_addr[25:4], 2'b00}] <= p_wr; mem[{p_addr[25:4], 2'b01}] <= p_wl[95:64];
+			end
+			else begin
+				second <= 0; slot <= 0; ack_r <= ~ack_r;
+				mem[{p_addr[25:4], 2'b10}] <= p_wl[63:32]; mem[{p_addr[25:4], 2'b11}] <= p_wl[31:0];
+			end
 		end
 		if (slot && !slot_we && st == 15) begin
 			if (p_line && !second) second <= 1;
@@ -392,18 +398,20 @@ module tb_stale;
 	initial begin if (!$value$plusargs("t0=%d", t0c)) t0c = 0; if (!$value$plusargs("t1=%d", t1c)) t1c = 0; end
 	generate if (P_L2 != 0) begin : g_l2trace
 		always @(posedge clk_cpu) if (nreset && cyc >= t0c && cyc <= t1c)
-			$display("  cyc %0d: l_req=%b l_addr=%h0 | a_we=%b a_addr=%h0 | s_we=%b s_addr=%h s_st=%0d sa=%h tb_addr=%h tb_q={v=%b tag=%h} tag_hit=%b db_we=%h db_addr=%h | s_rdy=%b pf_alloc=%b pf_pend=%b pf_poison=%b l2_look=%b c_busy=%b n_go=%b",
-				cyc, `ISL.g_l2.l2.l_req, `ISL.g_l2.l2.l_addr, `ISL.g_l2.l2.a_we, `ISL.g_l2.l2.a_addr, `ISL.g_l2.l2.s_we, `ISL.g_l2.l2.s_addr, `ISL.g_l2.l2.s_st, `ISL.g_l2.l2.sa,
-				`ISL.g_l2.l2.tb_addr, `ISL.g_l2.l2.tb_q[28 - P_L2_IDX], `ISL.g_l2.l2.tb_q[27 - P_L2_IDX:0], `ISL.g_l2.l2.s_tag_hit, `ISL.g_l2.l2.db_we, `ISL.g_l2.l2.db_addr,
-				`ISL.l2_srdy, `ISL.pf_alloc, `ISL.pf_pend, `ISL.pf_poison, `ISL.l2_look, `ISL.c_busy, `ISL.n_go);
-		// the invariant the island must keep: no allocation while the L2's store machine is between its
-		// tag read and its data write (the store would be written into the newly allocated line)
+			$display("  cyc %0d: l_req=%b l_addr=%h0 | a_we=%b a_addr=%h0 | s_we=%b s_addr=%h w_v=%b w_sec=%b w_addr=%h tb_addr=%h tb_q={v=%b tag=%h} tag_hit=%b db_we=%h db_addr=%h | s_rdy=%b quiet=%b pf_alloc=%b pf_pend=%b pf_poison=%b l2_look=%b c_busy=%b n_go=%b",
+				cyc, `ISL.g_l2.l2.l_req, `ISL.g_l2.l2.l_addr, `ISL.g_l2.l2.a_we, `ISL.g_l2.l2.a_addr, `ISL.g_l2.l2.s_we, `ISL.g_l2.l2.s_addr, `ISL.g_l2.l2.w_v, `ISL.g_l2.l2.w_sec, `ISL.g_l2.l2.w_addr,
+				`ISL.g_l2.l2.tb_addr, `ISL.g_l2.l2.tb_q[28 - P_L2_IDX], `ISL.g_l2.l2.tb_q[27 - P_L2_IDX:0], `ISL.g_l2.l2.w_tag_hit, `ISL.g_l2.l2.db_we, `ISL.g_l2.l2.db_addr,
+				`ISL.l2_srdy, `ISL.l2_quiet, `ISL.pf_alloc, `ISL.pf_pend, `ISL.pf_poison, `ISL.l2_look, `ISL.c_busy, `ISL.n_go);
+		// the invariant the island must keep: no allocation while a store is in the L2's pipeline - its tag
+		// read (s_we) or its write clock (w_v): the store would be written into the newly allocated line
+		// (lat3, 2026-12-24: the pipeline's names; s_st/sa were the old store machine's)
 		integer n_araces = 0, n_asame = 0;
-		always @(posedge clk_cpu) if (nreset && `ISL.g_l2.l2.a_we && `ISL.g_l2.l2.s_st != 0) begin
+		always @(posedge clk_cpu) if (nreset && `ISL.g_l2.l2.a_we && (`ISL.g_l2.l2.s_we || `ISL.g_l2.l2.w_v)) begin
 			n_araces = n_araces + 1;
-			if (`ISL.g_l2.l2.a_addr[4+P_L2_IDX-1:4] == `ISL.g_l2.l2.sa[4+P_L2_IDX-1:4]) n_asame = n_asame + 1;
-			if (n_araces <= 20) $display("  cyc %0d L2 RACE: allocation of %h0 while a store to %h is in the store machine (s_st=%0d, same index: %b)",
-				cyc, `ISL.g_l2.l2.a_addr, `ISL.g_l2.l2.sa, `ISL.g_l2.l2.s_st, `ISL.g_l2.l2.a_addr[4+P_L2_IDX-1:4] == `ISL.g_l2.l2.sa[4+P_L2_IDX-1:4]);
+			if (`ISL.g_l2.l2.a_addr[4+P_L2_IDX-1:4] == (`ISL.g_l2.l2.s_we ? `ISL.g_l2.l2.s_addr[4+P_L2_IDX-1:4] : `ISL.g_l2.l2.w_widx)) n_asame = n_asame + 1;
+			if (n_araces <= 20) $display("  cyc %0d L2 RACE: allocation of %h0 while a store to %h is in the L2's pipeline (s_we=%b w_v=%b, same index: %b)",
+				cyc, `ISL.g_l2.l2.a_addr, `ISL.g_l2.l2.s_we ? `ISL.g_l2.l2.s_addr : `ISL.g_l2.l2.w_addr, `ISL.g_l2.l2.s_we, `ISL.g_l2.l2.w_v,
+				`ISL.g_l2.l2.a_addr[4+P_L2_IDX-1:4] == (`ISL.g_l2.l2.s_we ? `ISL.g_l2.l2.s_addr[4+P_L2_IDX-1:4] : `ISL.g_l2.l2.w_widx));
 		end
 	end endgenerate
 	integer n_irqs_dummy = 0;

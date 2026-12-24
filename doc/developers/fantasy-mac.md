@@ -9220,3 +9220,125 @@ the band being the data ATC's RAM-to-issue path; (2) the L2 - a store a clock an
 as two SDRAM slots, free-running slots, open row (the latency round 1 proposal's items 4, 5a, 5b, 5c); (3) a second
 outstanding branch prediction, so a tight loop's branch is predicted every turn; (4) Quake - the span drawer and
 the doubled scan-out register (built in M9-pf-R6, untested), then the board numbers. Then v0.5 from that REF.
+
+
+### 2026-12-24 (evening): L2 and SDRAM latency, round 3 - the stores (items 4, 5a) begin
+
+**Why:** Steve's plan of 16:50: the four speed items, then v0.5; the L2 items first. The round-1 proposal's items 4
+(the L2's store pace) and 5a (a line write in two SDRAM slots) are the pair that moves the MOVE16 destination and
+every dirty push: today a line store is unrolled into four queue entries that go in one every FOUR clocks (the L2's
+store machine takes two clocks a store plus the hand-over clock), and on the SDRAM every longword write is ONE
+16-state slot (two CAS into the open row), four slots a line = 23.6 CPU clocks, which the next line's read waits
+behind. A dirty push is worse still: `ap040_cache.v`'s C_PUSH presents its four longwords as four separate stores
+with a handshake each (`push_out` gives `m_line` = 0).
+
+**The design (what is being built):**
+1. **`ap040_l2.v`: a store a clock.** The store machine becomes a two-stage pipeline: the tag of store n is read in
+   the clock it is presented (port B's tag read is combinational from `s_addr`), its lanes are written in the next
+   clock while store n+1's tag is read - the tag RAM's port B is read-only for stores (the sweep and the
+   invalidation write it), the data lanes' port B writes, so the two never meet. A crossing store (a long at offset
+   13..15, a word at 15) takes one more clock for its second line and drops `s_rdy` in the clock it is presented
+   (the island decides on `s_rdy` a clock ahead, as before). New output `s_quiet` = no store in flight: the
+   island's lookups and allocations wait for it (`l2_srdy && !l2_swe` was that rule when a store held `s_rdy` low
+   for its two clocks; now `s_rdy` stays high through a stream of stores). The island's store push needs only
+   `l2_srdy` - back-to-back stores, one a clock. No line port on the L2: the unrolled pieces arrive one a clock,
+   which is what the queue's push costs anyway.
+2. **The island: the four pieces of a line store coalesce on the bus side.** The queue entry gets two bits (a
+   piece of a line store, and which); the bus side, finding piece 0 of a RAM line at the head, waits for the four
+   pieces (they are pushed in consecutive clocks: the prefetch entry is held back while a line store is presented,
+   nothing else can get between them, and the head's pieces can never be blocked by a full queue because
+   everything in front of the head has been popped), presents ONE fast-port line write (`fp_line` with `fp_we`,
+   the other three longwords on a new `fp_wline[95:0]` output, threaded mac_bus.v -> main.vhd -> mega65.vhd ->
+   mac_sdram.vhd -> sdram_ctrl's `fpWL`) and pops four. VRAM line stores (the ROM's MOVE16 copies into the screen)
+   keep popping a piece per `fpv_wr` strobe - the adapter takes longwords.
+3. **The L1's dirty push as ONE line store** (`ap040_cache.v` C_PUSH): the four longwords are in pbuf0..3 before the
+   push starts anyway; present them once with `m_line`, `m_wline` = pbuf1..3, and take one ack (the island acks a
+   line store with its fourth piece): four handshakes of ~4 clocks become one presentation and four pushes in
+   consecutive clocks.
+4. **`sdram_ctrl.v`: burst writes, a line in two slots.** The mode register's write-burst-length bit (bit 9, "single
+   location") goes to 0: writes burst four words like the reads. A single write presents its word (or its two halves
+   as burst words 0 and 1 - no second CAS) and masks the rest of the burst with DQM = 11 at states 4..8; a line
+   write is two slots of ACTIVE + WRITE with auto precharge + four words each, as the line read is two slots, the
+   acknowledge at the second slot's WRITE. Timing at 56.75 MHz (17.6 ns a clock, the IS42S16320F-7): a masked or
+   full burst's last word is sampled at state 9.5, tWR 2 clocks and tRP 15 ns end at state 15.5, the next slot's
+   ACTIVE is sampled at 17.5. The chipset slot (mac_sdram's writer) and the dm port's single writes mask the same way.
+   Proof: a new chip-level bench, `CORE/sim/mac/sdram_chip.sv` (a 4-bank 16-bit SDRAM that decodes the command
+   bus at its clock and checks tRCD, tRP, tRAS, tRC, tWR, tRFC, the burst and the DQM latencies, keeping the data)
+   + `tb_sdram_ctrl.sv` driving the REAL controller's fp, dm and chipset ports against a reference array - the
+   first bench of sdram_ctrl.v itself (the island benches model the port behaviourally; their models take the line
+   write as two slots too).
+The free-running slots (5b) and the open row (5c) come after these on the same bench. Measured on `run_lat.sh`
+(whose runner now compiles `esp_model.sv`, and takes a fresh snapshot with `FRESH=1`) and `pipe4c.s`.
+
+**First results (evening):** `tb_l2` passes with the pipeline cases (four stores in four clocks, a crossing store
+with a store behind it, byte and word stores back to back). `tb_sdram_ctrl` - the controller against the chip
+model - 840 checks, no data error, no timing violation (masked single writes, lines in two slots, the dm port's and
+the chipset's writers, 214 refreshes between them); on the way the model had its read latency one clock late and
+its read-valid flag cleared by a leftover branch (both the model's, not the controller's). `run_lat.sh` on the
+island with the L2 pipeline, the piece coalescing and the push as a line (the fresh baseline = round 2's numbers):
+
+| window | before | lat3 |
+|---|---|---|
+| 1..6 loads, code, MOVE16 strided / L2 sources | 12.5 / 37.6 / 24.9 / 25.0 / 18.1 | unchanged |
+| 7 MOVE16, strided SDRAM source | 49.8 | 49.1 |
+| 8 MOVE16, L2 source (the four destination writes were the floor) | 25.35 | **16.09** |
+| 9 MOVE16 sequential, cold | 43.9 | **29.7** |
+
+(the proposal said warm ~14, cold ~28). The battery and the elab check run next.
+
+**Two holes the battery found (18:05, both fixed before the build):** (1) `tb_funimp_isl` tripped the L2's own
+check "an allocation while a store to the same index is between its tag read and its write": the prefetch's
+allocation is decided in clock t and writes the tag in t+1, and a store pushed in that same clock t is presented
+to the L2 in t+1 - with the pipeline the store's tag read is in t+1 too, on the other port, and returns the OLD
+tag, so the store's bytes miss the new line and the L2 holds a stale line (before the pipeline the store's tag
+read came a clock later and saw the new tag; the check's old condition, `s_st != 0`, did not even fire for that
+clock). Now `pf_alloc` is not decided in a clock that pushes a store (`!(n_go && n_write && !n_board)`). (2) The
+stale battery's caches-off program timed out at its first marker: the walker and the fill have priority over
+the master's request in the queue, so a table walk (or an instruction fill) could be pushed between two pieces of a
+line store, and the bus side would coalesce the wrong four entries - the line written with a walker's words and the
+walker's read swallowed as a piece, which is a deadlock. Now `ln_busy` (a line store with pieces still to push)
+holds the walker and the fill back, and the bus side checks that the three entries behind piece 0 are its siblings
+(piece bits, the line address, pieces 1, 2, 3 in order) before it coalesces - anything else goes as a single write.
+RULE for the queue: an entry that the bus side interprets together with its neighbours must be pushed with nothing
+between them, and the bus side must verify the neighbours anyway.
+
+**Build M9-lat3-R6 (18:09-18:58, incremental from M9-morning-R6, NO_REF_SYNTH): +0.025 (hold +0.015), 88.8k LUTs
+(+750), 189 BRAM, the four known Synth 8-4767 hits, no phantom loops.** Saved with fw/. It holds the L2 pipeline, the
+piece coalescing with both fixes, the push as a line and the controller's burst writes, but NOT the handshake mark
+(made after its synthesis had read the sources): **M9-lat3b-R6** = the mark, incremental from it. The second battery
+(after the fixes): run.sh, dmastress 6/6, misalign, misalign_nc green; the stale programs green at 16 KB so far; the
+caches-off stale program `p101_mxnc` times out at the bench's 60 ms default on the OLD sources too (marker 0 there,
+marker 1 here: it is slow, not broken) - it runs with `+tmo=400` for the record. pfstress 6/6 green but its two
+push cases' worst DMA coherency wait 2201 bus clocks (77 us) against 1469 / 1678 before and 141 against 370 without
+pushes: the handshake waited for an EMPTY queue, which a push stream now keeps fed (the SDRAM drains a line in two
+slots while the pushes arrive one a clock). **dc-mark:** the CPU side records its write pointer at the done toggle
+(`c_dc_mark`), the bus side (`b_dc_mark`, registered; the toggle's three stages come later) lets the agent go once
+its read pointer has reached or passed the mark (a distance above 8 = passed: the queue holds at most 8) with the
+port idle and no pieces left to skip - the entries queued before the handshake have reached the port, which is what
+the rule (sonic-coh) needs; the wait is bounded by the queue's depth instead of the sweep.
+
+**Build M9-lat3b-R6 (19:00-19:38, incremental from M9-lat3-R6): +0.090 (hold +0.015), 88.8k LUTs, DRC clean;
+saved with fw/ = the candidate.** The pfstress run of 19:10 compiled the mark in: the no-push case's worst DMA wait
+141 -> 40 bus clocks, the push cases 2201 -> 1651 / 1962 (old 1678 / 1469): what is left is the cache's own CPUSHA
+sweep serialising the agent's lookup (C_SWEEP/C_PUSH hold the coherency request until the sweep ends) - a cache-side
+item for a later round: let the lookup in between the sweep's lines. Second battery complete: run.sh, dmastress 6/6,
+misalign, misalign_nc, pfstress 6/6, upstream 86/86, funimp 16/16, rand 4 seeds; and a third battery on the final
+sources with the mark (run.sh, dmastress 8/8 with worst DMA waits 32..48 bus clocks where they were 69..76, pfstress
+6/6, funimp 16/16, rand 4 seeds): all green, 20:44. The stale programs green at 16 KB
+except the caches-off variants (`p1_nc`, `p101_mxnc`, `p201_nc`: timeouts at marker 0/1 with the PC in the bench's
+ROM-area code, the same on the old sources - a property of those variants, never part of the recorded runs).
+
+**On the board (21:24, Steve's go): M9-lat3b-R6 boots 7.6.1 to the Finder with the disk and the remembered CD.**
+Speedometer on 7.6.1 (NOT the reference system; a 7.5.3 run follows for the real comparison): CPU 2.58, Graf 0.86,
+Disk 3.87, Math 30.43, PR 1.79; KWhet 10.29, Dhry 2.18, Towers 2.40, Quicksort 2.29, Bubble 1.98, Queens 2.01,
+Puzzle 2.47, Permute 2.09, Int. Matrix 3.21, Sieve 2.48, integer average 3.14; FPU FFT 1.03, KWhet 1.35, Matrix 1.20,
+average 1.19; B&W 0.87, 2 bit 0.74, 4 bit 1.07, 8 bit 1.80, 16 bit 2.05, Color Ave. 1.31 (the 7.5.3 reference on
+M9-esp2/morning: CPU 2.51, integer 3.10, FPU 1.18, 8 bit 1.74, 16 bit 2.03, Color Ave. 1.32).
+
+**Speedometer on 7.5.3 (21:33) = the comparison that counts, M9-lat3b-R6 against M9-morning-R6 = the REF now:** CPU
+2.51 -> 2.58, Graf 0.84, Disk 3.60, Math 30.44, PR 1.75; KWhet 10.46, Dhry 2.22, Towers 2.42, Quicksort 2.29, Bubble
+1.98, Queens 2.02, Puzzle 2.48, Permute 2.08, Int. Matrix 3.19, Sieve 2.49, integer average 3.10 -> 3.16; FPU 1.18 ->
+1.19; B&W 0.87, 2 bit 0.75, 4 bit 1.12, **8 bit 1.74 -> 1.88 (+8 %), 16 bit 2.03 -> 2.18 (+7 %)**, Color Ave. 1.32 ->
+1.36. The colour rows are the system's MOVE16 copy loop (its destination lines now two SDRAM slots instead of four),
+the CPU and integer rows the pushes. Quake demo1 not measured yet. **Committed as the lat3 round.** Next in the plan:
+5b (free-running slots) and 5c (open row) on tb_sdram_ctrl, then the second branch prediction.

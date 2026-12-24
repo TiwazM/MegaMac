@@ -50,6 +50,7 @@ entity mac_sdram is
       fp_addr_i      : in    std_logic_vector(25 downto 2) := (others => '0');
       fp_be_i        : in    std_logic_vector(3 downto 0) := (others => '0');
       fp_data_i      : in    std_logic_vector(31 downto 0) := (others => '0');
+      fp_wline_i     : in    std_logic_vector(95 downto 0) := (others => '0');   -- (lat3) a line write's longwords 1..3
       fp_data_o      : out   std_logic_vector(127 downto 0);
       fp_ack_o       : out   std_logic;
 
@@ -150,6 +151,7 @@ architecture synthesis of mac_sdram is
          fpAddr         : in    std_logic_vector(25 downto 2);
          fpBE           : in    std_logic_vector(3 downto 0);
          fpWR           : in    std_logic_vector(31 downto 0);
+         fpWL           : in    std_logic_vector(95 downto 0);
          fpRD           : out   std_logic_vector(127 downto 0);
          fpAck          : out   std_logic;
          dmReq          : in    std_logic;
@@ -453,6 +455,7 @@ begin
          fpAddr         => fp_addr_i,
          fpBE           => fp_be_i,
          fpWR           => fp_data_i,
+         fpWL           => fp_wline_i,
          fpRD           => fp_data_o,
          fpAck          => fp_ack_o,
          dmReq          => dm_req_i,

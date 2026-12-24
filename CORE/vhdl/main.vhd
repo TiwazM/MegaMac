@@ -52,6 +52,7 @@ entity main is
       fp_be_o                 : out std_logic_vector(3 downto 0);
       fp_data_o               : out std_logic_vector(31 downto 0);
       fp_data_i               : in  std_logic_vector(127 downto 0);
+      fp_wline_o              : out std_logic_vector(95 downto 0);   -- (lat3) a line write's longwords 1..3
       fp_ack_i                : in  std_logic;
       fpv_req_o               : out std_logic;                     -- M5: the VRAM's own fast-port toggle (mac_vramfp.vhd)
       fpv_ack_i               : in  std_logic := '0';
@@ -268,6 +269,7 @@ architecture synthesis of main is
          fp_addr      : out std_logic_vector(25 downto 2);
          fp_be        : out std_logic_vector(3 downto 0);
          fp_wdata     : out std_logic_vector(31 downto 0);
+         fp_wline     : out std_logic_vector(95 downto 0);   -- (lat3) a line write's longwords 1..3
          fp_rdata     : in  std_logic_vector(127 downto 0);
          fp_ack       : in  std_logic;
          fpv_req      : out std_logic;
@@ -455,6 +457,7 @@ begin
          fp_addr      => fp_addr_o,
          fp_be        => fp_be_o,
          fp_wdata     => fp_data_o,
+         fp_wline     => fp_wline_o,
          fp_rdata     => fp_data_i,
          fp_ack       => fp_ack_i,
          fpv_req      => fpv_req_o,

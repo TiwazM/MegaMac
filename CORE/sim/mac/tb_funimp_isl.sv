@@ -15,7 +15,7 @@ module tb_funimp_isl;
 	reg nreset = 0;
 
 	wire [31:0] addr_out; wire [15:0] data_write; wire nwr, nuds, nlds, longword; wire [1:0] busstate;
-	wire        fp_req, fp_we, fp_line, fp_walk; wire [25:2] fp_addr; wire [3:0] fp_be; wire [31:0] fp_wdata;
+	wire        fp_req, fp_we, fp_line, fp_walk; wire [25:2] fp_addr; wire [3:0] fp_be; wire [31:0] fp_wdata; wire [95:0] fp_wline;
 	wire [127:0] fp_rdata; wire fp_ack;
 	wire        fpv_req, fpv_wr; wire [31:0] l2_hits, cacr_out, vbr_out, dbg_pc;
 	wire        nresetout, dbg_halted, cache_maint, ids_rdy, mac_overlay; wire [1:0] ids_cons;
@@ -56,7 +56,7 @@ module tb_funimp_isl;
 		.fp_addr(fp_addr), .fp_be(fp_be), .fp_wdata(fp_wdata),
 		.fpv_req(fpv_req), .fpv_ack(fpv_req), .fpv_rdata(32'd0), .fpv_rline(128'd0),
 		.fpv_wr(fpv_wr), .fpv_wfull(1'b0),
-		.fp_rdata(fp_rdata), .fp_ack(fp_ack),
+		.fp_rdata(fp_rdata), .fp_ack(fp_ack), .fp_wline(fp_wline),
 		.ide_win(9'd0), .ids_rdy(ids_rdy), .ids_we(1'b0), .ids_data(16'd0), .ids_last(1'b0), .ids_cons(ids_cons),
 		.nresetout(nresetout), .cacr_out(cacr_out), .vbr_out(vbr_out), .dbg_pc(dbg_pc), .dbg_halted(dbg_halted),
 		.cache_maint(cache_maint)
@@ -64,14 +64,14 @@ module tb_funimp_isl;
 
 	// the SDRAM (as tb_move16.sv)
 	reg  [3:0] st = 0, rcnt = 0;
-	reg        p_req = 0, p_we, p_line; reg [25:2] p_addr; reg [3:0] p_be; reg [31:0] p_wr;
+	reg        p_req = 0, p_we, p_line; reg [25:2] p_addr; reg [3:0] p_be; reg [31:0] p_wr; reg [95:0] p_wl;
 	reg        ack_r = 0; assign fp_ack = ack_r;
 	reg        slot = 0, slot_we, slot_two, second = 0;
 	reg [127:0] rd_r; assign fp_rdata = rd_r;
 	wire       p_pend = p_req ^ ack_r;
 	always @(posedge sysclk) begin
 		st <= st + 1'd1;
-		p_req <= fp_req; p_we <= fp_we; p_line <= fp_line; p_addr <= fp_addr; p_be <= fp_be; p_wr <= fp_wdata;
+		p_req <= fp_req; p_we <= fp_we; p_line <= fp_line; p_addr <= fp_addr; p_be <= fp_be; p_wr <= fp_wdata; p_wl <= fp_wline;
 		if (st == 0) begin
 			if (!slot) begin
 				if (&rcnt) rcnt <= 0;
@@ -82,19 +82,25 @@ module tb_funimp_isl;
 			end
 			else if (second) slot <= 1;
 		end
-		if (slot && slot_we && st == 2 && !slot_two) begin
+		// (lat3, 2026-12-24) sdram_ctrl's burst writes: a single write is acknowledged at its CAS (state 2),
+		// a line write (p_line) is two slots - longwords 0, 1 in the first, 2, 3 in the second, acknowledged
+		// at the second's CAS
+		if (slot && slot_we && !p_line && st == 2) begin
 			slot <= 0; ack_r <= ~ack_r;
 			if (p_be[3]) mem[p_addr][31:24] <= p_wr[31:24];
 			if (p_be[2]) mem[p_addr][23:16] <= p_wr[23:16];
 			if (p_be[1]) mem[p_addr][15:8]  <= p_wr[15:8];
 			if (p_be[0]) mem[p_addr][7:0]   <= p_wr[7:0];
 		end
-		if (slot && slot_we && st == 4 && slot_two) begin   // (per byte, as sdram_ctrl's dqm: a word at 1 mod 4 is be 0110)
-			slot <= 0; ack_r <= ~ack_r;
-			if (p_be[3]) mem[p_addr][31:24] <= p_wr[31:24];
-			if (p_be[2]) mem[p_addr][23:16] <= p_wr[23:16];
-			if (p_be[1]) mem[p_addr][15:8]  <= p_wr[15:8];
-			if (p_be[0]) mem[p_addr][7:0]   <= p_wr[7:0];
+		if (slot && slot_we && p_line && st == 2) begin
+			if (!second) begin
+				second <= 1; slot <= 0;
+				mem[{p_addr[25:4], 2'b00}] <= p_wr; mem[{p_addr[25:4], 2'b01}] <= p_wl[95:64];
+			end
+			else begin
+				second <= 0; slot <= 0; ack_r <= ~ack_r;
+				mem[{p_addr[25:4], 2'b10}] <= p_wl[63:32]; mem[{p_addr[25:4], 2'b11}] <= p_wl[31:0];
+			end
 		end
 		if (slot && !slot_we && st == 15) begin
 			if (p_line && !second) second <= 1;

@@ -28,8 +28,13 @@
 // address), as sdram_ctrl's fp port delivers it; a store's bytes are       //
 // right-aligned by size in s_wdata, the first byte the most significant.   //
 // A store that crosses a line (a long at offset 13..15, a word at 15)      //
-// updates both lines, one after the other; s_rdy holds the island back    //
-// while a store is in work (2 clocks, 4 when it crosses).                  //
+// updates both lines, one after the other. Stores are a two-stage pipeline //
+// since 2026-12-24 (lat3): the tag of a store is read in the clock it is   //
+// presented, its lanes are written in the next while the next store's tag  //
+// is read - one store a clock; a crossing store takes one clock more and   //
+// drops s_rdy in the clock it is presented. s_quiet says no store is in    //
+// flight (a lookup or an allocation in a store's write clock would read    //
+// or write around it).                                                     //
 //                                                                          //
 // Ports: tag and data RAMs are ap040_dpram (true dual port). Port A:       //
 // lookups and allocations (the island never raises both in one clock);    //
@@ -58,6 +63,9 @@ module ap040_l2 #(
 	input       [1:0]  s_size,                  // AP040_SZ_B/W/L
 	input      [31:0]  s_wdata,                 // right-aligned by size
 	output             s_rdy,
+	// MegaMac 2026-12-24 (lat3, a store a clock): no store in flight - the island's lookups and
+	// allocations wait for it (s_rdy stays high through a stream of stores now)
+	output             s_quiet,
 	// MegaMac 2026-10-28 (sonic): an invalidation - a DMA write hit this line (the tag at
 	// its index is cleared, no compare); taken through port B between stores, s_rdy is
 	// low while one waits, so no lookup starts on a line about to go
@@ -121,12 +129,16 @@ assign l_hit  = l_p1 && sweep_done && ta_q[TW] && (ta_q[TW-1:0] == l_tag1);
 assign l_data = da_q;
 
 // ---------------------------------------------------------------- stores (port B) and the sweep
-reg   [2:0]  s_st;                              // 0 idle, 1 tag read, 2 line 1, 3 tag read, 4 line 2
-reg  [31:0]  sa;
-reg  [31:0]  sd;
-reg   [2:0]  sn;                                // bytes
+// (lat3, 2026-12-24) the pipeline: w_* = the store in its write clock (its tag read a clock
+// ago on port B, tb_q now); a crossing store comes round once more for its second line (w_sec)
+reg          w_v;                               // a store writes its lanes in this clock
+reg  [31:0]  w_addr;
+reg  [31:0]  w_data;
+reg   [2:0]  w_n;                               // bytes
+reg          w_cross;                           // it crosses into the next line (not yet done)
+reg          w_sec;                             // this clock writes the second line
 wire  [2:0]  s_bytes = (s_size == `AP040_SZ_B) ? 3'd1 : (s_size == `AP040_SZ_W) ? 3'd2 : 3'd4;
-wire         s_cross = ({1'b0, sa[3:0]} + {2'b0, sn}) > 5'd16;
+wire         s_cross_in = ({1'b0, s_addr[3:0]} + {2'b0, s_bytes}) > 5'd16;
 reg          i_pend;                            // an invalidation waits for port B
 reg  [IDX-1:0] i_idx;
 // (sonic-coh, 2026-10-28) The island decides on a store with s_rdy of one clock and
@@ -142,11 +154,17 @@ reg  [IDX-1:0] i_idx;
 // which a real block RAM leaves undefined - a valid entry with a mixed tag would answer for
 // an address nobody ever filled. A simulator hides it (the last write wins). The invalidation
 // now waits a clock and then clears the index: the new line is lost, which is always safe.)
-wire         i_go = i_pend && (s_st == 3'd0) && !sw_run && !s_we && !a_we;
-assign s_rdy = (s_st == 3'd0) && sweep_done && !i_pend && !i_we;
+// (lat3) port B's tag read belongs to a presented store (s_we) or to a crossing store's second
+// line (w_v && w_cross && !w_sec); the invalidation's tag write takes any other clock.
+wire         w_more = w_v && w_cross && !w_sec;   // the second line's tag read is in this clock
+wire         i_go = i_pend && !s_we && !w_more && !sw_run && !a_we;
+// s_rdy: a store presented in the NEXT clock will be taken - port B's tag read is free then
+// unless the store presented now crosses (its second line reads the tag next clock)
+assign s_rdy   = sweep_done && !i_pend && !i_we && !(s_we && s_cross_in);
+assign s_quiet = !s_we && !w_v;
 
 // the lanes a store writes, and their bytes: byte j (0 = the first) of the operand to
-// lane sa[3:0] + j; the lanes past 15 belong to the next line (second = 1)
+// lane w_addr[3:0] + j; the lanes past 15 belong to the next line (w_sec = 1)
 integer j;
 reg  [15:0]  m_lanes;
 reg [127:0]  m_bytes;
@@ -156,10 +174,10 @@ always @(*) begin
 	m_lanes = 16'd0;
 	m_bytes = 128'd0;
 	for (j = 0; j < 4; j = j + 1) begin
-		if (j < sn) begin
-			m_lane = {1'b0, sa[3:0]} + j[4:0];
-			m_byte = sd[8*(sn - 1 - j) +: 8];
-			if (s_st == 3'd4) m_lane = m_lane - 5'd16;    // the second line's lanes
+		if (j < w_n) begin
+			m_lane = {1'b0, w_addr[3:0]} + j[4:0];
+			m_byte = w_data[8*(w_n - 1 - j) +: 8];
+			if (w_sec) m_lane = m_lane - 5'd16;    // the second line's lanes
 			if (m_lane < 5'd16) begin
 				m_lanes[m_lane[3:0]] = 1'b1;
 				m_bytes[127 - 8*m_lane[3:0] -: 8] = m_byte;
@@ -168,14 +186,16 @@ always @(*) begin
 	end
 end
 
-wire [31:4]    sa2       = sa[31:4] + 1'b1;         // the next line (a crossing store)
-wire [IDX-1:0] s_idx2    = sa2[4+IDX-1:4];
-wire           s_tag_hit = tb_q[TW] && (tb_q[TW-1:0] == (s_st == 3'd4 ? sa2[31:4+IDX] : sa[31:4+IDX]));
+wire [31:4]    wa2       = w_addr[31:4] + 1'b1;     // the next line (a crossing store)
+wire [IDX-1:0] w_idx     = w_addr[4+IDX-1:4];
+wire [IDX-1:0] w_idx2    = wa2[4+IDX-1:4];
+wire [IDX-1:0] w_widx    = w_sec ? w_idx2 : w_idx;   // the line written in this clock
+wire           w_tag_hit = tb_q[TW] && (tb_q[TW-1:0] == (w_sec ? wa2[31:4+IDX] : w_addr[31:4+IDX]));
 
 always @(*) begin
-	db_addr = (s_st == 3'd4) ? s_idx2 : sa[4+IDX-1:4];
+	db_addr = w_widx;
 	db_d    = m_bytes;
-	db_we   = ((s_st == 3'd2 || s_st == 3'd4) && s_tag_hit) ? m_lanes : 16'd0;
+	db_we   = (w_v && w_tag_hit) ? m_lanes : 16'd0;
 	if (sw_run) begin
 		tb_addr = sw_cnt[IDX-1:0];
 		tb_we   = 1'b1;
@@ -185,7 +205,7 @@ always @(*) begin
 		tb_we   = 1'b1;
 		tb_d    = {(TW+1){1'b0}};
 	end else begin
-		tb_addr = (s_st == 3'd3 || s_st == 3'd4) ? s_idx2 : sa[4+IDX-1:4];
+		tb_addr = w_more ? w_idx2 : s_addr[4+IDX-1:4];   // the second line's tag, else the presented store's
 		tb_we   = 1'b0;
 		tb_d    = {(TW+1){1'b0}};
 	end
@@ -196,7 +216,9 @@ always @(posedge clk) begin
 		sw_run     <= 1'b1;
 		sw_cnt     <= {(IDX+1){1'b0}};
 		sweep_done <= 1'b0;
-		s_st       <= 3'd0;
+		w_v        <= 1'b0;
+		w_cross    <= 1'b0;
+		w_sec      <= 1'b0;
 		i_pend     <= 1'b0;
 	end else begin
 		if (i_we) begin                         // (at most one in flight: the island spaces them)
@@ -210,19 +232,22 @@ always @(posedge clk) begin
 				sweep_done <= 1'b1;
 			end
 		end
-		case (s_st)
-			3'd0: if (s_we) begin                  // (decided on s_rdy a clock ago: always taken)
-				sa   <= s_addr;
-				sd   <= s_wdata;
-				sn   <= s_bytes;
-				s_st <= 3'd1;
-			end
-			3'd1: s_st <= 3'd2;                    // the tag of line 1 is read
-			3'd2: s_st <= s_cross ? 3'd3 : 3'd0;   // line 1 updated (if here)
-			3'd3: s_st <= 3'd4;                    // the tag of line 2
-			3'd4: s_st <= 3'd0;                    // line 2 updated
-			default: s_st <= 3'd0;
-		endcase
+		// the pipeline: a crossing store's second line first, else the presented store
+		if (w_more) begin
+			w_sec <= 1'b1;                          // w_v, w_addr, w_data, w_n stay
+		end
+		else if (s_we) begin                        // (decided on s_rdy a clock ago: always taken)
+			w_v     <= 1'b1;
+			w_addr  <= s_addr;
+			w_data  <= s_wdata;
+			w_n     <= s_bytes;
+			w_cross <= s_cross_in;
+			w_sec   <= 1'b0;
+		end
+		else begin
+			w_v     <= 1'b0;
+			w_sec   <= 1'b0;
+		end
 	end
 end
 
@@ -236,9 +261,9 @@ always @(posedge clk) if (nreset && sweep_done && a_we && chk_n < 8) begin
 		chk_n = chk_n + 1;
 		$display("FAIL: ap040_l2 - an allocation (%h0) and an invalidation write the tag of index %h in one clock", a_addr[31:4], ta_addr);
 	end
-	if (s_st != 3'd0 && ta_addr == ((s_st == 3'd3 || s_st == 3'd4) ? s_idx2 : sa[4+IDX-1:4])) begin
+	if ((s_we && ta_addr == s_addr[4+IDX-1:4]) || (w_v && ta_addr == w_widx)) begin
 		chk_n = chk_n + 1;
-		$display("FAIL: ap040_l2 - an allocation (%h0) while a store to %h is between its tag read and its write (s_st %0d) on that index", a_addr[31:4], sa, s_st);
+		$display("FAIL: ap040_l2 - an allocation (%h0) while a store to %h is between its tag read and its write on that index", a_addr[31:4], s_we ? s_addr : w_addr);
 	end
 end
 // synthesis translate_on

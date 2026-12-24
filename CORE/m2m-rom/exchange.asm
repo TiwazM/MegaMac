@@ -1808,8 +1808,8 @@ _EXTC_RET       MOVE    @SP++, R7
                 RET
 
 ; ---------------------------------------------------------------- the tables
-EXC_VOLNAME     .DW     0x104D, 0x6567, 0x614D, 0x6163, 0x2045, 0x7863, 0x6861, 0x6E67  ; "MegaMac Exchange" (16)
-                .DW     0x6500, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000
+EXC_VOLNAME     .DW     0x0D4D, 0x6567, 0x614D, 0x6163, 0x2049, 0x6E62, 0x6F78, 0x0000  ; "MegaMac Inbox" (13; Steve 2026-12-24)
+                .DW     0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000
 EXC_MDAYS       .DW     0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
 ; the extension table: 3 words the extension (upper case, packed, zero padded), 4 words
 ; type + creator; a zero word ends it (hfsgen.py EXT_TABLE, the same entries)

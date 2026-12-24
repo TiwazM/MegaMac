@@ -9089,3 +9089,22 @@ That is the next piece (Mac-side, Retro68). M9-exchmenu-R6 + fw/patched.bit = th
 **Steve (01:15): skip the live toggle - the volume mounts always; changing the folder means the card comes out, so
 a restart happens anyway. The menu line stays as built (on by default, effective at a restart); the extension's
 second drive on ID 4 is parked with the write-back.**
+
+### 2026-12-24 (01:25): the menu line comes out; the volume is an inbox
+
+Steve: the line in the help menu would only confuse (its effect shows at a restart), so it comes out again -
+config.vhd back to 34 items, the C_MENU_* indexes back, the toggle code and the two stubs out of the firmware
+(fixed ROM 32722, HEAP 0xC3E2), the state bits of all four targets STAY in the core (mac_scsi's 12-bit word).
+The settings file resets once more (the hash is the 34-item one again). And no write-back: the volume is an
+INBOX (card -> Mac); the Mac's way out is FTP (Retro FTP Server) or the SD tool application. The outbox idea
+(a writable HFS image exported into a card folder at restart) is noted here in case it is ever wanted; the live
+HFS-to-FAT translation is not. Build M9-exchin-R6 next, incremental from M9-exchmenu-R6.
+**Renamed (01:35, Steve): the folder is `/megamac/inbox`, the volume "MegaMac Inbox" (the code keeps "exchange"); README
+got the user paragraph (read-only, one way, the limits, FTP / the SD tool for the other direction). Build M9-exchin-R6
+(the menu line out, the name in, the state bits kept) started 01:33 from M9-exchmenu-R6; the bench passes with the name.**
+**Build M9-exchin-R6 (01:38): incremental from M9-exchmenu-R6, 30 min, +0.055 (hold +0.015), 88.0k LUTs, 189 BRAM,
+fixed ROM 32723. Saved with fw/. Not on the board (ask first); the card's folder has to be `/megamac/inbox` now.**
+**M9-exchin-R6 on the board (01:55): "MegaMac Inbox" with the folder's files after a core restart = the REF.** The
+first boot found no `/megamac/inbox` (the folder was still "exchange"); after the rename a Finder restart and the
+short reset did nothing - the inbox is built by the firmware at ITS start (and after a Disk:/Floppy: mount), so the
+re-read needs the long reset press or a power cycle; README says so now.

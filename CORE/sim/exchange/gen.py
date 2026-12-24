@@ -80,21 +80,21 @@ def main():
     img = os.path.join(out, 'sd.img')
     make_image(img, spc, 64)
     part = '%s@@%d' % (img, PART_LBA * 512)
-    run('mmd', '-i', part, '::/megamac'); run('mmd', '-i', part, '::/megamac/exchange')
+    run('mmd', '-i', part, '::/megamac'); run('mmd', '-i', part, '::/megamac/inbox')
     # root files in name order, then each folder (name order) with its files: the FAT
     # directory order is the copy order, and hfsgen walks the folder the same way
     for name in sorted(n for n, s in files):
-        run('mcopy', '-m', '-i', part, os.path.join(t, name), '::/megamac/exchange/' + name)
+        run('mcopy', '-m', '-i', part, os.path.join(t, name), '::/megamac/inbox/' + name)
     for d in sorted(('Games', 'Docs')):
-        run('mmd', '-i', part, '::/megamac/exchange/' + d)
+        run('mmd', '-i', part, '::/megamac/inbox/' + d)
         for name in sorted(os.listdir(os.path.join(t, d))):
-            run('mcopy', '-m', '-i', part, os.path.join(t, d, name), '::/megamac/exchange/%s/%s' % (d, name))
+            run('mcopy', '-m', '-i', part, os.path.join(t, d, name), '::/megamac/inbox/%s/%s' % (d, name))
     # mmd stamps the folders with the current time and mtools cannot set it: patch the two
     # directory entries on the image to the files' time (the FAT fields, local time)
-    patch_dir_times(img, PART_LBA * 512, ['MEGAMAC', 'EXCHANGE'], ['GAMES', 'DOCS'], time.localtime(mt))
+    patch_dir_times(img, PART_LBA * 512, ['MEGAMAC', 'INBOX'], ['GAMES', 'DOCS'], time.localtime(mt))
     here = os.path.dirname(os.path.abspath(__file__))
     hfsgen = os.path.join(here, '..', '..', 'tools', 'hfsgen.py')
-    subprocess.run([sys.executable, hfsgen, t, '-o', os.path.join(out, 'expected.hfs'), '-n', 'MegaMac Exchange',
+    subprocess.run([sys.executable, hfsgen, t, '-o', os.path.join(out, 'expected.hfs'), '-n', 'MegaMac Inbox',
                     '--meta-only', '--alblk', str(cl), '--now', str(NOW_MAC), '-m', os.path.join(out, 'expected.map'), '-v'], check=True)
 
 if __name__ == '__main__':

@@ -226,7 +226,7 @@ T_PS_L          MOVE    @R2++, R8
 
 T_S_HELLO       .ASCII_W "EXCHANGE HARNESS\n"
 T_S_ERR         .ASCII_W "RESULT: ERROR "
-T_S_PATH        .ASCII_W "/megamac/exchange"
+T_S_PATH        .ASCII_W "/megamac/inbox"
 T_S_LAYOUT      .ASCII_W "LAYOUT "
 T_S_SEC         .ASCII_W "S "
 T_S_T           .ASCII_W "T "

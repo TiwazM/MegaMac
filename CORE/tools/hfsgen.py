@@ -394,7 +394,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('folder')
     ap.add_argument('-o', '--out', default=None)
-    ap.add_argument('-n', '--name', default='Exchange')
+    ap.add_argument('-n', '--name', default='MegaMac Inbox')
     ap.add_argument('-m', '--map', default=None)
     ap.add_argument('--meta-only', action='store_true')
     ap.add_argument('-v', '--verbose', action='store_true')

@@ -9168,9 +9168,10 @@ was not the save path (the file held the key through the night's menu closes, or
 case is the interrupted load / the settings file reset at exchin's first boot, and the logging now tells the next time.
 Close Menu sits in the column of the lines above it (HDMI capture `~/Desktop/megamac/menu-morning.png`). A/UX 3.1 boots
 from aux.img with the inbox mounted - "MegaMac Inbox" on A/UX's desktop, the kernel's PCs then the idle loop at $548DC
-within two minutes, `scr=0018` with frames arriving (`boot-morning.png`): the write sink holds. Still to see: the LED
-blinking (Steve's eye during a transfer) and a Finder eject of a floppy under Mac OS (the firmware's `MOUNT: unit
-ejected by the Macintosh: 2` and the line's `<Load>`).
+within two minutes, `scr=0018` with frames arriving (`boot-morning.png`): the write sink holds. The LED's blink
+looks right to Steve so far. **15:56, Mac OS 7.6.1 booted from the menu:** a Finder eject of the CD printed
+`MOUNT: unit ejected by the Macintosh: 0001` and the menu line went to `<Load>` ("works") - the last check of the
+round, the floppy being the same code per unit.
 
 **A/UX's screen depth (afternoon):** A/UX had come up in 256 greys after restarts where 256 colours had been set.
 Facts: A/UX's Monitors panel never writes the PRAM (two `pramdump.py` readings, greys and colours, byte-identical;

@@ -918,7 +918,7 @@ verbatim so upstream merges stay easy:
   closed - **M2M exception 30 `optm-active`** (`options.asm` HELP_MENU sets/clears `OPTM_ACTIVE` in shell_vars.asm around
   the menu run); DISK_AUTO logs "MOUNT: cannot open". **M9-morning-R6 (+0.055) on the board 2026-12-24 15:18 = the REF:
   the remembered `disk aux.img` came back after the load, Close Menu aligned, A/UX boots with the inbox on its desktop;
-  the LED blink and a Finder floppy eject under Mac OS not yet seen.** History: fantasy-mac.md "2026-12-24".
+  a Finder eject of the CD under 7.6.1 reached the menu (`<Load>`, the log line); the LED blink looks right.** History: fantasy-mac.md "2026-12-24".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

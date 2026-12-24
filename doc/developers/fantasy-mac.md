@@ -9206,3 +9206,11 @@ reload. **Board 16:30 (fw/patched.bit):** a CD mounted from the browser, trashed
 the help menu), another mounted - the fatal is gone. **16:14: the Disk: switch to 7.6.1 and a reload of the bitstream came back in
 7.6.1 with the remembered CD (the inbox report's disk extents 0045 -> 001C): the note is saved again. Fix
 board-confirmed for all three symptoms; fw/patched.bit on M9-morning-R6 = the REF's firmware.**
+
+**Transmit retest (16:40):** the REF carries the retired-PC ring and the freeze trigger (`pcring.py` reads sane PCs
+on it; both went into mac_trace before the exchin build), so no core change: `HFE000000FE000000` armed on the running
+board. Steve trashed Transmit's folder and preferences, reinstalled, had iCab up on amiga-news first (EtherTalk and
+the browser configured, unlike the 23rd's tries): the application shows Purchase / Enter Serial, but the first-launch
+registration window of the first install does NOT come back (its gate is elsewhere - another preferences file, or
+Internet Config), and Enter Serial from the menu thanked him with no hang. Decision (Steve): parked like the idle
+hang until something reproduces it; the trigger stays armed.

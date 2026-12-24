@@ -9214,3 +9214,9 @@ the browser configured, unlike the 23rd's tries): the application shows Purchase
 registration window of the first install does NOT come back (its gate is elsewhere - another preferences file, or
 Internet Config), and Enter Serial from the menu thanked him with no hang. Decision (Steve): parked like the idle
 hang until something reproduces it; the trigger stays armed.
+
+**The plan from here (Steve, 2026-12-24 16:50):** four speed items, then the 0.5 release: (1) the clock - 45 MHz,
+the band being the data ATC's RAM-to-issue path; (2) the L2 - a store a clock and a line store, a MOVE16 line write
+as two SDRAM slots, free-running slots, open row (the latency round 1 proposal's items 4, 5a, 5b, 5c); (3) a second
+outstanding branch prediction, so a tight loop's branch is predicted every turn; (4) Quake - the span drawer and
+the doubled scan-out register (built in M9-pf-R6, untested), then the board numbers. Then v0.5 from that REF.

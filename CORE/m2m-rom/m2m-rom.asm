@@ -93,6 +93,10 @@ EXC_RDSEC       RSUB    FAR_CALL, 1             ; one of its metadata sectors (A
                 .DW     BANK_EXCH, B5_EXC_RDSEC
 EXC_SHOW        RSUB    FAR_CALL, 1             ; 'X': that sector as hex over the UART
                 .DW     BANK_EXCH, B5_EXC_SHOW
+EXC_UNMOUNT     RSUB    FAR_CALL, 1             ; the target goes (the menu's Exchange off, 2026-12-24)
+                .DW     BANK_EXCH, B5_EXC_UNMOUNT
+EXC_ENABLED     RSUB    FAR_CALL, 1             ; R8 = the menu's Exchange setting (1 on)
+                .DW     BANK_EXCH, B5_EXC_ENABLED
 
 FLOP_EJECT      INCRB
                 MOVE    FLP_ON, R0
@@ -1525,7 +1529,16 @@ PRAM_STR_CLOCK  .ASCII_W "PRAM: clock valid "
 ; OSM_SEL_POST: a menu selection (R8 = group, R9 = item); the "Debug: CPU trace"
 ; line opens the trace page. R8 = R9 = 0: OK
 OSM_SEL_POST    INCRB
-                CMP     MAC_OPTM_G_TRACE, R8
+                CMP     MAC_OPTM_G_EXCH, R8     ; the Exchange toggle (2026-12-24): on = mount,
+                RBRA    _OSP_NX, !Z             ; off = the target goes (the Finder drops the volume)
+                RSUB    EXC_ENABLED, 1
+                CMP     0, R8
+                RBRA    _OSP_UNM, Z
+                RSUB    EXC_MOUNT, 1
+                RBRA    _OSP_RET, 1
+_OSP_UNM        RSUB    EXC_UNMOUNT, 1
+                RBRA    _OSP_RET, 1
+_OSP_NX         CMP     MAC_OPTM_G_TRACE, R8
                 RBRA    _OSP_RET, !Z
                 RSUB    TRACE_PAGE, 1
 _OSP_RET        XOR     R8, R8
@@ -7984,7 +7997,10 @@ _EM_OFF1        MOVE    EXC_ON, R0              ; the previous extents off the m
                 MOVE    MAP0_N, R1              ; the count as the disk's/floppy's mount left it
                 MOVE    M2M$RAMROM_DATA, R2
                 MOVE    @R1, @R2
-_EM_OFF2        MOVE    EXC_DBG, R8             ; "EX " + the disk's extents (a serial report of
+_EM_OFF2        RSUB    B5_EXC_ENABLED, 1       ; the menu's Exchange line off: no volume (2026-12-24)
+                CMP     0, R8
+                RBRA    _EM_RET, Z
+                MOVE    EXC_DBG, R8             ; "EX " + the disk's extents (a serial report of
                 SYSCALL(puts, 1)                ; every mount, 2026-12-23)
                 MOVE    DISK0_N, R0
                 MOVE    @R0, R8
@@ -8221,6 +8237,40 @@ _ES_L           MOVE    @R0++, R8
                 DECRB
                 RET
 
+; B5_EXC_UNMOUNT: the target goes (flags 0, sectors 0: the medium is gone, the Finder drops
+; the volume); the files' extents stay in unit 0's map (EXC_ON) until the next rebuild.
+; Registers kept.
+B5_EXC_UNMOUNT  INCRB
+                MOVE    R8, @--SP
+                MOVE    3, R8
+                RSUB    SCSI_UNIT, 1
+                MOVE    0, @R8++                ; flags: not present
+                MOVE    0, @R8++                ; sectors 0
+                MOVE    0, @R8
+                MOVE    EXC_PRESENT, R0
+                MOVE    0, @R0
+                MOVE    @SP++, R8
+                DECRB
+                RET
+
+; B5_EXC_ENABLED: R8 = 1 when the menu's Exchange line is on (M2M$CFM_DATA bit
+; MAC_OSM_EXCHANGE, the settings file's state), else 0. Other registers kept.
+B5_EXC_ENABLED  INCRB
+                MOVE    M2M$CFM_ADDR, R0        ; bank 0 = items 0..15
+                MOVE    0, @R0
+                MOVE    M2M$CFM_DATA, R0
+                MOVE    @R0, R1
+                MOVE    1, R2
+                MOVE    MAC_OSM_EXCHANGE, R3
+                AND     0xFFFD, SR
+                SHL     R3, R2
+                XOR     R8, R8                  ; (the clear first: XOR sets Z too - it ate the
+                AND     R2, R1                  ; test's result on the first board run, 00:55)
+                RBRA    _EE_R, Z
+                MOVE    1, R8
+_EE_R           DECRB
+                RET
+
 ; B5_EXC_RDSEC: the volume sector AS_EXCBLK into the IDE buffer (window 0 of the IDE device
 ; selected by the ATA server)
 B5_EXC_RDSEC    INCRB
@@ -8408,10 +8458,10 @@ SHR_RNOBJ       .BLOCK 8                        ; RENAME: the object
 ; + 1 = 503, plus (vdrives 0 + submenus 2 + manual ROMs 3 + 1) x (OPTM_DX + 2 =
 ; 25) = 150: 653, rounded up to the next 32 = 672 (M5: the Monitor submenu;
 ; M4: 491 -> 512 with the Disk:/CD: lines).
-MENU_HEAP_SIZE  .EQU 768                        ; 34 items, 4 manual loads (Floppy:, 2026-11-07): demand 756 (33 items: 716)
+MENU_HEAP_SIZE  .EQU 800                        ; 35 items, 4 manual loads (Exchange, 2026-12-24): demand 770 (34 items: 756)
 
 #ifndef RELEASE
-HEAP_SIZE       .EQU 3744                       ; 7168 - 768 - 1152 - 32 - 192 - 1280 (the exchange volume's table at EXC_MAX 16 + its sector buffer, 2026-12-23)
+HEAP_SIZE       .EQU 3712                       ; 7168 - 800 - 1152 - 32 - 192 - 1280 (the exchange volume's table at EXC_MAX 16 + its sector buffer, 2026-12-23)
 HEAP            .BLOCK 1
 #else
 ; The combined total (MENU_HEAP_SIZE + HEAP_SIZE) must leave STACK_SIZE words
@@ -8419,7 +8469,7 @@ HEAP            .BLOCK 1
 ; variables end around 0xA5xx, so 0xFED0 - 0x600 (stack) - 0xA600 = 0x58D0 =
 ; 22736 words would fit; 20480 keeps 2000 words of margin. Recheck HEAP in
 ; m2m-rom.lis whenever variables are added.
-HEAP_SIZE       .EQU 12448                      ; 20480 - 768 - 1152 - 32 - 192 - 5888 (2026-12-23: the exchange volume's table, EXC_MAX 200 x 24 words + its buffers; recheck HEAP in m2m-rom.lis)
+HEAP_SIZE       .EQU 12416                      ; 20480 - 800 - 1152 - 32 - 192 - 5888 (2026-12-23: the exchange volume's table, EXC_MAX 200 x 24 words + its buffers; recheck HEAP in m2m-rom.lis)
 HEAP            .BLOCK 1
 
 ; Megamiga: 0xFED0 since the FAT32 write layer grew the device handle

@@ -98,7 +98,7 @@ entity mac_scsi is
       -- the units' state for the firmware (2026-10-25): 1..0 the tray locked (PREVENT MEDIUM
       -- REMOVAL: the Mac holds the disc, a mount must wait for its eject), 3..2 a medium,
       -- 5..4 ejected
-      state_o        : out std_logic_vector(5 downto 0);
+      state_o        : out std_logic_vector(11 downto 0);
       -- scsi-log (2026-12-04): every command as it is decoded, for the trace ring in the DMA
       -- entries' format (mac_sonic dma_o): [69] strobe, [68] 0, [67..66] the target (0 disk,
       -- 1 CD, 2 floppy), [65..64] its block size shift (0 = 512, 2 = 2048), [63..32] $C, the
@@ -441,7 +441,10 @@ begin
       end if;
    end process p_medium;
 
-   state_o <= ejected(1 downto 0) & medium(1 downto 0) & locked(1 downto 0);
+   -- 5..0 as before (the disk and the CD: locked, medium, ejected), then the floppy's and the
+   -- exchange's (2026-12-24): 7..6 ejected(3..2), 9..8 medium(3..2), 11..10 locked(3..2)
+   state_o <= locked(3 downto 2) & medium(3 downto 2) & ejected(3 downto 2) &
+              ejected(1 downto 0) & medium(1 downto 0) & locked(1 downto 0);
 
    -- the CD's lead-out as the raw TOC gives it: minutes, seconds and frames in BCD of the
    -- frame count (2048-byte blocks + the 150 of the 2-second lead-in), counted down over a

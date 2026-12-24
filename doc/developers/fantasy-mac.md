@@ -9057,3 +9057,32 @@ files, MAP0_END lo, the count after, spc, total, alblst, catblks, nn, vsects) an
 **00:12: copying the files off the volume works and is fast (Steve) - the files' path through the engine's map
 is right too. M9-exch-R6 + fw/patched8.bit = the REF. Next: the eject question (the Finder's Put Away on a locked
 removable; a Finder eject is not seen by the firmware), write-back, a menu line, the debugging aids out of the ROM.**
+
+### 2026-12-24 (00:15): the Exchange menu line and the state bits of all four targets
+
+Steve's choice over an eject-driven remount: a menu toggle. config.vhd item 5 " Exchange" (`OPTM_G_EXCH` 12,
+single-select, on by default; OPTM_SIZE 35, OPTM_DY 15, every later C_MENU_* index +1, `C_MENU_EXCHANGE` 5; the
+menu's structure hash changes, so the settings file resets once and the remembered mounts have to be chosen
+again). Firmware: `OSM_SEL_POST` on the toggle reads the state (`B5_EXC_ENABLED`: M2M$CFM_DATA bank 0 bit
+MAC_OSM_EXCHANGE - the register reads back, qnice.vhd) and mounts (EXC_MOUNT) or takes the target away
+(`B5_EXC_UNMOUNT`: flags 0, sectors 0; the files' extents stay in the map); every mount checks the setting
+after its "off" steps, so the start-up honours it and a floppy remount keeps it off. Off then on = the refresh
+after the folder changed. MENU_HEAP_SIZE 768 -> 800 (demand 770), HEAP_SIZE 12448 -> 12416 (HEAP 0xC3E2, 334
+words to the stack); fixed ROM 32748/32768 - 20 words left, the `X` command and the `EX` report are the next
+to go. Core: mac_scsi's `state_o` 12 bits - 5..0 as before, 7..6 ejected(3..2), 9..8 medium(3..2), 11..10
+locked(3..2) (the floppy's and the exchange's), through mac_io/main/mega65 (cdc 12) into the SCSI device's
+word 6 - the help menu can now see a Finder eject of the floppy or the exchange (not used by the firmware yet).
+ELAB R6 OK; build M9-exchmenu-R6 incremental from M9-exch-R6 started 00:20.
+**Build M9-exchmenu-R6 (00:50): incremental from M9-exch-R6, 30 min, +0.012 (hold +0.015) - the thinnest margin in a
+while (a re-roll if the next one slips), 88.0k LUTs, 189 BRAM, the four expected Synth 8-4767, fixed ROM 32749.
+Saved with fw/. Not on the board (ask first); the first boot resets the settings file (the menu grew).**
+**On the board (01:01, fw/patched.bit):** the start-up honours the setting and the volume is there; the toggle itself
+had a one-line bug on the first run (`B5_EXC_ENABLED` cleared R8 with an XOR AFTER the mask's AND - the XOR sets Z too,
+so it always said "off" and every toggle ran the unmount; fixed in the patch). Then the real limit, the floppy line's
+old one: switching the line off takes the target away, but NOTHING on the Mac looks at SCSI ID 4 after the boot - the
+Finder keeps the cached volume and it stays "accessible"; on brings a medium nobody asks about. So the toggle's effect
+is seen at the next restart, until the Mac side watches the target: the "MegaMac Floppy" extension (`CORE/flpdrv/
+flpinit.c`, a DRVR polling ID 1 each second with TEST UNIT READY, posting the disk-inserted event, ejecting with
+START STOP UNIT) generalised to a second drive on ID 4 - then off = the volume vanishes, on = it returns, and a
+Finder eject works (ejected(3) in the state word; the firmware's off/on brings it back through the 0 -> n step).
+That is the next piece (Mac-side, Retro68). M9-exchmenu-R6 + fw/patched.bit = the REF.

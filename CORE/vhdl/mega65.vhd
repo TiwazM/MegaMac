@@ -334,20 +334,21 @@ signal main_rst               : std_logic;
 -- On-screen menu: bit = line number in config.vhd OPTM_ITEMS (make_rom.sh exports these)
 ---------------------------------------------------------------------------------------------
 
-constant C_MENU_HDMI_720_60   : natural := 8;
-constant C_MENU_HDMI_720_50   : natural := 9;
-constant C_MENU_HDMI_640_60   : natural := 10;
-constant C_MENU_HDMI_800_60   : natural := 11;
-constant C_MENU_HDMI_1024_60  : natural := 12;
-constant C_MENU_HDMI_DVI      : natural := 14;
-constant C_MENU_RTG_NATIVE    : natural := 15;
-constant C_MENU_MON_VGA       : natural := 20;   -- (21 is the "800x600: Mac Options" text line)
-constant C_MENU_MON_16IN      : natural := 22;
-constant C_MENU_MON_19IN      : natural := 23;
-constant C_MENU_MON_21IN      : natural := 24;
-constant C_MENU_MON_12IN      : natural := 25;
-constant C_MENU_MON_HIRES     : natural := 26;
-constant C_MENU_ETHERNET      : natural := 30;   -- M5 sonic: the PHY on/off (a static level into mac_eth)
+constant C_MENU_EXCHANGE      : natural := 5;    -- the exchange volume on/off (the firmware reads it: B5_EXC_MOUNT, 2026-12-24)
+constant C_MENU_HDMI_720_60   : natural := 9;
+constant C_MENU_HDMI_720_50   : natural := 10;
+constant C_MENU_HDMI_640_60   : natural := 11;
+constant C_MENU_HDMI_800_60   : natural := 12;
+constant C_MENU_HDMI_1024_60  : natural := 13;
+constant C_MENU_HDMI_DVI      : natural := 15;
+constant C_MENU_RTG_NATIVE    : natural := 16;
+constant C_MENU_MON_VGA       : natural := 21;   -- (22 is the "800x600: Mac Options" text line)
+constant C_MENU_MON_16IN      : natural := 23;
+constant C_MENU_MON_19IN      : natural := 24;
+constant C_MENU_MON_21IN      : natural := 25;
+constant C_MENU_MON_12IN      : natural := 26;
+constant C_MENU_MON_HIRES     : natural := 27;
+constant C_MENU_ETHERNET      : natural := 31;   -- M5 sonic: the PHY on/off (a static level into mac_eth)
 
 ---------------------------------------------------------------------------------------------
 -- Core clock domain
@@ -584,8 +585,8 @@ signal main_pram_dirty        : std_logic;
 signal qnice_scsi_cfg         : std_logic_vector(315 downto 0) := (others => '0');
 signal qnice_scsi_data        : std_logic_vector(15 downto 0);
 signal main_scsi_cfg          : std_logic_vector(315 downto 0);
-signal main_scsi_state        : std_logic_vector(5 downto 0);    -- the units: locked, medium, ejected
-signal qnice_scsi_state       : std_logic_vector(5 downto 0);    -- (word 6 of the device)
+signal main_scsi_state        : std_logic_vector(11 downto 0);    -- the units: locked, medium, ejected
+signal qnice_scsi_state       : std_logic_vector(11 downto 0);    -- (word 6 of the device)
 -- M5: the boot picture's register (C_DEV_MAC_SPLASH -> main -> mac_dafb.vhd)
 signal qnice_splash           : std_logic_vector(24 downto 0) := (others => '0');   -- on & width & height
 signal qnice_splash_data      : std_logic_vector(15 downto 0);
@@ -1210,7 +1211,7 @@ begin
          when "00011" => qnice_scsi_data <= x"000" & '0' & qnice_scsi_cfg(69 downto 67);
          when "00100" => qnice_scsi_data <= qnice_scsi_cfg(50 downto 35);
          when "00101" => qnice_scsi_data <= qnice_scsi_cfg(66 downto 51);
-         when "00110" => qnice_scsi_data <= x"00" & "00" & qnice_scsi_state;   -- read only: 1..0 locked, 3..2 medium, 5..4 ejected
+         when "00110" => qnice_scsi_data <= x"0" & qnice_scsi_state;   -- read only: 1..0 locked, 3..2 medium, 5..4 ejected
          when "00111" => qnice_scsi_data <= x"000" & '0' & qnice_scsi_cfg(104 downto 102);
          when "01000" => qnice_scsi_data <= qnice_scsi_cfg(85 downto 70);
          when "01001" => qnice_scsi_data <= qnice_scsi_cfg(101 downto 86);
@@ -1235,7 +1236,7 @@ begin
 
    i_cdc_scsi_state : entity work.cdc_stable
       generic map (
-         G_DATA_SIZE    => 6,
+         G_DATA_SIZE    => 12,
          G_REGISTER_SRC => true
       )
       port map (

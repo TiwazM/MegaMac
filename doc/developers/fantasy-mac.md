@@ -9086,3 +9086,6 @@ flpinit.c`, a DRVR polling ID 1 each second with TEST UNIT READY, posting the di
 START STOP UNIT) generalised to a second drive on ID 4 - then off = the volume vanishes, on = it returns, and a
 Finder eject works (ejected(3) in the state word; the firmware's off/on brings it back through the 0 -> n step).
 That is the next piece (Mac-side, Retro68). M9-exchmenu-R6 + fw/patched.bit = the REF.
+**Steve (01:15): skip the live toggle - the volume mounts always; changing the folder means the card comes out, so
+a restart happens anyway. The menu line stays as built (on by default, effective at a restart); the extension's
+second drive on ID 4 is parked with the write-back.**

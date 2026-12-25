@@ -150,7 +150,7 @@ store that misses the L1 drains that way, and without it single stores vanish.
 
 `d_mipscale 1.4` in the console trades texture sharpness for 2..12 ms.
 
-## On newer cores (2026-12-11..16)
+## On newer cores (2026-12-11..24)
 
 Round 2's program, unchanged, demo1 on the board with the Mac's desktop at 640x480:
 
@@ -170,6 +170,35 @@ In ms, round 2 on pf3 -> 0.4-pre1: spans, z, sky and water 41.7 -> 36.8, world B
 23.0 -> 19.3, alias models 16.3 -> 13.1, edge sort + span generation 11.1 -> 9.4, surface cache
 10.9 -> 8.6, the gun 9.4 -> 7.2, setup 5.4 -> 4.7, brush models 4.9 -> 4.0, sound 3.5 -> 2.2.
 The spans gained least (12 %).
+
+The 1.0 program (round 3, every line drawn), the same demo and desktop:
+
+| core | ms a frame | fps |
+|---|---|---|
+| 0.4-pre1 (M9-pre1-R6) | 112.4 | 8.9 |
+| M9-lat3d-R6: the L2 and the SDRAM take stores faster, the SDRAM controller schedules freely with open rows | 105.4 | 9.5 |
+| M9-clk45-R6: the CPU at 45.4 MHz instead of 42.04 (and the second branch prediction of M9-bp2-R6, flat here at 105.35) | 97.0 | 10.3 |
+| M9-l2k512-R6: the L2 at 512 KB (the block RAM the 3D unit would have used) | 94.3 | 10.6 |
+
+In ms, 0.4-pre1 -> lat3d: spans, z, sky and water 37.1 -> 35.0, world BSP + edges 19.2 -> 18.1,
+surface cache 8.6 -> 7.5, alias models 10.6 -> 10.0, edge sort + span generation 9.5 -> 9.2,
+the gun 6.5 -> 6.2. Speedometer did not move on that core (its loops fit the 16 KB L1s);
+Quake reads its textures, its BSP and its surface cache from the SDRAM, so the -6 % shows here.
+
+lat3d -> clk45: every phase shrank by 0.92 (spans 35.0 -> 32.3, world BSP + edges 18.1 -> 16.6,
+alias models 10.0 -> 9.2, edge sort + span generation 9.2 -> 8.4, surface cache 7.5 -> 6.9, the
+gun 6.2 -> 5.7), a little more than the clock's 0.926. If the spans' waits were SDRAM accesses,
+they would not have shrunk with the CPU clock, so they are mostly L1 misses that hit the L2,
+which runs on the CPU clock.
+
+clk45 -> l2k512: -2.8 %, the 2..3 % the replay gave a warm 512 KB L2 (spans 32.3 -> 31.6, world
+BSP + edges 16.6 -> 16.0, surface cache 6.9 -> 6.6, alias models 9.2 -> 8.9, edge sort 8.4 ->
+8.4). Few of the misses ever went past the 256 KB L2.
+
+The 0.5 release core (M9-rel05-R6 = l2k512 + the 1351 mouse, the mouse speed and the self-loop
+hold) runs it at 94.30 ms, 10.6 fps: the same, phase for phase (spans 31.57, world BSP + edges
+16.01, alias models 8.93, edge sort 8.40, surface cache 6.61). The self-loop's extra clock is
+only for a branch to itself, which no frame loop has.
 
 Two switches on M9-romrc2-R6 (139.4 ms stock): `d_mipcap 1` 131.7 ms (the surface cache
 32.0 -> 14.2 KB a frame, the spans themselves hardly faster: their loop waits on the access
@@ -230,6 +259,78 @@ spans, z, sky and water 37.1 -> 22.3, edge sort + span generation 9.5 -> 5.0, al
 10.6 -> 8.5, the gun 6.5 -> 5.2, surface cache 8.6 -> 7.9; world BSP + edges 19.2 -> 19.1 (its work
 is per edge, not per line). The fill of the odd lines is the 0.8 ms more in "2D" (2.1 -> 2.9).
 Black lines (`r_halflines 2`, a blitter fill instead of a copy) run at the same speed.
+
+## Where the time goes on the 0.5 core (2026-12-25)
+
+The replay on the 0.5 core's RTL (10c103d: lat3, bp2, the 512 KB L2, the real `sdram_ctrl.v`
+scheduler on `sdram_chip.sv`, the CPU at 45.4 MHz; `rtl/vl/tb_r5.sv`, `mk5.sh`, `obj5`, and
+`KEEP=1 O=obj5 MHZK=45400 pm5.sh TAG` in `~/megamac-builds/quake-r2`, `MHZK=45400 avg.py TAG 40`),
+six new demo1 frames at full height: 3D view 121.4 ms on 0.4-pre1's RTL, **104.1 on 0.5's**
+(x0.857; the board's whole frame x0.839), the pictures identical. The six frames are about
+17 % heavier than the board's average view (88.8 ms).
+
+Of the clocks, 45 % retire an instruction (a third in December), 20 % are pipeline bubbles with
+no miss pending (multi-clock instructions, dependencies), 11 % the FPU, 8 % data misses, the rest
+store holds, multiply/divide, refills after branches and pushes. The 16 KB L1s and the faster L2
+took most of the texel waiting away: **the spans are mostly instructions now**.
+
+The span drawer (`D_DrawISpans`, 25.0 ms of the 104): the pixels 9.6 ms (6 instructions and 9.5
+clocks a pixel, 46,000 pixels a frame), and the setup about as much - ~1,650 spans a frame of 28
+pixels on average, each ~260 clocks: the first point 4.7 ms, the last point 3.7 ms (each a
+20-clock DIVU.L and four MULS.L), the next span 1.1 ms; the 16..64-pixel block points 2.6 ms,
+the z-buffer part 3.2 ms. The rest of the 104, by function: `R_ClipEdge` 6.5, `R_GenerateSpans`
+6.4, `R_RenderFace` 4.0, the surface cache blocks 5.9, the BSP walk 3.9, the vertices 3.3, the
+models ~8 (polyset spans 2.7, vertices 2.6, the triangles' setup), the water 3.7 (`Turbulent8`
+in C with float divides + the 060 span: 17.8 ms in frame 880), the particles 5.5 (C with the
+FPU: 13..17 ms in the two explosion frames, nearly nothing in the others; the board's average
+is 1.5).
+
+Left for software, estimated (board ms of the average frame): the span setup ~3 (fewer
+instructions, one divide where the surface has zu = 0, a cheaper reciprocal than DIVU.L), the
+models ~2 (round 3's list), the water in integers ~1 (~4 in water scenes), the particles in
+integers ~0.7 (~6 in an explosion), the surface cache blocks for the 040 ~1, the edge code
+(already assembly) ~2 with work: about 10 ms together, 94 -> ~85 ms, ~11.7 fps.
+
+## Speed round 4 (2026-12-25)
+
+Measured on the replay of the 0.5 core above, with the frames captured at `+host_framerate 0.1`:
+a timedemo's clock follows real time (light styles, particles), so two captures of the same
+program differed by up to 0.2 ms; at a fixed frame time three captures of 1.0 replay within
+0.06 ms, frames 240, 400, 560 and 880 bit for bit (80 and 720 differ in a few particles).
+`r4.sh TAG` in `~/megamac-builds/quake-r2` builds, captures, replays and compares with `b0`
+(1.0); `vcmp.py` counts differing longwords, `pic.py` shows them. **Six frames: 103.87 ->
+100.16 ms (-3.6 %).**
+
+**On the board (0.5 core, M9-rel05-R6, desktop 640x480): 94.30 -> 91.97 ms a frame, 10.6 ->
+10.9 fps (-2.5 %).** In ms: spans, z, sky and water 31.57 -> 30.54, particles 1.46 -> 0.96,
+setup + mark leaves 4.46 -> 4.04 (the z coverage pass projects the particles), the 3D view
+88.76 -> 86.60; the rest flat. Less than the replay's -3.6 %: its six frames have two explosions
+and a slime pool, more particles and water than demo1's average. No difference to be seen.
+
+- **The gradient cache** (`D_CalcGradients`, d_edge.c): the float half depends only on the
+  texinfo, the mip level and the view, a 64-entry cache keyed by them gives the same values bit
+  for bit; the view's 16 words are compared once a batch and at an entity switch (on every call
+  the compare cost as much as it saved). 1.46 -> 0.81 ms. Only ~62 surfaces a frame go through
+  the integer drawer (not ~700: a MOVEM retires once a register in the profile).
+- **Particles in integers** (r_part.c, d_part.c): the spawners still write floats, the first
+  visit copies them into 16.16 fields (`R_ParticleFix`), physics and projection in integers
+  (64-bit MULS.L by inline assembly, one divide for 1/z), and what a frame touches in the first
+  64 bytes of a 16-aligned 112-byte particle: four cache lines instead of six. R_DrawParticles
+  2.66 -> 1.31 ms, the projection 2.88 -> 1.84 (its first touch of each particle misses the
+  cache). The explosion frames' particles take a pixel's offset here and there, as two 1.0
+  captures do.
+- **The water in integers** (`TurbulentI`, d_scan.c): Turbulent8's float divide and two
+  conversions every 16 pixels replaced by d_ispans040.s's points from `D_SetISpansX`'s
+  gradients. Mod_LoadFaces gives every water face extents of 16384 texels from -8192, beyond
+  the 256 the integer scheme holds, so the water's S and T carry 6 bits less (the points to
+  1/16 texel; the adjust term scaled the same - the first version forgot it and drew bands).
+  Turbulent8 1.63 -> 0.89 ms, in the slime frame 880 7.9 -> ~4; 0.8 % of its pixels take a
+  neighbouring texel.
+- One call of `D_DrawISpans` a batch instead of a surface: -0.07 ms, inside the noise (kept).
+
+Left (estimated): the span setup ~2 ms (a rewrite of d_ispans040.s's per-span path, ~260
+clocks a span), the models ~2 (the one-pass rasteriser, the box test ~0.3), `D_SetISpans`
+little (123 FP instructions, 12 of them spills).
 
 ## Cycle counts (tb_move16, warm caches, 42 MHz)
 

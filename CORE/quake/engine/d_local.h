@@ -72,7 +72,9 @@ typedef struct
 } ispan_t;
 
 qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi);	// false: use the float drawer
-void D_DrawISpans (ispan_t *is);
+void D_DrawISpans (ispan_t *is, int n);
+void TurbulentI (ispan_t *is, int sx);	// MegaMac round 4: the water from D_SetISpansX's gradients
+qboolean D_SetISpansX (ispan_t *is, espan_t *pspan, float nearzi, int sx);		// is[0..n-1], n >= 1; spans NULL = skipped
 void D_DrawSpans16f (espan_t *pspan);
 
 extern float	scale_for_mip;

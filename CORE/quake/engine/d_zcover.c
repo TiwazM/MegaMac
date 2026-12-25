@@ -409,9 +409,13 @@ void D_ZCoverBuild (void)
 	AddEntity (&cl.viewent, -1);		// the weapon
 
 	// the particles' view vectors, exactly as R_DrawParticles sets them
+#if MEGAMAC
+	R_ParticleView ();
+#else
 	VectorScale (vright, xscaleshrink, r_pright);
 	VectorScale (vup, yscaleshrink, r_pup);
 	VectorCopy (vpn, r_ppn);
+#endif
 	n = 0;
 	for (p = active_particles ; p ; p = p->next)
 	{

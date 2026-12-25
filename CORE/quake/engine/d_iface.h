@@ -38,6 +38,29 @@ typedef enum {
 // !!! if this is changed, it must be changed in d_ifacea.h too !!!
 typedef struct particle_s
 {
+#if MEGAMAC
+// MegaMac round 4 (2026-12-25): the particles in integers. The spawners write the floats
+// further down; the first time R_DrawParticles or D_ProjectParticle sees a particle
+// (ifix == 0) R_ParticleFix copies them into the integer fields, which are the particle from
+// then on: org and vel in 16.16 world units, ramp 16.16, die in 1/16384 s of cl.time, color
+// an index. What a frame touches is the first 64 bytes, four cache lines (the struct is
+// 112 bytes, the array 16-aligned); id's order spread it over six of seven.
+	struct particle_s	*next;
+	int			ifix;
+	ptype_t		type;
+	int			icolor;
+	int			iorg[3], iramp;
+	int			ivel[3], idie;
+// warpQuake: the projection D_ProjectParticle made this frame (wq_frame ==
+// r_framecount); wq_u < 0 when the particle is not drawn
+	int			wq_frame, wq_u, wq_v, wq_izi;
+	vec3_t		org;
+	float		color;
+	vec3_t		vel;
+	float		ramp;
+	float		die;
+	int			pad[3];
+#else
 // driver-usable fields
 	vec3_t		org;
 	float		color;
@@ -50,9 +73,23 @@ typedef struct particle_s
 // warpQuake: the projection D_ProjectParticle made this frame (wq_frame ==
 // r_framecount); wq_u < 0 when the particle is not drawn
 	int			wq_frame, wq_u, wq_v, wq_izi;
+#endif
 } particle_t;
 
 void D_ProjectParticle (particle_t *pparticle);
+#if MEGAMAC
+void R_ParticleFix (particle_t *p);
+void R_ParticleView (void);			// r_pright, r_pup, r_ppn and their integer forms
+extern int	r_iporg[3], r_ippn[3], r_ipright[3], r_ipup[3], r_ipxc, r_ipyc;
+
+// (a * b) >> 32, a 32x32 -> 64 MULS.L (the C is compiled for the 68060, which has none)
+static inline int MulHi (int a, int b)
+{
+	int		hi, lo = a;
+	__asm__ ("muls.l %2,%0:%1" : "=d" (hi), "+d" (lo) : "d" (b));
+	return hi;
+}
+#endif
 
 #define PARTICLE_Z_CLIP	8.0
 

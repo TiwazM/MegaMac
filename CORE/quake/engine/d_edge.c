@@ -136,6 +136,45 @@ void D_DrawSolidSurface (surf_t *surf, int color)
 D_CalcGradients
 ==============
 */
+#if MEGAMAC
+// Round 4 (2026-12-25): the float half of the gradients depends only on the texinfo, the mip
+// level and the view (vright, vup, vpn, transformed_modelorg, the scales and the centre), which
+// many of a frame's ~700 surfaces share. A small cache keyed by them, filled by the original
+// expressions, so a hit gives the same values bit for bit; the per-face integer parts
+// (texturemins, extents) are computed every time as before.
+#define GC_N	64
+static struct
+{
+	mtexinfo_t	*ti;
+	int			mip, stamp;
+	float		su, tu, sv, tv, so, to;
+	fixed16_t	as, at;
+} gc[GC_N];
+static unsigned	gc_view[16];
+static int		gc_stamp = 1;
+static int		gc_trust;		// D_DrawBatch checked the view for this stretch of calls
+
+static int GC_ViewChanged (void)
+{
+	static float * const	in[16] = {&vright[0], &vright[1], &vright[2], &vup[0], &vup[1], &vup[2],
+		&vpn[0], &vpn[1], &vpn[2], &transformed_modelorg[0], &transformed_modelorg[1],
+		&transformed_modelorg[2], &xscaleinv, &yscaleinv, &xcenter, &ycenter};
+	int			i, changed = 0;
+	unsigned	w;
+
+	for (i = 0 ; i < 16 ; i++)
+	{
+		w = *(unsigned *)in[i];
+		if (w != gc_view[i])
+		{
+			gc_view[i] = w;
+			changed = 1;
+		}
+	}
+	return changed;
+}
+#endif
+
 void D_CalcGradients (msurface_t *pface)
 {
 	mplane_t	*pplane;
@@ -143,6 +182,29 @@ void D_CalcGradients (msurface_t *pface)
 	vec3_t		p_temp1;
 	vec3_t		p_saxis, p_taxis;
 	float		t;
+	fixed16_t	as, at;
+#if MEGAMAC
+	mtexinfo_t	*ti = pface->texinfo;
+	int			gi;
+
+	if (!gc_trust && GC_ViewChanged ())
+		gc_stamp++;
+	gi = ((((unsigned)ti >> 2) * 0x9E3779B1u) >> 26) + miplevel & (GC_N - 1);
+	if (gc[gi].ti == ti && gc[gi].mip == miplevel && gc[gi].stamp == gc_stamp)
+	{
+		d_sdivzstepu = gc[gi].su;
+		d_tdivzstepu = gc[gi].tu;
+		d_sdivzstepv = gc[gi].sv;
+		d_tdivzstepv = gc[gi].tv;
+		d_sdivzorigin = gc[gi].so;
+		d_tdivzorigin = gc[gi].to;
+		mipscale = 1.0 / (float)(1 << miplevel);
+		t = 0x10000*mipscale;
+		as = gc[gi].as;
+		at = gc[gi].at;
+		goto adjust;
+	}
+#endif
 
 	pplane = pface->plane;
 
@@ -167,10 +229,26 @@ void D_CalcGradients (msurface_t *pface)
 	VectorScale (transformed_modelorg, mipscale, p_temp1);
 
 	t = 0x10000*mipscale;
-	sadjust = ((fixed16_t)(DotProduct (p_temp1, p_saxis) * 0x10000 + 0.5)) -
+	as = (fixed16_t)(DotProduct (p_temp1, p_saxis) * 0x10000 + 0.5);
+	at = (fixed16_t)(DotProduct (p_temp1, p_taxis) * 0x10000 + 0.5);
+#if MEGAMAC
+	gc[gi].ti = ti;
+	gc[gi].mip = miplevel;
+	gc[gi].stamp = gc_stamp;
+	gc[gi].su = d_sdivzstepu;
+	gc[gi].tu = d_tdivzstepu;
+	gc[gi].sv = d_sdivzstepv;
+	gc[gi].tv = d_tdivzstepv;
+	gc[gi].so = d_sdivzorigin;
+	gc[gi].to = d_tdivzorigin;
+	gc[gi].as = as;
+	gc[gi].at = at;
+adjust:
+#endif
+	sadjust = as -
 			((pface->texturemins[0] << 16) >> miplevel)
 			+ pface->texinfo->vecs[0][3]*t;
-	tadjust = ((fixed16_t)(DotProduct (p_temp1, p_taxis) * 0x10000 + 0.5)) -
+	tadjust = at -
 			((pface->texturemins[1] << 16) >> miplevel)
 			+ pface->texinfo->vecs[1][3]*t;
 
@@ -212,6 +290,7 @@ smaller than any number of cells of one size in the cache, d_surf.c.)
 
 static struct { surf_t *s; surfcache_t *cache; int mip, drawn; } batch[BATCH];
 static ispan_t	batchis[BATCH] __attribute__ ((aligned (16)));
+static ispan_t	turbis __attribute__ ((aligned (16)));		// round 4: TurbulentI's
 static int		batchn;
 
 static void D_DrawBatch (vec3_t world_transformed_modelorg)
@@ -232,6 +311,9 @@ static void D_DrawBatch (vec3_t world_transformed_modelorg)
 	}
 
 	currententity = ent = &cl_entities[0];
+	if (GC_ViewChanged ())				// MegaMac round 4: once a batch, and at a switch below
+		gc_stamp++;
+	gc_trust = 1;
 	for (i = 0 ; i < batchn ; i++)
 	{
 		s = batch[i].s;
@@ -254,6 +336,8 @@ static void D_DrawBatch (vec3_t world_transformed_modelorg)
 			}
 			else
 				VectorCopy (world_transformed_modelorg, transformed_modelorg);
+			if (GC_ViewChanged ())
+				gc_stamp++;
 		}
 		d_zistepu = s->d_zistepu;
 		d_zistepv = s->d_zistepv;
@@ -279,10 +363,12 @@ static void D_DrawBatch (vec3_t world_transformed_modelorg)
 		VectorCopy (base_modelorg, modelorg);
 		R_TransformFrustum ();
 	}
+	gc_trust = 0;
 
 	for (i = 0 ; i < batchn ; i++)
-		if (!batch[i].drawn)
-			D_DrawISpans (&batchis[i]);
+		if (batch[i].drawn)
+			batchis[i].spans = NULL;		// MegaMac round 4: the batch in one call
+	D_DrawISpans (batchis, batchn);
 	batchn = 0;
 }
 #endif
@@ -290,6 +376,9 @@ static void D_DrawBatch (vec3_t world_transformed_modelorg)
 static void D_DrawSurfaces_ (void)
 {
 	surf_t			*s;
+#if MEGAMAC
+	int				sx;
+#endif
 	msurface_t		*pface;
 	surfcache_t		*pcurrentcache;
 	vec3_t			world_transformed_modelorg;
@@ -386,6 +475,18 @@ static void D_DrawSurfaces_ (void)
 				}
 
 				D_CalcGradients (pface);
+#if MEGAMAC
+				// (the integer scheme holds s and t up to 256 texels, a surface cache
+				// block's most; Mod_LoadFaces gives every water face 16384 from -8192,
+				// so sx = 6 bits fewer: the points to 1/16 texel)
+				for (sx = 0 ; sx < 7 && (bbextents >= (256 << (16 + sx))
+						|| bbextentt >= (256 << (16 + sx))) ; sx++)
+					;
+				if (d_intspans.value && r_pixbytes == 1 && sx < 7
+						&& D_SetISpansX (&turbis, OFS_SPAN (s->spans), s->nearzi, sx))
+					TurbulentI (&turbis, sx);
+				else
+#endif
 				Turbulent8 (OFS_SPAN (s->spans));
 				D_DrawZSpans (OFS_SPAN (s->spans));
 

@@ -83,6 +83,7 @@ IS_IZV		equ	112
 IS_IZO		equ	116
 IS_V0		equ	120
 IS_SPAN		equ	124			; the current span
+IS_SIZE		equ	128
 
 ZMIN	equ	$80001				; keeps q below 2^31
 SMIN	equ	$400
@@ -154,18 +155,23 @@ Pixel	macro
 	endm
 
 ;------------------------------------------------------------------------------
-; void D_DrawISpans (ispan_t *is)
+; void D_DrawISpans (ispan_t *is, int n)
+;
+; Round 4 (2026-12-25): the n surfaces of a batch in one call (is[0..n-1], n >= 1;
+; spans NULL = drawn by the float drawer); before, a call a surface, ~700 a frame.
 ;
 ; a0, a2, a4 = S, T, Z at the current block's end, a3 = pixels left in the span,
 ; a5 = the cache block, a1 = the screen, a6 = is
 ;------------------------------------------------------------------------------
 	cnop	0,4
 _D_DrawISpans
-	move.l	4(sp),a0
 	movem.l	d2-d7/a2-a6,-(sp)
-	move.l	a0,a6
+	move.l	48(sp),a6			; is[0]; n at 52(sp)
+.surf
+	move.l	IS_SPANS(a6),d0
+	beq	.surfnext
+	move.l	d0,a0
 	move.l	IS_BLOCK(a6),a5
-	move.l	IS_SPANS(a6),a0
 
 .span
 	movem.w	(a0),d0-d2			; u, v, count
@@ -379,6 +385,10 @@ _D_DrawISpans
 	add.l	_r_spanbase,a0
 	tst.l	d0
 	bne	.span
+.surfnext
+	lea	IS_SIZE(a6),a6
+	subq.l	#1,52(sp)
+	bne	.surf
 	movem.l	(sp)+,d2-d7/a2-a6
 	rts
 

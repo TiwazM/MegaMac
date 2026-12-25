@@ -40,6 +40,46 @@ int			r_numparticles;
 
 vec3_t			r_pright, r_pup, r_ppn;
 
+#if MEGAMAC
+int		r_iporg[3], r_ippn[3], r_ipright[3], r_ipup[3], r_ipxc, r_ipyc;
+
+// the view for the particles: r_pright, r_pup, r_ppn as id set them, and integer forms:
+// the origin 16.16, vpn 2.30, the scaled right and up vectors 12.20, the centre 16.16 with
+// the projection's +0.5
+void R_ParticleView (void)
+{
+	int		i;
+
+	VectorScale (vright, xscaleshrink, r_pright);
+	VectorScale (vup, yscaleshrink, r_pup);
+	VectorCopy (vpn, r_ppn);
+	for (i = 0 ; i < 3 ; i++)
+	{
+		r_iporg[i] = (int)(r_origin[i] * 65536.0);
+		r_ippn[i] = (int)(r_ppn[i] * 1073741824.0);
+		r_ipright[i] = (int)(r_pright[i] * 1048576.0);
+		r_ipup[i] = (int)(r_pup[i] * 1048576.0);
+	}
+	r_ipxc = (int)((xcenter + 0.5) * 65536.0);
+	r_ipyc = (int)((ycenter + 0.5) * 65536.0);
+}
+
+void R_ParticleFix (particle_t *p)
+{
+	int		i;
+
+	for (i = 0 ; i < 3 ; i++)
+	{
+		p->iorg[i] = (int)(p->org[i] * 65536.0);
+		p->ivel[i] = (int)(p->vel[i] * 65536.0);
+	}
+	p->iramp = (int)(p->ramp * 65536.0);
+	p->idie = (int)(p->die * 16384.0);
+	p->icolor = (int)p->color;
+	p->ifix = 1;
+}
+#endif
+
 
 /*
 ===============
@@ -63,8 +103,14 @@ void R_InitParticles (void)
 		r_numparticles = MAX_PARTICLES;
 	}
 
+#if MEGAMAC
+	// round 4: 16-aligned, so that a particle's first 64 bytes are four cache lines
+	particles = (particle_t *)(((uintptr_t)Hunk_AllocName (r_numparticles * sizeof(particle_t) + 15,
+			"particles") + 15) & ~(uintptr_t)15);
+#else
 	particles = (particle_t *)
 			Hunk_AllocName (r_numparticles * sizeof(particle_t), "particles");
+#endif
 }
 
 /*
@@ -148,7 +194,12 @@ void R_ClearParticles (void)
 	active_particles = NULL;
 
 	for (i=0 ;i<r_numparticles ; i++)
+	{
 		particles[i].next = &particles[i+1];
+#if MEGAMAC
+		particles[i].ifix = 0;
+#endif
+	}
 	particles[r_numparticles-1].next = NULL;
 }
 
@@ -606,6 +657,128 @@ R_DrawParticles
 */
 extern	cvar_t	sv_gravity;
 
+#if MEGAMAC
+// MegaMac round 4: id's loop on the integer fields. Times as 2.30 fractions (the frame time
+// held below 0.45 s so that 4 * frametime fits), the products' high words shifted back to 16.16.
+void R_DrawParticles (void)
+{
+	particle_t		*p, *kill;
+	double			frametime;
+	int				ft, dv, g, t1, t2, t3, now, i;
+
+	D_StartParticles ();
+	R_ParticleView ();
+
+	frametime = cl.time - cl.oldtime;
+	if (frametime > 0.45)
+		frametime = 0.45;
+	else if (frametime < 0)
+		frametime = 0;
+	ft = (int)(frametime * 1073741824.0);		// 2.30
+	dv = (int)(4 * frametime * 1073741824.0);
+	g = (int)(frametime * sv_gravity.value * 0.05 * 65536.0);	// 16.16
+	t1 = (int)(frametime * 5 * 65536.0);
+	t2 = (int)(frametime * 10 * 65536.0);
+	t3 = (int)(frametime * 15 * 65536.0);
+	now = (int)(cl.time * 16384.0);
+
+	for ( ;; )
+	{
+		kill = active_particles;
+		if (kill && !kill->ifix)
+			R_ParticleFix (kill);
+		if (kill && kill->idie < now)
+		{
+			active_particles = kill->next;
+			kill->next = free_particles;
+			kill->ifix = 0;
+			free_particles = kill;
+			continue;
+		}
+		break;
+	}
+
+	for (p=active_particles ; p ; p=p->next)
+	{
+		for ( ;; )
+		{
+			kill = p->next;
+			if (kill && !kill->ifix)
+				R_ParticleFix (kill);
+			if (kill && kill->idie < now)
+			{
+				p->next = kill->next;
+				kill->next = free_particles;
+				kill->ifix = 0;
+				free_particles = kill;
+				continue;
+			}
+			break;
+		}
+
+		D_DrawParticle (p);
+
+		p->iorg[0] += MulHi (p->ivel[0], ft) << 2;
+		p->iorg[1] += MulHi (p->ivel[1], ft) << 2;
+		p->iorg[2] += MulHi (p->ivel[2], ft) << 2;
+
+		switch (p->type)
+		{
+		case pt_static:
+			break;
+		case pt_fire:
+			p->iramp += t1;
+			if (p->iramp >= (6 << 16))
+				p->idie = -16384;
+			else
+				p->icolor = ramp3[p->iramp >> 16];
+			p->ivel[2] += g;
+			break;
+
+		case pt_explode:
+			p->iramp += t2;
+			if (p->iramp >= (8 << 16))
+				p->idie = -16384;
+			else
+				p->icolor = ramp1[p->iramp >> 16];
+			for (i=0 ; i<3 ; i++)
+				p->ivel[i] += MulHi (p->ivel[i], dv) << 2;
+			p->ivel[2] -= g;
+			break;
+
+		case pt_explode2:
+			p->iramp += t3;
+			if (p->iramp >= (8 << 16))
+				p->idie = -16384;
+			else
+				p->icolor = ramp2[p->iramp >> 16];
+			for (i=0 ; i<3 ; i++)
+				p->ivel[i] -= MulHi (p->ivel[i], ft) << 2;
+			p->ivel[2] -= g;
+			break;
+
+		case pt_blob:
+			for (i=0 ; i<3 ; i++)
+				p->ivel[i] += MulHi (p->ivel[i], dv) << 2;
+			p->ivel[2] -= g;
+			break;
+
+		case pt_blob2:
+			for (i=0 ; i<2 ; i++)
+				p->ivel[i] -= MulHi (p->ivel[i], dv) << 2;
+			p->ivel[2] -= g;
+			break;
+
+		case pt_grav:
+		case pt_slowgrav:
+			p->ivel[2] -= g;
+			break;
+		}
+	}
+
+	D_EndParticles ();
+}
+#else
 void R_DrawParticles (void)
 {
 	particle_t		*p, *kill;
@@ -720,4 +893,5 @@ void R_DrawParticles (void)
 
 	D_EndParticles ();
 }
+#endif
 

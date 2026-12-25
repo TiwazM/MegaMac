@@ -55,6 +55,52 @@ projecting again.  One function for both, so both see exactly the same
 pixel whatever the compiler does with the floats.
 ==============
 */
+#if MEGAMAC
+// MegaMac round 4: the projection in integers (r_part.c R_ParticleView has the view's forms).
+// z = local . vpn in 18.14 (16.16 x 2.30, the high words), one divide for 2^30 / z, and
+// (local . right) x that in 16.16; a point so far to the side that its pixel does not fit
+// is not drawn (the float version clipped it too). izi = 0x8000 / z as before.
+static inline int MulShr18 (int a, int b, int *bad)
+{
+	int		hi, lo = a;
+	__asm__ ("muls.l %2,%0:%1" : "=d" (hi), "+d" (lo) : "d" (b));
+	if ((unsigned)(hi + 0x20000) >= 0x40000)
+		*bad = 1;
+	return (hi << 14) | ((unsigned)lo >> 18);
+}
+
+void D_ProjectParticle (particle_t *pparticle)
+{
+	int		lx, ly, lz, z, zi, x, y, u, v, bad = 0;
+
+	if (!pparticle->ifix)
+		R_ParticleFix (pparticle);
+	pparticle->wq_frame = r_framecount;
+	pparticle->wq_u = -1;		// not drawn, until proven otherwise
+	lx = pparticle->iorg[0] - r_iporg[0];
+	ly = pparticle->iorg[1] - r_iporg[1];
+	lz = pparticle->iorg[2] - r_iporg[2];
+	z = MulHi (lx, r_ippn[0]) + MulHi (ly, r_ippn[1]) + MulHi (lz, r_ippn[2]);
+	if (z < (int)(PARTICLE_Z_CLIP * 16384))
+		return;
+	{
+		int		hi = 1 << 12, lo = 0;		// 2^44 / z
+		__asm__ ("divu.l %2,%0:%1" : "+d" (hi), "+d" (lo) : "d" (z));
+		zi = lo;
+	}
+	x = MulHi (lx, r_ipright[0]) + MulHi (ly, r_ipright[1]) + MulHi (lz, r_ipright[2]);
+	u = (r_ipxc + MulShr18 (x, zi, &bad)) >> 16;
+	if (bad || u > d_vrectright_particle || u < d_vrectx)
+		return;
+	y = MulHi (lx, r_ipup[0]) + MulHi (ly, r_ipup[1]) + MulHi (lz, r_ipup[2]);
+	v = (r_ipyc - MulShr18 (y, zi, &bad)) >> 16;
+	if (bad || v > d_vrectbottom_particle || v < d_vrecty)
+		return;
+	pparticle->wq_u = u;
+	pparticle->wq_v = v;
+	pparticle->wq_izi = zi >> 15;
+}
+#else
 void D_ProjectParticle (particle_t *pparticle)
 {
 	vec3_t	local, transformed;
@@ -89,12 +135,18 @@ void D_ProjectParticle (particle_t *pparticle)
 	pparticle->wq_v = v;
 	pparticle->wq_izi = (int)(zi * 0x8000);
 }
+#endif
 
 /*
 ==============
 D_DrawParticle
 ==============
 */
+#if MEGAMAC
+#define PCOLOR	(pparticle->icolor)		// round 4: the integer particles
+#else
+#define PCOLOR	(pparticle->color)
+#endif
 #if MEGAMAC
 // r_halflines: a row of the view is two lines of the screen, so a particle gets half its
 // rows (rounded up) and stays square
@@ -132,7 +184,7 @@ void D_DrawParticle (particle_t *pparticle)
 	if (r_pixbytes == 2)
 	{
 		unsigned short	*pd = (unsigned short *)d_viewbuffer + d_scantable[v] + u;
-		unsigned short	c = d_8to16table[(int)pparticle->color & 255];	// a float here
+		unsigned short	c = d_8to16table[((int)PCOLOR) & 255];	// a float here
 
 		for (count = PROWS (pix) ; count ; count--, pz += d_zwidth, pd += screenwidth)
 		{
@@ -158,7 +210,7 @@ void D_DrawParticle (particle_t *pparticle)
 			if (pz[0] <= izi)
 			{
 				pz[0] = izi;
-				pdest[0] = pparticle->color;
+				pdest[0] = PCOLOR;
 			}
 		}
 		break;
@@ -171,13 +223,13 @@ void D_DrawParticle (particle_t *pparticle)
 			if (pz[0] <= izi)
 			{
 				pz[0] = izi;
-				pdest[0] = pparticle->color;
+				pdest[0] = PCOLOR;
 			}
 
 			if (pz[1] <= izi)
 			{
 				pz[1] = izi;
-				pdest[1] = pparticle->color;
+				pdest[1] = PCOLOR;
 			}
 		}
 		break;
@@ -190,19 +242,19 @@ void D_DrawParticle (particle_t *pparticle)
 			if (pz[0] <= izi)
 			{
 				pz[0] = izi;
-				pdest[0] = pparticle->color;
+				pdest[0] = PCOLOR;
 			}
 
 			if (pz[1] <= izi)
 			{
 				pz[1] = izi;
-				pdest[1] = pparticle->color;
+				pdest[1] = PCOLOR;
 			}
 
 			if (pz[2] <= izi)
 			{
 				pz[2] = izi;
-				pdest[2] = pparticle->color;
+				pdest[2] = PCOLOR;
 			}
 		}
 		break;
@@ -215,25 +267,25 @@ void D_DrawParticle (particle_t *pparticle)
 			if (pz[0] <= izi)
 			{
 				pz[0] = izi;
-				pdest[0] = pparticle->color;
+				pdest[0] = PCOLOR;
 			}
 
 			if (pz[1] <= izi)
 			{
 				pz[1] = izi;
-				pdest[1] = pparticle->color;
+				pdest[1] = PCOLOR;
 			}
 
 			if (pz[2] <= izi)
 			{
 				pz[2] = izi;
-				pdest[2] = pparticle->color;
+				pdest[2] = PCOLOR;
 			}
 
 			if (pz[3] <= izi)
 			{
 				pz[3] = izi;
-				pdest[3] = pparticle->color;
+				pdest[3] = PCOLOR;
 			}
 		}
 		break;
@@ -248,7 +300,7 @@ void D_DrawParticle (particle_t *pparticle)
 				if (pz[i] <= izi)
 				{
 					pz[i] = izi;
-					pdest[i] = pparticle->color;
+					pdest[i] = PCOLOR;
 				}
 			}
 		}

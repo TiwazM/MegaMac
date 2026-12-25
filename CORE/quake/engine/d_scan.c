@@ -812,7 +812,9 @@ drawer (d_ispans040.s, which explains the scales). Surfaces without a nearest
 cvar_t	d_intspans = {"d_intspans", "1"};
 int		d_recip[63];				// 2^31 / n
 
-qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
+// MegaMac round 4: sx = extra bits off S and T, for faces wider than 256 texels (the water:
+// TurbulentI shifts its points back); 0 for the span drawer, as before
+qboolean D_SetISpansX (ispan_t *is, espan_t *pspan, float nearzi, int sx)
 {
 	union { float f; unsigned u; }	x;
 	double			scale, sscale, adj, zu, zv, zo, su, sv, tu, tv, u0, v0;
@@ -828,11 +830,11 @@ qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
 
 	x.u = (unsigned)(29 - e + 127) << 23;
 	scale = x.f;
-	sscale = scale * (1.0 / 256.0);
+	sscale = scale * (1.0 / 256.0) / (double)(1 << sx);
 	zu = d_zistepu * scale;
 	zv = d_zistepv * scale;
 	// s and t from the cache block's corner, 1/64 texel inside (the drawer's margin)
-	adj = (sadjust + 0x400) * (1.0 / 16777216.0);
+	adj = (sadjust + 0x400) * (1.0 / 16777216.0) / (double)(1 << sx);
 	su = d_sdivzstepu * sscale + zu * adj;
 	sv = d_sdivzstepv * sscale + zv * adj;
 	// the origin is the first span's start: at 0,0 the plane can be far out of range
@@ -842,7 +844,7 @@ qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
 	is->izo = (int)(zo * 2147483648.0);
 	zo *= scale;
 	is->sr = (int)((d_sdivzorigin + u0 * d_sdivzstepu + v0 * d_sdivzstepv) * sscale + zo * adj);
-	adj = (tadjust + 0x400) * (1.0 / 16777216.0);
+	adj = (tadjust + 0x400) * (1.0 / 16777216.0) / (double)(1 << sx);
 	tu = d_tdivzstepu * sscale + zu * adj;
 	tv = d_tdivzstepv * sscale + zv * adj;
 	is->tr = (int)((d_tdivzorigin + u0 * d_tdivzstepu + v0 * d_tdivzstepv) * sscale + zo * adj);
@@ -881,6 +883,106 @@ qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
 	is->block = (byte *)cacheblock;
 	is->spans = pspan;
 	return true;
+}
+
+#if MEGAMAC
+/*
+=============
+TurbulentI
+
+MegaMac round 4 (2026-12-25): Turbulent8 with D_SetISpans' integer gradients instead of a
+float divide and two conversions every 16 pixels - the points as d_ispans040.s's EndPoint
+makes them (q = 2^50 / Z, s = the high half of S * q, x 64, 16.16), clamped inside the block
+as there; the last block's steps by d_recip as there. The pixels are D_DrawTurbulent8Span's.
+=============
+*/
+#define ZMIN_I	0x80001
+#define SMIN_I	0x400
+
+static inline unsigned TurbQ (int Z)		// 2^50 / Z
+{
+	int		hi = 1 << 18, lo = 0;
+
+	if (Z < ZMIN_I)
+		Z = ZMIN_I;
+	__asm__ ("divu.l %2,%0:%1" : "+d" (hi), "+d" (lo) : "d" (Z));
+	return lo;
+}
+
+static int	turb_sh;				// 6 + TurbulentI's sx
+
+static inline int TurbAt (int S, unsigned q, int max)	// s in 16.16, clamped
+{
+	int		s = MulHi (S, q) << turb_sh;
+
+	if ((unsigned)s > (unsigned)max)
+		s = (s < 0) ? SMIN_I : max;
+	return s;
+}
+
+void TurbulentI (ispan_t *is, int sx)
+{
+	espan_t		*pspan = is->spans;
+	int			count, n, du, dv, Z, S, T, s, t, snext, tnext, r;
+	unsigned	q;
+
+	turb_sh = 6 + sx;
+	r_turb_turb = sintable + ((int)(cl.time*SPEED)&(CYCLE-1));
+	r_turb_pbase = (unsigned char *)cacheblock;
+	do
+	{
+		r_turb_pdest = (unsigned char *)d_viewbuffer + screenwidth * pspan->v + pspan->u;
+		count = pspan->count;
+		WQC_ADD (WQC_TURB_PIXELS, count);
+		du = pspan->u - is->u0;
+		dv = pspan->v - is->v0;
+		Z = is->zr + du * is->zu + dv * is->zv;
+		S = is->sr + du * is->su + dv * is->sv;
+		T = is->tr + du * is->tu + dv * is->tv;
+		q = TurbQ (Z);
+		s = TurbAt (S, q, is->smax);
+		t = TurbAt (T, q, is->tmax);
+		do
+		{
+			n = (count >= 16) ? 16 : count;
+			count -= n;
+			if (count)
+			{
+				Z += is->zu << 4;
+				S += is->su << 4;
+				T += is->tu << 4;
+				q = TurbQ (Z);
+				snext = TurbAt (S, q, is->smax);
+				tnext = TurbAt (T, q, is->tmax);
+				r_turb_sstep = (snext - s) >> 4;
+				r_turb_tstep = (tnext - t) >> 4;
+			}
+			else
+			{
+				q = TurbQ (Z + (n - 1) * is->zu);
+				snext = TurbAt (S + (n - 1) * is->su, q, is->smax);
+				tnext = TurbAt (T + (n - 1) * is->tu, q, is->tmax);
+				if (n > 1)
+				{
+					r = d_recip[n - 2];				// 2^31 / (n - 1)
+					r_turb_sstep = MulHi (snext - s, r) << 1;
+					r_turb_tstep = MulHi (tnext - t, r) << 1;
+				}
+			}
+			r_turb_s = s & ((CYCLE<<16)-1);
+			r_turb_t = t & ((CYCLE<<16)-1);
+			r_turb_spancount = n;
+			D_DrawTurbulent8Span ();
+			s = snext;
+			t = tnext;
+		} while (count > 0);
+	} while ((pspan = OFS_SPAN (pspan->next)) != NULL);
+}
+#endif
+
+qboolean D_SetISpans (ispan_t *is, espan_t *pspan, float nearzi)
+{
+	return D_SetISpansX (is, pspan, nearzi, 0);
 }
 
 // the one-surface path (d_intspans 0, d_subdiv16 changes)

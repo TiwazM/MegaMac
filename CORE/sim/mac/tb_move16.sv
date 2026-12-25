@@ -120,7 +120,7 @@ module tb_move16;
 		// MegaMac 2026-12-05: RAS and BTB on = the board's CPU040_OPTS 831 since M8 round 2 (the
 		// bench ran pipe.s with them off and reported the pre-round-2 clocks)
 		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(1), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(TB_LDX), .WALLOC(TB_WALLOC), .BTB(1),   // (rdq2: TB_LDX = 1 tries the late-operand dispatch, CPU040_OPTS bit 7)
-		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(14),
+		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(15),
 		.L1_KB(P_L1_KB), .BP(TB_BP), .BP_GH(TB_BPGH), .BP_NT(TB_BPNT)
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(bus_ce), .berr(1'b0),

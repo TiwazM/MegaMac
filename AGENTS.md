@@ -979,7 +979,7 @@ verbatim so upstream merges stay easy:
   840 checks clean, 1552 activates for 2307. History: fantasy-mac.md "2026-12-24 (night)".
 - **The clock: 45.4 MHz (2026-12-25, build M9-clk45-R6 at +0.154 = the REF, board-confirmed: Speedometer CPU 2.58 -> 2.79,
   integer average 3.18 -> 3.46, KWhet 10.49 -> 11.39, FPU 1.19 -> 1.29, colour 1.39 -> 1.43; Quake demo1 105.35 -> 97.01 ms,
-  10.3 fps):** `clk.vhd` CLKOUT2_DIVIDE
+  10.3 fps; the unstuff ~4:38 -> ~4:14):** `clk.vhd` CLKOUT2_DIVIDE
   27 -> 25 (1135 MHz / 25; 42.04 MHz before). What let the island close 22.03 ns: **idgather** (`ap040_decode.v`,
   `ap040_ea_calc.v`): ID gathers a completing instruction's words into wbuf under a stall, holds it (`rdone`) and does its
   redirect and the BTB's learn/fix in the completion clock (`cplt1`), so `consume`/`consume_nf`/`id_redirect_valid` no
@@ -996,6 +996,12 @@ verbatim so upstream merges stay easy:
   analysis): ID's decode -> the queue (407 paths), the main ATC -> the read queue (min 1.45), the early read's address ->
   the forwarding search `fw_data` (min 0.19). Two builds in parallel: a second worktree (`~/megamac-wt5`, submodules
   rsynced in, `git apply` of the uncommitted diff). History: fantasy-mac.md "2026-12-25 (night): the clock".
+- **The 512 KB L2 (2026-12-25, build M9-l2k512-R6 at +0.014 = the REF, board-confirmed: Speedometer identical to clk45
+  (its loops fit the L1s), Quake demo1 97.01 -> 94.26 ms = 10.6 fps, -2.8 %):** `mac_bus.v` `.L2_IDX(15)` (14 = 256 KB since
+  2026-10-26, when the block RAM was kept for the 3D unit Steve has since dropped - "a Quadra never had one"); 259.5 of 365
+  block RAM tiles now (189 before), LUTs flat. The island benches tb_dmastress/tb_move16/tb_funimp_isl follow the board
+  (L2_IDX 15); tb_l2's default is 15, the stale suite's board15 configuration is it. Built fresh at 45.4 MHz with REF_REUSE
+  from M9-clk45-R6 (the RWDS hold 0.247 a second time).
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

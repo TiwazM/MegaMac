@@ -9595,3 +9595,52 @@ known class), 0 failures at 11:40. Quake demo1 and the unstuff on it still to ta
 clock's share on a CPU-bound frame: spans/z/sky/water 32.31 (35.02), world BSP + edges 16.57 (18.02), surface cache 6.93
 (7.50), alias 9.18 (9.98), edge sort 8.42 (9.18), gun 5.65 (6.17), setup 4.58 (4.94), brush 3.49 (3.82), 2D 2.06, sound
 1.88 (2.12); 968 frames, 320x200 doubled, scan-out, direct. The 1.0 release program, unchanged.
+
+### 2026-12-25 (midday): the 512 KB L2
+
+Steve, with 176 of 365 block RAM tiles free on M9-clk45-R6 and the 3D unit dropped for good ("a Quadra never had one"):
+the L2 to 512 KB. `mac_bus.v` `.L2_IDX(15)` (14 = 256 KB since 2026-10-26, when the tiles were kept for the 3D unit and
+Ethernet; M5-64a-R6 ran 512 KB once; `ap040_l2.v` is parametric, tag 28 - IDX bits, the reset sweep 2^IDX clocks). The
+island benches tb_dmastress, tb_move16 and tb_funimp_isl follow the board (L2_IDX 15; tb_l2's default is 15, the stale
+suite's board15 is it). The record's expectation: the Quake replay of 2026-12-08 gave 512 KB "2..3 % at best with a warm
+L2"; MacBench 17 -> 18 on 2026-10-26. Build M9-l2k512-R6 fresh at 45.4 MHz with REF_REUSE from M9-clk45-R6: **met on the first placement, WNS +0.014**
+(tight), WHS +0.013, hr_rwds hold 0.247 (the reuse works a second time), 88,567 LUTs, **259.5 block RAM tiles** (189
+before), Synth 8-4767 x 4. dmastress on the 512 KB island green (6/6 + misalign + auxbf; misalign_nc rerun with an hour).
+Saved with fw/; the mouse build goes incrementally from it. NOT loaded: Steve's call.
+**The unstuff on M9-clk45-R6 (Steve, 12:10): about 4:14** (lat3d/bp2 ~4:38, l1k16 4:54, r5h 4:58, r4b 5:53, r3b 8:06):
+-8.6 %, the clock's share again - the three board numbers of the round all say the island simply runs 8 % faster.
+
+### 2026-12-25 (afternoon): a 1351 mouse and the smoothing toggle (mouse-1351)
+
+Steve, after Marathon at 100 % held ~11 fps but the mouse felt odd: can MegaMac take z486's mouse detection so that Amiga
+mice AND 1351 mice work - and make the smoothing a help-menu toggle; both go into 0.5. **`mac_mouse.vhd`** (from z486's
+`pc_mouse.vhd`, the PS/2 half left there): the paddle lines (POT X pin 9, POT Y pin 5; `main_pot1_x/y_i` arrived in
+mega65.vhd from the framework all along, inverted, an open line 0) read mid-range (a SID value of 4..251) for G_DETECT_MS
+(100 ms) make it a 1351 (`c1351`), open for five times as long or a step on pins 2..4 an Amiga mouse again; a reading
+(settled 8 clocks after the framework's per-bit crossing) moves the mouse by the difference of the SID value's bits 6..1
+to the last one (-32..31 an axis; x right +, y up + as z486 measured with a mouSTer in c1351 mode, ADB's dy down + so
+dy -= it); in 1351 mode the quadrature decode is off (pin 1 is the right button then, which the Mac has no use for), pin
+6 the button in both. **Smoothing** (`smooth_i`): a reading's counts go out one a tick (~1 us), evenly over the time the
+reading before took to come (z486's p_smooth DDA, at most ~16 ms; a reading every ~10 ms) - the ADB report every ~11 ms
+otherwise takes two readings at once and none the next; off, a reading lands whole. Generics `G_CLK_HZ` (28.375 MHz)
+and `G_DETECT_MS`. Threaded: main.vhd `pot1_x_i/pot1_y_i/mouse_smooth_i`, mega65.vhd `C_MENU_MOUSE_SMOOTH` = 31. **The
+help menu:** " Mouse smoothing" at line 31 (OPTM_G_MSMOOTH 12, single-select, on by default), Debug/About/Close move to
+32..34, OPTM_SIZE 35; `MENU_HEAP_SIZE` 768 -> 800 (demand ~778 by the firmware's formula, 754 by a recount - both fit),
+both `HEAP_SIZE` -32. The settings file's signature changes with the menu: the saved settings AND the remembered
+disk=/cd=/floppy= mounts are reset once at the first boot of the new core (cfg-signature). Bench `tb_mouse_1351.vhd`
+(in run.sh; G_CLK_HZ 1 MHz, G_DETECT_MS 5): the Amiga steps, the detection at 5 ms, a reading whole (+3/-3), the switch
+back on an H step, the smoothed reading (0 of 3 after 100 us, all after 20 ms), the button - PASS; tb_mac_mouse_ext still
+PASS. A 1351's directions are UNMEASURED on the board (z486's convention taken); if an axis runs backwards, a flip is a
+one-line change. Goes into the build after the 512 KB L2's.
+**M9-l2k512-R6 on the board (Steve loaded it 12:53; Speedometer 12:57): identical to clk45** - CPU 2.79, integer average
+3.46, FPU 1.29, colour 1.43, Disk 3.01 (2.99); Speedometer's loops fit the 16 KB L1s and never see the L2's size (as on
+l1k16 -> lat2). The streaming tests decide: Quake demo1 and the unstuff.
+**Build M9-mouse-R6 (incremental from M9-l2k512-R6, 89.5 % of the nets reused): met, WNS +0.034 (the reference's +0.014
+passed on and a little more), WHS +0.013, hr_rwds hold 0.247.** Saved with fw/ (the 35-item menu's firmware). NOT loaded.
+At its first boot the settings file is re-created (the menu's signature changed): the HDMI/monitor choices and the
+remembered disk/cd/floppy mounts have to be picked once more.
+**Quake demo1 on M9-l2k512-R6 (Steve, 13:36): 94.26 ms a frame, 10.6 fps (97.01 / 10.3 on clk45: -2.8 %, the 2026-12-08
+replay's "2..3 % with a warm L2" to the decimal):** spans/z/sky/water 31.60 (32.31), world BSP + edges 16.03 (16.57),
+surface cache 6.55 (6.93), alias 8.94 (9.18), edge sort 8.35 (8.42), gun 5.51 (5.65), setup 4.46 (4.58), brush 3.46
+(3.49), sound 1.80 (1.88). **M9-l2k512-R6 = the REF** (boots, Speedometer flat as expected, Quake -2.8 %); the unstuff on
+it still to take.

@@ -175,7 +175,8 @@ ap040_island #(
 	.WRITE_BUF(1),
 	.FASTRAM(1),
 	.MACBUS(1),
-	.L2(1), .L2_IDX(14),            // MegaMac 2026-10-26: the 256 KB second-level cache (MacBench 17; 512 KB 18, none 15: Steve chose 256, the block RAM goes to the 3D unit and Ethernet)
+	.L2(1), .L2_IDX(15),            // MegaMac 2026-12-25: the 512 KB second-level cache (Steve: no 3D unit, the block RAM is free - 176 of 365 tiles on M9-clk45-R6);
+	                                // 2026-10-26..12-25 it was 14 = 256 KB (MacBench 17; 512 KB 18, none 15: the block RAM was kept for the 3D unit and Ethernet)
 	.L1_KB(L1_KB)                   // MegaMac 2026-12-11 (l1-size)
 ) cpu_inst_p (
 	.clk_cpu(clk_cpu),

@@ -71,6 +71,9 @@ module ap040_decode
 	input             ce,
 	input             stall_in,   // EA-calc cannot accept this cycle
 	input             flush,      // redirect from EX: abandon everything
+	input             flush_out,  // (idgather) ... and the output register too: a redirect older than
+	                              // the instruction in it (EA-calc's own JMP/JSR redirect, which may now
+	                              // fire while that instruction waits in id_o, must not drop it)
 
 	// the head of IF's prefetch queue: up to two words
 	input             q_v0,
@@ -103,6 +106,8 @@ module ap040_decode
 
 	output      [1:0] consume,    // words taken from the queue this clock
 	output      [1:0] consume_nf, // the same, as if `flush` were low (IF's room check, timing)
+	output      [3:0] dropped,    // (idgather) words taken earlier and dropped this clock (a flush, bad_mk):
+	                              // IF's PROG_WORDS bound (the benches) counts words handed over, not kept
 
 	output            id_redirect_valid,
 	output     [31:0] id_redirect_pc,
@@ -732,6 +737,15 @@ reg [10:0][15:0] wbuf;     // words gathered so far (word 0 = opcode)
 reg        [3:0] wcnt;     // how many
 reg       [10:0] werr;     // which are poisoned
 reg       [31:0] g_pc;     // address of word 0
+// (idgather, MegaMac 2026-12-25) a complete instruction held in wbuf while EA-calc is
+// stalled: its words were taken from the queue in the clock it completed, its redirect and
+// the BTB's learning done then (`cplt1`); it is emitted when the stall ends.  So nothing
+// IF takes from ID - consume, the redirect, the BTB port - hangs on this clock's stall,
+// which comes from the data cache's verdict (the band of near-period paths).
+reg              rdone;
+reg              h_bnt, h_bpv;
+reg        [1:0] h_bpc;
+reg        [7:0] h_bph;
 
 // the buffer as it will be with the incoming word appended
 function automatic logic [10:0][15:0] view(input logic [10:0][15:0] wb, input logic [3:0] n,
@@ -1698,14 +1712,17 @@ wire emit_i = done_i && !flush && !stall_in;
 // may be the second word offered); while gathering, all of them; nothing
 // while EA-calc is stalled
 wire [4:0] need = tot - {1'b0, wcnt};
-assign consume = (flush || stall_in) ? 2'd0 :
+assign consume = (flush || rdone) ? 2'd0 :
                  fbad ? avail : complete ? need[1:0] : avail;
 // (timing) `consume` without the flush term.  ID is flushed only by a
 // redirect (the core's flush_id is a subset of redirect_valid), and IF
 // ignores consume under a redirect wherever it uses this one -- its room
 // check and qpc -- so EA-calc's redirect (and through it the acknowledge ->
 // WB hold -> EA-fetch stall chain) need not reach IF's request through ID.
-assign consume_nf = stall_in ? 2'd0 :
+// (idgather) ... nor on the stall: the words of a completing instruction are taken under
+// it too (into wbuf); a held instruction (rdone) takes none
+assign dropped    = (flush || bad_mk) ? wcnt : 4'd0;
+assign consume_nf = rdone ? 2'd0 :
                     fbad ? avail : complete ? need[1:0] : avail;
 
 // (BTB) The marked word taken this clock.  It must be the LAST word ID takes
@@ -1713,12 +1730,15 @@ assign consume_nf = stall_in ? 2'd0 :
 // or followed by another word -- the words after it are the target's, not
 // this instruction's: the instruction is dropped and fetched again from its
 // first word (bad_mk), and the entry is invalidated.
-wire mk_in   = (BTB != 0) && !flush && !stall_in &&
+wire mk_in   = (BTB != 0) && !flush &&
                ((q_m0 && (consume_nf != 2'd0)) || (q_m1 && (consume_nf == 2'd2)));
 wire mk_end  = mk_in && complete && !fbad &&
                ((q_m0 && (consume_nf == 2'd1)) || (q_m1 && (consume_nf == 2'd2)));
 wire bad_mk  = mk_in && !mk_end;
 wire emit    = emit_i && !bad_mk;
+// (idgather) the completion clock, once: the instruction's redirect and BTB learning
+// happen here, whether it is emitted now or held
+wire cplt1   = done_i && !flush && !rdone && !bad_mk;
 // the last word's position in its fetch (the entry's slot)
 wire s_last  = (consume_nf == 2'd2) ? q_s1 : q_s0;
 
@@ -1739,10 +1759,10 @@ id_t d_ras;
 always @* begin
 	d_ras = d;
 	d_ras.rpred = ras_hit;
-	d_ras.bnt   = bnt;
-	d_ras.bpv   = (BP != 0) && bp_lv;
-	d_ras.bpc   = (BP != 0) ? bp_lc : 2'b00;
-	d_ras.bph   = (BP != 0) ? bp_lh : 8'd0;
+	d_ras.bnt   = rdone ? h_bnt : bnt;      // (idgather: a held instruction's, from its completion clock)
+	d_ras.bpv   = (BP != 0) && (rdone ? h_bpv : bp_lv);
+	d_ras.bpc   = (BP != 0) ? (rdone ? h_bpc : bp_lc) : 2'b00;
+	d_ras.bph   = (BP != 0) ? (rdone ? h_bph : bp_lh) : 8'd0;
 	if (ras_hit) d_ras.btarget = ras_top;
 end
 always @(posedge clk)
@@ -1764,17 +1784,17 @@ wire   bnt    = (BP != 0) ? ((BP_NT != 0) && (d.cls == CL_BCC) && (d.cond != 4'h
                 (BTFN != 0) && (BTB == 0) && (d.cls == CL_BCC) && (d.cond != 4'h0) &&
                 (d.btarget > d.pc);
 wire   is_br  = ((d.cls == CL_BCC) && !bnt) || d.cls == CL_BSR || d.cls == CL_DBCC;
-wire   std_rd = emit && (is_br || ras_hit);
+wire   std_rd = cplt1 && (is_br || ras_hit);   // (idgather: at completion, not at emit)
 // (BTB) IF already fetched the target: nothing to redirect.  A marked word
 // that ends another instruction, or a branch to another target, redirects
 // where ID would have gone (the target, or the next instruction).
 wire   pred_ok = mk_end && is_br && (d.btarget[31:1] == m_tgt);
-assign id_redirect_valid = bad_mk || (std_rd && !pred_ok) || (emit && mk_end && !std_rd);
+assign id_redirect_valid = bad_mk || (std_rd && !pred_ok) || (cplt1 && mk_end && !std_rd);
 assign id_redirect_pc    = bad_mk ? vpc : std_rd ? d_ras.btarget : d.next_pc;
 // (BTB) learning: a taken branch IF did not predict is written for the fetch
 // that brought its last word; a wrong or misplaced mark fixes its entry
-wire   learn  = (BTB != 0) && emit && is_br && !mk_end && !d.btarget[0];
-wire   fix    = (BTB != 0) && ((emit && mk_end && !pred_ok) || bad_mk);
+wire   learn  = (BTB != 0) && cplt1 && is_br && !mk_end && !d.btarget[0];
+wire   fix    = (BTB != 0) && ((cplt1 && mk_end && !pred_ok) || bad_mk);
 assign btb_wr   = learn || fix;
 assign btb_val  = learn || (fix && !bad_mk && is_br && !d.btarget[0]);
 assign btb_fa   = learn ? ((d.next_pc[31:1] - 31'd1) - {30'd0, s_last}) : m_fa;
@@ -1789,26 +1809,37 @@ always @(posedge clk) begin
 		wcnt     <= 4'd0;
 		werr     <= 11'd0;
 		g_pc     <= 32'd0;
+		rdone    <= 1'b0; h_bnt <= 1'b0; h_bpv <= 1'b0; h_bpc <= 2'b00; h_bph <= 8'd0;
 	end else if (ce) begin
 		if (flush || bad_mk) begin
 			// (bad_mk: the instruction is fetched again from its first word)
-			id_valid <= 1'b0;
+			if (flush_out || !stall_in) id_valid <= 1'b0;   // (a held output instruction stays: bad_mk may fire under a stall now)
 			wcnt     <= 4'd0;
 			werr     <= 11'd0;
-		end else if (!stall_in) begin
-			if (done_i) begin
-				id_valid <= 1'b1;
-				id_o     <= d_ras;
-				wcnt     <= 4'd0;
-				werr     <= 11'd0;
-			end else begin
-				id_valid <= 1'b0;
-				if (avail != 2'd0) begin
-					wbuf <= vbuf;
-					werr <= verr;
-					if (wcnt == 4'd0) g_pc <= q_pc0;
-					wcnt <= vcnt;
+			rdone    <= 1'b0;
+		end else begin
+			if (!stall_in) begin
+				if (done_i) begin
+					id_valid <= 1'b1;
+					id_o     <= d_ras;
+					wcnt     <= 4'd0;
+					werr     <= 11'd0;
+					rdone    <= 1'b0;
+				end else begin
+					id_valid <= 1'b0;
 				end
+			end
+			// (idgather) gathering goes on under a stall, and a completion under it takes the
+			// instruction's words (exactly its `tot`; a faulted one all offered) into wbuf
+			if (!(done_i && !stall_in) && !rdone && (avail != 2'd0)) begin
+				wbuf <= vbuf;
+				werr <= verr;
+				if (wcnt == 4'd0) g_pc <= q_pc0;
+				wcnt <= (done_i && !fbad) ? tot[3:0] : vcnt;
+			end
+			if (done_i && stall_in && !rdone) begin
+				rdone <= 1'b1;
+				h_bnt <= bnt; h_bpv <= bp_lv; h_bpc <= bp_lc; h_bph <= bp_lh;
 			end
 		end
 	end

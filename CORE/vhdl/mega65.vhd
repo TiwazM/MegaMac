@@ -327,7 +327,7 @@ architecture synthesis of MEGA65_Core is
 
 signal main_clk               : std_logic;               -- 28.375 MHz, the Macintosh bus
 signal main_clk4x             : std_logic;               -- 113.5 MHz, the SDRAM controller
-signal main_clkcpu            : std_logic;               -- 42.04 MHz, the AP68040
+signal main_clkcpu            : std_logic;               -- 45.4 MHz (clk.vhd CLKOUT2), the AP68040
 signal main_rst               : std_logic;
 
 ---------------------------------------------------------------------------------------------
@@ -824,7 +824,7 @@ begin
          main_clk_o        => main_clk,        -- 28.375 MHz
          main_clk4x_o      => main_clk4x,      -- 113.5 MHz for the SDRAM controller
          main_rst_o        => main_rst,        -- synchronized
-         cpu_clk_o         => main_clkcpu      -- 42.04 MHz for the AP68040
+         cpu_clk_o         => main_clkcpu      -- 45.4 MHz for the AP68040 (42.04 until 2026-12-25)
       ); -- clk_gen
 
    main_clk_o  <= main_clk;

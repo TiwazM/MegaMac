@@ -949,8 +949,8 @@ verbatim so upstream merges stay easy:
   there. History: fantasy-mac.md "2026-12-24 (evening)".
 - **bp2 - a second outstanding branch prediction (2026-12-24/25 night; build M9-bp2-R6 +0.023, 89.2k LUTs, battery
   green; board-confirmed 2026-12-25 01:14 = the REF: boots 7.5.3, Speedometer integer 3.16 -> 3.18, Quicksort 2.28 ->
-  2.35, Sieve 2.49 -> 2.54, 16 bit 2.16 -> 2.21; OPEN: the Disk row 3.60 on lat3b vs 2.96/2.98 on the scheduler builds -
-  the controller's 16-bit CPU port has no bench with the real controller yet):** `ap040_inst_fetch.v` keeps TWO BTB predictions outstanding (m0 the older, m1 the
+  2.35, Sieve 2.49 -> 2.54, 16 bit 2.16 -> 2.21; the Disk row's 3.60 -> 2.96 since the scheduler is the
+  card's mode (SPI after a JTAG load, native 4-bit after a re-insert), dropped; Quake demo1 105.35 ms = lat3d's, flat):** `ap040_inst_fetch.v` keeps TWO BTB predictions outstanding (m0 the older, m1 the
   newer; `bhit` needs only `!m1_v`; the older is always the one ending, its target/fetch address are what decode
   sees; the store-into-code range behind the first jump is a superset of the two streams). A loop whose fetch ran a
   turn ahead of ID had its bne predicted only every other turn before. run_bp: 2 5.57 -> 5.07, 3 5.07 -> 4.58, 7
@@ -977,6 +977,24 @@ verbatim so upstream merges stay easy:
   them); the other island benches keep the behavioural slot model. run_lat.sh: a strided SDRAM load 37.6 -> 29.8
   CPU clocks a turn, sequential loads 24.9 -> 19.0, the code stream 25.0 -> 19.1, MOVE16 cold 29.7 -> 25.9; tb_sdram_ctrl
   840 checks clean, 1552 activates for 2307. History: fantasy-mac.md "2026-12-24 (night)".
+- **The clock: 45.4 MHz (2026-12-25, build M9-clk45-R6 at +0.154 = the REF, board-confirmed: Speedometer CPU 2.58 -> 2.79,
+  integer average 3.18 -> 3.46, KWhet 10.49 -> 11.39, FPU 1.19 -> 1.29, colour 1.39 -> 1.43):** `clk.vhd` CLKOUT2_DIVIDE
+  27 -> 25 (1135 MHz / 25; 42.04 MHz before). What let the island close 22.03 ns: **idgather** (`ap040_decode.v`,
+  `ap040_ea_calc.v`): ID gathers a completing instruction's words into wbuf under a stall, holds it (`rdone`) and does its
+  redirect and the BTB's learn/fix in the completion clock (`cplt1`), so `consume`/`consume_nf`/`id_redirect_valid` no
+  longer hang on this clock's stall (= the data cache's verdict: 819 of the band's 1000 paths started at the data ATC's
+  fast-path RAM, now 1); EA-calc's JMP/JSR redirect fires once as soon as the target is known (`eac_rdone`); ID's
+  `flush_out` (the core's `flush_eac`) keeps the output register at an EA-calc redirect (the first version lost the JSR);
+  ID's `dropped` -> IF's `issued` (the benches' PROG_WORDS bound); the fetch queue is emptied by its count alone on a
+  redirect (`ap040_inst_fetch.v`); **IF_SOON = 0** everywhere (the gap-clock hold carried a Bcc's resolution from EX's flags
+  into the fetch request; the 2026-12-07 hang under 0 does not reproduce). Clock-neutral in every window, -3 % on the
+  C-call windows. Build flow: **REF_REUSE** (`impl_margin.tcl`, `docker-build.sh`) = a `get_cells` filter reused AND fixed
+  from the reference checkpoint while the rest places fresh with the margin - `IS_PRIMITIVE && (NAME =~ *i_hyperram* ||
+  NAME =~ *hr_rwds*)` from M9-idg-R6 closed the HyperRAM RWDS read-capture hold (0.247) on the first placement after four
+  fresh re-rolls had lost that lottery with setup met every time. What is left of the band inside 2 ns (M9-idg-R6's
+  analysis): ID's decode -> the queue (407 paths), the main ATC -> the read queue (min 1.45), the early read's address ->
+  the forwarding search `fw_data` (min 0.19). Two builds in parallel: a second worktree (`~/megamac-wt5`, submodules
+  rsynced in, `git apply` of the uncommitted diff). History: fantasy-mac.md "2026-12-25 (night): the clock".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

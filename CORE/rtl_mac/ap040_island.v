@@ -100,7 +100,8 @@ module ap040_island
 	// (the data answer reached IF's registers through it). Tried and withdrawn the same evening:
 	// tb_dmastress "2 +dma+irq" hung at $BA1C with an interrupt pending (a fetch started in the gap
 	// clock is not as harmless as fdrop makes it look); pipe.s gained nothing from it either. 1.
-	parameter IF_SOON     = 1,
+	parameter IF_SOON     = 0,   // (2026-12-25, the clock round) 0: the gap-clock hold is off - it carried a Bcc's
+	                             // resolution (EX's flags) into the fetch request, 429 of the band's paths; dmastress green
 	// MegaMac M8 round 5, item B (rdq2, 2026-12-06): two reads in flight - the next read issues
 	// while one is outstanding (the next instruction's early read in an LDX dispatch clock, a
 	// MOVEM's next register, CMPM's second load), answered in order. 0 = one read at a time.

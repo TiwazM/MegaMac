@@ -21,7 +21,7 @@ use work.video_modes_pkg.all;
 entity main is
    port (
       clk_main_i              : in  std_logic;                  -- 28.375 MHz
-      clk_cpu_i               : in  std_logic;                  -- 42.04 MHz (the island)
+      clk_cpu_i               : in  std_logic;                  -- 45.4 MHz (the island; 42.04 until 2026-12-25)
       reset_soft_i            : in  std_logic;
       reset_hard_i            : in  std_logic;
       pause_i                 : in  std_logic;

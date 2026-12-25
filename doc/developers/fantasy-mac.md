@@ -9470,8 +9470,124 @@ caches-off variants time out as they always have.** M9-bp2-R6 is ready for the b
 0.84, Disk 2.96 (2.98), Math 30.44, PR 1.71; KWhet 10.49, Dhry 2.22, Towers 2.42, Quicksort 2.35 (2.28), Bubble 1.98,
 Queens 2.02, Puzzle 2.48, Permute 2.08, Int. Matrix 3.20, Sieve 2.54 (2.49), integer average 3.18 (3.16); FPU 1.19;
 B&W 0.89, 2 bit 0.77, 4 bit 1.13, 8 bit 1.94, 16 bit 2.21 (2.16), Color Ave. 1.39 (1.37). M9-bp2-R6 = the REF.
-OPEN: the Disk row - 3.60 on lat3b, 2.98 and 2.96 on the two scheduler builds (two readings, not noise): nothing in
-the disk path should touch the fast port differently, but the controller's 16-bit CPU port (cpu_cache_new's read
-cache and write buffer, the island's misaligned accesses) is driven by no bench with the real controller yet
-(tb_move16's 16-bit path writes the chip model directly) - a tb_sdram_ctrl case for the cpu port, and a repeat of
-the Disk test on lat3b against bp2, are the next look. Quake not yet measured on bp2.
+The Disk row - 3.60 on lat3b, 2.98 and 2.96 on the two scheduler builds - is DROPPED (Steve, 2026-12-25 01:30): the
+tray card runs in SPI mode after a JTAG load unless it was re-inserted (M2M exception 29's note) and in native 4-bit mode
+otherwise, and the Disk row measures the card, not the SDRAM; the controller's 16-bit CPU port keeps no open question.
+**Quake demo1 on M9-bp2-R6 (Steve, 01:27): 105.35 ms a frame, 9.5 fps = lat3d's 105.40** - the second prediction is flat
+there (spans 35.02, world BSP 18.02, surface cache 7.50, alias 9.98, edge sort 9.18, gun 6.17, setup 4.94, brush 3.82,
+sound 2.12; the frame is 968 frames of demo1 at 640x480). Next of the plan: Quake's span drawer.
+
+**The span drawer sized (2026-12-25 01:50, from the replay `~/megamac-builds/quake-r2` run h0 = the release program at full
+height on the l1k16 + predictor RTL, six demo1 frames, `lst.py h0 ... D_DrawISpans`):** `D_DrawISpans` is 29.5 ms a frame of the
+replay's 121.3 (the board's 35.0 "spans, z, sky, water" adds Turbulent8 + its span 4.1 and D_DrawBatch/D_SetISpans 2.4).
+Inside it, per frame: the pixel loop 11.7 ms (six instructions a pixel, 1.8 clocks each = 10.1 a pixel for 48,640 pixels;
+the 0.8 above the instruction count is the texel line misses on the `or.w` before each `move.b (a5,dN.l),(a1)+`), the
+z fill 5.4 (the pair store `move.l d0,(a2)+` waits 4.1 clocks in the write buffer: the z-buffer's lines miss and drain, 0.9 ms;
+the span-to-span branch 32 clocks = the next span record's miss + a push, 1.3 ms), and the PER-SPAN PATH 12.3 ms = 273 clocks
+for each of the ~1,650 spans (29 pixels a span on average, half of them 16 pixels or shorter): ~165 instructions and two
+20-clock DIVU.L (the start and the end point of every span, a third for every 16..64-pixel block) - 2.4 ms in the divides
+alone. No single lever: a reciprocal table + Newton step for the divides ~0.8 ms, the z fill as MOVE16 line stores ~1 ms, a
+cheaper short-span path (the gradient from q^2 instead of a second end point) ~0.5 ms, and a rewrite of the per-span path
+might reach -4..-5 ms more with the picture to re-verify (CRCs). Together -6..-7 ms of 105 = ~6 % at best for a day of
+assembly, the same gain the 45 MHz clock would give the whole machine. Decision pending with Steve ("if we can, sure, if
+not we move on").
+
+### 2026-12-25 (night): the clock - the band on M9-bp2-R6, and idgather
+
+Steve: "Move on, 45 MHz" (the drawer parked at its sizing). **The band, measured again** (`~/megamac-builds/M9-bp2-R6/tim/band.tcl`:
+`report_timing -slack_lesser_than 2.2 -max_paths 1000 -unique_pins` on the post-route checkpoint; the cap of 1000 is hit
+inside 1.8 ns, histogram in 0.2 ns bins from 0: 92, 110, 74, 103, 91, 135, 133, 97, 165): 819 of the 1000 start at the data
+ATC's fast-path RAM (`g_dfp.datc_reg_1`), 145 at the main ATC RAM (`atc_ram/mem_reg_3`), 21 at EA-fetch's class register, 13
+at ID's source-register field. By sink: the instruction fetch's registers (`q` 126, `m0_*` 188, `m1_*` 94, `f_fa` 39, `fpc` 32,
+`qh/qc/qm/qv/qerr` ~100, `infl*`) and the fetch address into the bus unit (`mem_addr` 64, `ifp_a` 35, the instruction
+RAMs' addresses ~90) = about 770 paths of ONE chain: the fast path's verdict (`dfp_pa` -> `dfp_rdata`, 17 ns) -> the read's
+answer into EA-fetch (`rd_data_c` -> `rts_odd`/`rdz_pc`) -> `eaf_stall` (21 ns) -> `ea_stall` -> ID's `consume_nf`/`emit` ->
+its redirect (`id_redirect_valid`, or EA-calc's `eac_redir_v` gated by the same stall) -> IF's request, the fetch issue
+(`f_req` -> `f_gnt` -> the BTB's new prediction `m0_*`, `fpc`, `infl`) and the fetch address -> `mem_addr` (28 ns at 23.79
++ skew). The other two: the main ATC's verdict into the read queue (`dq_a` 36, `sp_*` 67, `mem_wdata` 17; min 0.91 ns) and the
+early read's address into the forwarding search (`fw_data` 32, `fw_ok`; min 0.41: regfile read -> EA add -> `dfp_addr` ->
+the compares). 45.4 MHz (1135/25, 22.03 ns) needs 1.76 ns on all three; 43.65 (1135/26) 0.88.
+
+**idgather** (`ap040_decode.v`, `ap040_ea_calc.v`): nothing IF takes from ID hangs on THIS clock's stall any more. ID keeps
+gathering a completing instruction's words into `wbuf` under a stall (exactly its `tot`; a faulted one all offered), holds
+it (`rdone`) and emits it when the stall ends; its redirect (a predicted branch, an RTS the RAS predicts, a marked word
+ending another instruction) and the BTB's learn/fix happen in the COMPLETION clock (`cplt1 = done_i && !flush && !rdone
+&& !bad_mk`), once, with the direction table's counters and `bnt` of that clock latched (`h_*`) for the emit. So
+`consume`/`consume_nf` lose their `stall_in` term (a held instruction takes nothing: `need` is 0), `mk_in` too, and
+`id_redirect_valid`/`learn`/`fix` use `cplt1` instead of `emit`; `emit` itself still needs `!stall_in` (the hand-over
+register). EA-calc's JMP/JSR redirect (`eac_redir_v`) fires in the first clock the target is known whether or not EA-fetch
+takes the instruction (`eac_rdone` until it moves on, `!ea_stall`); older redirects (flush) still win. First red: the stale programs jumped to garbage at an RTS after a `jsr d16(pc)` - EA-calc's redirect now fires while the
+JSR still waits in ID's output register (the hand-over register id_o), and the flush that redirect raises (`flush_id`)
+cleared that register: the JSR was never executed, its return address never pushed. ID now has `flush_out` (the core's
+`flush_eac`: the redirects OLDER than the instruction in id_o) for the output register and `flush` for its gathering
+state; and bad_mk, which may fire under a stall now, no longer clears the output register either. p30 green with it
+(a lesson on the way: `run_stale.sh build` compiles the copy `prep` made, so a source edit needs `prep` again).
+Benches running on that: run_bp, the battery, stale, and the pipe/lat windows old (git HEAD) against new (`pipewin.sh`).
+**Benches on idgather (02:14-):** run.sh 24 passes, dmastress, misalign and misalign_nc green, run_bp's fifteen windows
+identical to bp2's (three within 0.01 of a clock), pipe.s and pipe4 old against new within a few clocks of 10^4..10^5
+(clock-neutral where nothing stalls, as intended); the stale suite green so far but for the known caches-off timeouts;
+elab_check clean. **Build M9-idg-R6** (idgather at 42.04 MHz, incremental from M9-bp2-R6, NO_REF_SYNTH): **met timing
+at +0.089** (cpu_clk +0.089; bp2 +0.023), 89,083 LUTs, 189 BRAM, Synth 8-4767 x 4 as expected. Saved with fw/; its band
+measured next (`~/megamac-builds/M9-idg-R6/tim/band.tcl`).
+**The band on M9-idg-R6 (03:24, the same analysis):** the data ATC's fast-path RAM is GONE as a source (1 path of the
+1000; 819 before). What remains inside 2.0 ns (histogram 8, 153, 122, 111, 131, 99, 63, 107, 112, 94): (1) 429 paths from
+EA-fetch's class register through EX's ALU and flags (`fw_ccr`: a Bcc's condition from the CMP in front of it, forwarded)
+-> `br_taken`/`bp_res_taken` -> `redir_now` -> **`eaf_redir_soon` -> `fetch_hold` (IF_SOON)** -> `f_req` -> the fetch issue
+and the BTB's new prediction (`m0_*` at +0.089, `f_fa`, `fpc`, `mem_addr`): the gap-clock hold carries the branch resolution
+into the fetch request - IF_SOON = 0 removes it (the 2026-12-07 hang under it is being retested); (2) 407 paths from IF's
+own `qcnt` -> `q_v0` -> ID's `avail` -> the length and instruction decode from the offered words (`lenf`/`decf`, 10 ns) ->
+`complete`/`cplt1` -> `id_redirect_valid` (24 ns) -> **IF's queue entries** (`q`/`qh`/`qc` D and CE: the redirect's clearing
+of every entry, +0.147) and `m0/m1`; (3) 120 from the main ATC into the read queue (`dq_a`, `sp_*`, `mem_wdata`; min 1.45
+now); (4) 43 from EX's `sr_v` through `ra_c` (which A7) -> the regfile read -> EA-fetch's `rd_addr` -> `dfp_addr` -> the
+forwarding compares -> `fw_data` (+0.188): the early read's address formed and searched in one clock.
+**Queue by count (`ap040_inst_fetch.v`):** a redirect empties the queue by `qcnt` alone - the per-entry clearing of
+`qerr/qm/qv` under `redirect_valid` is gone (entries behind a count of 0 are never read: ID's `avail`, `mk_in` and
+`consume_nf` are 0, the first words to arrive are written at index 0); 83 + 48 + 10 of (2)'s paths ended at those D inputs.
+**The upstream suite's `tb_ap040_pipe_sup` failed on idgather** ("BSR broken in user mode"): the BENCH's word bound -
+IF's `PROG_WORDS` (40 there; no bound in the real core) counts words handed to ID, and a held instruction's words that a
+flush then drops (each serialising MOVEC's successor, five times) now count too, so IF handed ID nothing after the MOVE
+to SR. ID exports `dropped` (wcnt at a flush or bad_mk) and IF takes it off `issued`: 86/86 again.
+**pipe4 old -> new:** windows 1, 2, 10, 11 (the C calls) 33938 -> 32914, 27834 -> 26810, 33863 -> 32838, 27722 -> 26700
+(-3 %), the rest identical; pipe.s identical.
+**IF_SOON = 0 (03:45):** on today's RTL the six DMA-stress cases pass with the gap-clock hold off (the 2026-12-07 hang at
+$BA1C does not come back: the fetch issued in the gap clock is dropped by the redirect as any fetch in flight), so 0 is the
+default now in the island, the compat and the core. **The clock: `clk.vhd` CLKOUT2_DIVIDE 27 -> 25 = 45.4 MHz** (1135 MHz /
+25; the XDC's generated clock follows the MMCM; nothing but comments and `lat_events.py` named the 42.04). The final sources
+(idgather, flush_out, dropped, the queue by count, IF_SOON 0, 45.4 MHz) go through the whole set again: battery, stale,
+run_bp, pipewin, elab_check - then the build.
+**M9-clk45-R6, the fresh build at 45.4 MHz (04:0x-):** the FIRST placement met SETUP - WNS +0.143 - and failed the
+HyperRAM's RWDS hold by 19 ps (WHS -0.019, the read-capture hold gate the script re-rolls for, as M9-fpout2-R6's three
+re-rolls did); re-roll 1 (place ExtraTimingOpt) running. So the island's band fits 22.03 ns after idgather + the queue by
+count + IF_SOON 0, with margin to spare on the first try. The final-source benches so far: run.sh, dmastress, misalign,
+misalign_nc (15 min: with IF_SOON 0 it runs right at the runner's 900 s limit - the first standalone try printed no verdict,
+a rerun with an hour passed in 15 min), run_bp identical, pipe.s identical, upstream 86/86 (before IF_SOON 0; rerun in
+the battery), elab clean; pfstress, upstream, funimp, rand, stale and pipe4/pipe4c/lat still running.
+**The final-source battery (03:45-05:12) is green:** run.sh, dmastress 6/6, misalign, misalign_nc, pfstress, upstream 86/86,
+funimp 16, rand 4 seeds - no FAIL, no MISMATCH; run_bp identical, pipe.s identical, pipe4 -3 % on the C-call windows.
+The 45.4 MHz build: the first placement RESULT TIMING-FAILED WNS +0.031 / WHS -0.019, re-roll 1 WNS +0.143 / WHS -0.019
+(the same RWDS hold both times), re-roll 2 (place ExtraTimingOpt) running.
+**Windows on the final sources (pipewin, old = bp2's RTL):** pipe.s and lat.s identical in every window (within a clock or
+two of 10^4), pipe4 windows 1/2/10/11 -3 % (33938 -> 32914, 27834 -> 26810, 33863 -> 32838, 27722 -> 26700: the C call
+frames, where a completing instruction waited for the stall before), pipe4c the C call 33867 -> 32843 and the Byte sieve
+193960 -> 193448, the rest identical; run_bp identical. Nothing worse anywhere.
+**The RWDS hold lottery (04:00-07:30):** the 45.4 MHz re-rolls land setup and the HyperRAM read-capture hold
+independently - roll 1 +0.143 / -0.019, roll 2 +0.055 / -0.128, roll 3 +0.047 / -0.044, roll 4 setup -0.785 with the hold
+at +0.049 - and the gate needs both (HR_HOLD_MIN 0.050: the 12 ps builds showed sparkles, 2026-11-01). A REF chain
+inherits a good I/O placement; a fresh build rolls it. So **REF_REUSE** (`impl_margin.tcl`, `docker-build.sh`): a
+`get_cells` filter whose cells are reused AND FIXED from the reference checkpoint (`read_checkpoint -incremental
+-reuse_objects -fix_objects`) while everything else places fresh with the normal margin - here
+`IS_PRIMITIVE && (NAME =~ *i_hyperram* || NAME =~ *hr_rwds*)` from M9-idg-R6 (hr_rwds hold 0.23 along bp2's chain).
+Running in the worktree `~/megamac-wt5` (b70ef54 + the uncommitted sources) beside the main checkout's re-rolls.
+**M9-clk45-R6 MET on the first placement with REF_REUSE (07:51, 31 min): WNS +0.154, WHS +0.036, hr_rwds read-capture hold
+0.247 ns** - the island at 45.4 MHz (22.03 ns) with the HyperRAM block's placement fixed from M9-idg-R6. The main
+checkout's lottery (re-roll 4 at setup -0.785 after routing) is stopped. Saved as `~/megamac-builds/M9-clk45-R6` with fw/.
+NOT loaded: Steve's call.
+**M9-clk45-R6 on the board (Steve loaded it 11:34; Finder up; Speedometer 7.5.3 at 11:44, bp2 in brackets): CPU 2.79
+(2.58), Graf 0.86 (0.84), Disk 2.99 (2.96), Math 32.89 (30.44), PR 1.78 (1.71); KWhet 11.39 (10.49), Dhry 2.45 (2.22),
+Towers 2.62 (2.42), Quicksort 2.56 (2.35), Bubble 2.16 (1.98), Queens 2.20 (2.02), Puzzle 2.72 (2.48), Permute 2.31
+(2.08), Int. Matrix 3.47 (3.20), Sieve 2.75 (2.54), integer average 3.46 (3.18, +8.8 %); FPU FFT 1.11, KWhet 1.48,
+Matrix 1.29, FPU average 1.29 (1.19); B&W 0.91 (0.89), 2 bit 0.78 (0.77), 4 bit 1.17 (1.13), 8 bit 2.03 (1.94), 16 bit
+2.27 (2.21), Color Ave. 1.43 (1.39); headline 1.432. The clock's 8.0 % on every CPU-bound row, idgather's share on top of
+it in the integer average; the colour rows (the VRAM path, the main clock) +3 %. M9-clk45-R6 = the REF.** The stale suite's
+generated set (148 programs x 2 configurations) is still running: 78 passes, 11 timeouts (all caches-off variants, the
+known class), 0 failures at 11:40. Quake demo1 and the unstuff on it still to take.

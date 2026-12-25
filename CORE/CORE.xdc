@@ -207,7 +207,7 @@ set_false_path -from [get_ports {eth_rxd_i[*] eth_rxdv_i eth_rxer_i eth_mdio_io}
 set_false_path -to   [get_ports {eth_txd_o[*] eth_txen_o eth_mdc_o eth_mdio_io eth_reset_o eth_led2_o}]
 
 ## Megamiga cpu040 branch: the AP68040 on its own clock (cpu_clk, clk.vhd CLKOUT2,
-## 42.04 MHz) when main.vhd's C_CPU040 = 2. Every path between it and the core clock goes
+## 45.4 MHz since 2026-12-25, 42.04 before) when main.vhd's C_CPU040 = 2. Every path between it and the core clock goes
 ## through ap040_island's channels: a request/answer/snoop toggle with a 2-FF synchronizer
 ## (ASYNC_REG) and data that was registered at least two clocks of the receiving side
 ## before the synchronized toggle is seen, or 2-FF synchronized levels. So the crossings

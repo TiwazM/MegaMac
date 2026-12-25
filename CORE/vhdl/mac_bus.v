@@ -38,7 +38,7 @@ module mac_bus
 )
 (
 	input             clk,          // 28.375 MHz bus clock
-	input             clk_cpu,      // 42.04 MHz core clock
+	input             clk_cpu,      // the island's clock (45.4 MHz since 2026-12-25; 42.04 before)
 	input             reset_n,      // bus clock, active low (system reset)
 
 	// M4: the djMEMC bank bases (mac_io.vhd) for the RAM map (mac_rammap.v)

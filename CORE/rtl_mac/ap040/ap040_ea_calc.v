@@ -281,7 +281,19 @@ assign early   = first_rd(id_i, sres.ea, dres.ea);
 // here (a memory-indirect target waits for EA-fetch; an odd one takes the
 // address error there, no redirect).  M68040UM 10.6 p. 10-20: JMP (An)
 // <ea> calculate 3, execute 2L+1.
-assign eac_redir_v  = id_valid && !hazard && !stall_in && !flush && o.redirected;
+// (idgather, MegaMac 2026-12-25) ... in the first clock the target is known, whether or
+// not EA-fetch takes the instruction this clock (stall_in hangs on the data cache's verdict:
+// the band), and once (`eac_rdone` until the instruction moves on); an older redirect
+// (flush) still wins, and the instruction carries `redirected` to EA-fetch as before
+reg    eac_rdone;
+assign eac_redir_v  = id_valid && !hazard && !flush && o.redirected && !eac_rdone;
+always @(posedge clk) begin
+	if (!nreset)               eac_rdone <= 1'b0;
+	else if (ce) begin
+		if (flush || !ea_stall) eac_rdone <= 1'b0;
+		else if (eac_redir_v)   eac_rdone <= 1'b1;
+	end
+end
 assign eac_redir_pc = sres.ea;
 
 // (older stores are merged into the answer in EA-fetch, so no store hazard here)

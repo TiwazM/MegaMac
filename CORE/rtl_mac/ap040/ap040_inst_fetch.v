@@ -78,6 +78,7 @@ module ap040_inst_fetch
 
 	input             fetch_hold,   // no new fetch (a PTEST/PFLUSH owns the MMU, M7)
 	input       [1:0] consume,      // words ID takes from the head this clock
+	input       [3:0] dropped,      // (idgather) words ID took earlier and drops this clock (PROG_WORDS)
 	input       [1:0] consume_nf,   // the same without ID's flush term: equal whenever
 	                                // redirect_valid is low, which is the only time
 	                                // after_c and qpc look at it (timing)
@@ -374,7 +375,10 @@ always @(posedge clk) begin
 			nv[k] = (k + consume < QN) ? qv[k + consume] : 1'b0;
 			nh[k] = (k + consume < QN) ? qh[k + consume] : 8'd0;
 		end
-		if (redirect_valid) for (k = 0; k < QN; k = k + 1) begin ne[k] = 1'b0; nm[k] = 1'b0; nv[k] = 1'b0; end
+		// (idgather, 2026-12-25) a redirect empties the queue by its COUNT alone (after_c is 0 then):
+		// the words, marks and counters left behind are never read with the count at 0 (ID's avail,
+		// mk_in and consume_nf are 0, the first words to arrive are written at 0), so the redirect
+		// need not reach every entry's D input - 83 of the band's paths ended there
 		ncnt = after_c;
 		if (use_ans) begin
 			// (a poisoned word reads as NOP: ID sizes the instruction from
@@ -450,7 +454,7 @@ always @(posedge clk) begin
 		end
 		// a redirect while a fetch is outstanding (and not answering now): drop its answer
 		if (redirect_valid && infl && !f_ack && !can_issue) fdrop <= 1'b1;
-		issued <= issued + {30'd0, consume};
+		issued <= issued + {30'd0, consume} - {28'd0, dropped};
 		if (can_issue) begin
 			// (BTB) a predicted fetch is followed by the target's
 			fpc    <= bhit ? {btgt[bix], 1'b0} : (fa + {29'd0, want, 1'b0});

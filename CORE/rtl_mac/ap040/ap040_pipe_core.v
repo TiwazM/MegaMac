@@ -45,7 +45,7 @@ module ap040_pipe_core
 	// (eaf_redir_soon: the gap clock before a held redirect). That hold carries the data answer
 	// into the fetch request (an RTS's return address decides it: rts_ok) - r5h's worst paths. A
 	// fetch started in the gap clock is dropped by the redirect (fdrop) as any fetch in flight.
-	parameter         IF_SOON            = 1,
+	parameter         IF_SOON            = 0,   // (2026-12-25: off - a fetch issued in the gap clock is dropped by the redirect)
 	// 1: the interrupt inputs are live (the wrapper); 0: tied off (the L1
 	// benches leave ipl unconnected)
 	parameter         IRQ                = 0,
@@ -297,7 +297,7 @@ wire        fw_st_line;     // MegaMac (move16line): EX's store is a line store
 wire [31:0] fw_st_addr, fw_st_data;
 wire  [2:0] fw_st_fc;
 wire  [1:0] fw_st_size;
-wire        q_v0, q_v1;  wire [31:0] q_pc0;  wire [15:0] q_w0, q_w1;  wire [1:0] id_consume, id_consume_nf;
+wire        q_v0, q_v1;  wire [31:0] q_pc0;  wire [15:0] q_w0, q_w1;  wire [1:0] id_consume, id_consume_nf;  wire [3:0] id_dropped;
 // self-modifying code: the code the stages younger than EX hold
 wire [31:0] if_q_lo, if_q_hi, id_g_lo, id_g_hi;
 // (BTB) IF's second code range (after a predicted jump), its marks, and the
@@ -932,7 +932,7 @@ ap040_inst_fetch #(
 	// CINV/CPUSH of the instruction cache, the self-modifying-code refetch,
 	// PFLUSH and a MOVEC to the MMU's registers (pg_clear)
 	.btb_clear(pg_clear || wb_smc || (cinv_req && cinv_ic)),
-	.consume(id_consume), .consume_nf(id_consume_nf), .fetch_hold(pmmu_busy || ((IF_SOON != 0) && eaf_redir_soon)),
+	.consume(id_consume), .consume_nf(id_consume_nf), .dropped(id_dropped), .fetch_hold(pmmu_busy || ((IF_SOON != 0) && eaf_redir_soon)),
 	.f_req(f_req), .f_addr(f_addr), .f_long(f_long), .f_gnt(f_gnt), .f_ack(f_ack), .f_data(f_data),
 	.f_err(f_err), .f_atc(f_atc),
 	.q_e0(q_e0), .q_e1(q_e1), .pf_addr(iff_addr), .pf_long(iff_long), .pf_atc(iff_atc),
@@ -945,10 +945,10 @@ ap040_inst_fetch #(
 
 ap040_decode #(.HAS_FPU(HAS_FPU), .RAS(RAS), .BTB(BTB), .BTFN(BTFN), .BP(BP), .BP_NT(BP_NT)) u_id
 (
-	.clk(clk), .nreset(nreset), .ce(ce), .stall_in(ea_stall), .flush(flush_id),
+	.clk(clk), .nreset(nreset), .ce(ce), .stall_in(ea_stall), .flush(flush_id), .flush_out(flush_eac),
 	.q_v0(q_v0), .q_v1(q_v1), .q_pc0(q_pc0), .q_w0(q_w0), .q_w1(q_w1),
 	.q_e0(q_e0), .q_e1(q_e1), .pf_addr(iff_addr), .pf_long(iff_long), .pf_atc(iff_atc),
-	.consume(id_consume), .consume_nf(id_consume_nf),
+	.consume(id_consume), .consume_nf(id_consume_nf), .dropped(id_dropped),
 	.id_redirect_valid(id_redirect_valid), .id_redirect_pc(id_redirect_pc),
 	.id_valid(id_valid), .id_o(id_o), .g_lo(id_g_lo), .g_hi(id_g_hi), .g_v(id_g_v),
 	.q_m0(q_m0), .q_m1(q_m1), .q_s0(q_s0), .q_s1(q_s1), .m_tgt(bt_mtgt), .m_fa(bt_mfa),

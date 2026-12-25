@@ -348,7 +348,10 @@ constant C_MENU_MON_21IN      : natural := 24;
 constant C_MENU_MON_12IN      : natural := 25;
 constant C_MENU_MON_HIRES     : natural := 26;
 constant C_MENU_ETHERNET      : natural := 30;   -- M5 sonic: the PHY on/off (a static level into mac_eth)
-constant C_MENU_MOUSE_SMOOTH  : natural := 31;   -- 2026-12-25: a 1351 mouse's readings spread out (mac_mouse.vhd smooth_i)
+constant C_MENU_MOUSE_15X     : natural := 34;   -- 2026-12-25 (from z486): the mouse's speed, every count times 1.5 (33: 1x, the default)
+constant C_MENU_MOUSE_2X      : natural := 35;   -- ... times 2
+constant C_MENU_MOUSE_3X      : natural := 36;   -- ... times 3
+constant C_MENU_MOUSE_SMOOTH  : natural := 38;   -- 2026-12-25: a 1351 mouse's readings spread out (mac_mouse.vhd smooth_i)
 
 ---------------------------------------------------------------------------------------------
 -- Core clock domain
@@ -515,6 +518,7 @@ signal main_mouse_ext_stb     : std_logic := '0';
 signal main_mouse_ext_dx      : std_logic_vector(7 downto 0) := x"00";
 signal main_mouse_ext_dy      : std_logic_vector(7 downto 0) := x"00";
 signal main_mouse_ext_btn     : std_logic := '0';
+signal main_mouse_speed       : std_logic_vector(1 downto 0);   -- the help menu's Mouse speed (mac_mouse.vhd speed_i)
 signal qnice_rc_data          : std_logic_vector(15 downto 0);
 signal main_ide_irq           : std_logic;
 signal main_ide_activity      : std_logic;
@@ -1038,6 +1042,7 @@ begin
          pot1_x_i             => main_pot1_x_i,
          pot1_y_i             => main_pot1_y_i,
          mouse_smooth_i       => main_osm_control_i(C_MENU_MOUSE_SMOOTH),
+         mouse_speed_i        => main_mouse_speed,
          joy_2_up_n_i         => main_joy_2_up_n_i,
          joy_2_down_n_i       => main_joy_2_down_n_i,
          joy_2_left_n_i       => main_joy_2_left_n_i,
@@ -1103,6 +1108,11 @@ begin
    -- looks at its start, so a change takes effect at the Macintosh's next restart).
    -- 800x600 is the VGA sense ("000") with the ROM driver's second timing, chosen in the
    -- Mac's Monitors > Options and kept in PRAM (mac_dafb tells the two timings apart).
+   -- the mouse's speed (z486's pc_mouse.vhd: 1x, 1.5x, 2x, 3x) from the Mouse submenu's radio
+   main_mouse_speed <= "11" when main_osm_control_i(C_MENU_MOUSE_3X)  = '1' else
+                       "10" when main_osm_control_i(C_MENU_MOUSE_2X)  = '1' else
+                       "01" when main_osm_control_i(C_MENU_MOUSE_15X) = '1' else
+                       "00";
    main_mon <= "001" when main_osm_control_i(C_MENU_MON_16IN)  = '1' else
                "010" when main_osm_control_i(C_MENU_MON_19IN)  = '1' else
                "011" when main_osm_control_i(C_MENU_MON_21IN)  = '1' else

@@ -217,6 +217,7 @@ entity main is
       pot1_x_i                : in  std_logic_vector(7 downto 0) := x"00";
       pot1_y_i                : in  std_logic_vector(7 downto 0) := x"00";
       mouse_smooth_i          : in  std_logic := '1';
+      mouse_speed_i           : in  std_logic_vector(1 downto 0) := "00";   -- 1x, 1.5x, 2x, 3x
       joy_1_up_n_i            : in  std_logic;
       joy_1_down_n_i          : in  std_logic;
       joy_1_left_n_i          : in  std_logic;
@@ -778,6 +779,7 @@ begin
          pot_x_i  => pot1_x_i,
          pot_y_i  => pot1_y_i,
          smooth_i => mouse_smooth_i,
+         speed_i  => mouse_speed_i,
          dx_o     => mouse_dx,
          dy_o     => mouse_dy,
          btn_o    => mouse_btn

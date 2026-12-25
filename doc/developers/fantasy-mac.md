@@ -9650,3 +9650,23 @@ tables are read back from the 256 KB already; the L2's size shows in Quake alone
 - the Amiga mouse and the 1351 (the directions as z486's convention, no flip needed), and Marathon at 100 % "barely drops
 under 13 fps now" (~11 on clk45: the 512 KB L2 suits its frame copy and sprites). M9-mouse-R6 = the REF. The smoothing
 toggle's effect on the feel is not separately reported.
+
+### 2026-12-25 (14:00): the mouse speed and the Mouse submenu (mouse-speed)
+
+Steve: take z486's mouse speed too and make a Mouse submenu with the speed and the smoothing. **`mac_mouse.vhd`**: z486's
+`faster` - every count of either mouse (a quadrature step, a smoothed count, a whole reading) times 1, 1.5 (every other
+count doubled, `half_x/half_y`), 2 or 3 (`speed_i`, 2 bits), then the +/-63 clamp; p_dec forms the port's counts
+(`d_x/d_y`) first and scales once. **The menu:** " Mouse: %s" submenu at line 31 (the standard summary shows the first
+group's choice: "Mouse: 1x"), headline "Mouse", the speed radio 1x / 1.5x / 2x / 3x (33..36, OPTM_G_MSPEED 13, 1x
+default), a line, " Smoothing" (38, OPTM_G_MSMOOTH), a line, "Back to main menu" (40); Debug/About/Close at 41..43,
+OPTM_SIZE 44. mega65.vhd `C_MENU_MOUSE_15X/2X/3X` (34..36) -> `main_mouse_speed` -> main.vhd `mouse_speed_i`;
+`C_MENU_MOUSE_SMOOTH` 38. `MENU_HEAP_SIZE` 800 -> 928 (44 items, 3 submenus: demand ~899 by the firmware's formula, 875
+by the recount), both `HEAP_SIZE` -128. The settings file resets once more. Bench: tb_mouse_1351 with the three speeds
+on the Amiga steps (6, 8, 12 for four) - PASS, tb_mac_mouse_ext PASS. Build incrementally from M9-mouse-R6.
+**The window (Steve's photo of M9-mouse-R6's menu, 14:20): "Close Menu" sat on the bottom border** - the main page has 15
+items now and the headline's separator (OPTM_HEADLINE_LINE, no item of its own) takes a row: `OPTM_DY` 15 -> 16 (the
+HDMI page is 12 rows, Monitor 11, Mouse 10). **Build M9-mouse2-R6 (the Mouse submenu with the speed, OPTM_DY 16;
+incremental from M9-mouse-R6): met, WNS +0.038, WHS +0.013, hr_rwds 0.247.** Saved with fw/. NOT loaded.
+**M9-mouse2-R6 on the board (Steve loaded it 15:03): "mouse speed works"; the submenu and the taller window as built.
+M9-mouse2-R6 = the REF.** Steve: find a better roll (the margin since l2k512 is +0.014..+0.038), then the 0.5 release
+notes and the README.

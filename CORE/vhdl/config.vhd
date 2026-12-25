@@ -191,9 +191,9 @@ constant OPTM_S_SAVING     : string := "<Saving>";          -- the internal writ
 -- Size of menu and menu items: one line per item, the index = M2M$CFM_DATA bit = settings-file
 -- byte = C_MENU_* constant in mega65.vhd (keep both in step). Headlines get their separator
 -- line drawn automatically (OPTM_HEADLINE_LINE).
-constant OPTM_SIZE         : natural := 35;
+constant OPTM_SIZE         : natural := 44;
 constant OPTM_DX           : natural := 23;
-constant OPTM_DY           : natural := 15;
+constant OPTM_DY           : natural := 16;   -- the main page's rows + the headline's separator (OPTM_HEADLINE_LINE): 15 items + 1 since the Mouse line (2026-12-25; Close Menu sat on the bottom border on M9-mouse-R6)
 
 constant OPTM_ITEMS        : string :=
    " MegaMac\n"             &  --  0: Headline
@@ -227,10 +227,19 @@ constant OPTM_ITEMS        : string :=
    " Back to main menu\n"   &  -- 28: close the submenu
    "\n"                     &  -- 29: Line
    " Ethernet\n"            &  -- 30: C_MENU_ETHERNET: the PHY (M5 sonic; off = no link, the chip stays)
-   " Mouse smoothing\n"     &  -- 31: C_MENU_MOUSE_SMOOTH: a 1351 mouse's readings spread out (2026-12-25)
-   " Debug: CPU trace\n"    &  -- 32: the access trace page (m2m-rom.asm TRACE_PAGE)
-   " About & Help\n"        &  -- 33: help screen
-   " Close Menu\n";            -- 34
+   " Mouse: %s\n"           &  -- 31: Mouse submenu (2026-12-25; the %s shows the speed radio's choice)
+   " Mouse\n"               &  -- 32: Headline
+   " 1x\n"                  &  -- 33: C_MENU_MOUSE_1X: the speed (every count of either mouse times this; from z486)
+   " 1.5x\n"                &  -- 34: C_MENU_MOUSE_15X: every other count doubled
+   " 2x\n"                  &  -- 35: C_MENU_MOUSE_2X
+   " 3x\n"                  &  -- 36: C_MENU_MOUSE_3X
+   "\n"                     &  -- 37: Line
+   " Smoothing\n"           &  -- 38: C_MENU_MOUSE_SMOOTH: a 1351 mouse's readings spread out
+   "\n"                     &  -- 39: Line
+   " Back to main menu\n"   &  -- 40: close the submenu
+   " Debug: CPU trace\n"    &  -- 41: the access trace page (m2m-rom.asm TRACE_PAGE)
+   " About & Help\n"        &  -- 42: help screen
+   " Close Menu\n";            -- 43
 
 -- menu groups (monotonic increasing; single-select items need unique identifiers)
 constant OPTM_G_ROM        : integer := 1;   -- the Macintosh ROM (manual CRT/ROM load 0)
@@ -245,6 +254,7 @@ constant OPTM_G_MON        : integer := 9;   -- Monitor radio (takes effect at t
 constant OPTM_G_ETH        : integer := 10;  -- Ethernet on/off (the PHY)
 constant OPTM_G_FLP        : integer := 11;  -- the floppy image as a SCSI disk (manual load 3; 2026-11-07)
 constant OPTM_G_MSMOOTH    : integer := 12;  -- Mouse smoothing on/off (a 1351's readings; 2026-12-25)
+constant OPTM_G_MSPEED     : integer := 13;  -- Mouse speed radio (1x / 1.5x / 2x / 3x; from z486, 2026-12-25)
 
 -- Smart dependencies (M2M-UPSTREAM osm-deps): tag a line so that it is only visible
 -- while one of the items of a "mother" group is selected. This is a pure VISIBILITY
@@ -341,10 +351,19 @@ constant OPTM_GROUPS       : OPTM_GTYPE := ( OPTM_G_TEXT + OPTM_G_HEADLINE,     
                                              OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 28: Back to main menu
                                              OPTM_G_LINE,                                          -- 29
                                              OPTM_G_ETH + OPTM_G_SINGLESEL + OPTM_G_STDSEL,        -- 30: Ethernet (on by default)
-                                             OPTM_G_MSMOOTH + OPTM_G_SINGLESEL + OPTM_G_STDSEL,    -- 31: Mouse smoothing (on by default)
-                                             OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 32: Debug: CPU trace
-                                             OPTM_G_About + OPTM_G_HELP,                           -- 33: About & Help
-                                             OPTM_G_CLOSE                                          -- 34: Close Menu
+                                             OPTM_G_SUBMENU,                                       -- 31: Mouse: %s
+                                             OPTM_G_TEXT + OPTM_G_HEADLINE,                        -- 32: Headline "Mouse"
+                                             OPTM_G_MSPEED + OPTM_G_STDSEL,                        -- 33: 1x
+                                             OPTM_G_MSPEED,                                        -- 34: 1.5x
+                                             OPTM_G_MSPEED,                                        -- 35: 2x
+                                             OPTM_G_MSPEED,                                        -- 36: 3x
+                                             OPTM_G_LINE,                                          -- 37
+                                             OPTM_G_MSMOOTH + OPTM_G_SINGLESEL + OPTM_G_STDSEL,    -- 38: Smoothing (on by default)
+                                             OPTM_G_LINE,                                          -- 39
+                                             OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 40: Back to main menu
+                                             OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 41: Debug: CPU trace
+                                             OPTM_G_About + OPTM_G_HELP,                           -- 42: About & Help
+                                             OPTM_G_CLOSE                                          -- 43: Close Menu
                                            );
 
 -- M2M-UPSTREAM menu-rows: the layout word of every item (SEL_OPTM_ROWS):

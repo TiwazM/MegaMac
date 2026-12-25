@@ -49,6 +49,7 @@ entity mac_mouse is
       pot_x_i        : in  std_logic_vector(7 downto 0) := x"00";   -- the paddles as the framework gives them (inverted)
       pot_y_i        : in  std_logic_vector(7 downto 0) := x"00";
       smooth_i       : in  std_logic := '1'; -- a 1351's readings spread out over the time between readings
+      speed_i        : in  std_logic_vector(1 downto 0) := "00";   -- every count times 1, 1.5, 2 or 3 (z486's)
       dx_o           : out signed(7 downto 0);
       dy_o           : out signed(7 downto 0);
       btn_o          : out std_logic;        -- '1' = pressed
@@ -88,7 +89,8 @@ architecture synthesis of mac_mouse is
    signal n_x, n_y   : unsigned(6 downto 0) := (others => '0');           -- ...as many at the reading
    signal f_x, f_y   : unsigned(14 downto 0) := (others => '0');          -- the even spread's fraction
    signal sm_x, sm_y : signed(5 downto 0) := (others => '0');             -- a count out this clock
-   function sat63(v : signed(7 downto 0); d : signed(5 downto 0)) return signed is
+   signal half_x, half_y : std_logic := '0';                             -- speed 1.5: every other count doubled
+   function sat63(v : signed(7 downto 0); d : signed(7 downto 0)) return signed is
       variable t : signed(8 downto 0);
    begin
       t := resize(v, 9) + resize(d, 9);
@@ -97,6 +99,21 @@ architecture synthesis of mac_mouse is
       else return t(7 downto 0);
       end if;
    end function;
+   -- the menu's speed: a count times 1, 1.5 (every other count doubled, h), 2 or 3 (z486's pc_mouse.vhd)
+   function faster(d : signed(5 downto 0); s : std_logic_vector(1 downto 0); h : std_logic) return signed is
+      variable t, u : signed(7 downto 0);
+   begin
+      t := resize(d, 8);
+      case s is
+         when "01"   =>
+            u := t;
+            if h = '1' then u := u + 1; end if;
+            return t + shift_right(u, 1);
+         when "10"   => return shift_left(t, 1);
+         when "11"   => return shift_left(t, 1) + t;
+         when others => return t;
+      end case;
+   end function faster;
 
    function sat13(v : signed(12 downto 0); d : std_logic_vector(7 downto 0)) return signed is
       variable t : signed(13 downto 0);
@@ -286,6 +303,7 @@ begin
       variable v_h, v_v : std_logic_vector(1 downto 0);
       variable v_dx, v_dy : signed(7 downto 0);
       variable v_ex, v_ey : signed(12 downto 0);
+      variable d_x, d_y   : signed(5 downto 0);     -- this clock's counts of the mouse on the port (right +, down +)
    begin
       if rising_edge(clk_i) then
          s1 <= fire_n_i & right_n_i & left_n_i & down_n_i & up_n_i;
@@ -300,22 +318,21 @@ begin
          if take_i = '1' then
             v_dx := (others => '0'); v_dy := (others => '0');
          end if;
-         -- clamp at +/- 63, the ADB report's range
-         -- (both axes were backwards on the board with a mouSTer in Amiga mode, 2026-10-22)
+         -- the port's counts this clock, then times the menu's speed, clamped at +/- 63 (the ADB
+         -- report's range); both axes were backwards on the board with a mouSTer in Amiga mode (2026-10-22)
+         d_x := (others => '0'); d_y := (others => '0');
          if c1351 = '0' then                  -- an Amiga mouse: the quadrature pairs
-            if step(hq, v_h) = 1 and v_dx > -63 then v_dx := v_dx - 1;
-            elsif step(hq, v_h) = -1 and v_dx < 63 then v_dx := v_dx + 1; end if;
-            if step(vq, v_v) = 1 and v_dy > -63 then v_dy := v_dy - 1;
-            elsif step(vq, v_v) = -1 and v_dy < 63 then v_dy := v_dy + 1; end if;
+            if step(hq, v_h) = 1 then d_x := to_signed(-1, 6); elsif step(hq, v_h) = -1 then d_x := to_signed(1, 6); end if;
+            if step(vq, v_v) = 1 then d_y := to_signed(-1, 6); elsif step(vq, v_v) = -1 then d_y := to_signed(1, 6); end if;
          elsif smooth_i = '1' then            -- a 1351: a count a tick from p_smooth (y up +, ADB down +)
-            if sm_x > 0 and v_dx < 63 then v_dx := v_dx + 1;
-            elsif sm_x < 0 and v_dx > -63 then v_dx := v_dx - 1; end if;
-            if sm_y > 0 and v_dy > -63 then v_dy := v_dy - 1;
-            elsif sm_y < 0 and v_dy < 63 then v_dy := v_dy + 1; end if;
+            d_x := sm_x; d_y := -sm_y;
          elsif p_stb = '1' then               -- a 1351: the reading whole
-            v_dx := sat63(v_dx, p_dx);
-            v_dy := sat63(v_dy, -p_dy);
+            d_x := p_dx; d_y := -p_dy;
          end if;
+         v_dx := sat63(v_dx, faster(d_x, speed_i, half_x));
+         v_dy := sat63(v_dy, faster(d_y, speed_i, half_y));
+         if d_x /= 0 then half_x <= not half_x; end if;
+         if d_y /= 0 then half_y <= not half_y; end if;
          -- from outside: dx counts to the right, dy down (ADB's way), ext_dy_i up
          v_ex := ex; v_ey := ey;
          if ext_stb_i = '1' then

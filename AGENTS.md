@@ -1002,17 +1002,21 @@ verbatim so upstream merges stay easy:
   block RAM tiles now (189 before), LUTs flat. The island benches tb_dmastress/tb_move16/tb_funimp_isl follow the board
   (L2_IDX 15); tb_l2's default is 15, the stale suite's board15 configuration is it. Built fresh at 45.4 MHz with REF_REUSE
   from M9-clk45-R6 (the RWDS hold 0.247 a second time).
-- **mouse-1351 (2026-12-25, build M9-mouse-R6 incremental from l2k512 at +0.034 = the REF, board-confirmed: "both mice
-  work", Marathon ~13 fps):** `mac_mouse.vhd` takes z486's `pc_mouse.vhd` detection (the PS/2 half left there): the paddle
+- **mouse-1351 + mouse-speed (2026-12-25, builds M9-mouse-R6 and M9-mouse2-R6 incremental from l2k512 at +0.034 / +0.038,
+  board-confirmed: "both mice work", "mouse speed works", Marathon ~13 fps; M9-mouse2-R6 = the REF):** `mac_mouse.vhd` takes z486's `pc_mouse.vhd` detection (the PS/2 half left there): the paddle
   lines (`main_pot1_x/y_i`, POT X pin 9 / POT Y pin 5, inverted, open = 0) read mid-range for G_DETECT_MS (100 ms) = a
   Commodore 1351 or a mouSTer in c1351 mode (`c1351`), open five times as long or a step on pins 2..4 = an Amiga mouse
   again; a reading moves the mouse by the difference of the SID value's bits 6..1 (x right +, y up +; ADB's dy down +),
-  the quadrature decode off in 1351 mode, pin 6 the button in both. **"Mouse smoothing"** = help menu line 31
-  (`C_MENU_MOUSE_SMOOTH`, OPTM_G_MSMOOTH 12, on by default): a reading's counts go out a tick (~1 us) at a time over the
-  time the reading before took (z486's p_smooth, at most ~16 ms) instead of landing whole in one ADB report. Threaded
-  main.vhd `pot1_x_i/pot1_y_i/mouse_smooth_i`; OPTM_SIZE 35, Debug/About/Close at 32..34, `MENU_HEAP_SIZE` 800 (+32, both
-  HEAP_SIZE -32); the settings file's signature changed (one-time reset of the saved settings and mounts). Bench
-  `tb_mouse_1351.vhd` (run.sh). History: fantasy-mac.md "2026-12-25 (afternoon)".
+  the quadrature decode off in 1351 mode, pin 6 the button in both; **the speed** (z486's `faster`): every count of either
+  mouse times 1, 1.5 (every other count doubled), 2 or 3 (`speed_i`), then the +/-63 clamp. **The help menu's "Mouse: %s"
+  submenu** at line 31: headline, the speed radio 1x/1.5x/2x/3x (33..36, OPTM_G_MSPEED 13; `C_MENU_MOUSE_15X/2X/3X`), a line,
+  " Smoothing" (38, OPTM_G_MSMOOTH 12, `C_MENU_MOUSE_SMOOTH`, on by default: a reading's counts go out a tick (~1 us) at a
+  time over the time the reading before took, z486's p_smooth, at most ~16 ms, instead of landing whole in one ADB
+  report), Back (40); Debug/About/Close at 41..43, OPTM_SIZE 44, OPTM_DY 16 (the main page's 15 items + the headline's
+  separator: Close Menu sat on the border at 15). Threaded main.vhd `pot1_x_i/pot1_y_i/mouse_smooth_i/mouse_speed_i`;
+  `MENU_HEAP_SIZE` 928 (44 items, 3 submenus; both HEAP_SIZE -160 against 2026-12-24); the settings file's signature changed
+  (a one-time reset of the saved settings and mounts). Bench `tb_mouse_1351.vhd` (run.sh; the three speeds too). History:
+  fantasy-mac.md "2026-12-25 (afternoon)" and "(14:00)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

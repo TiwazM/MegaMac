@@ -5,7 +5,7 @@
 -- smooth_i low (dx 3, dy 3: ADB's down +); a step on the H pair makes it an Amiga mouse again; with
 -- smooth_i the reading's counts go out spread over the time since the reading before (at most
 -- ~16 ms): not all of them in the first 100 us, all after 20 ms; pin 6 is the button in
--- both modes.
+-- both modes; the speed radio's 1.5x / 2x / 3x on the Amiga steps (6, 8, 12 for four).
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -18,6 +18,7 @@ architecture sim of tb_mouse_1351 is
    signal rst  : std_logic := '1';
    signal up_n, down_n, left_n, right_n, fire_n : std_logic := '1';
    signal take, smooth, btn, c1351 : std_logic := '0';
+   signal speed : std_logic_vector(1 downto 0) := "00";
    signal pot_x, pot_y : std_logic_vector(7 downto 0) := x"00";
    signal dx, dy : signed(7 downto 0);
    signal done : boolean := false;
@@ -28,7 +29,7 @@ begin
       generic map (G_CLK_HZ => 1_000_000, G_DETECT_MS => 5)
       port map (clk_i => clk, rst_i => rst, up_n_i => up_n, down_n_i => down_n, left_n_i => left_n,
                 right_n_i => right_n, fire_n_i => fire_n, take_i => take,
-                pot_x_i => pot_x, pot_y_i => pot_y, smooth_i => smooth,
+                pot_x_i => pot_x, pot_y_i => pot_y, smooth_i => smooth, speed_i => speed,
                 dx_o => dx, dy_o => dy, btn_o => btn, c1351_o => c1351);
 
    process
@@ -65,6 +66,11 @@ begin
       assert dx = 4 report "FAIL Amiga steps: dx " & integer'image(to_integer(dx)) severity failure;
       report "ok Amiga mouse: four steps";
       tk; check(0, 0, "taken");
+      -- the speed (z486's): 1.5x doubles every other count, 2x and 3x every one
+      speed <= "01"; hsteps; clocks(10); check(6, 0, "speed 1.5x: four steps give 6"); tk;
+      speed <= "10"; hsteps; clocks(10); check(8, 0, "speed 2x: 8"); tk;
+      speed <= "11"; hsteps; clocks(10); check(12, 0, "speed 3x: 12"); tk;
+      speed <= "00";
       -- the paddles driven mid-range: a 1351 after G_DETECT_MS
       pot_x <= x"80"; pot_y <= x"80"; clocks(3000);
       assert c1351 = '0' report "FAIL 1351 detected after 3 ms" severity failure;

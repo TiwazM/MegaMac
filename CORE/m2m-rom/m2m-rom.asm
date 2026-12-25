@@ -8543,13 +8543,13 @@ SHR_RNOBJ       .BLOCK 8                        ; RENAME: the object
 ; The On-Screen-Menu uses the heap for several data structures. This heap is
 ; located before the main system heap in memory. AGENTS.md hard rule 11:
 ; demand = 20 + characters of OPTM_ITEMS (361, \n = 2) + 1 + 4 x OPTM_SIZE (30)
-; + 1 = 503, plus (vdrives 0 + submenus 2 + manual ROMs 3 + 1) x (OPTM_DX + 2 =
+; + 1 = 503, plus (vdrives 0 + submenus 3 (2 before the Mouse submenu) + manual ROMs 3 + 1) x (OPTM_DX + 2 =
 ; 25) = 150: 653, rounded up to the next 32 = 672 (M5: the Monitor submenu;
 ; M4: 491 -> 512 with the Disk:/CD: lines).
-MENU_HEAP_SIZE  .EQU 800                        ; 35 items, 4 manual loads (Mouse smoothing, 2026-12-25): demand 778 (34 items: 756, 33: 716)
+MENU_HEAP_SIZE  .EQU 928                        ; 44 items, 3 submenus, 4 manual loads (the Mouse submenu, 2026-12-25): demand ~899 (34 items: 756, 33: 716)
 
 #ifndef RELEASE
-HEAP_SIZE       .EQU 3712                       ; 7168 - 800 - 1152 - 32 - 192 - 1280 (the exchange volume's table at EXC_MAX 16 + its sector buffer, 2026-12-23; MENU_HEAP_SIZE +32, 2026-12-25)
+HEAP_SIZE       .EQU 3584                       ; 7168 - 928 - 1152 - 32 - 192 - 1280 (the exchange volume's table at EXC_MAX 16 + its sector buffer, 2026-12-23; MENU_HEAP_SIZE +160, 2026-12-25)
 HEAP            .BLOCK 1
 #else
 ; The combined total (MENU_HEAP_SIZE + HEAP_SIZE) must leave STACK_SIZE words
@@ -8557,7 +8557,7 @@ HEAP            .BLOCK 1
 ; variables end around 0xA5xx, so 0xFED0 - 0x600 (stack) - 0xA600 = 0x58D0 =
 ; 22736 words would fit; 20480 keeps 2000 words of margin. Recheck HEAP in
 ; m2m-rom.lis whenever variables are added.
-HEAP_SIZE       .EQU 12416                      ; 20480 - 800 - 1152 - 32 - 192 - 5888 (2026-12-23: the exchange volume's table, EXC_MAX 200 x 24 words + its buffers; recheck HEAP in m2m-rom.lis; MENU_HEAP_SIZE +32, 2026-12-25)
+HEAP_SIZE       .EQU 12288                      ; 20480 - 928 - 1152 - 32 - 192 - 5888 (2026-12-23: the exchange volume's table, EXC_MAX 200 x 24 words + its buffers; recheck HEAP in m2m-rom.lis; MENU_HEAP_SIZE +160, 2026-12-25)
 HEAP            .BLOCK 1
 
 ; Megamiga: 0xFED0 since the FAT32 write layer grew the device handle

@@ -308,7 +308,14 @@ verbatim so upstream merges stay easy:
   (C_BUSY_START, C_TMO_BUSY 1.5 s, SPI: four FF bytes before every command but CMD0/CMD12), a late SPI data response
   searched bit by bit, a native data block starts on all four lines low) ported as is - the same entity and
   instantiation: `run_sdhost.sh` 8/8 (was 2/8), `run_sdhost_qmix.sh` 36/36. History: fantasy-mac.md "2026-12-15: the
-  SD host" and "2026-12-16: the SD host hardening".
+  SD host" and "2026-12-16: the SD host hardening". **The native bus too (2026-12-25 night, from MegaPPC 1dbc398;
+  not yet built):** `N_RD_START` had the same shape - a run parked for ring room and preempted went to CMD12 at once
+  with the card holding the next block ready; MegaPPC's board (a native card at 50 MHz, the Mac reading its disks)
+  failed 30 of 30 firmware mounts with FAT32$ERR_CHAIN, 30 of 30 ok with the fix. Now the native run takes and drops
+  that block as the SPI one does (`p_drop` cleared in N_RD_CMD and at the stop). MegaMac's file was the identical code
+  (comments apart); a card is native only after a re-insert with the machine on, which is why our board runs did not
+  meet it. Both benches pass; the card model has the stale block for SPI only, so no bench is red without the fix.
+  History: fantasy-mac.md "2026-12-25 (night): the SD host's native bus".
 - **Menu lines and the framework's load-status poll (2026-11-15 night, M6-lines-R6):** " ROM: ROM:<Load>"
   and the vanishing disk names: `OPT_MENU_GETKEY` polls each manual CRT/ROM device's CSR STATUS and flips
   the line's loaded flag; the ROM loader's STATUS is OK after `MAC_RELEASE`, the three disk lines shared

@@ -1361,6 +1361,7 @@ begin
             ---------------------------------------------------------------------------
 
             when N_RD_CMD =>
+               p_drop <= '0';
                if op_multi = '1' then
                   do_cmd(18, card_addr(op_addr, blk_k, hc), R_R1, N_RD_RESP);
                else
@@ -1381,11 +1382,22 @@ begin
 
             when N_RD_START =>
                -- flow control: the clock only runs while block blk_k may be stored
-               if e_room = '0' then
+               -- MegaPPC 2026-12-25, MegaMac the same night (M2M-UPSTREAM sd-stop-after-block,
+               -- the native bus; MegaPPC 1dbc398): a run that has to end while it waits here is
+               -- not stopped at once either. On MegaPPC's board (the back slot's card native at
+               -- 50 MHz, the Mac reading its disks) every firmware mount failed with
+               -- FAT32$ERR_CHAIN, no error and no retry from the controller, and none failed
+               -- with the Mac in reset or the card in SPI mode: the SPI bus's fault of
+               -- 2026-12-11, a CMD12 sent while the card holds the next block ready. The block
+               -- is clocked out and dropped (p_drop: not stored, not counted, the engine asks
+               -- for it again), then the CMD12. (Before: st <= N_STOP here.) MegaMac's engine
+               -- parks here the same way (e_room from the IDE engine's ring); its board runs
+               -- mostly took the SPI path, a card in SPI mode since the MEGA65's own boot.
+               if e_room = '0' and p_drop = '0' then
                   run <= '0';
                   tmo <= C_TMO_READ;
                   if preempt = '1' then
-                     st <= N_STOP;
+                     p_drop <= '1';
                   end if;
                else
                   run <= '1';
@@ -1413,7 +1425,9 @@ begin
                      hinib <= nib;
                   else
                      b := hinib & nib;
-                     if op_eng = '1' then
+                     if p_drop = '1' then
+                        null;                      -- sd-stop-after-block: the dropped block
+                     elsif op_eng = '1' then
                         e_rd_we   <= '1';
                         e_rd_idx  <= bidx(9 downto 1);
                         e_rd_data <= b;
@@ -1449,10 +1463,14 @@ begin
                end if;
 
             when N_RD_NEXT =>
+               tmo     <= C_TMO_READ;
+               if p_drop = '1' then                -- sd-stop-after-block: not counted, the stop
+                  p_drop <= '0';
+                  st     <= N_STOP;
+               else
                op_done <= op_done + 1;
                blk_k   <= blk_k + 1;
                e_blk   <= op_eng;
-               tmo     <= C_TMO_READ;
                if op_verify = '1' then
                   st <= N_INIT;                    -- istep 14
                elsif op_multi = '0' then
@@ -1461,6 +1479,7 @@ begin
                   st <= N_STOP;
                else
                   st <= N_RD_START;
+               end if;
                end if;
 
             -- end a multi-block transfer (read or write) with CMD12

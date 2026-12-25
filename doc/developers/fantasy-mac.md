@@ -9714,3 +9714,27 @@ Disk 3.87 (2.99: the card's mode again), headline 1.449** - identical to clk45/l
 costs the benchmarks nothing (none of their loops branch to themselves).
 **Quake demo1 on M9-rel05-R6 (Steve, 18:13): 94.30 ms, 10.6 fps** (94.26 on l2k512: identical) - the release build's
 numbers are the L2 build's. Steve: "so far seems normal / fine".
+
+### 2026-12-25 (night): the SD host's native bus - sd-stop-after-block there too
+
+Steve asked whether MegaPPC's 1dbc398 (branch `mach64`) and its board result e96160f concern this core. They do.
+MegaPPC found, on a native 4-bit card at 50 MHz with the Mac reading its disks, that every firmware mount failed with
+`FAT32$ERR_CHAIN` (wrong FAT data, no error from the controller, no retry) - 0 of 30 on G20 - and none failed with
+the Mac in reset or the card in SPI mode. The native read path had what the SPI path had before 2026-12-11 (M2M
+exception 29): a run parked in `N_RD_START` for ring room (`e_room` = 0, the SD clock stopped) and preempted by a
+QNICE command went to CMD12 at once, with the card holding the next block ready; the card then answers the next
+read wrongly. The fix is the SPI rule: take the one ready block and drop it (`p_drop`: not stored, not counted, the
+engine asks for it again), then CMD12 behind a whole block. G21 with it: 30 of 30.
+
+MegaMac's `sdhost.vhd` differs from MegaPPC's pre-fix file in comments only (13 diff lines), so the native states
+are the identical code; the patch applied cleanly (`git apply` of the commit's sdhost.vhd hunk, four edits:
+`N_RD_CMD` clears p_drop, `N_RD_START` sets it instead of stopping, `N_RD_DATA` skips the store, `N_RD_NEXT` sends
+the stop without counting). Our engine parks there the same way (the IDE engine's ring, `e_limit_q`), and the
+preempting QNICE accesses exist (a menu mount, PRAM_SAVE, the settings save, the ATA server's FAT reads for the
+floppy's virtual blocks and fragmented images) - the symptom would be a failed mount or a silently wrong block
+through the firmware. Our board runs did not meet it because the tray card is in SPI mode after the MEGA65's own
+boot or a JTAG load; only a card re-inserted with the machine on runs native (Steve's Disk-row 3.87 runs were such
+cards). Benches: `run_sdhost.sh` and `run_sdhost_qmix.sh` (results below); the card model answers the stale block in
+SPI mode only, so neither bench is red without the fix - the board decides, as it did on MegaPPC. Needs a core
+build (0.5.1's first item); the 0.5 release carries the fault on the native bus.
+**Benches (00:35): `run_sdhost.sh` 8/8, `run_sdhost_qmix.sh` 36/36** (the native cases preempt the parked runs and check the data; the dropped block costs one block's clocks). Committed; the build is 0.5.1's.

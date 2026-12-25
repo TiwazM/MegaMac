@@ -9646,3 +9646,7 @@ surface cache 6.55 (6.93), alias 8.94 (9.18), edge sort 8.35 (8.42), gun 5.51 (5
 it still to take.
 **The unstuff on M9-l2k512-R6 (Steve, 13:50): about 4:13** (4:14 on clk45): flat - StuffIt's decoder is in the L1s and its
 tables are read back from the 256 KB already; the L2's size shows in Quake alone.
+**M9-mouse-R6 on the board (Steve loaded it 13:51; the settings file re-created, the mounts picked once): "both mice work"**
+- the Amiga mouse and the 1351 (the directions as z486's convention, no flip needed), and Marathon at 100 % "barely drops
+under 13 fps now" (~11 on clk45: the 512 KB L2 suits its frame copy and sprites). M9-mouse-R6 = the REF. The smoothing
+toggle's effect on the feel is not separately reported.

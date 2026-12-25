@@ -213,6 +213,10 @@ entity main is
       mouse_ext_dx_i          : in  std_logic_vector(7 downto 0) := x"00";
       mouse_ext_dy_i          : in  std_logic_vector(7 downto 0) := x"00";
       mouse_ext_btn_i         : in  std_logic := '0';
+      -- 2026-12-25: the paddles (a 1351 mouse) and the help menu's smoothing toggle into mac_mouse
+      pot1_x_i                : in  std_logic_vector(7 downto 0) := x"00";
+      pot1_y_i                : in  std_logic_vector(7 downto 0) := x"00";
+      mouse_smooth_i          : in  std_logic := '1';
       joy_1_up_n_i            : in  std_logic;
       joy_1_down_n_i          : in  std_logic;
       joy_1_left_n_i          : in  std_logic;
@@ -771,6 +775,9 @@ begin
          ext_dx_i => mouse_ext_dx_i,
          ext_dy_i => mouse_ext_dy_i,
          ext_btn_i=> mouse_ext_btn_i,
+         pot_x_i  => pot1_x_i,
+         pot_y_i  => pot1_y_i,
+         smooth_i => mouse_smooth_i,
          dx_o     => mouse_dx,
          dy_o     => mouse_dy,
          btn_o    => mouse_btn

@@ -348,6 +348,7 @@ constant C_MENU_MON_21IN      : natural := 24;
 constant C_MENU_MON_12IN      : natural := 25;
 constant C_MENU_MON_HIRES     : natural := 26;
 constant C_MENU_ETHERNET      : natural := 30;   -- M5 sonic: the PHY on/off (a static level into mac_eth)
+constant C_MENU_MOUSE_SMOOTH  : natural := 31;   -- 2026-12-25: a 1351 mouse's readings spread out (mac_mouse.vhd smooth_i)
 
 ---------------------------------------------------------------------------------------------
 -- Core clock domain
@@ -1034,6 +1035,9 @@ begin
          mouse_ext_dx_i       => main_mouse_ext_dx,
          mouse_ext_dy_i       => main_mouse_ext_dy,
          mouse_ext_btn_i      => main_mouse_ext_btn,
+         pot1_x_i             => main_pot1_x_i,
+         pot1_y_i             => main_pot1_y_i,
+         mouse_smooth_i       => main_osm_control_i(C_MENU_MOUSE_SMOOTH),
          joy_2_up_n_i         => main_joy_2_up_n_i,
          joy_2_down_n_i       => main_joy_2_down_n_i,
          joy_2_left_n_i       => main_joy_2_left_n_i,

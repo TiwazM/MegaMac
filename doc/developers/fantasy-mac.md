@@ -9407,3 +9407,71 @@ Ave. 1.37 (1.36). Flat where the loops fit the caches, as the windows said; the 
 that miss the L2 - Quake demo1 and the unstuff are the board measures still to take. M9-lat3d-R6 = the REF. Next in
 the plan: a second outstanding branch prediction, then Quake. Noted for a later round: the cache's CPUSHA sweep
 holding the DMA's lookup (~1650-1960 bus clocks worst in pfstress).
+
+
+### 2026-12-24 (late night): bp2 - a second outstanding branch prediction
+
+**Why:** the bp round's leftover: the BTB keeps ONE prediction outstanding (`m_v`, from the predicted fetch's issue
+until ID takes the marked word), and a loop whose fetch runs a whole turn ahead of ID (the body fits the six-word
+queue) has the next turn's fetch of its backward bne issued while this turn's marked word is still in the queue - no
+lookup (`bhit` needs `!m_v`), the fetch runs past the bne, ID's taken guess redirects at emit: the short windows
+alternate 5 and 6 clocks a turn (the .57/.58 fractions), ~0.5 a turn on every tight loop.
+
+**Design (`ap040_inst_fetch.v`):** two prediction entries, m0 the older and m1 the newer; `bhit` needs only `!m1_v`;
+a new prediction goes behind the older one. ID takes the marked words in fetch order, so the ending prediction is
+always m0: its target and fetch address are what decode sees (`m_tgt`, `m_fa`, the qpc step at the marked word); at
+the end m1 moves up (a new prediction in the same clock goes to m1 if m1 was occupied, else to m0); a redirect clears
+both. The store-into-code ranges: [q_lo, m0_end) as before, then one superset range behind the first jump - from the
+lower of the two targets to the higher of m1_end and fpc (two streams [m0_tg, m1_end) and [m1_tg, fpc) as one; a
+store into the gap costs an unneeded flush, nothing else). `run_bp.sh` compiles the real controller and the chip
+model now (tb_move16 needs them since 5b/5c); the baseline and the new windows run on two private copies.
+
+**Quake demo1 on M9-lat3d-R6 (23:27, Steve): 968 frames, 105.40 ms a frame, 9.5 fps** - "320x200 (3D view 320x152),
+320x200 doubled, scan-out, direct": the DAFB's doubled scan-out register (SCAN, 2026-12-08) in use on the board for
+the first time, and the frame against the last records 124.19 ms (M9-esp2, the predictor on) / ~119 (lat2): -15 % /
+-11 % for lat3 + the scheduler, where Speedometer's cache-resident loops showed nothing. The profile: screen 101.4 ms
+of which R_RenderView 99.2 - setup + mark leaves 5.0, world BSP + edges 18.1, brush models 3.8, scan edges 51.7 (edge
+sort + span gen 9.2, draw surfaces 42.5 = surface cache build 7.5 + spans/z/sky/water 35.0), alias models + sprites
+10.0, view model 6.2, particles 1.7; 2D 2.2, blit 0.03, sound 2.0, client 1.7. The span drawer (35 ms, a third of the
+frame) is the plan's Quake item.
+**The unstuff on M9-lat3d-R6 (Steve, 00:20): about 4:38** (4:54 on l1k16, ~4:49 on lat2): the SDRAM path's 4 %, as Quake's.
+
+**bp2's first run (`run_bp.sh`, baseline -> two predictions):** 2 beq never taken 5.57 -> 5.07, 3 always taken 5.07 ->
+4.58, 7 taken 7 of 8 7.57 -> 6.71, 13 beq first 4.56 -> 4.06, 14 if/else-if 7.07 -> 6.08, 15 phases 7.14 -> 6.66 - the
+half clock on every tight loop - but **4 alternating 5.57 -> 6.07 and 5 period-32 5.59 -> 5.92**. A speculative global
+history in the fetch unit (the table entries carry "a conditional branch" and "backward", the lookup shifts the
+guess into `gh_s`, the next index hashes with it, a redirect puts the real history back, an unspeculated branch's
+outcome goes in at its resolution; `bpb` carried through id_t) did not change 4 (6.07) and made 5 and 7 worse (6.37,
+7.38). The instrumented run (`BP2TRACE`: every lookup, issue, update and redirect) showed the real mechanism: every
+direction verdict in window 4 is RIGHT, but the alternating beq's BTB entry is now in use (the loop's bne held the
+one slot before), and the BTB knows only "taken last time": on a not-taken turn ID meets a BTB-marked word guessed
+not taken, redirects to the fall-through and drops the entry (`fix`); on the next taken turn there is no entry, ID
+redirects to the target and relearns - a redirect every turn. Fix (below): the fetch unit follows a BTB hit on a word
+the direction table calls a conditional branch only if the table says taken; the counters arrive a clock after the
+issue, so the jump is provisional for that clock (the fetch holds), then confirmed or cancelled (the in-flight
+fetch keeps its words, the fall-through is the next address, the provisional entry is dropped, the BTB entry stays).
+**The provisional jump (00:40) cost more than it saved** - run_bp: 9 the span body 10.1 -> 13.1, 14 the if/else-if
+chain 6.1 -> 9.7, 13 4.1 -> 5.7, 3 4.6 -> 5.2, and window 4 still 6.10: the one-clock hold after every BTB hit is
+not absorbed by the queue in the fetch-bound shapes, and the alternating case needs more than the hold anyway (the
+not-taken turn still pays something). Both experiments reverted (`git checkout` of the four files, the two-prediction
+edit re-applied); the speculative history and `bpb` are out, the trace prints too. **What stands: the plain second
+outstanding prediction**, which wins half a clock to a clock on the loop shapes (2, 3, 7, 13, 14, 15) and loses half
+a clock on the two data-dependent patterns in a tight loop (4, 5) - noted in the fetch unit's header as a known cost;
+the proper cure is a BTB hit qualified by the direction table AT the fetch, which needs the table read a clock
+earlier (the next fetch address instead of the fetch PC register: fpc + 4 or the BTB's target, both flops - a later
+round). Battery, stale, elab on it; then the build.
+**Build M9-bp2-R6 (23:47-00:29, incremental from M9-lat3d-R6): +0.023 (hold +0.018), 89.2k LUTs; saved with fw/.**
+run_bp.sh on the final sources = the first bp2 run (2 5.07, 3 4.58, 4 6.07, 5 5.92, 7 6.71, 13 4.06, 14 6.08, 15 6.66,
+the rest as the baseline); elab clean; the battery runs (run.sh and dmastress green so far). Not yet on the board.
+**Battery on bp2 (01:12): run.sh, dmastress 8/8, misalign, misalign_nc, pfstress 6/6 (the same worst waits as lat3d),
+upstream 86/86, funimp 16/16, rand 4 seeds - no failure, no mismatch; stale 16 programs green at 16 KB, the three
+caches-off variants time out as they always have.** M9-bp2-R6 is ready for the board (ask first).
+**On the board (01:14): M9-bp2-R6 boots 7.5.3 to the Finder.** Speedometer against lat3d: CPU 2.58 (2.58), Graf
+0.84, Disk 2.96 (2.98), Math 30.44, PR 1.71; KWhet 10.49, Dhry 2.22, Towers 2.42, Quicksort 2.35 (2.28), Bubble 1.98,
+Queens 2.02, Puzzle 2.48, Permute 2.08, Int. Matrix 3.20, Sieve 2.54 (2.49), integer average 3.18 (3.16); FPU 1.19;
+B&W 0.89, 2 bit 0.77, 4 bit 1.13, 8 bit 1.94, 16 bit 2.21 (2.16), Color Ave. 1.39 (1.37). M9-bp2-R6 = the REF.
+OPEN: the Disk row - 3.60 on lat3b, 2.98 and 2.96 on the two scheduler builds (two readings, not noise): nothing in
+the disk path should touch the fast port differently, but the controller's 16-bit CPU port (cpu_cache_new's read
+cache and write buffer, the island's misaligned accesses) is driven by no bench with the real controller yet
+(tb_move16's 16-bit path writes the chip model directly) - a tb_sdram_ctrl case for the cpu port, and a repeat of
+the Disk test on lat3b against bp2, are the next look. Quake not yet measured on bp2.

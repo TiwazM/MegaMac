@@ -947,6 +947,20 @@ verbatim so upstream merges stay easy:
   identical. RULES: an allocation must not be decided in a clock that pushes a store (the pipeline's tag read would
   read around it); entries the bus side interprets together must be pushed with nothing between them and verified
   there. History: fantasy-mac.md "2026-12-24 (evening)".
+- **bp2 - a second outstanding branch prediction (2026-12-24/25 night; build M9-bp2-R6 +0.023, 89.2k LUTs, battery
+  green; board-confirmed 2026-12-25 01:14 = the REF: boots 7.5.3, Speedometer integer 3.16 -> 3.18, Quicksort 2.28 ->
+  2.35, Sieve 2.49 -> 2.54, 16 bit 2.16 -> 2.21; OPEN: the Disk row 3.60 on lat3b vs 2.96/2.98 on the scheduler builds -
+  the controller's 16-bit CPU port has no bench with the real controller yet):** `ap040_inst_fetch.v` keeps TWO BTB predictions outstanding (m0 the older, m1 the
+  newer; `bhit` needs only `!m1_v`; the older is always the one ending, its target/fetch address are what decode
+  sees; the store-into-code range behind the first jump is a superset of the two streams). A loop whose fetch ran a
+  turn ahead of ID had its bne predicted only every other turn before. run_bp: 2 5.57 -> 5.07, 3 5.07 -> 4.58, 7
+  7.57 -> 6.71, 13 4.56 -> 4.06, 14 7.07 -> 6.08, 15 7.14 -> 6.66; KNOWN COST 4 alternating 5.57 -> 6.07 and 5
+  period-32 5.59 -> 5.92 (a data-dependent branch inside such a loop can use its BTB entry now and the BTB fights the
+  direction table on the not-taken turns: ID's fix path redirects and drops the entry, the taken turn relearns). Two
+  experiments did not cure it and were reverted: a speculative global history (made 5 and 7 worse) and a provisional
+  BTB jump held for the counters' clock (cost far more than it saved: 9 10.1 -> 13.1, 14 6.1 -> 9.7). The cure is a BTB
+  hit qualified by the direction table AT the fetch = the table read a clock earlier (fpc + 4 or the BTB's target as
+  the RAM address) - a later round. History: fantasy-mac.md "2026-12-24 (late night): bp2".
 - **lat3 5b/5c - the SDRAM scheduler (2026-12-24 night; M9-lat3c-R6 failed timing by 1.6 ns with the selection and
   the step in one cycle; M9-lat3d-R6 = the selection registered a cycle ahead + exact countdowns, +0.042, 89.0k LUTs,
   board-confirmed 2026-12-24 23:15 = the REF: boots 7.5.3, Speedometer flat where the loops fit the caches - 8 bit

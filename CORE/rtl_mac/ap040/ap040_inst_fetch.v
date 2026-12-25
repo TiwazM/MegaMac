@@ -168,12 +168,23 @@ reg [31:1] bkey [0:15];
 reg        bs   [0:15];
 reg        bslot[0:15];
 reg [31:1] btgt [0:15];
-// (BTB) the one prediction outstanding: from its fetch's issue until ID
-// takes the marked word (or a redirect)
-reg        m_v;
-reg [31:1] m_tg;
-reg [31:1] m_f;
-reg [31:0] m_end;         // the end of the code before the jump
+// (BTB) the predictions outstanding: from a fetch's issue until ID takes the marked
+// word (or a redirect). TWO since MegaMac 2026-12-24 (bp2): m0 the older, m1 the newer.
+// With one, a loop whose fetch ran a whole turn ahead of ID (the body fits the queue)
+// had its backward bne predicted only every other turn: the next turn's fetch of the
+// bne issued while ID had not yet taken this turn's marked word. ID takes the marked
+// words in fetch order, so the older prediction is always the one ending; its target
+// and fetch address are what ID sees (m_tgt, m_fa). The code ranges for the store-
+// into-code check: [q_lo, m0_end), then a superset of the two streams behind it.
+// Known cost (2026-12-24): a data-dependent conditional branch inside such a loop can
+// now use its BTB entry too, and the BTB (taken last time) fights the direction table
+// on the not-taken turns (ID's fix path: a redirect, the entry dropped); the alternating
+// and period-32 windows pay half a clock a turn for it - a BTB hit qualified by the
+// direction table at the fetch needs the table read a clock earlier (a later round).
+reg        m0_v, m1_v;
+reg [31:1] m0_tg, m1_tg;
+reg [31:1] m0_f, m1_f;
+reg [31:0] m0_end, m1_end; // the end of the code before each jump
 reg        infl_p;        // the fetch in flight is predicted ...
 reg        infl_slot;     // ... and keeps its words up to this one
 
@@ -208,15 +219,20 @@ wire  [2:0] after_c   = redirect_valid ? 3'd0 : (qcnt - {1'b0, consume_nf});
 wire  [2:0] room_c    = (IF_ROOMQ != 0) ? (redirect_valid ? 3'd0 : qcnt) : after_c;   // (if-room)
 wire  [2:0] pend      = (!redirect_valid && infl && !fdrop) ? {1'b0, infl_n} : 3'd0;
 assign q_lo  = qpc;
-assign q_hi  = m_v ? m_end : fpc;
-assign q_lo2 = m_v ? {m_tg, 1'b0} : 32'd0;
-assign q_hi2 = m_v ? fpc : 32'd0;
+assign q_hi  = m0_v ? m0_end : fpc;
+// (bp2) behind the first jump: one stream [m0_tg, fpc), or two - [m0_tg, m1_end) and
+// [m1_tg, fpc) - given as one range from the lower target to the higher end (a superset:
+// a store into the gap only costs an unneeded flush)
+wire [31:0] m1_tg32 = {m1_tg, 1'b0};
+wire [31:0] m0_tg32 = {m0_tg, 1'b0};
+assign q_lo2 = !m0_v ? 32'd0 : (!m1_v ? m0_tg32 : ((m1_tg32 < m0_tg32) ? m1_tg32 : m0_tg32));
+assign q_hi2 = !m0_v ? 32'd0 : (!m1_v ? fpc : ((fpc > m1_end) ? fpc : m1_end));
 assign q_m0  = qm[0];
 assign q_m1  = qm[1];
 assign q_s0  = qs[0];
 assign q_s1  = qs[1];
-assign m_tgt = m_tg;
-assign m_fa  = m_f;
+assign m_tgt = m0_tg;
+assign m_fa  = m0_f;
 assign q_bc0 = qc[0];
 assign q_bc1 = qc[1];
 assign q_bv0 = qv[0];
@@ -228,7 +244,7 @@ assign q_bh1 = qh[1];
 // (BTB) the lookup, on the sequential fetch address only (a redirect's
 // address does not reach the buffer: timing), one prediction at a time
 wire [3:0] bix  = fpc[4:1];
-wire       bhit = (BTB != 0) && !redirect_valid && !m_v && bv[bix] &&
+wire       bhit = (BTB != 0) && !redirect_valid && !m1_v && bv[bix] &&          // (bp2: a second may be outstanding)
                   (bkey[bix] == fpc[31:1]) && (bs[bix] == fs) &&
                   (!bslot[bix] || (LONG_ANY != 0) || !fpc[1]);
 // a request goes out when there is room for the answer and no other fetch
@@ -340,7 +356,8 @@ always @(posedge clk) begin
 		pstop   <= 1'b0;
 		fs      <= 1'b1;
 		pf_addr <= 32'd0; pf_long <= 1'b0; pf_atc <= 1'b0;
-		m_v     <= 1'b0; m_tg <= 31'd0; m_f <= 31'd0; m_end <= 32'd0;
+		m0_v    <= 1'b0; m0_tg <= 31'd0; m0_f <= 31'd0; m0_end <= 32'd0;
+		m1_v    <= 1'b0; m1_tg <= 31'd0; m1_f <= 31'd0; m1_end <= 32'd0;
 		infl_p  <= 1'b0; infl_slot <= 1'b0;
 		for (k = 0; k < QN; k = k + 1) begin
 			q[k] <= 16'h4E71; qerr[k] <= 1'b0; qm[k] <= 1'b0; qs[k] <= 1'b0;
@@ -394,21 +411,35 @@ always @(posedge clk) begin
 		end else if ((BTB != 0) && qm[0] && (consume_nf != 2'd0)) begin
 			// (BTB) ID took the predicted branch's last word: the next word
 			// is the target's
-			qpc <= {m_tg, 1'b0} + ((consume_nf == 2'd2) ? 32'd2 : 32'd0);
+			qpc <= {m0_tg, 1'b0} + ((consume_nf == 2'd2) ? 32'd2 : 32'd0);
 		end else if ((BTB != 0) && qm[1] && (consume_nf == 2'd2)) begin
-			qpc <= {m_tg, 1'b0};
+			qpc <= {m0_tg, 1'b0};
 		end else begin
 			qpc <= qpc + {29'd0, consume_nf, 1'b0};
 		end
-		// (BTB) the prediction ends when ID takes its marked word, or at a
-		// redirect; a new one starts with a predicted fetch
-		if (redirect_valid) m_v <= 1'b0;
-		else if ((qm[0] && (consume_nf != 2'd0)) || (qm[1] && (consume_nf == 2'd2))) m_v <= 1'b0;
-		if (can_issue && bhit) begin
-			m_v   <= 1'b1;
-			m_tg  <= btgt[bix];
-			m_f   <= fpc[31:1];
-			m_end <= fpc + (bslot[bix] ? 32'd4 : 32'd2);
+		// (BTB, bp2) the older prediction ends when ID takes its marked word (the newer moves
+		// up), both end at a redirect; a new one starts with a predicted fetch, behind the
+		// older one if that is still outstanding
+		if (redirect_valid) begin
+			m0_v <= 1'b0; m1_v <= 1'b0;
+		end else begin
+			if ((qm[0] && (consume_nf != 2'd0)) || (qm[1] && (consume_nf == 2'd2))) begin
+				m0_v <= m1_v; m0_tg <= m1_tg; m0_f <= m1_f; m0_end <= m1_end;
+				m1_v <= 1'b0;
+				if (can_issue && bhit) begin
+					if (m1_v) begin
+						m1_v <= 1'b1; m1_tg <= btgt[bix]; m1_f <= fpc[31:1]; m1_end <= fpc + (bslot[bix] ? 32'd4 : 32'd2);
+					end else begin
+						m0_v <= 1'b1; m0_tg <= btgt[bix]; m0_f <= fpc[31:1]; m0_end <= fpc + (bslot[bix] ? 32'd4 : 32'd2);
+					end
+				end
+			end else if (can_issue && bhit) begin
+				if (m0_v) begin
+					m1_v <= 1'b1; m1_tg <= btgt[bix]; m1_f <= fpc[31:1]; m1_end <= fpc + (bslot[bix] ? 32'd4 : 32'd2);
+				end else begin
+					m0_v <= 1'b1; m0_tg <= btgt[bix]; m0_f <= fpc[31:1]; m0_end <= fpc + (bslot[bix] ? 32'd4 : 32'd2);
+				end
+			end
 		end
 		hold   <= redirect_valid && redirect_hold;
 		if (can_issue) begin

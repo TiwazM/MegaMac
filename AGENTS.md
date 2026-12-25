@@ -1017,6 +1017,16 @@ verbatim so upstream merges stay easy:
   `MENU_HEAP_SIZE` 928 (44 items, 3 submenus; both HEAP_SIZE -160 against 2026-12-24); the settings file's signature changed
   (a one-time reset of the saved settings and mounts). Bench `tb_mouse_1351.vhd` (run.sh; the three speeds too). History:
   fantasy-mac.md "2026-12-25 (afternoon)" and "(14:00)".
+- **self-loop + the 0.5 release build (2026-12-25, M9-rel05-R6 = the REF, board-confirmed: A/UX 3.1 boots again, the
+  Finder, the mice):** A/UX hung at 45.4 MHz in its delay calibration - it doubles a 16-bit count until `dbra d0,*` that
+  many times lasts $492 VIA ticks (1.494 ms); our self-looping dbra ran at 2.06 clocks (32768 turns = 1.487 ms), the
+  count wrapped to 0, the loop never ended (at 42.04 MHz 1.6 ms, fine; a real 68040: 3 clocks). `ap040_decode.v`: a
+  branch to ITSELF (`self_br`, a displacement of -2 on the raw words) gets no BTB entry AND its completion is held one
+  clock (`self_hold`, `self_q`): 3.05 clocks a turn (bp.s window 10), every other window identical. Three single
+  measures failed first (history 15:30-16:20): the BTB exclusion alone and either hold alone kept 2.06. Also:
+  `CORE_VERSION` "0.5", `OPTM_DY` 16, `IMPL_MARGIN` through docker-build.sh; four placements with REF_REUSE (margins
+  0.4 twice = +0.064 both, deterministic; 0.5 +0.016; 0.6 +0.017) - the 0.4 one is the release build (WNS +0.064, WHS
+  +0.029, hr_rwds 0.247). `doc/release-0.5.md` = the release notes; README updated. History: "2026-12-25 (15:30)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

@@ -39,5 +39,5 @@ exec docker run --init --rm --platform linux/amd64 --user user \
   -v "$vom:/home/user" -v "$repo:/core" -v "$builds:/builds" -e HOME=/home/user \
   -e JOBS="${JOBS:-8}" -e BOARDS="${boards[*]}" -e BUILD_CMD="${BUILD_CMD:-}" \
   -e REF_DIR="$ref_dir" -e NO_REF_SYNTH="${NO_REF_SYNTH:-0}" -e VIVADO_VER="${VIVADO_VER:-}" \
-  -e REF_REUSE="${REF_REUSE:-}" \
+  -e REF_REUSE="${REF_REUSE:-}" -e IMPL_MARGIN="${IMPL_MARGIN:-}" \
   "$image" bash /core/CORE/docker-build-inner.sh

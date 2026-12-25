@@ -2,25 +2,26 @@ MegaMac - a 68040 colour Macintosh for the MEGA65
 =================================================
 
 MegaMac is an FPGA core for the [MEGA65](https://mega65.org) that builds the
-old-school Macintosh Apple never shipped: one 68040 at 42 MHz with MMU, FPU and
-caches, 60 MB of RAM, a colour framebuffer with a blitter, sound, and a hard disk
+old-school Macintosh Apple never shipped: one 68040 at 45 MHz with MMU, FPU and
+caches (16 KB + 16 KB first level, 512 KB second level), 60 MB of RAM, a colour framebuffer with a blitter, sound, and a hard disk
 and CD-ROM served from the SD card, all behind the MEGA65's HDMI port, keyboard
 and menu. It boots the Quadra 800 ROM. The first release target is
 **System 7.5.5**.
 
-**Status: preview.** A 0.4 preview release is being prepared from the build
-of 2026-12-16 (`doc/preview-0.4-pre1.md` has the package, the card setup, what
-works and the known limits). On the developer's R6 the core boots System 7.5
-from a disk image it formatted itself, with 60 MB of RAM, colour at every
-depth from Black & White to Thousands at the Quadra 800's resolutions, the
-start-up chime and the Sound Manager, keyboard and mouse, Ethernet (EtherTalk
-and MacTCP), a CD-ROM and a floppy from image files, files copied in from the
-SD card, QuickDraw on the blitter, and settings that survive a power cycle.
-Speedometer 4 puts it above a Quadra 840AV on every integer test (CPU 2.6 and
-an integer average of 3.2 against a Quadra 605's 1.0; the 840AV: 1.6 and 2.3),
-level with it on the FPU (1.2) and behind it on the 1-bit and 2-bit drawing
-rows, which are the ROM's own against the video memory. Infini-D, Photoshop,
-Myst, Quake (a port, 8.8 fps) and Marathon run. The milestones so far are in
+**Status: release 0.5** (2026-12-25; `doc/release-0.5.md` has the package,
+the card setup, what works, what is new since the 0.4 preview and the known
+limits). On the developer's R6 the core boots System 7.5 from a disk image it
+formatted itself, with 60 MB of RAM, colour at every depth from Black & White
+to Thousands at the Quadra 800's resolutions, the start-up chime and the Sound
+Manager, keyboard and mouse (an Amiga mouse or a 1351), Ethernet (EtherTalk
+and MacTCP), a CD-ROM and a bootable floppy from image files, a folder of the
+SD card as a read-only disk, QuickDraw on the blitter, and settings that
+survive a power cycle. A/UX 3.1 installs and boots. Speedometer 4 puts it
+above a Quadra 840AV on every integer test (CPU 2.8 and an integer average of
+3.5 against a Quadra 605's 1.0; the 840AV: 1.6 and 2.3), above it on the FPU
+(1.3 against 1.2) and behind it on the 1-bit and 2-bit drawing rows, which are
+the ROM's own against the video memory. Infini-D, Photoshop, Myst, Quake (a
+port, 10.6 fps) and Marathon run. The milestones so far are in
 [doc/milestones.md](doc/milestones.md); the design notes, the engineering log
 and the open items in
 [doc/developers/fantasy-mac.md](doc/developers/fantasy-mac.md).
@@ -48,8 +49,9 @@ What you need
   the 60 and shows the rest as "System Software". The setting is in PRAM and
   stays.
 
-The settings file (`/megamac/megamac-0.4-pre1.cfg`, a copy comes in the release
-package) and the PRAM file are created by the core when they are missing.
+The settings file (`/megamac/megamac-0.5.cfg`, a copy comes in the release
+package) and the PRAM file are created by the core when they are missing; the
+images chosen on the `Disk:`, `CD:` and `Floppy:` lines are remembered in it.
 
 Display
 -------
@@ -77,6 +79,18 @@ loads and the disks mount: put `CORE/splash/splash.bin` on the card as
 picture.png splash.bin` turns a PNG (up to 1024x1024, RGB or RGBA) into the
 file; it is shown pixel for pixel in the middle of the screen until the Mac
 draws its first screen. No file, no logo.
+
+Mouse
+-----
+
+The joystick port takes an Amiga mouse (or a USB mouse behind a mouSTer in
+its Amiga mode) or a Commodore 1351 (or a mouSTer in its C64 mode); the core
+tells them apart by the paddle lines and switches by itself. The help menu's
+`Mouse:` submenu sets the speed - every count times 1, 1.5, 2 or 3 - and
+`Smoothing`, which spreads a 1351's readings evenly over the time between
+them instead of landing each whole in one ADB report (on by default; it does
+nothing for an Amiga mouse). The left button is pin 6 for both; the Mac has
+no use for a second button.
 
 Inbox: files from the SD card
 -----------------------------
@@ -164,7 +178,8 @@ young; it describes the Amiga core, not MegaMac.
 For bring-up the firmware answers single letters on the MEGA65's USB serial
 port (115200 baud): `t` dumps the CPU trace, `r` resets the Mac, `d` prints
 the disk, trace and interrupt state, `p` and `m` the PRAM, `s`/`S`/`P` the
-screen; `CORE/tools/tracedump.py` and `screenshot.py` wrap them.
+screen; `CORE/tools/tracedump.py` and `screenshot.py` wrap them; `CORE/tools/macmon.py`
+types, moves the mouse, mounts and ejects from the serial port (a remote control).
 
 Licence
 -------

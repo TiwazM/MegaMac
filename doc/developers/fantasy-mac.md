@@ -9670,3 +9670,42 @@ incremental from M9-mouse-R6): met, WNS +0.038, WHS +0.013, hr_rwds 0.247.** Sav
 **M9-mouse2-R6 on the board (Steve loaded it 15:03): "mouse speed works"; the submenu and the taller window as built.
 M9-mouse2-R6 = the REF.** Steve: find a better roll (the margin since l2k512 is +0.014..+0.038), then the 0.5 release
 notes and the README.
+
+### 2026-12-25 (15:30): A/UX does not boot at 45.4 MHz - its delay calibration wraps (self-loop)
+
+Steve: "A/UX actually 3.1, but not sure it loads anymore". On M9-mouse2-R6 the Mac spun at $55D12..$55D64, SR $2708, no
+VRAM or Ethernet activity, the ring full of VIA1 T2 reads (the low byte down by 2 a turn, the high byte $6D). The code
+(`ramdump.py -d 0x55D00`): A/UX's delay calibration - `add.w d2,d2` doubles a 16-bit count, `jsr ([a2])` runs `dbra
+d0,*` d2 times between two T2 reads, `cmpi.w #$492,d1 / bcs` doubles again until the run lasts $492 = 1170 VIA ticks
+= 1.494 ms (783.36 kHz). Our island runs a self-looping dbra at 2.06 clocks a turn (bp.s window 10, the BTB's path):
+32768 turns = 1.487 ms at 45.4 MHz - under the 1.494 by 0.4 % - so d2 doubled once more to 65536, wrapped to 0, and the
+loop never ended (d0 = 0: one turn, 0 ticks, double 0 ...). At 42.04 MHz the same 32768 turns took 1.605 ms and the
+calibration ended there (A/UX booted on every build up to bp2); a real 68040 takes 3 clocks per taken DBcc (2.46 ms
+per 32768 at 40 MHz) and never meets this. **Fix (`ap040_decode.v` `self`):** a branch whose target is its own
+address gets no BTB entry (learn and fix both) - nothing but a delay loop branches to itself - so each turn goes
+through ID's own redirect (4..5 clocks: 32768 turns ~3 ms, the calibration ends with margin). Every other loop is
+untouched (the BTB serves branches to other addresses as before). run_bp on it: window 10 (`dbra d7,.l`) shows the
+new cost; the rest must be identical. The two placement rolls restarted with it (and CORE_VERSION "0.5").
+**Three tries for the 3 clocks (15:40-16:20, bp.s window 10 = `dbra d7,.l`):** (1) no BTB entry for a self-branch: 2.06
+still - the loop was never the BTB's, ID's own redirect refetches the word in two clocks as well; (2) ID holds the
+completion one clock: 2.06 - the hold fell into a stalled clock, and with the BTB entry IF fed the queue with the next
+copy of the word every clock anyway, so the loop ran at ID's consume rate; (3) the emit held one clock instead: 2.06 -
+the emit only shifted, the period is the refetch's. **What works: (1) + (2) together** - no BTB entry (each turn needs a
+real redirect: two clocks) and the completion held a clock (the redirect a clock later: three). `self_br` on the raw
+words (a displacement of -2: `bra.s *` 60FE, the word and long forms, `dbra Dn,*` 51Cx FFFE), `self_hold`, `self_q`;
+run_bp: **window 10 3.05 clocks a turn** (a real 68040's 3), the other fourteen identical; upstream 86/86. A/UX's
+calibration: 32768 turns = 2.2 ms > 1.494 ms, the count stops doubling at 32768. The battery runs on it; the two rolls
+restarted (REF_REUSE from M9-mouse2-R6, margins 0.4 and 0.6).
+**The rolls' spread (the pair started 15:44, three minutes after the decoder's last edit - so on the FINAL sources, which
+I first misread as an intermediate state - done 16:30): margin 0.4 -> WNS +0.064, margin 0.6 -> +0.017** (hold +0.029 /
++0.045, hr_rwds 0.247 both) - the bigger margin did not place better. A second pair started 16:35 (margins 0.4 = the
+same build again, Vivado being deterministic, and 0.5). **The battery on the final sources (15:45-17:15): green** -
+run.sh, dmastress 6/6, misalign, misalign_nc, pfstress, upstream 86/86, funimp, rand; the stale suite's long run
+continues on the 03:45 sources.
+**The second pair (16:35-17:20): margin 0.4 -> +0.064 again (deterministic), margin 0.5 -> +0.016.** Best of four:
+the 0.4 placement, **WNS +0.064, WHS +0.029, hr_rwds 0.247 = M9-rel05-R6** (CORE_VERSION "0.5", the self-loop fix,
+the Mouse submenu, the 512 KB L2, 45.4 MHz), saved with fw/ as the release candidate. NOT loaded: Steve's call; the
+A/UX boot is its first test.
+**M9-rel05-R6 on the board (Steve loaded it 17:59): "AUX boots again"** - the self-loop fix confirmed where it mattered;
+the depth fell back to greys (A/UX's own setting, as on the 24th: not the core's PRAM). **M9-rel05-R6 = the REF and the
+0.5 release build.**

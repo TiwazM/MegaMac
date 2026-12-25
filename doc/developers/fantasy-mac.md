@@ -9644,3 +9644,5 @@ replay's "2..3 % with a warm L2" to the decimal):** spans/z/sky/water 31.60 (32.
 surface cache 6.55 (6.93), alias 8.94 (9.18), edge sort 8.35 (8.42), gun 5.51 (5.65), setup 4.46 (4.58), brush 3.46
 (3.49), sound 1.80 (1.88). **M9-l2k512-R6 = the REF** (boots, Speedometer flat as expected, Quake -2.8 %); the unstuff on
 it still to take.
+**The unstuff on M9-l2k512-R6 (Steve, 13:50): about 4:13** (4:14 on clk45): flat - StuffIt's decoder is in the L1s and its
+tables are read back from the 256 KB already; the L2's size shows in Quake alone.

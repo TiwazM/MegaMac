@@ -997,7 +997,7 @@ verbatim so upstream merges stay easy:
   the forwarding search `fw_data` (min 0.19). Two builds in parallel: a second worktree (`~/megamac-wt5`, submodules
   rsynced in, `git apply` of the uncommitted diff). History: fantasy-mac.md "2026-12-25 (night): the clock".
 - **The 512 KB L2 (2026-12-25, build M9-l2k512-R6 at +0.014 = the REF, board-confirmed: Speedometer identical to clk45
-  (its loops fit the L1s), Quake demo1 97.01 -> 94.26 ms = 10.6 fps, -2.8 %):** `mac_bus.v` `.L2_IDX(15)` (14 = 256 KB since
+  (its loops fit the L1s), Quake demo1 97.01 -> 94.26 ms = 10.6 fps, -2.8 %, the unstuff flat at ~4:13):** `mac_bus.v` `.L2_IDX(15)` (14 = 256 KB since
   2026-10-26, when the block RAM was kept for the 3D unit Steve has since dropped - "a Quadra never had one"); 259.5 of 365
   block RAM tiles now (189 before), LUTs flat. The island benches tb_dmastress/tb_move16/tb_funimp_isl follow the board
   (L2_IDX 15); tb_l2's default is 15, the stale suite's board15 configuration is it. Built fresh at 45.4 MHz with REF_REUSE

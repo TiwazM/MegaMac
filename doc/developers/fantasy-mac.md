@@ -9591,3 +9591,7 @@ Matrix 1.29, FPU average 1.29 (1.19); B&W 0.91 (0.89), 2 bit 0.78 (0.77), 4 bit 
 it in the integer average; the colour rows (the VRAM path, the main clock) +3 %. M9-clk45-R6 = the REF.** The stale suite's
 generated set (148 programs x 2 configurations) is still running: 78 passes, 11 timeouts (all caches-off variants, the
 known class), 0 failures at 11:40. Quake demo1 and the unstuff on it still to take.
+**Quake demo1 on M9-clk45-R6 (Steve, 11:47; bp2 in brackets): 97.01 ms a frame, 10.3 fps (105.35, 9.5: -7.9 %)** - the
+clock's share on a CPU-bound frame: spans/z/sky/water 32.31 (35.02), world BSP + edges 16.57 (18.02), surface cache 6.93
+(7.50), alias 9.18 (9.98), edge sort 8.42 (9.18), gun 5.65 (6.17), setup 4.58 (4.94), brush 3.49 (3.82), 2D 2.06, sound
+1.88 (2.12); 968 frames, 320x200 doubled, scan-out, direct. The 1.0 release program, unchanged.

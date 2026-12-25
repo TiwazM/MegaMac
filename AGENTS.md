@@ -978,7 +978,8 @@ verbatim so upstream merges stay easy:
   CPU clocks a turn, sequential loads 24.9 -> 19.0, the code stream 25.0 -> 19.1, MOVE16 cold 29.7 -> 25.9; tb_sdram_ctrl
   840 checks clean, 1552 activates for 2307. History: fantasy-mac.md "2026-12-24 (night)".
 - **The clock: 45.4 MHz (2026-12-25, build M9-clk45-R6 at +0.154 = the REF, board-confirmed: Speedometer CPU 2.58 -> 2.79,
-  integer average 3.18 -> 3.46, KWhet 10.49 -> 11.39, FPU 1.19 -> 1.29, colour 1.39 -> 1.43):** `clk.vhd` CLKOUT2_DIVIDE
+  integer average 3.18 -> 3.46, KWhet 10.49 -> 11.39, FPU 1.19 -> 1.29, colour 1.39 -> 1.43; Quake demo1 105.35 -> 97.01 ms,
+  10.3 fps):** `clk.vhd` CLKOUT2_DIVIDE
   27 -> 25 (1135 MHz / 25; 42.04 MHz before). What let the island close 22.03 ns: **idgather** (`ap040_decode.v`,
   `ap040_ea_calc.v`): ID gathers a completing instruction's words into wbuf under a stall, holds it (`rdone`) and does its
   redirect and the BTB's learn/fix in the completion clock (`cplt1`), so `consume`/`consume_nf`/`id_redirect_valid` no

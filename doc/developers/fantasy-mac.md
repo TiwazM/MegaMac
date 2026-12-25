@@ -9709,3 +9709,8 @@ A/UX boot is its first test.
 **M9-rel05-R6 on the board (Steve loaded it 17:59): "AUX boots again"** - the self-loop fix confirmed where it mattered;
 the depth fell back to greys (A/UX's own setting, as on the 24th: not the core's PRAM). **M9-rel05-R6 = the REF and the
 0.5 release build.**
+**Speedometer on M9-rel05-R6 (Steve, 18:10, System 7.5): CPU 2.79, integer average 3.46, FPU 1.29, Color Ave. 1.45 (1.43),
+Disk 3.87 (2.99: the card's mode again), headline 1.449** - identical to clk45/l2k512 on every CPU row: the self-loop fix
+costs the benchmarks nothing (none of their loops branch to themselves).
+**Quake demo1 on M9-rel05-R6 (Steve, 18:13): 94.30 ms, 10.6 fps** (94.26 on l2k512: identical) - the release build's
+numbers are the L2 build's. Steve: "so far seems normal / fine".

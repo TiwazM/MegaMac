@@ -9961,6 +9961,31 @@ Workaround meanwhile: Photoshop with VM off (Adobe's own advice for 3.0), or a p
 Tools: `mmuwalk.py --dump` over the running Mac reads any logical address; the SCSI Manager block and
 globals are in the scratchpad (c7000.bin, scsiglob.txt).
 
+**QEMU cross-check (21:30, Steve's copy of the 8.1 disk at `~/Desktop/sdcard backup macs/megamac/disk81.img`,
+`~/megamac-builds/vm-test/qemu.sh`: QEMU's q800 with the real Quadra 800 ROM, 64 MB, the Photoshop CD attached,
+snapshot mode):** the image boots to the Finder, About This Computer says Mac OS 8.1, built-in 64 MB, virtual
+memory 128 MB - the board's configuration. The first double-click on Photoshop 3.0.5 ended QEMU within 45 s:
+`qemu: fatal: DOUBLE MMU FAULT`, PC 00027328 (system-heap code just below the VBR's table at 00027C16 = the VM
+Manager's), SR 2010, A7 = ISP = 07FC7012 with A6 = A7, the fault at 07FC6FFE = the push below a7 crossing into
+the non-resident page under a small stack at the top of the logical space (A4 07FC7074 above it), A5 07E2D738
+(Photoshop's world). The same family as the board's halt - a system stack at the top of the 128 MB space running
+off its resident page into VM's not-present marker - on a real ROM and QEMU's 68040, at launch, where the board
+showed the type 3. So the configuration (8.1 + VM 128 MB on ~64 MB + Photoshop 3.0.5 at 100000 K) is broken in
+software; the island is cleared of both the halt and, by the same evidence, the launch-time failure. Not every
+detail matches (QEMU faults in VM's code at launch, the board in the ROM's region routine on the SCSI Manager's
+stack while opening a picture), which is the non-determinism of what runs on which stack when.
+**Second run with `-d int` (deterministic in QEMU, 2 of 2):** the exception log's last lines before the abort:
+A-line traps at pc 0042F5D2 / 00437F70 with sp 07FC70B4 / 07FC7094 (system-heap code on the high stack, a5 =
+07F66AD8 = the Process Manager's world in QEMU's layout), then `Access Fault pc=01cc1afc sp=07fc708c sr=2010`
+(ssw 526, ea = pc: a code-page fault in PHOTOSHOP's code, running on that stack - the Process Manager runs the
+launching application's code on its system stack), the VM handler at 000236A2 (sr 2714) with sp 07FC7016, and
+`fault at 07fc6ffe`: the access fault's 60-byte frame crosses the page boundary 22 bytes below the SP into a
+page that is not resident = the double fault. Exactly the board's shape with another stack: a system stack at
+the top of the 128 MB space whose pages below are not resident, and a fault with the SP near its page's bottom.
+The firmware's DSErrCode trigger on the board was disarmed afterwards. Verdict: Photoshop 3.0.5 under Mac OS
+8.1's VM is broken in software on this ROM; run it with VM off (Adobe's advice). Logs: `~/megamac-builds/vm-test/
+fault1.txt`, `fault2.txt`, `int.log`.
+
 The cheap cross-check still open: Mac OS 8.1 + VM 128 MB + Photoshop 3.0.5 at 100000 K in
 QEMU's q800 (`~/Downloads/M68kMac/Adobe Photoshop Deluxe.toast`, the quake-test image) - the
 same hang there = the software; a working Photoshop there = the core.

@@ -311,8 +311,10 @@ verbatim so upstream merges stay easy:
   SD host" and "2026-12-16: the SD host hardening". **The native bus too (2026-12-25 night, from MegaPPC 1dbc398;
   build M9-sdnat-R6 incremental from M9-rel05-R6 at +0.118, saved with fw/; ON THE BOARD 2026-12-26 00:33 IT HUNG
   8.1's boot at the Finder's launch (the desktop pattern, no menu bar, the Finder in its event loop, no SCSI traffic)
-  on the card in NATIVE mode, where M9-rel05-R6 with the same firmware boots - 0.5.1 waits for that; a second try and
-  the SPI-mode card are the next steps):** `N_RD_START` had the same shape - a run parked for ring room and preempted went to CMD12 at once
+  on the card in NATIVE mode, where M9-rel05-R6 with the same firmware boots; **2026-12-26 12:21-12:40: 9 of 9 boots to
+  8.1's Finder with the inbox on the native card** (a JTAG load + 8 firmware `r` resets with HDMI captures, sdhost register
+  6 = 0035 every time), so Steve took the build: **M9-sdnat-R6 + fw/patched-inbox2.bit = the REF and the 0.5.1 core**; the
+  one hang (with the first inbox firmware, before bit 30) stays unexplained, 1 in 10):** `N_RD_START` had the same shape - a run parked for ring room and preempted went to CMD12 at once
   with the card holding the next block ready; MegaPPC's board (a native card at 50 MHz, the Mac reading its disks)
   failed 30 of 30 firmware mounts with FAT32$ERR_CHAIN, 30 of 30 ok with the fix. Now the native run takes and drops
   that block as the SPI one does (`p_drop` cleared in N_RD_CMD and at the stop). MegaMac's file was the identical code

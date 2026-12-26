@@ -9780,3 +9780,17 @@ the desktop pattern with an empty menu bar, the Finder the current process in it
 in the PC ring, no windows, DSErrCode 0, no SCSI traffic, the clock ticking), where M9-rel05-R6 with the same
 firmware boots. 0.5.1 waits for that: a second try, and the card in SPI mode, are the next steps; the SD fix stays
 committed (the benches are green) but off the board.
+
+### 2026-12-26 (12:20-12:45): M9-sdnat-R6 booted nine times on the native card
+
+Steve's slot: M9-sdnat-R6 with `fw/patched-inbox2.bit` (the REF's firmware) JTAG-loaded at 12:21:37, 8.1 to the
+Finder with the inbox at 12:23 (the HDMI capture; the firmware's `d` dump gives the SD hosts' register 6 as its
+51st and 52nd words: tray slot 0035 = native 4-bit, high speed, ready, no retries; back slot 0004, no card). Then
+eight firmware `r` resets 110 s apart with a capture ~100 s after each (`bootloop.sh` in the session's scratchpad:
+`sercmd.py r`, the capture, `sercmd.py d`): every boot reached the Finder, the menu bar and the inbox icon
+pixel-identical to the first picture (boot 8 was caught on 8.1's "not shut down properly" dialog - Steve had
+pressed Return on it himself the other seven times - and matched after a Return through `macmon.py key RETURN`),
+the card native every time. So 9 of 9 today against 1 hang of 1 last night (00:33, with the first inbox firmware,
+before bit 30; rel05 booted with that firmware once). Steve's call: the core is fine, the hang is blamed on the
+broken inbox of that firmware - **M9-sdnat-R6 + fw/patched-inbox2.bit = the REF and the 0.5.1 core**. The next
+unattended loop should send the Return itself ~60 s after the reset.

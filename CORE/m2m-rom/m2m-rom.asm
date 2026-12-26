@@ -7191,24 +7191,37 @@ B3_FLOP_DRIVER  INCRB
                 RBRA    _FD_NODRV, !Z
                 CMP     0, R10
                 RBRA    _FD_NODRV, Z
-                MOVE    18, R8                  ; ddBlock hi, lo
-                RSUB    DISK0_RDW, 1
-                MOVE    R10, R2
-                MOVE    20, R8
-                RSUB    DISK0_RDW, 1
-                MOVE    R10, R3
-                MOVE    22, R8                  ; ddSize
-                RSUB    DISK0_RDW, 1
-                MOVE    R10, R4
-                MOVE    24, R8                  ; ddType
+                MOVE    R10, R5                 ; R5: entries left (2026-12-26: every entry is tried, the
+                CMP     R5, 8                   ; first 68000 driver of at most 64 blocks wins - a Drive
+                RBRA    _FD_E0, !N              ; Setup disk lists several drivers; at most 8 looked at)
+                MOVE    8, R5
+_FD_E0          MOVE    18, R0                  ; R0: the entry's byte offset: ddBlock hi, lo, ddSize, ddType
+_FD_E           MOVE    R0, R8
+                ADD     6, R8                   ; ddType
                 RSUB    DISK0_RDW, 1
                 CMP     0, R11
                 RBRA    _FD_NODRV, !Z
                 CMP     1, R10
-                RBRA    _FD_NODRV, !Z
+                RBRA    _FD_EN, !Z              ; not a 68000 driver
+                MOVE    R0, R8
+                ADD     4, R8                   ; ddSize
+                RSUB    DISK0_RDW, 1
+                MOVE    R10, R4
                 CMP     R4, 64
-                RBRA    _FD_NODRV, N            ; 64 < ddSize
-                MOVE    FLP_DDBLK, R1
+                RBRA    _FD_EN, N               ; 64 < ddSize: too large for the virtual blocks
+                MOVE    R0, R8                  ; ddBlock hi, lo
+                RSUB    DISK0_RDW, 1
+                MOVE    R10, R2
+                ADD     2, R8
+                RSUB    DISK0_RDW, 1
+                MOVE    R10, R3
+                MOVE    1, R10                  ; ddType for FLP_DDTYPE
+                RBRA    _FD_FOUND, 1
+_FD_EN          ADD     8, R0                   ; the next entry
+                SUB     1, R5
+                RBRA    _FD_E, !Z
+                RBRA    _FD_NODRV, 1
+_FD_FOUND       MOVE    FLP_DDBLK, R1
                 MOVE    R3, @R1++
                 MOVE    R2, @R1
                 MOVE    FLP_DDSIZE, R1
@@ -7447,13 +7460,13 @@ _FV_HFS         MOVE    M2M$RAMROM_DATA, R3     ; block 3: the HFS partition = t
                 MOVE    FLP_S_HFSTYPE, R8
                 RSUB    FLOP_PMSTR, 1
                 MOVE    M2M$RAMROM_DATA, R3
-                ADD     42, R3                  ; pmDataCnt = the image, pmPartStatus 0xB7 (a bootable HFS partition's, as HD SC Setup writes it)
-                MOVE    VB_SECTS, R4
-                MOVE    @R4, R4
-                MOVE    @R4++, R5
-                MOVE    @R4, @R3++
-                MOVE    R5, @R3++
-                MOVE    0x0000, @R3++
+                ADD     42, R3                  ; pmDataCnt = the image, pmPartStatus 0x400000B7: a bootable HFS
+                MOVE    VB_SECTS, R4            ; partition's 0xB7 as HD SC Setup writes it, plus bit 30 (2026-12-26):
+                MOVE    @R4, R4                 ; the driver of a disk updated by Mac OS 8.1's installer queues only
+                MOVE    @R4++, R5               ; partitions whose entry carries it (its own disk's say C00000B7 /
+                MOVE    @R4, @R3++              ; 40000037; the SCSI log showed it read the entry and move on), the
+                MOVE    R5, @R3++               ; 7.5.3 disk's driver ignores it - the inbox was gone under 8.1
+                MOVE    0x4000, @R3++
                 MOVE    0x00B7, @R3
 _FV_RET         MOVE    R0, R8
                 MOVE    R1, R9
@@ -8324,7 +8337,9 @@ _EM_PUTV        MOVE    @R8, R8                 ; " " + the word at R8
                 RET
 
 ; B5_EXC_SHOW: volume sector AS_EXCBLK as the firmware serves it, 256 hex words on one line
-; (the serial command 'X' + 8 hex digits, 2026-12-23: what the Mac reads)
+; (the serial command 'X' + 8 hex digits, 2026-12-23: what the Mac reads). With bit 31 set
+; (2026-12-26): block 30..0 of the Disk: image instead, read through DISK0_FDH (the driver
+; descriptor and the partition map the inbox's and the floppy's maps borrow the driver from).
 B5_EXC_SHOW     INCRB
                 MOVE    R8, @--SP
                 MOVE    R9, @--SP
@@ -8337,8 +8352,49 @@ B5_EXC_SHOW     INCRB
                 MOVE    @R1, R3
                 MOVE    MAC_DEV_IDE, @R0
                 MOVE    0, @R1
-                RSUB    B5_EXC_RDSEC, 1
-                MOVE    EXC_SECBUF, R0          ; (the IDE buffer itself reads back as zeros)
+                MOVE    AS_EXCBLK, R0           ; (the sector's words: lo, then hi)
+                ADD     1, R0
+                MOVE    @R0, R1
+                AND     0x8000, R1
+                RBRA    _ES_VOL, Z
+                MOVE    @R0, R10                ; the image block: R10:R9 = block << 9 = the byte offset
+                AND     0x7FFF, R10
+                SUB     1, R0
+                MOVE    @R0, R9
+                AND     0xFFFD, SR
+                SHL     9, R10
+                MOVE    R9, R1
+                AND     0xFFFB, SR
+                SHR     7, R1
+                OR      R1, R10
+                AND     0xFFFD, SR
+                SHL     9, R9
+                MOVE    DISK0_FDH, R8
+                RSUB    FAT32$FILE_SEEK, 1
+                MOVE    EXC_SECBUF, R0
+                MOVE    256, R1
+                CMP     0, R9
+                RBRA    _ES_IZ, !Z              ; no seek (no image?): zeros
+_ES_IW          RSUB    FAT32$FILE_RB, 1        ; the high byte
+                CMP     0, R10
+                RBRA    _ES_IZ, !Z
+                MOVE    R9, R12
+                AND     0xFFFD, SR
+                SHL     8, R12
+                RSUB    FAT32$FILE_RB, 1        ; the low byte
+                CMP     0, R10
+                RBRA    _ES_IZ, !Z
+                OR      R9, R12
+                MOVE    R12, @R0++
+                SUB     1, R1
+                RBRA    _ES_IW, !Z
+                RBRA    _ES_PRT, 1
+_ES_IZ          MOVE    0, @R0++                ; the rest zeros (a read error)
+                SUB     1, R1
+                RBRA    _ES_IZ, !Z
+                RBRA    _ES_PRT, 1
+_ES_VOL         RSUB    B5_EXC_RDSEC, 1
+_ES_PRT         MOVE    EXC_SECBUF, R0          ; (the IDE buffer itself reads back as zeros)
                 MOVE    256, R1
 _ES_L           MOVE    @R0++, R8
                 SYSCALL(puthex, 1)

@@ -9738,3 +9738,45 @@ cards). Benches: `run_sdhost.sh` and `run_sdhost_qmix.sh` (results below); the c
 SPI mode only, so neither bench is red without the fix - the board decides, as it did on MegaPPC. Needs a core
 build (0.5.1's first item); the 0.5 release carries the fault on the native bus.
 **Benches (00:35): `run_sdhost.sh` 8/8, `run_sdhost_qmix.sh` 36/36** (the native cases preempt the parked runs and check the data; the dropped block costs one block's clocks). Committed; the build is 0.5.1's.
+**Build M9-sdnat-R6 (00:35, incremental from M9-rel05-R6, 35 min): WNS +0.118, WHS +0.007, hr_rwds 0.247, 88.8k LUTs, the four
+expected Synth 8-4767; saved with fw/. Not on the board: Steve is on 8.1 (the inbox and the clock questions, the next entry).**
+
+### 2026-12-26 (00:00-01:30): 8.1's missing inbox, a wrong clock, and the sdnat build's hang
+
+Steve booted Mac OS 8.1 (installed over 7.5.3; the disk image has two 1 GB "MacOS" HFS partitions) and saw no
+"MegaMac Inbox" on the desktop and a clock 1 h 25 min behind. Three threads, all read off the running board over
+serial (ramdump of low memory, the `X` sectors, the trace status), none needing a photo:
+
+**The clock.** The Mac's seconds at $20C tick one a second (46 in 47 host seconds; the divider is mac_io's on the
+28.375 MHz clock) and stood at 2026-12-27 07:50 - Steve's time-zone changes in Date & Time had moved them by then (8.1
+shifts the clock by the zone difference, as it should). The seed is right: at the 00:20 core start the firmware's
+"PRAM: clock valid 1 062612260020 E754B8D5" line = 26-12-26 00:20 and E754B8D5 = 2026-12-26 00:20:37, and 8.1 then
+showed the right time. So something wrote the clock between the 17:59 load and the 8.1 boot; the MEGA65's battery
+clock was right (its BASIC showed 00:18:46 at 00:18); MegaPPC and z486 only read it. Writer unknown; A/UX had not run.
+**The inbox.** The firmware's half was fine: `X00000002` served the MDB ("MegaMac Inbox", 264 blocks of 16 KB, 2 root
+items, locked). The drive queue at $308 (DrvQEl: qLink, qType, dQDrive, dQRefNum, ...) held drives of refnum -33 (ID
+0, twice: the two partitions), -36 (the CD-ROM driver) and -34 (the MegaMac Floppy extension), none of -37: the ROM
+had loaded no usable driver from ID 4, or the driver queued nothing. The 8.1 disk's DDM (read with the new `X` +
+bit 31: one driver, ddBlock 64, ddSize 32, ddType 1; a five-entry map) passes the borrow's checks, so the borrow was
+not it. **The ROM's scan, recorded (`CORE/tools/bootscan.py`: the firmware's `r` and a dump 3.9 s later - the ring
+is reset by the re-mount's hold until ~3.5 s and the System's reads wrap it by 4.3 s; a Finder restart cannot
+record the scan at all, and the single-shot watch gives up on the `r` byte itself):** for every target the ROM
+reads the DDM, the driver's 32 blocks (one READ(6)), the map entries (READ(6) 1, 2, 1, 2, 3), then the loaded
+driver reads the map (READ(10) 1..n), the DDM and entries 1, 2 again, and for the disk goes on to block 96 (the
+HFS partition's boot blocks: the volume is queued) - for the inbox it stops after entry 3, the HFS entry, and the
+ROM moves to the CD. The driver is the 8.1 disk's own; its map entries carry pmPartStatus C00000B7 (the startup
+one) and 40000037 - bit 30 - where the synthetic entry had 000000B7: the driver updated by 8.1's installer queues
+only partitions with bit 30 set, the 7.5.3 disk's older driver ignores it. **Fix: `B3_FLOP_VBLOCK` writes
+0x400000B7** (the floppy line's map too). Board-confirmed 01:28 on M9-rel05-R6 + fw/patched-inbox2.bit: "MegaMac
+Inbox" on 8.1's desktop, drive 8 refnum -37 of 8454 blocks in the queue, the clock right. Also in that firmware:
+`B3_FLOP_DRIVER` tries every DDM driver entry (the first 68000 one of at most 64 blocks, at most 8) and `X` with
+bit 31 reads a Disk: image block (the word order: AS_EXCBLK holds lo, then hi - the first version tested the low
+word). The lessons for the serial tools: the 'g'/'G' watch spin ends on ANY serial byte (so a dump or a reset
+command disarms it) and the main loop stands still meanwhile (the menu key dead = a watch armed); the DMA-record
+flag and the filters are re-applied by TRF_RESTORE after the firmware's `r` and MAC_RESET, and the ring's pointer
+is reset by the ROM load's hold (`main_reset_m2m_i`), so the first records of a boot are the scan's.
+**M9-sdnat-R6 (the native-bus SD fix) hung 8.1's boot** at 00:33 on the card in native mode (re-inserted at 00:19):
+the desktop pattern with an empty menu bar, the Finder the current process in its event loop (the jGNEFilter hook
+in the PC ring, no windows, DSErrCode 0, no SCSI traffic, the clock ticking), where M9-rel05-R6 with the same
+firmware boots. 0.5.1 waits for that: a second try, and the card in SPI mode, are the next steps; the SD fix stays
+committed (the benches are green) but off the board.

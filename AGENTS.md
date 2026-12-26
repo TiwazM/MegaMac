@@ -309,7 +309,10 @@ verbatim so upstream merges stay easy:
   searched bit by bit, a native data block starts on all four lines low) ported as is - the same entity and
   instantiation: `run_sdhost.sh` 8/8 (was 2/8), `run_sdhost_qmix.sh` 36/36. History: fantasy-mac.md "2026-12-15: the
   SD host" and "2026-12-16: the SD host hardening". **The native bus too (2026-12-25 night, from MegaPPC 1dbc398;
-  not yet built):** `N_RD_START` had the same shape - a run parked for ring room and preempted went to CMD12 at once
+  build M9-sdnat-R6 incremental from M9-rel05-R6 at +0.118, saved with fw/; ON THE BOARD 2026-12-26 00:33 IT HUNG
+  8.1's boot at the Finder's launch (the desktop pattern, no menu bar, the Finder in its event loop, no SCSI traffic)
+  on the card in NATIVE mode, where M9-rel05-R6 with the same firmware boots - 0.5.1 waits for that; a second try and
+  the SPI-mode card are the next steps):** `N_RD_START` had the same shape - a run parked for ring room and preempted went to CMD12 at once
   with the card holding the next block ready; MegaPPC's board (a native card at 50 MHz, the Mac reading its disks)
   failed 30 of 30 firmware mounts with FAT32$ERR_CHAIN, 30 of 30 ok with the fix. Now the native run takes and drops
   that block as the SPI one does (`p_drop` cleared in N_RD_CMD and at the stop). MegaMac's file was the identical code
@@ -932,7 +935,19 @@ verbatim so upstream merges stay easy:
   2026-12-23 a second browser pick after any mount/eject was a fatal "File selected in the browser not found" and every
   Disk:/CD:/Floppy: note of an image in `/megamac` failed silently (the "disk= not remembered"). Now the handle's AD
   words are saved and restored (`EXC_ADSAVE`, `_EM_ADRES`). RULE: nothing outside the browser may leave the browser's
-  card handle in another directory. Also that afternoon: A/UX's depth setting is not the core (A/UX never writes the
+  card handle in another directory.
+  **The inbox under Mac OS 8.1 (2026-12-26, firmware only, board-confirmed on M9-rel05-R6 + fw/patched-inbox2.bit =
+  the REF):** gone from 8.1's desktop while 7.5.3 and A/UX showed it - the ROM's scan (`CORE/tools/bootscan.py` +
+  `scsilog.py`: the DDM, the driver's 32 blocks, the map read by the ROM and again by the loaded driver) ended at the
+  inbox's HFS entry without the HFS read the disk's entry gets: the driver borrowed from the 8.1 disk (its map
+  entries carry C00000B7 / 40000037, bit 30 = mount) queues only partitions with bit 30, the 7.5.3 disk's driver
+  ignores it. `B3_FLOP_VBLOCK` writes pmPartStatus 0x400000B7 now (the floppy line's map too). Also: `B3_FLOP_DRIVER`
+  tries every DDM driver entry (the first 68000 one of at most 64 blocks wins, at most 8 entries), and `X` with bit
+  31 set reads a block of the Disk: image over serial (the DDM and the map of a disk in the Mac). The 8.1 clock that
+  read 85 min behind was not the core (the seed is right at every start, the tick right: `R` of $20C against the
+  log's "PRAM: clock valid" line); the writer is unknown. The ring is reset by the ROM load's hold, so a Finder
+  restart cannot record the scan; the firmware's `r` can, dumped at 3.9 s. History: fantasy-mac.md "2026-12-26".
+ Also that afternoon: A/UX's depth setting is not the core (A/UX never writes the
   PRAM, its `scrn` write lands in the System file; the losses were crash restarts). History: fantasy-mac.md "2026-12-24".
 - **lat3 - L2 and SDRAM latency round 3, the stores (2026-12-24 evening; builds M9-lat3-R6 +0.025 and M9-lat3b-R6
   +0.090, 88.8k LUTs, 189 BRAM; bench battery green; **M9-lat3b-R6 board-confirmed on 7.5.3 = the REF: Speedometer

@@ -214,6 +214,16 @@ module ap040_island
 	output            dbg_halted,
 	output     [15:0] dbg_sr,       // MegaMac 2026-12-22 (irq-dbg): the SR and the interrupt-entry terms (clk_cpu)
 	output     [15:0] dbg_irq,
+	output     [15:0] dbg_hlt,      // MegaMac 2026-12-26 (hlt-dbg): why the core halted, the faulting address, the frame's SP
+	output     [31:0] dbg_hlt_a,    // (static once halted; clk_cpu)
+	output     [31:0] dbg_hlt_sp,
+	output     [31:0] dbg_hlt_fa,   // (hlt-dbg2) the exception in progress at the halt: address, SSW word,
+	output     [31:0] dbg_hlt_ss,   // and the MMU's URP, SRP, TC, DTT0, DTT1 (live registers)
+	output     [31:0] dbg_mmu_urp,
+	output     [31:0] dbg_mmu_srp,
+	output     [31:0] dbg_mmu_tc,
+	output     [31:0] dbg_mmu_dtt0,
+	output     [31:0] dbg_mmu_dtt1,
 	output            dbg_ret,       // MegaMac 2026-12-23 (ret-ring): an instruction retired this clock (clk_cpu), its PC
 	output     [31:0] dbg_ret_pc,
 	output reg        cache_maint
@@ -267,9 +277,15 @@ reg         wk_ack, wk_berr;
 reg  [31:0] wk_data;
 wire [31:0] c_cacr, c_vbr;
 wire [255:0] c_dbgs;                       // MegaMac: debug_status, [31:0] = the WB-stage PC
+wire [127:0] c_dbgs2;                      // (hlt-dbg2) {hlt_fa, hlt_ss, urp, srp}
+wire [95:0]  c_dbgm;                       // (hlt-dbg2) {tc, dtt0, dtt1}
 assign dbg_pc = c_dbgs[31:0];
 assign dbg_sr  = c_dbgs[47:32];   // (irq-dbg)
 assign dbg_irq = c_dbgs[63:48];
+assign dbg_hlt = c_dbgs[175:160]; assign dbg_hlt_a = c_dbgs[159:128]; assign dbg_hlt_sp = c_dbgs[127:96];   // (hlt-dbg)
+assign dbg_hlt_fa = c_dbgs2[127:96]; assign dbg_hlt_ss = c_dbgs2[95:64];                                   // (hlt-dbg2)
+assign dbg_mmu_urp = c_dbgs2[63:32]; assign dbg_mmu_srp = c_dbgs2[31:0];
+assign dbg_mmu_tc = c_dbgm[95:64]; assign dbg_mmu_dtt0 = c_dbgm[63:32]; assign dbg_mmu_dtt1 = c_dbgm[31:0];
 wire        c_resetout, c_maint;
 wire        f_req;                        // the fill channel (FASTRAM = 1)
 wire [31:4] f_addr;
@@ -912,7 +928,7 @@ ap040_pipe_tg68k_compat #(
 	.debug_fault(),
 	.debug_halted(dbg_halted),
 	.debug_status(c_dbgs), .dbg_ret(dbg_ret), .dbg_ret_pc(dbg_ret_pc),
-	.debug_status2(),
+	.debug_status2(c_dbgs2), .debug_mmu(c_dbgm),   // (hlt-dbg2)
 
 	.m_req(m_req),
 	.m_write(m_write),

@@ -1051,6 +1051,13 @@ verbatim so upstream merges stay easy:
   `CORE_VERSION` "0.5", `OPTM_DY` 16, `IMPL_MARGIN` through docker-build.sh; four placements with REF_REUSE (margins
   0.4 twice = +0.064 both, deterministic; 0.5 +0.016; 0.6 +0.017) - the 0.4 one is the release build (WNS +0.064, WHS
   +0.029, hr_rwds 0.247). `doc/release-0.5.md` = the release notes; README updated. History: "2026-12-25 (15:30)".
+- **Mac OS VM + hlt-dbg (2026-12-26):** Mac OS 8.1's virtual memory (128 MB on a 60 MB machine) boots and runs; Photoshop
+  3.0.5 at a 100 MB partition gave a type 3 once and a HALT (`h=01`, the island's double fault) while opening a picture,
+  the last retired PC in the ROM's region routine carving five stack buffers ($4083D250..$4083D31A). Apple's VM holds the
+  stack so a frame push never page-faults on a real 040 - the halt is the core's to explain. `hlt-dbg`: `ap040_ea_fetch.v`
+  latches why it halted (`dbg_hlt` reason/x_irq/x_step/x_vec, `dbg_hlt_a` the faulting address, `dbg_hlt_sp` the frame's SP)
+  into trace status words 40..44 (compat `debug_status` [175:96], mac_trace 45 words), printed by the firmware's `t` as
+  ` h=`. Build M9-hltdbg-R6 (board-confirmed: boots, the record reads; the halt reproduced: `h=2002 07F7B294 07F7B294` = an access fault's frame store at a7 - 60 faulted, a7 = 07F7B2D0, 258 KB ABOVE BufPtr; who put a7 there is open). **hlt-dbg2**: + the exception's address/SSW and URP/SRP/TC/DTT0/DTT1 (words 45..58, `h=` 19 words), `CORE/tools/mmuwalk.py` decodes and walks the tables over ramdump; build M9-hltdbg2-R6 (+0.005, board-confirmed 2026-12-26 19:04: boots, the record reads, `mmuwalk.py` walks the VM tables at physical 00068000 and dumps any logical address of the running Mac). **The halt's cause (read live, no second halt needed): SCSI Manager 4.3 runs Photoshop's I/O completion at interrupt time on its 8 KB interrupt stack (07F9E000..07FA0000), which its own StackSpace patch `Mystackspace` does not cover (it knows the deferred-task stack 07F9C000..07F9E000 only); Photoshop's completion draws, the ROM's region routine asks StackSpace, gets a7 - ApplLimit = 2.2 MB, carves 150 KB off the 8 KB stack, and the frame of the first fault lands in untouched space = a double fault on any 68040. Software; the island is cleared (bench `move16_asm/vmstk.s`). Open: the QEMU cross-check, Photoshop's launch-time type 3.** Fixed ROM at 32766/32768: new texts go to rodata. History: fantasy-mac.md "2026-12-26 (12:45-14:00)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

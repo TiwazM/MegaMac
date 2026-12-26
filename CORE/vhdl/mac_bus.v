@@ -137,6 +137,16 @@ module mac_bus
 	output            dbg_halted,   // the core halted (double fault; clk_cpu domain)
 	output     [15:0] dbg_sr,       // (irq-dbg, 2026-12-22) the SR and the interrupt-entry terms (clk_cpu domain)
 	output     [15:0] dbg_irq,
+	output     [15:0] dbg_hlt,      // (hlt-dbg, 2026-12-26) why the core halted, the faulting address, the frame's SP (clk_cpu)
+	output     [31:0] dbg_hlt_a,
+	output     [31:0] dbg_hlt_sp,
+	output     [31:0] dbg_hlt_fa,   // (hlt-dbg2) the exception in progress: address, SSW word; the MMU's
+	output     [31:0] dbg_hlt_ss,   // URP, SRP, TC, DTT0, DTT1
+	output     [31:0] dbg_mmu_urp,
+	output     [31:0] dbg_mmu_srp,
+	output     [31:0] dbg_mmu_tc,
+	output     [31:0] dbg_mmu_dtt0,
+	output     [31:0] dbg_mmu_dtt1,
 	output            dbg_ret,       // (ret-ring, 2026-12-23) an instruction retired this clk_cpu clock, its PC
 	output     [31:0] dbg_ret_pc
 );
@@ -230,6 +240,9 @@ ap040_island #(
 	.dbg_pc(dbg_pc),
 	.dbg_halted(dbg_halted),
 	.dbg_sr(dbg_sr), .dbg_irq(dbg_irq), .dbg_ret(dbg_ret), .dbg_ret_pc(dbg_ret_pc),
+	.dbg_hlt(dbg_hlt), .dbg_hlt_a(dbg_hlt_a), .dbg_hlt_sp(dbg_hlt_sp),
+	.dbg_hlt_fa(dbg_hlt_fa), .dbg_hlt_ss(dbg_hlt_ss), .dbg_mmu_urp(dbg_mmu_urp), .dbg_mmu_srp(dbg_mmu_srp),   // (hlt-dbg2)
+	.dbg_mmu_tc(dbg_mmu_tc), .dbg_mmu_dtt0(dbg_mmu_dtt0), .dbg_mmu_dtt1(dbg_mmu_dtt1),
 	.cache_maint(a_maint)
 );
 

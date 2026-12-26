@@ -9794,3 +9794,173 @@ the card native every time. So 9 of 9 today against 1 hang of 1 last night (00:3
 before bit 30; rel05 booted with that firmware once). Steve's call: the core is fine, the hang is blamed on the
 broken inbox of that firmware - **M9-sdnat-R6 + fw/patched-inbox2.bit = the REF and the 0.5.1 core**. The next
 unattended loop should send the Return itself ~60 s after the reset.
+
+### 2026-12-26 (12:45-14:00): Mac OS 8.1's virtual memory, Photoshop's type 3 and a halt, hlt-dbg
+
+The first VM run on the core (Memory control panel: 128 MB on System7, Built-in 60 MB): the boot and the Finder
+through the MMU's mapping are fine. Photoshop 3.0.5 at a 100000 K partition quit at launch with a TYPE 3 (illegal
+instruction), launched at 10000 K, launched again at 100000 K (slow = paging), then HUNG while opening a picture.
+The hang read over serial: the trace header says `h=01` = the island's double-fault HALT, `sr=2000` (supervisor, M
+clear: every exception frame goes to the application's a7), `iq=5051` (ph 5 = P_HALT, irq_req set), the last retired
+PC $4083D318 in the ROM's region-combine routine ($4083D250: `link a6,#-$56`, StackSpace through $594 (the OS's
+patched vector, $38237E), d0 = (free stack - $640) / 5 capped at $7530, FIVE buffers carved out of the stack with
+`suba.w d0,a7` and `move.w #$7FFF,(a0)` written into each - the retired ring ends at $4083D312, the second buffer's
+write; the next would be the third's at $4083D31A). The ring's last bus entries: Photoshop's stores (PC $01BC0260)
+and the System's low-memory reads; no bus error (`be=0`). Vector 2 ($8) = $00486E26, the VM Manager's fault handler
+(fifteen `bsr.b` entry stubs). The last fast-port address `at=001BFFE0` = physical $BFFE0, a page of `00 00 00 20`
+(a Photoshop tile).
+
+What a double fault needs on the island (`ap040_ea_fetch.v`): a read fault in P_EXC/P_RTE/P_RESET (`aerr_dbl`), a
+store fault on an exception-frame store or in those phases (`wf_dbl`), a posted store's bus error (`st_fatal`), or
+an odd vector-2/3 handler. The interrupt entry (`irq_go`) waits for EX and WB (`older_busy`), so an interrupt racing
+a store in WB is out. Apple's VM glossary says the interrupt stack is HELD so that an exception frame - "especially
+a bus error exception stack frame caused by a page fault" - can never page-fault, so under Mac OS VM a frame push
+never faults on a real 68040 and this halt is the core's to explain; the halt record the core lacked is now there:
+
+**hlt-dbg:** `ap040_ea_fetch.v` latches at the first transition into P_HALT `dbg_hlt` = {reason[3:0], x_irq,
+x_step[2:0], x_vec[7:0]} (1 aerr_dbl, 2 wf_dbl on a frame store, 3 wf_dbl in P_EXC/RTE/RESET, 4 st_fatal, 5 an odd
+vector), `dbg_hlt_a` = the faulting address (the WB store's `wb_st_a` for 2/3/4, the first exception's `x_addr` for
+1, the handler for 5) and `dbg_hlt_sp` = the frame's SP; threaded core -> compat (`debug_status` [175:96] in place
+of d2/d1/d0) -> island -> mac_bus -> main -> mega65 -> `mac_trace.vhd` (fetched with the PC, status words 40..44, the
+status CDC 45 words - the elab check caught the cdc_stable generic still at 40); the firmware's `t` prints them as
+` h=RRRRAAAAAAAASSSSSSSS` behind ` iq=` (fixed ROM 32766/32768 - the next text goes to rodata). tb_vinv passes with
+the ports; elab OK. Build M9-hltdbg-R6 incremental from M9-sdnat-R6 (14:02): WNS +0.015, WHS +0.007, 88.96k LUTs, 259.5 BRAM tiles, saved with fw/ (15:21); not yet on the board. Then: VM on, Photoshop at 100000 K,
+a picture - and `t` at the halt.
+
+### 2026-12-26 (15:22-16:00): the halt record read, round 2 of hlt-dbg
+
+M9-hltdbg-R6 loaded 15:22 (Steve's OK): 8.1 boots to the Finder, the `t` dump's record reads
+` h=0000 00000000 00000000` on the running Mac. Steve reproduced the Photoshop halt (VM 128 MB,
+the 100000 K partition, opening a picture) - the SAME halt as 13:xx: `pc=4083D318`,
+`at=001BFFE0`, `iq=5051`, `sr=2000`, the retired-PC ring ending at `4083D312`, and now the
+record:
+
+    h=2002 07F7B294 07F7B294
+
+= reason 2 (`wf_dbl` with `wb_stf.exc`: an EXCEPTION-FRAME STORE faulted), the exception in
+progress = vector 2 (an access fault), x_step 0, the frame store at 07F7B294 = the frame's SP.
+So: the `move.w d0,(a0)` at $4083D31A (the third of the region routine's five stack buffers,
+`a0 = -$c(a6)`) took an access fault, and the 60-byte format-7 frame for it, pushed at
+a7 - 60 = 07F7B294, faulted too - a7 at the fault was 07F7B2D0.
+
+That a7 is nowhere near the application's stack. The low memory of the halted Mac
+(`ramdump`): MemTop $108 = 06772F80, BufPtr $10C = 07F3C1F8, HeapEnd $114 = 07CA74A4,
+ApplLimit $130 = 07CA74B4, CurrentA5 $904 = 07D29EB8, CurStackBase $908 = 07CBF4B0, CurApName
+= "Adobe Photoshop 3.0.5" - the 100000 K partition is 018BF4B0..07CBF4B0 (exactly 0x6400000),
+its stack 07CA74B4..07CBF4B0 (86 KB). 07F7B2D0 is 2.7 MB above the partition's top and
+258 KB ABOVE BufPtr, in the ~800 KB the ROM and the VM Manager keep for themselves at the top
+of the 128 MB logical space. `StackSpace` (a7 - ApplLimit) answered ~2.9 MB there, so the
+routine took the full 5 x $7530 = 150 KB of "stack" below that a7, and the third buffer's
+page was not mapped (writable).
+
+The retired-PC ring (`q`, 2048 entries) gives the call chain into the routine: Photoshop's
+code (01B9xxxx, 01C4Dxxx, 01BBE7xx) -> QuickDraw ($408361D0, $40836330, $4082C6D4,
+$408363A8) -> a region op at $40831420 -> the trap dispatcher ($0002D89C, $408099B0) -> code
+at $00486864 (the VM Manager's area: vector 2's handler is $00486E26) -> $001246B4 ->
+$0002D350 -> the Memory Manager ($4080D448, $40887830; a heap walk of 458 + 277
+instructions) -> back through $40809A26 -> $4083142C -> $408363F6 -> $4083D250 (the routine)
+-> StackSpace through system-heap patches ($0038237E, $0023D74A, $001CC28E, ROM $4080D2BE)
+-> D2A4..D312 -> the halt at D31A. Nothing between the trap's return and the routine could
+have moved a7; so either the VM Manager's code at $00486864 ran the Memory Manager call on a
+stack of its own above BufPtr and did not switch back (the region op then continued on it),
+or a7 was already there. Both halts are at the same place with the same values =
+deterministic.
+
+What the ring of bus cycles holds: the newest entries are the Memory Manager's write of
+GZRootHnd ($328, PC $0006BA4E) and Photoshop's own stores (01E57xxx); the I/O write to
+50F03C13 with 0808 that looked like the fault is the ring's OLDEST entry (the ring prints
+from the write pointer = oldest first).
+
+The MMU tables could not be walked: the top 1 MB of physical RAM (03B00000..03BFFFFF, 4.3
+min over serial) holds only the ROM's identity map (a 128-entry table at 03BFF800 whose
+entries 03BFxx0A point at 256-byte page tables of 8 KB pages, 00000039, 00002039, ...), not
+the VM Manager's 128 MB tables, and a 60 MB dump would take 4.3 hours. Reading the stack at
+07F7B2D0 needs the translation.
+
+**hlt-dbg2** (the second round, no bench change): the record grows by the exception in
+progress's own address (`x_addr`) and its SSW/WB3S word (`x7[3]`), and by the MMU's live
+URP, SRP, TC, DTT0, DTT1 - the compat's `debug_status2` (which nothing read) = {hlt_fa,
+hlt_ss, urp, srp} and a new `debug_mmu` = {tc, dtt0, dtt1}, through the island, mac_bus.v,
+main.vhd (`dbg_cpu_hlt_fa_o`, `dbg_cpu_hlt_ss_o`, `dbg_cpu_mmu_o` 160 bits), mega65.vhd,
+mac_trace (words 45..58, 59 status words, the read window to 58), the firmware's h= run
+19 words. `CORE/tools/mmuwalk.py` decodes the run (`--rec`), walks the tables over
+`ramdump.py` (SRP in supervisor mode, DTT transparent hits, 4/8 KB pages, indirect
+descriptors) and dumps logical memory (`--dump LA N`). tb_vinv passes, elab OK. Build
+M9-hltdbg2-R6 incremental from M9-hltdbg-R6 (15:49; done 18:13: WNS +0.005, WHS +0.007, 89.3k
+LUTs, 259.5 BRAM tiles, four Synth 8-4767 as expected, saved with fw/). Then: reproduce once
+more, `t`, walk 07F7B2D0 and the buffers, dump the stack at the halt, and look at $00486864's code.
+
+Read while the build routed (the system-heap code at 00486000..0048E000 from the halted Mac):
+the module owning the stack switch at 0048B8B0 is the PROCESS MANAGER - its exception catcher
+at 00486584 records the vector index in $AF0 and reports it through `_SysError` (the "error
+10/11" dialogs), asks GetCurrentProcess (`_OSDispatch` $37), keeps a per-process exception
+vector table at -$5AA(a5); 0048B8B0 switches to the Process Manager's own system stack
+(-$4DA(a5)) and sets HeapEnd from -$4DE(a5). 00486786 is a dispatcher that, for selector $10 at
+4(a7) with the nesting count -$4E0(a5) at zero, switches to that stack, copies the caller's
+parameters over, calls the routine, copies the results back and restores (004867F6). So a7 =
+07F7B2D0 may be a legitimate BufPtr reservation made at boot (above the final BufPtr under VM),
+and the question is why the page at 07F7B000, which had just taken the region routine's own
+pushes, refused the exception frame store 60 bytes below: a corrupt translation, a
+write-protected descriptor or an island fault on that store - round 2's fault address, SSW and
+table walk decide.
+
+**On the board (19:04): M9-hltdbg2-R6 loaded, 8.1 to the Finder, the record reads** (live: TC $8000 = 4 KB
+pages, DTT0 F900C060, DTT1 807FC040, URP = SRP = 00068000 - the VM Manager's tables in low memory; the
+walker verified against low memory and the ROM). **The halt did NOT recur in two Photoshop runs**, so it
+is not deterministic. Read meanwhile from the running Mac: the Process Manager's system stack (-$4DA(a5),
+a5 = $B7C = 07F3BAD8) is 07F3ADEC, BELOW BufPtr - so the halt's a7 was not that stack; the logical band
+07F40000..07F97FFF is UNUSED in this boot (pointer-table entry $7D with U = 0, every page descriptor
+00000020), while 07F98000..07FFFFFF is a resident, written block (frames 01E05000, 01E57000, ... the
+boot-time BufPtr reservations VM moved to the top of the logical space; 07F9E000 only read). The bus-error
+vector chain at logical 0 ($8 -> 004865D6 -> -$5AA(a5) -> ROM 408026F0 -> SysError) has no VM handler:
+VM runs from its own vector table through the VBR.
+
+**The geometry of the halt, re-read:** `CORE/sim/mac/move16_asm/vmstk.s` (4 KB pages, the ROM routine's
+shape: link, movem, the saved a7, StackSpace through $594, five buffers of $7530 carved by `suba.w`, a
+word into each) halted the island on the bench at first - because the five suba.w lower a7 by 150 KB
+BEFORE the store into buffer 3 faults, and the frame then goes to a page 150 KB below the entry stack,
+which the program had left invalid. With that page mapped both variants PASS (one faulting store; two
+back to back: FA = the first). So the record means: frame SP 07F7B294 => a7 at the fault 07F7B2D0 =>
+the ENTRY a7 was 07F9FF3A (link -4, -$56, movem 32, 5 x $7530), just under 07FA0000 inside the resident
+block; buffers 1 and 2 (07F98990, 07F91460) were writable, buffer 3 (07F89F30) was not, and the frame
+landed in the untouched band - a double fault on any 68040. The question is who runs Photoshop's code
+with a7 just below 07FA0000: a ~32 KB stack at the top of the reservations, i.e. most likely the VM
+Manager's own handler stack - an interrupt arriving while VM waits for a page-in would run its handler
+(a VBL task of Photoshop's?) on that stack, and a QuickDraw region call there carves 150 KB from a 32 KB
+stack. Decisive at the next halt: `mmuwalk.py --rec <t's h= run> --dump 07F9FF3A 198` = the return chain
+above the entry a7.
+
+**FOUND on the running Mac (20:30-21:00), without another halt:** the top of that stack region, read at
+07F9FF00..07FA0000, holds PHOTOSHOP return addresses (01BA9312, 01BB2DE2, 01BB3782, 01C84444, 01C8E15C ...)
+under a system frame returning to 001C716A. The code there (`001C7154`): save a5, load a5 from the caller's
+globals, `jsr ([$30,a5])` (SR to 7), save StkLowPt into $20C(a5) and clear it, save a7 into $1E4(a5),
+**`movea.l $80(a5),a7`** - a stack switch - run `001C9A0C` (an interrupt service reading a SIM's I/O state:
+phases, flags), switch back, `clr.b $9f(a5)`. The 21 KB block at 001C7000 carries the strings "NCR 53c96",
+"Apple Computer", "Got Modify Data Pointer Message", "IPCOpen", "SetIPC", "MyIntEntry", "MyDTCompl",
+"DrvrVBLTask", "Mystackspace": **SCSI Manager 4.3's 53C96 SIM/XPT**. Its StackSpace patch `Mystackspace`
+(001CC28E, the third patch in the halt's StackSpace chain 0038237E -> 0023D74A -> 001CC28E -> ROM 4080D2BE):
+a0 = its globals (001D10B0); if a7 > $158(a0) or a7 < $15C(a0) -> the old StackSpace, else d0 = a7 - $15C(a0).
+Live: $158 = 07F9E000, $15C = 07F9C000 - an 8 KB stack, the DEFERRED-TASK one (MyDTCompl). The switch at
+001C7188 uses another block's $80 = the INTERRUPT stack, 07F9E000..07FA0000 (8 KB too; +174 = 07F98FE8,
++1BC = 07F9824C point into the structures below). The halt's ring took Mystackspace's `bhi` (C29A -> C2A6):
+a7 = 07F9FEC0 lay ABOVE the deferred-task stack's top, on the interrupt stack, which no StackSpace patch
+covers, so the ROM answered a7 - Photoshop's ApplLimit (2.2 MB), `divs #5` overflowed, the region routine
+carved 5 x $7530 = 150 KB off an 8 KB stack and the first write below it faulted, with the frame 150 KB
+below the stack in a page nobody had ever touched: a double fault.
+
+So the chain is: Photoshop's asynchronous I/O (its scratch files) -> SCSI Manager 4.3 completes a request
+at INTERRUPT time on its interrupt stack (a completion issued from a completion runs at interrupt time) ->
+the File Manager's completion -> Photoshop's ioCompletion routine draws (a progress indicator) -> QuickDraw's
+region routine ($4083D250) -> StackSpace unpatched for that stack -> 150 KB of buffers -> off the stack ->
+the halt. Every step is software a real Quadra 800 with 8.1, SCSI Manager 4.3 and VM runs too; the island's
+part (the double fault) is a 68040's. Not deterministic because it needs the region routine inside a
+completion that happens to run at interrupt time. The bench `vmstk.s` has the shape (both variants PASS).
+Open: whether a real machine takes the same completion-at-interrupt path (QEMU's q800 loads the same SCSI
+Manager 4.3 for its 53C96: the cross-check), and whether Photoshop's launch-time type 3 is the same path.
+Workaround meanwhile: Photoshop with VM off (Adobe's own advice for 3.0), or a partition that leaves VM idle.
+Tools: `mmuwalk.py --dump` over the running Mac reads any logical address; the SCSI Manager block and
+globals are in the scratchpad (c7000.bin, scsiglob.txt).
+
+The cheap cross-check still open: Mac OS 8.1 + VM 128 MB + Photoshop 3.0.5 at 100000 K in
+QEMU's q800 (`~/Downloads/M68kMac/Adobe Photoshop Deluxe.toast`, the quake-test image) - the
+same hang there = the software; a working Photoshop there = the core.

@@ -3044,6 +3044,15 @@ _TRS3_L2        MOVE    R5, R8
                 ADD     5, R5                   ; these two labels are 5 words (" sr=" + 0)
                 SUB     1, R6
                 RBRA    _TRS3_L2, !Z
+                MOVE    R5, R8                  ; (hlt-dbg, 2026-12-26) words 40..44 (R2 is at 39) as one hex run
+                RSUB    _TR_STRCPY, 1           ; " h=": why the island halted (reason, x_irq, x_step, x_vec),
+                ADD     1, R2                   ; the faulting address, the frame's SP
+                MOVE    19, R6                  ; (hlt-dbg2) words 40..58: + the exception's address and SSW word, URP, SRP, TC, DTT0, DTT1
+_TRS3_L3        MOVE    @R2, R8
+                RSUB    _TR_HEX4, 1
+                ADD     1, R2
+                SUB     1, R6
+                RBRA    _TRS3_L3, !Z
                 MOVE    0, @R9
                 RET
 
@@ -3273,6 +3282,9 @@ TRACE_C3        .ASCII_W " dmn="                ; the SONIC's DMA path (sonic-dm
                 .ASCII_W " lcc="
                 .ASCII_W " sr="                 ; (irq-dbg) word 37: the island's SR at the freeze; word 38 " iq=":
                 .ASCII_W " iq="                 ; {ph[3:0], irq_pend, irq_hold, irq_go, older_busy, i_rd, eac_v_use, rst_pending, irq_req, eaf_valid, exe_valid, sb_busy, held}
+                .ASCII_W " h="                  ; (hlt-dbg, 2026-12-26) words 40..44 run together: RRRR AAAAAAAA SSSSSSSS - the halt record
+                                                ; {reason[3:0], x_irq, x_step[2:0], x_vec[7:0]} (1 aerr_dbl, 2 wf_dbl frame store, 3 wf_dbl in
+                                                ; P_EXC/RTE/RESET, 4 st_fatal, 5 odd vector), the faulting address, the frame's SP
 TRACE_UHDR      .ASCII_W "TRACE"
 SCREEN_H1       .ASCII_W "SCREEN1 640 480"
 SCREEN_H8       .ASCII_W "SCREEN8 640 480"

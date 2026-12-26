@@ -178,6 +178,12 @@ entity main is
       dbg_cpu_irq_o           : out std_logic_vector(15 downto 0);  -- and the interrupt-entry terms (trace words 37, 38)
       dbg_cpu_ret_o           : out std_logic;                      -- (ret-ring, 2026-12-23) clk_cpu domain: an instruction retired
       dbg_cpu_ret_pc_o        : out std_logic_vector(31 downto 0);  -- this clock, its PC (the trace's retired-PC ring)
+      dbg_cpu_hlt_o           : out std_logic_vector(15 downto 0);  -- (hlt-dbg, 2026-12-26) clk_cpu domain: why the core halted,
+      dbg_cpu_hlt_a_o         : out std_logic_vector(31 downto 0);  -- the faulting address and the frame's SP (trace words 40..44)
+      dbg_cpu_hlt_sp_o        : out std_logic_vector(31 downto 0);
+      dbg_cpu_hlt_fa_o        : out std_logic_vector(31 downto 0);  -- (hlt-dbg2) the exception in progress: address, SSW word
+      dbg_cpu_hlt_ss_o        : out std_logic_vector(31 downto 0);
+      dbg_cpu_mmu_o           : out std_logic_vector(159 downto 0); -- (hlt-dbg2) URP & SRP & TC & DTT0 & DTT1 (trace words 49..58)
 
       -- video to the framework (core clock)
       video_ce_o              : out std_logic;
@@ -335,7 +341,17 @@ architecture synthesis of main is
          dbg_sr       : out std_logic_vector(15 downto 0);
          dbg_ret      : out std_logic;
          dbg_ret_pc   : out std_logic_vector(31 downto 0);
-         dbg_irq      : out std_logic_vector(15 downto 0)
+         dbg_irq      : out std_logic_vector(15 downto 0);
+         dbg_hlt      : out std_logic_vector(15 downto 0);
+         dbg_hlt_a    : out std_logic_vector(31 downto 0);
+         dbg_hlt_sp   : out std_logic_vector(31 downto 0);
+         dbg_hlt_fa   : out std_logic_vector(31 downto 0);   -- (hlt-dbg2)
+         dbg_hlt_ss   : out std_logic_vector(31 downto 0);
+         dbg_mmu_urp  : out std_logic_vector(31 downto 0);
+         dbg_mmu_srp  : out std_logic_vector(31 downto 0);
+         dbg_mmu_tc   : out std_logic_vector(31 downto 0);
+         dbg_mmu_dtt0 : out std_logic_vector(31 downto 0);
+         dbg_mmu_dtt1 : out std_logic_vector(31 downto 0)
       );
    end component mac_bus;
 
@@ -524,7 +540,17 @@ begin
          dbg_sr       => dbg_cpu_sr_o,
          dbg_irq      => dbg_cpu_irq_o,
          dbg_ret      => dbg_cpu_ret_o,
-         dbg_ret_pc   => dbg_cpu_ret_pc_o
+         dbg_ret_pc   => dbg_cpu_ret_pc_o,
+         dbg_hlt      => dbg_cpu_hlt_o,
+         dbg_hlt_a    => dbg_cpu_hlt_a_o,
+         dbg_hlt_sp   => dbg_cpu_hlt_sp_o,
+         dbg_hlt_fa   => dbg_cpu_hlt_fa_o,                 -- (hlt-dbg2)
+         dbg_hlt_ss   => dbg_cpu_hlt_ss_o,
+         dbg_mmu_urp  => dbg_cpu_mmu_o(159 downto 128),
+         dbg_mmu_srp  => dbg_cpu_mmu_o(127 downto 96),
+         dbg_mmu_tc   => dbg_cpu_mmu_o(95 downto 64),
+         dbg_mmu_dtt0 => dbg_cpu_mmu_o(63 downto 32),
+         dbg_mmu_dtt1 => dbg_cpu_mmu_o(31 downto 0)
       ); -- i_cpu_wrapper
 
    cpu_resetout_n_o <= cpu_reset_out_n;

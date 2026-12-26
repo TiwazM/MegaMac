@@ -561,6 +561,12 @@ signal main_cpu_irq           : std_logic_vector(15 downto 0);
 signal main_cpu_ret           : std_logic;                       -- (ret-ring) clk_cpu domain
 signal main_cpu_ret_pc        : std_logic_vector(31 downto 0);
 signal main_cpu_halted        : std_logic;                       -- clk_cpu domain
+signal main_cpu_hlt           : std_logic_vector(15 downto 0);   -- (hlt-dbg, 2026-12-26) clk_cpu domain: why the core halted,
+signal main_cpu_hlt_a         : std_logic_vector(31 downto 0);   -- the faulting address, the frame's SP
+signal main_cpu_hlt_sp        : std_logic_vector(31 downto 0);
+signal main_cpu_hlt_fa        : std_logic_vector(31 downto 0);   -- (hlt-dbg2) the exception in progress: address, SSW word
+signal main_cpu_hlt_ss        : std_logic_vector(31 downto 0);
+signal main_cpu_mmu           : std_logic_vector(159 downto 0);  -- (hlt-dbg2) URP & SRP & TC & DTT0 & DTT1
 signal main_trace_stb         : std_logic;
 signal main_trace_addr        : std_logic_vector(31 downto 0);
 signal main_trace_data        : std_logic_vector(15 downto 0);
@@ -1007,6 +1013,12 @@ begin
          dbg_cpu_ret_o        => main_cpu_ret,
          dbg_cpu_ret_pc_o     => main_cpu_ret_pc,
          dbg_cpu_halted_o     => main_cpu_halted,
+         dbg_cpu_hlt_o        => main_cpu_hlt,
+         dbg_cpu_hlt_a_o      => main_cpu_hlt_a,
+         dbg_cpu_hlt_sp_o     => main_cpu_hlt_sp,
+         dbg_cpu_hlt_fa_o     => main_cpu_hlt_fa,   -- (hlt-dbg2)
+         dbg_cpu_hlt_ss_o     => main_cpu_hlt_ss,
+         dbg_cpu_mmu_o        => main_cpu_mmu,
          video_ce_o           => video_ce_o,
          video_ce_ovl_o       => video_ce_ovl_o,
          video_red_o          => video_red_o,
@@ -1095,6 +1107,12 @@ begin
          irq_i          => main_cpu_irq,
          ret_i          => main_cpu_ret,
          ret_pc_i       => main_cpu_ret_pc,
+         hlt_i          => main_cpu_hlt,
+         hlt_a_i        => main_cpu_hlt_a,
+         hlt_sp_i       => main_cpu_hlt_sp,
+         hlt_fa_i       => main_cpu_hlt_fa,   -- (hlt-dbg2)
+         hlt_ss_i       => main_cpu_hlt_ss,
+         mmu_i          => main_cpu_mmu,
          qnice_clk_i    => qnice_clk_i,
          qnice_rst_i    => qnice_rst_i,
          qnice_addr_i   => qnice_dev_addr_i,

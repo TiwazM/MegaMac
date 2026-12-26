@@ -202,7 +202,8 @@ module ap040_pipe_tg68k_compat
 	output [255:0] debug_status,
 	output         dbg_ret,        // MegaMac 2026-12-23 (ret-ring): an instruction retired this clock, its PC in dbg_ret_pc
 	output  [31:0] dbg_ret_pc,
-	output [127:0] debug_status2,
+	output [127:0] debug_status2,   // (hlt-dbg2, 2026-12-26) {hlt_fa, hlt_ss, urp, srp}
+	output [95:0]  debug_mmu,       // (hlt-dbg2) {tc, dtt0, dtt1}
 
 	// Raw 32-bit master channel, for a wrapper that owns the bus itself
 	// (AP040_BUS16 = 0).  With the adapter in place these still mirror it.
@@ -404,6 +405,7 @@ wire [31:0] fp_ia_wdata;
 wire [31:0] c_dbg_pc, c_dbg_d0, c_dbg_d1, c_dbg_d2, c_dbg_a0, c_dbg_sp, c_dbg_usp, c_dbg_isp;
 wire [15:0] c_dbg_sr;
 wire [15:0] c_dbg_irq;   // (irq-dbg)
+wire [15:0] c_dbg_hlt; wire [31:0] c_dbg_hlt_a, c_dbg_hlt_sp, c_dbg_hlt_fa, c_dbg_hlt_ss;   // (hlt-dbg, 2026-12-26)
 wire        c_dbg_ret; wire [31:0] c_dbg_expc;   // (ret-ring)
 assign dbg_ret = c_dbg_ret; assign dbg_ret_pc = c_dbg_expc;
 wire        c_dbg_halted;
@@ -502,6 +504,7 @@ ap040_pipe_core #(
 	.dbg_d0(c_dbg_d0), .dbg_d1(c_dbg_d1), .dbg_d2(c_dbg_d2), .dbg_d3(),
 	.dbg_d4(), .dbg_d5(), .dbg_d6(), .dbg_d7(),
 	.dbg_ccr(), .dbg_sr(c_dbg_sr), .dbg_irq(c_dbg_irq), .dbg_ret(c_dbg_ret),
+	.dbg_hlt(c_dbg_hlt), .dbg_hlt_a(c_dbg_hlt_a), .dbg_hlt_sp(c_dbg_hlt_sp), .dbg_hlt_fa(c_dbg_hlt_fa), .dbg_hlt_ss(c_dbg_hlt_ss),
 
 	.mem_req(mem_req),
 	.mem_write(mem_write),
@@ -674,9 +677,12 @@ assign debug_fault    = core_stall_flt | core_st_err | post_err;
 assign debug_halted   = c_dbg_halted;
 // the reference's layout (TG68K.vhd slices it): {16'hA040, 6'd0, fault, 0,
 // state[7:0], a0, d2, d1, d0, a7, ir, sr, pc}
-assign debug_status  = {16'hA040, 6'd0, debug_fault, 1'b0, 8'd0, c_dbg_a0, c_dbg_d2, c_dbg_d1, c_dbg_d0,
-                        c_dbg_sp, c_dbg_irq, c_dbg_sr, c_dbg_pc};   // (irq-dbg: the spare 16 bits = the interrupt-entry terms)
-assign debug_status2 = {32'd0, c_dbg_usp, c_dbg_isp, 16'd0, 8'd0, 5'd0, 1'b0, debug_fault, 1'b0};
+assign debug_status  = {16'hA040, 6'd0, debug_fault, 1'b0, 8'd0, c_dbg_a0, 16'd0, c_dbg_hlt, c_dbg_hlt_a, c_dbg_hlt_sp,
+                        c_dbg_sp, c_dbg_irq, c_dbg_sr, c_dbg_pc};   // (irq-dbg: the spare 16 bits = the interrupt-entry terms;
+                                                                    // hlt-dbg 2026-12-26: [175:96] = the halt record in place of d2/d1/d0)
+// (hlt-dbg2, 2026-12-26: the reference's layout {0, usp, isp, 0, fault} is replaced - nothing read it)
+assign debug_status2 = {c_dbg_hlt_fa, c_dbg_hlt_ss, w_urp, w_srp};
+assign debug_mmu     = {w_tc, w_dtt0, w_dtt1};
 
 // The MMU's table walker writes U/M bits into page descriptors over its
 // own port, behind the data cache.  Nothing else invalidates those lines,

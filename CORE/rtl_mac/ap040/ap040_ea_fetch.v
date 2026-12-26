@@ -291,6 +291,18 @@ module ap040_ea_fetch
 	// access trace's status word 38: {ph, irq_pend, irq_hold, irq_go, older_busy, i_rd,
 	// eac_v_use, rst_pending, irq_req}
 	output     [11:0] dbg_irq,
+	// MegaMac 2026-12-26 (hlt-dbg, Photoshop under VM): WHY the core halted, latched at the first
+	// transition into P_HALT - the access trace's status words 40..44: {reason[3:0], x_irq,
+	// x_step[2:0], x_vec[7:0]} (reason 1 aerr_dbl: a read fault in P_EXC/P_RTE/P_RESET, 2 wf_dbl on
+	// an exception-frame store, 3 wf_dbl: a store fault in P_EXC/P_RTE/P_RESET, 4 st_fatal: a
+	// posted store bus-errored, 5 an odd handler address for vector 2/3), the faulting address
+	// (the store's for 2/3/4, the first exception's x_addr for 1, the handler's for 5) and the
+	// frame's SP (x_sp)
+	output reg [15:0] dbg_hlt,
+	output reg [31:0] dbg_hlt_a,
+	output reg [31:0] dbg_hlt_sp,
+	output reg [31:0] dbg_hlt_fa,   // (hlt-dbg2) the exception in progress: its address (x_addr) and
+	output reg [31:0] dbg_hlt_ss,   // its SSW/WB3S word (x7[3]) at the halt
 
 	// redirect from this stage: RTS (its return address is loaded here) and
 	// a JMP/JSR whose target needed a memory-indirect pointer
@@ -2719,6 +2731,8 @@ always @(posedge clk) begin
 		x_vec <= 8'd0; x_fmt <= 4'd0; x_pc <= 32'd0; x_addr <= 32'd0; x_step <= 3'd0; x_k <= 4'd0;
 		x_sr <= 16'd0; x_sp <= 32'd0; x_bank <= R_ISP; x_target <= 32'd0; x_rteodd <= 1'b0;
 		x_pass2 <= 1'b0; x_sp1 <= 32'd0;
+		dbg_hlt <= 16'd0; dbg_hlt_a <= 32'd0; dbg_hlt_sp <= 32'd0;   // (hlt-dbg)
+		dbg_hlt_fa <= 32'd0; dbg_hlt_ss <= 32'd0;
 		bf_step <= 1'b0;
 		pt_req <= 1'b0; pt_write <= 1'b0; pt_addr <= 32'd0; pf_req <= 1'b0; pf_mode <= 2'd0; pf_addr <= 32'd0;
 		pm_sent <= 1'b0; pm_got <= 1'b0; pm_mmusr <= 32'd0;
@@ -3047,7 +3061,10 @@ always @(posedge clk) begin
 					if (x_step == 3'd4 && st.disp && x_target[0]) begin
 						// odd handler address: an address error on top (reference
 						// S_EXC_JMP), or a double fault for vectors 2 and 3
-						if (x_vec == 8'd2 || x_vec == 8'd3) ph <= P_HALT;
+						if (x_vec == 8'd2 || x_vec == 8'd3) begin
+							ph <= P_HALT;
+							dbg_hlt <= {4'd5, x_irq, x_step, x_vec}; dbg_hlt_a <= x_target; dbg_hlt_sp <= x_sp; dbg_hlt_fa <= x_addr; dbg_hlt_ss <= x7[3];   // (hlt-dbg)
+						end
 						else begin
 							x_vec  <= 8'd3; x_fmt <= 4'd2;
 							x_pc   <= {22'd0, x_vec, 2'b00};
@@ -3485,7 +3502,15 @@ always @(posedge clk) begin
 				fp_pend <= fp_fr_e1pend && !(fr_busy && fp_fr_resume);
 				fp_pvec <= fp_cur_vec;
 			end
-			if (aerr_dbl || wf_dbl) ph <= P_HALT;
+			if (aerr_dbl || wf_dbl) begin
+				ph <= P_HALT;
+				if (ph != P_HALT) begin   // (hlt-dbg) the first halt term, kept
+					dbg_hlt    <= {aerr_dbl ? 4'd1 : (wb_stf.exc ? 4'd2 : 4'd3), x_irq, x_step, x_vec};
+					dbg_hlt_a  <= wf_dbl ? wb_st_a : x_addr;
+					dbg_hlt_sp <= x_sp;
+					dbg_hlt_fa <= x_addr; dbg_hlt_ss <= x7[3];   // (hlt-dbg2)
+				end
+			end
 			if (ph != P_RTE && eac_v_use && cm_hit && (st.fin || st.exc_go || st0.mm_go)) cm_v <= 1'b0;
 			if (st.fin) begin
 				ph <= P_START; bf_step <= 1'b0;
@@ -3537,7 +3562,10 @@ always @(posedge clk) begin
 		// (findings/storebuf/plan.md) a POSTED store bus-errored: nothing can
 		// report or restart it, so the core stops, as on a double fault
 		// (PLAN D13: posted-store errors are fatal) -- visibly, not silently
-		if (st_fatal) ph <= P_HALT;
+		if (st_fatal) begin
+			ph <= P_HALT;
+			if (ph != P_HALT) begin dbg_hlt <= {4'd4, x_irq, x_step, x_vec}; dbg_hlt_a <= wb_st_a; dbg_hlt_sp <= x_sp; dbg_hlt_fa <= x_addr; dbg_hlt_ss <= x7[3]; end   // (hlt-dbg)
+		end
 	end
 end
 

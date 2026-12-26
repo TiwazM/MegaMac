@@ -126,6 +126,11 @@ module ap040_pipe_core
 	output  [4:0] dbg_ccr,
 	output [15:0] dbg_sr,
 	output [15:0] dbg_irq,      // MegaMac 2026-12-22 (irq-dbg): EA-fetch's entry terms + {eaf_valid, exe_valid, sb_busy, a level held}
+	output [15:0] dbg_hlt,      // MegaMac 2026-12-26 (hlt-dbg): EA-fetch's halt record - the reason word, the faulting
+	output [31:0] dbg_hlt_a,    // address and the frame's SP (trace status words 40..44)
+	output [31:0] dbg_hlt_sp,
+	output [31:0] dbg_hlt_fa,   // (hlt-dbg2) the exception in progress: address, SSW word
+	output [31:0] dbg_hlt_ss,
 	output        dbg_ret,      // MegaMac 2026-12-23 (ret-ring): one clock per RETIRED instruction - the clock it leaves EX; its PC is dbg_ex_pc then
 
 	// memory port (BUS = 1): the reference core's mem_* contract
@@ -1026,7 +1031,7 @@ ap040_ea_fetch #(.STFWD(BUS ? 0 : 1), .CAS2_DC_ORDER_020(CAS2_DC_ORDER_020), .HA
 	.sr_in(sr_now), .vbr_in(vbr), .sfc_in(sfc), .dfc_in(dfc),
 	.older_busy(older_busy), .older_live(older_live), .older_store(older_store),
 	.sync_busy((BUS != 0) && (sb_busy || fw_st_v || (exe_valid && exe_o.st_v))),
-	.dbg_irq(eaf_dbg_irq),
+	.dbg_irq(eaf_dbg_irq), .dbg_hlt(dbg_hlt), .dbg_hlt_a(dbg_hlt_a), .dbg_hlt_sp(dbg_hlt_sp), .dbg_hlt_fa(dbg_hlt_fa), .dbg_hlt_ss(dbg_hlt_ss),   // (hlt-dbg)
 	.reset_seq(RESET_FROM_VECTORS != 0),
 	.early_v(early_v), .early(early_rd),
 	.ra_a(ra_a), .ra_b(ra_b), .ra_c(ra_c), .ra_d(ra_d), .rd_a(rd_a), .rd_b(rd_b), .rd_c(rd_c), .rd_d(rd_d),

@@ -89,6 +89,12 @@ entity mac_trace is
       irq_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- the interrupt-entry terms (word 38), fetched with the PC
       ret_i          : in  std_logic := '0';                                  -- (ret-ring, 2026-12-23) clk_cpu domain: an instruction retired
       ret_pc_i       : in  std_logic_vector(31 downto 0) := (others => '0');  -- this clock, its PC: window 3 = the ring of the last 2048 retired PCs
+      hlt_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- (hlt-dbg, 2026-12-26) clk_cpu domain, static once the core halted:
+      hlt_a_i        : in  std_logic_vector(31 downto 0) := (others => '0');  -- why (word 40), the faulting address (41 hi, 42 lo), the frame's SP
+      hlt_sp_i       : in  std_logic_vector(31 downto 0) := (others => '0');  -- (43 hi, 44 lo); fetched with the PC
+      hlt_fa_i       : in  std_logic_vector(31 downto 0) := (others => '0');  -- (hlt-dbg2) the exception in progress: its address (45, 46),
+      hlt_ss_i       : in  std_logic_vector(31 downto 0) := (others => '0');  -- its SSW word (47, 48)
+      mmu_i          : in  std_logic_vector(159 downto 0) := (others => '0'); -- (hlt-dbg2) URP & SRP & TC & DTT0 & DTT1 (49..58, hi/lo each)
       dbg_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- status word 11: the interrupt state
       eth2_i         : in  std_logic_vector(79 downto 0) := (others => '0');  -- sonic-dmalat (2026-11-17): the SONIC's DMA counters, words 32..36
       dma_i          : in  std_logic_vector(69 downto 0) := (others => '0');  -- sonic-dmatrace (2026-11-23): the SONIC's DMA accesses (mac_sonic
@@ -144,7 +150,7 @@ architecture synthesis of mac_trace is
    signal filt       : std_logic_vector(191 downto 0);
    signal inc_val, inc_mask, exc_val, exc_mask, trg_val, trg_mask : std_logic_vector(31 downto 0);
    signal rec_ok     : std_logic;                                          -- the filters let this address through
-   signal status_q   : std_logic_vector(40 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39; ret-ring: 40)
+   signal status_q   : std_logic_vector(59 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39; ret-ring: 40; hlt-dbg: 45; hlt-dbg2: 59)
    -- MegaMac 2026-10-26: the traffic by kind, snapshotted when the trace freezes (so the
    -- words cross stably): line fills, writes, table walks, other fast-port reads, 16-bit
    -- bus RAM reads (uncached, misaligned), L2 hits - status words 16..27; the VRAM fast-port
@@ -154,7 +160,7 @@ architecture synthesis of mac_trace is
    signal frozen_d   : std_logic := '0';
    signal s_pc       : std_logic_vector(31 downto 0) := (others => '0');   -- the PC at the freeze (MegaMac 2026-10-27: the profiler's sample; pc_last itself never settles for cdc_stable)
    signal dbg_q      : std_logic_vector(15 downto 0) := (others => '0');
-   signal status_c   : std_logic_vector(40 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39; ret-ring: 40)
+   signal status_c   : std_logic_vector(59 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39; ret-ring: 40; hlt-dbg: 45; hlt-dbg2: 59)
    attribute async_reg : string;
    -- (ret-ring, 2026-12-23) the retired-PC ring, written in the CPU clock domain: one entry per retired
    -- instruction (ret_i/ret_pc_i), 2048 entries, stopped while the trace is frozen (frozen synchronised
@@ -183,6 +189,7 @@ architecture synthesis of mac_trace is
    signal sr_hold, irq_hold   : std_logic_vector(15 downto 0) := (others => '0');   -- (irq-dbg) with the PC
    signal sr_last, irq_last   : std_logic_vector(15 downto 0) := (others => '0');
    signal s_sr, s_irq         : std_logic_vector(15 downto 0) := (others => '0');   -- at the freeze
+   signal hlt_hold, hlt_last  : std_logic_vector(303 downto 0) := (others => '0');  -- (hlt-dbg) with the PC: {why, address, SP, fa, ss, mmu}
    attribute async_reg of ack_s : signal is "true";
    attribute async_reg of req_s : signal is "true";
    signal pcram_we   : std_logic;
@@ -239,6 +246,7 @@ begin
             halt_hold <= halted_i;
             sr_hold   <= sr_i;
             irq_hold  <= irq_i;
+            hlt_hold  <= hlt_i & hlt_a_i & hlt_sp_i & hlt_fa_i & hlt_ss_i & mmu_i;   -- (hlt-dbg2)
             ack_t     <= not ack_t;
          end if;
       end if;
@@ -260,6 +268,7 @@ begin
             halt_last <= halt_hold;
             sr_last   <= sr_hold;
             irq_last  <= irq_hold;
+            hlt_last  <= hlt_hold;
             cap_busy  <= '0';
             pcram_we  <= '1';                                -- the entry being written / the next one
             pcram_wa  <= std_logic_vector(wp);
@@ -425,7 +434,17 @@ begin
       end if;
    end process p_trace;
 
-   status_c <= "00000" & s_rwp &                                                                     -- 39: the retired-PC ring's write pointer at the freeze (ret-ring)
+   status_c <= hlt_last(15 downto 0) & hlt_last(31 downto 16) &                                      -- 58, 57: DTT1 lo/hi (hlt-dbg2, 2026-12-26)
+               hlt_last(47 downto 32) & hlt_last(63 downto 48) &                                     -- 56, 55: DTT0
+               hlt_last(79 downto 64) & hlt_last(95 downto 80) &                                     -- 54, 53: TC
+               hlt_last(111 downto 96) & hlt_last(127 downto 112) &                                  -- 52, 51: SRP
+               hlt_last(143 downto 128) & hlt_last(159 downto 144) &                                 -- 50, 49: URP
+               hlt_last(175 downto 160) & hlt_last(191 downto 176) &                                 -- 48, 47: the exception in progress: its SSW word lo/hi
+               hlt_last(207 downto 192) & hlt_last(223 downto 208) &                                 -- 46, 45: its address lo/hi
+               hlt_last(239 downto 224) & hlt_last(255 downto 240) &                                 -- 44, 43: the frame's SP lo/hi at the halt (hlt-dbg, 2026-12-26)
+               hlt_last(271 downto 256) & hlt_last(287 downto 272) &                                 -- 42, 41: the faulting address lo/hi
+               hlt_last(303 downto 288) &                                                            -- 40: why the core halted (ap040_ea_fetch dbg_hlt)
+               "00000" & s_rwp &                                                                     -- 39: the retired-PC ring's write pointer at the freeze (ret-ring)
                s_irq & s_sr &                                                                         -- 38, 37: the island's interrupt-entry terms and SR at the freeze (irq-dbg)
                eth2_i &                                                                              -- 36..32: the SONIC's DMA counters (sonic-dmalat)
                std_logic_vector(s_vr(31 downto 16)) & std_logic_vector(s_vr(15 downto 0)) &        -- 31, 30
@@ -448,7 +467,7 @@ begin
                "000000" & std_logic_vector(wp);
 
    i_cdc_status : entity work.cdc_stable
-      generic map (G_DATA_SIZE => 40 * 16, G_REGISTER_SRC => true)
+      generic map (G_DATA_SIZE => 59 * 16, G_REGISTER_SRC => true)   -- (hlt-dbg2: 59 words)
       port map (src_clk_i => clk_i, src_data_i => status_c, dst_clk_i => qnice_clk_i, dst_data_o => status_q);
 
    -- (ret-ring) the retired-PC ring: CPU clock
@@ -533,7 +552,7 @@ begin
          v_w := to_integer(unsigned(qnice_addr_i(5 downto 0)));
          if qnice_addr_i(27 downto 12) = x"0001" then
             dbg_q <= dbg_i;                                   -- (a snapshot, not synchronised)
-            if v_w <= 10 or (v_w >= 12 and v_w <= 39) then   -- (12..15: the SONIC's words since 2026-10-28; 32..36 its DMA counters; 37, 38 irq-dbg; 39 ret-ring)
+            if v_w <= 10 or (v_w >= 12 and v_w <= 58) then   -- (12..15: the SONIC's words since 2026-10-28; 32..36 its DMA counters; 37, 38 irq-dbg; 39 ret-ring; 40..44 hlt-dbg; 45..58 hlt-dbg2)
                q_win <= status_q(v_w * 16 + 15 downto v_w * 16);
             elsif v_w = 11 then
                q_win <= dbg_q;

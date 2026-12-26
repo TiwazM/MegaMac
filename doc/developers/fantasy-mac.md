@@ -9986,6 +9986,18 @@ The firmware's DSErrCode trigger on the board was disarmed afterwards. Verdict: 
 8.1's VM is broken in software on this ROM; run it with VM off (Adobe's advice). Logs: `~/megamac-builds/vm-test/
 fault1.txt`, `fault2.txt`, `int.log`.
 
+**The SimpleText report (22:00):** the reason Steve tried VM was a report of SimpleText crashing under 8.1 on
+MegaMac; the reporter runs VM OFF with a 3 MB RAM disk. In QEMU with the same image (Memory panel: VM off,
+RAM disk on at 3328K, restarted; the RAM Disk on the desktop) SimpleText creates a document, saves it onto the
+RAM disk, closes, reopens it from there, edits and saves again without trouble - which clears only the generic
+path; the report needs its action and error number, and the MegaMac-specific pieces (the QDAccel text path,
+the RAM disk at the top of the SDRAM across a restart) can only be tried on the board. QEMU driving notes for
+next time (`vm-test/qmp.py`): Command shortcuts are unreliable (Cmd-W worked once, Cmd-O/Cmd-D/Cmd-S never),
+so menus by press-and-drag; the ADB mouse is relative with Mac OS's tracking curve - re-anchor the pointer
+at the corner (`move -2000 -2000`, then four 1-px dummy moves because the first move after a jump is lost),
+then `mv` (6-px steps) with the target scaled by 1.5; Return opens the Open dialog's selection; typing in the
+Finder renames the selected icon (snapshot mode saved the image).
+
 The cheap cross-check still open: Mac OS 8.1 + VM 128 MB + Photoshop 3.0.5 at 100000 K in
 QEMU's q800 (`~/Downloads/M68kMac/Adobe Photoshop Deluxe.toast`, the quake-test image) - the
 same hang there = the software; a working Photoshop there = the core.

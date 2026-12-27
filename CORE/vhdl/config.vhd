@@ -197,9 +197,9 @@ constant OPTM_S_SAVING     : string := "<Saving>";          -- the internal writ
 -- Size of menu and menu items: one line per item, the index = M2M$CFM_DATA bit = settings-file
 -- byte = C_MENU_* constant in mega65.vhd (keep both in step). Headlines get their separator
 -- line drawn automatically (OPTM_HEADLINE_LINE).
-constant OPTM_SIZE         : natural := 44;
+constant OPTM_SIZE         : natural := 45;
 constant OPTM_DX           : natural := 23;
-constant OPTM_DY           : natural := 16;   -- the main page's rows + the headline's separator (OPTM_HEADLINE_LINE): 15 items + 1 since the Mouse line (2026-12-25; Close Menu sat on the bottom border on M9-mouse-R6)
+constant OPTM_DY           : natural := 17;   -- the main page's rows + the headline's separator (OPTM_HEADLINE_LINE): 15 items + 1 since the Mouse line (2026-12-25; Close Menu sat on the bottom border on M9-mouse-R6)
 
 constant OPTM_ITEMS        : string :=
    " MegaMac\n"             &  --  0: Headline
@@ -244,8 +244,9 @@ constant OPTM_ITEMS        : string :=
    "\n"                     &  -- 39: Line
    " Back to main menu\n"   &  -- 40: close the submenu
    " Debug: CPU trace\n"    &  -- 41: the access trace page (m2m-rom.asm TRACE_PAGE)
-   " About & Help\n"        &  -- 42: help screen
-   " Close Menu\n";            -- 43
+   " Reset PRAM (zap)\n"    &  -- 42: the ROM's PRAM zap: Command+Option+P+R held through a restart (B3_ZAP)
+   " About & Help\n"        &  -- 43: help screen
+   " Close Menu\n";            -- 44
 
 -- menu groups (monotonic increasing; single-select items need unique identifiers)
 constant OPTM_G_ROM        : integer := 1;   -- the Macintosh ROM (manual CRT/ROM load 0)
@@ -260,6 +261,7 @@ constant OPTM_G_MON        : integer := 9;   -- Monitor radio (takes effect at t
 constant OPTM_G_ETH        : integer := 10;  -- Ethernet on/off (the PHY)
 constant OPTM_G_FLP        : integer := 11;  -- the floppy image as a SCSI disk (manual load 3; 2026-11-07)
 constant OPTM_G_MSMOOTH    : integer := 12;  -- Mouse smoothing on/off (a 1351's readings; 2026-12-25)
+constant OPTM_G_ZAP        : integer := 13;  -- Reset PRAM (momentary): the ROM's zap through the remote-control keys (2026-12-27)
 constant OPTM_G_MSPEED     : integer := 13;  -- Mouse speed radio (1x / 1.5x / 2x / 3x; from z486, 2026-12-25)
 
 -- Smart dependencies (M2M-UPSTREAM osm-deps): tag a line so that it is only visible
@@ -368,8 +370,9 @@ constant OPTM_GROUPS       : OPTM_GTYPE := ( OPTM_G_TEXT + OPTM_G_HEADLINE,     
                                              OPTM_G_LINE,                                          -- 39
                                              OPTM_G_CLOSE + OPTM_G_SUBMENU,                        -- 40: Back to main menu
                                              OPTM_G_TRACE + OPTM_G_SINGLESEL,                      -- 41: Debug: CPU trace
-                                             OPTM_G_About + OPTM_G_HELP,                           -- 42: About & Help
-                                             OPTM_G_CLOSE                                          -- 43: Close Menu
+                                             OPTM_G_ZAP + OPTM_G_SINGLESEL,                        -- 42: Reset PRAM (zap)
+                                             OPTM_G_About + OPTM_G_HELP,                           -- 43: About & Help
+                                             OPTM_G_CLOSE                                          -- 44: Close Menu
                                            );
 
 -- M2M-UPSTREAM menu-rows: the layout word of every item (SEL_OPTM_ROWS):

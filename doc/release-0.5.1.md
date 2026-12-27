@@ -53,6 +53,12 @@ found yet. The firmware now watches them in its idle slice and restores them
 on the spot, reporting the stray value once on the serial line (`JOYOFF`),
 which will name the writer.
 
+**Reset PRAM (zap)** in the help menu: the ROM's own PRAM zap (Command, Option,
+P and R held through a restart), which is hard to do by hand on the MEGA65's
+keyboard. The core holds the four keys for twenty seconds through a reset.
+A RAM disk set up under one System and then unreadable under another is the
+case it was made for.
+
 **The help screen** fits its window: the lines of 0.5 were clipped at the
 right edge.
 
@@ -83,3 +89,13 @@ Known
   the Process Manager's launch both overrun under VM on a 68040). Run it with
   virtual memory off.
 - (to be completed after the board run of the candidate build)
+
+### Known: a fresh Mac OS 7.6.1 "this Macintosh" install crashes at its first boot
+
+An address error at "Starting Up" on every boot (the same install crashes in QEMU's Quadra 800): the
+installer's Open Transport/PPP 1.0 library `OpenTpt Remote Access 68K` fails in its startup under Open
+Transport. Not the core, not the card. Move that one file from Extensions into "Extensions (Disabled)"
+(from another System, or choose Custom Install without Open Transport/PPP), and the install boots; an
+upgrade over an older System that keeps classic networking never loads it. **A fresh Mac OS 8.1 default
+install boots and runs** (board-confirmed 2026-12-28 on the 0.5.1 core, written on the native 4-bit SD
+bus), so 8.1 is the recommended fresh install; 7.6.1 with the one file moved aside is the other way.

@@ -1096,6 +1096,17 @@ verbatim so upstream merges stay easy:
   columns (0.5's 48 were clipped); `CORE_VERSION` 0.5.1 (a new settings file). History: fantasy-mac.md "2026-12-27 (16:00)"
   and "(16:30)". Open: a "multiscan" monitor as MegaPPC's needs a multiscan entry in the Quadra ROM's DAFB driver table (to
   read with capstone) and the geometry from the DAFB timing registers.
+- **Fresh 7.6.1 install crash (2026-12-27 night, NOT the core):** a "this Macintosh" install of Mac OS 7.6.1
+  gets an address error at "Starting Up" on every boot - on M9-icoh4, M9-perf, M9-frztrig AND in QEMU's Quadra
+  800 with the same image; every file byte-identical to the old (booting) image's. The culprit is Open
+  Transport/PPP 1.0's `OpenTpt Remote Access 68K` (ASLM library, 'cd19' 2 +$868: an object's vtable slot /
+  a trashed a4 in its startup); the old image runs classic networking and never loads it. Fix for a user:
+  move that file to "Extensions (Disabled)" or Custom Install without OT/PPP (`doc/release-0.5.1.md`). Tool
+  rules learned: the firmware takes ONE serial byte per main-loop slice (pace commands, `macmon.py raw`
+  bursts and loses characters), a block reader waits for the whole `X` reply (a lost `X` turns hex digits
+  into commands - `D` = the 4096-sector dummy disk), the `H` trigger sees Macintosh-bus cycles only (use `g`
+  for low-memory writes), the VBL handler floods a DAFB ring unless the filter stops at $0FF. History:
+  fantasy-mac.md "2026-12-27 (night)".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

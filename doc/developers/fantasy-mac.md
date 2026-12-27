@@ -10364,3 +10364,99 @@ JOYOFF on the serial line (the PRAM save every 5 min the only firmware activity)
 + the fast-path fix), M9-icoh3-R6 (+0.221, + help text, 0.5.1, the CSR watch), M9-icoh4-R6 (+0.274, + the latched
 monitor sense) = the REF.
 
+### 2026-12-27 (18:10): a multiscan monitor for MegaMac? The ROM and Apple's sense codes
+
+Steve's wish: one monitor type that offers every resolution, as MegaPPC's. The Quadra 800 ROM
+(`~/Desktop/megamac/quadra800.rom`): the DAFB driver `.Display_Video_Apple_DAFB` is a DRVR at $0FB6EC
+(open $A0, control $360, status $BDA, close $B96); the built-in video declaration area ($0F2FB2..)
+names the machines ("Macintosh A..J, AA Built-In Video") and NINE monitor types - Portrait, RGB
+(12"), Two-Page, 16" Color, Hi-Res, RGB Portrait, 21" Color, 19" RGB, LCD - plus the VGA/SVGA pair
+without a name string; no "Multiple Scan" anywhere in the ROM (February 1993: the Multiple Scan
+displays came in 1994). So the ROM driver alone cannot do it. Apple's Technote HW 30 (via the Tech
+Info Library text copy) gives the codes: the multiple-scan displays are TYPE-6 extended monitors - the
+3-bit code 110 (Hi-Res) plus an extended read (drive one sense line low, read the other two): Multiple
+Scan 14 = 00/00/11, Multiple Scan 16 (what the Multiple Scan 17 presents) = 00/10/11, Multiple Scan 21
+(the Multiple Scan 20) = 10/00/11, in the order "sense 2 low: 1&0 / sense 1 low: 2&0 / sense 0 low:
+2&1"; their resolution tables: MS14 640x480 + 832x624, MS16 those + 1024x768, MS21 those + 1152x870
+(the frame rates 66.67 / 74.55 / 74.93 / 75.08 Hz, i.e. the classic monitors' timings - the DAFB has
+those already). The existing type-7 monitors in `mac_dafb.vhd` (VGA 01/01/11, 16" 10/11/01, 19"
+11/10/10) are modelled with a 3-bit "ext" diode mask; a type-6 monitor needs the three two-bit answers
+as given. **Whether Mac OS 7.5+/8.1 drives a multiscan display on a Quadra 800's DAFB is a software
+question** (Apple's Display Enabler added multiscan sResources for the 1993 Quadras, which the ROM
+driver then serves); the cheap and decisive test: a help-menu line "Multiple Scan 17" = type 6 with
+00/10/11 (a `sense_read` branch with the answer triplet, `mon_i` "110"), then see what 8.1's Monitors
+& Sound offers. If it lists 640x480 / 832x624 / 1024x768 the second half follows: the core's
+geometry from the DAFB timing registers (the strides alone cannot tell 640x480 from 1024x768 at one
+depth), learned from one trace capture per mode. Not built yet.
+
+### 2026-12-27 (18:30): "Reset PRAM (zap)" in the help menu
+
+Steve's 8.1 RAM disk (3 MB, a PRAM setting) came back under the 7.6.1 install CD as an unreadable disk
+that cannot be ejected (a RAM disk's driver re-presents it); the ROM's zap by hand (MEGA = Command, ALT =
+Option, + P + R through the boot) failed - four keys at once on the MEGA65's matrix, or the timing - while
+the same four keys held through the firmware's `r` reset from the remote control worked at once (the RC
+register is OR-ed over the matrix and survives the core's reset). So: a menu line, main page item 42
+"Reset PRAM (zap)" (`OPTM_G_ZAP` 13, momentary; OPTM_SIZE 45, OPTM_DY 17; the heap demand 923 of
+MENU_HEAP_SIZE 928). The firmware: `OSM_SEL_POST` became a FAR_CALL stub to bank 3's `B3_OSM_SEL_POST`
+(the fixed ROM was at 32766/32768: 7 words freed, 32759 now), which opens the trace page or runs `B3_ZAP`:
+the four key-down words into the RC register, the core reset as `r` does, `ZAP_CNT` = 15260 ticks of
+IO$CYC_MID (~20 s); `B3_MNT_STEP` counts the ticks down in the idle slice and writes the four key-up
+words at zero. `ZAP_CNT` is cleared in `B3_PREP_START`. Build M9-icoh5-R6 (incremental from icoh4).
+
+
+### 2026-12-27 (night): a fresh 7.6.1 install crashes at its first boot - Open Transport/PPP 1.0, not the core
+
+Steve made a fresh Mac OS 7.6.1 "this Macintosh" install on an empty image (HD SC Setup 7.3.5's
+driver, the installer running on M9-icoh4-R6): Disk First Aid clean, then an **address error at
+"Starting Up"** on every boot (a type 3 once while browsing the Extensions Manager on a Shift boot
+that did register). The old 7.6.1 and 8.1 images boot on the same core and PRAM. Six hours of
+suspects, in the order they fell:
+
+- **Not the core:** the same crash on M9-perf-R6 (before icoh) and on M9-frztrig-R6 (before the inbox
+  volume), and **QEMU's Quadra 800 with the real ROM crashes the same image** at the same point of the
+  boot ("Starting Up", a bus error there). Not the SD writes or the installer's tome expansion on the
+  island either: every file of the fresh System Folder is byte-identical to the old image's copy (the
+  OT libraries included; fonts, Apple Menu Options and the ASLM prefs differ by their own bookkeeping),
+  the System file resource for resource (one 'vm  ' resource with the volume's name, one 2-byte
+  difference in 'gpch' 222 = an ATA-manager detail that led nowhere: $AAF1 is the ATA Manager's trap).
+- **The crash code** (the firmware's single-shot watch on the DSErrCode write with value 2, armed
+  right after the firmware `r`, froze the retired-PC ring at the fault; RAM read with ramdump.py and
+  the heap region's strings): `OpenTpt Remote Access 68K` (Open Transport/PPP 1.0, an ASLM 'libr'),
+  code resource 'cd19' 2 at +$868: a constructor allocates an object, stores the class's vtable
+  pointer at +$12c, memsets +8..+$2C, and the caller then calls a method through +$12c - garbage
+  on the board. In QEMU the SAME function faults a few instructions earlier: its first callee
+  returns with a4 trashed (`EFF0203C`). Both are stack/register damage inside the library's
+  startup, not a wrong value from the hardware.
+- **Not the date** (QEMU with `-rtc base=1997`), **not the RAM size** (QEMU with 32 MB), not the
+  Serial Arbitrator alone. **Only that one file:** the image with `OpenTpt Remote Access 68K` moved
+  into "Extensions (Disabled)" boots to the Finder in QEMU with Open Transport, the Modem library,
+  the Serial Arbitrator and the PPP/Modem panels in place (`~/megamac-builds/vm-test/bisect/nora.img`
+  = Steve's `install_test.img` with that one move, for the card).
+- **Why the old image never saw it:** an upgrade over the 7.5.3 install kept CLASSIC networking
+  (MacTCP DNR in its System Folder); Open Transport's 68K libraries, OT/PPP's among them, load only
+  under Open Transport. 8.1 ships Remote Access 3.1 instead.
+
+Open: why Apple's library misbehaves on a Quadra 800 in QEMU and on ours alike (1997 Quadras ran
+this install). The next step, if wanted, is the callee at 'cd19' 2 +$BC18 under QEMU's gdb stub
+(`CORE/sim`-free: `~/megamac-builds/vm-test/qemu.sh -s -S`, `scratchpad/rsp.py` is a 60-line GDB
+remote client; QEMU's data watchpoints work, its code breakpoints did not fire for RAM code).
+
+Tool lessons, expensive ones: (1) **the firmware takes ONE serial byte per main-loop slice**:
+`macmon.py raw` bursts a whole command and loses characters - every 16-digit filter/trigger I sent
+that way was silently dropped (the include filter `fF9800000FFFFF000` only looked right by luck);
+send paced (20 ms a character, `scratchpad/sersend.py`). (2) A block reader over `X` must wait for
+the WHOLE reply ("\n\r") before the next command: a lost leading `X` lets the hex digits run as
+commands, and `D` among them announces the firmware's 4096-sector dummy disk = the Mac's "?" icon
+twice tonight; `d` (lowercase) only prints. (3) The hardware freeze trigger `H` compares Macintosh-bus
+cycles only: a low-memory write such as DSErrCode never fires it; the firmware's `g` watch does.
+(4) The VBL handler touches four DAFB registers every 16 ms, so a DAFB ring holds 4 s unless the
+include filter stops at $0FF (`fF9800000FFFFFF00`). (5) A boot's DAFB register trace from both images:
+the ROM's driver (a RAM copy at $8A32) initialises once, then the System's `.Display_Video_Apple_DAFB`
+(DRVR 123, NOT the ROM's code) takes over on the old image - a red herring for this crash, but the
+record of how 7.6.1 drives the DAFB.
+
+**2026-12-28 (00:30): board-confirmed on M9-icoh5-R6** - nora.img (the fresh 7.6.1 with `OpenTpt Remote
+Access 68K` disabled) boots on 0.5 and on the candidate; a fresh **Mac OS 8.1 default install** (Open
+Transport and Remote Access 3.1 as the installer puts them) boots from the disk, the whole install written
+over the native 4-bit SD bus (host register `0035`) - the reporter's "Invalid sibling link" on 0.5 is not
+reproduced by a native-bus fresh install here. The release notes recommend 8.1 for a fresh install.

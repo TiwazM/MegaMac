@@ -1533,14 +1533,8 @@ PRAM_STR_CLOCK  .ASCII_W "PRAM: clock valid "
 
 ; OSM_SEL_POST: a menu selection (R8 = group, R9 = item); the "Debug: CPU trace"
 ; line opens the trace page. R8 = R9 = 0: OK
-OSM_SEL_POST    INCRB
-                CMP     MAC_OPTM_G_TRACE, R8
-                RBRA    _OSP_RET, !Z
-                RSUB    TRACE_PAGE, 1
-_OSP_RET        XOR     R8, R8
-                XOR     R9, R9
-                DECRB
-                RET
+OSM_SEL_POST    RSUB    FAR_CALL, 1             ; (2026-12-27: in bank 3, B3_OSM_SEL_POST - the fixed ROM is full)
+                .DW     BANK_MAC, B3_OSM_SEL_POST
 
 OSM_SEL_PRE     XOR     R8, R8
                 XOR     R9, R9
@@ -6212,6 +6206,8 @@ SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or t
 ; R8 = R9 = 0: OK.
 ; ----------------------------------------------------------------------------
 B3_PREP_START   INCRB
+                MOVE    ZAP_CNT, R0             ; (2026-12-27) no zap pending at the start
+                MOVE    0, @R0
                 MOVE    AUTO_NAMES, R0          ; no names for the lines yet
                 MOVE    0, @R0++
                 MOVE    0, @R0++
@@ -7542,6 +7538,64 @@ FLP_S_MACOS     .DW     0x4D61, 0x634F, 0x5300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 FLP_S_HFSTYPE   .DW     0x4170, 0x706C, 0x655F, 0x4846, 0x5300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; "Apple_HFS"
 
 ; ----------------------------------------------------------------------------
+; B3_OSM_SEL_POST (2026-12-27): the menu selection callback OSM_SEL_POST's body (R8 = group,
+; R9 = item): "Debug: CPU trace" opens the trace page, "Reset PRAM (zap)" runs B3_ZAP.
+; R8 = R9 = 0: OK.
+; ----------------------------------------------------------------------------
+B3_OSM_SEL_POST INCRB
+                CMP     MAC_OPTM_G_TRACE, R8
+                RBRA    _BOSP_T, Z
+                CMP     MAC_OPTM_G_ZAP, R8
+                RBRA    _BOSP_Z, Z
+                RBRA    _BOSP_RET, 1
+_BOSP_T         RSUB    TRACE_PAGE, 1
+                RBRA    _BOSP_RET, 1
+_BOSP_Z         RSUB    B3_ZAP, 1
+_BOSP_RET       XOR     R8, R8
+                XOR     R9, R9
+                DECRB
+                RET
+
+; ----------------------------------------------------------------------------
+; B3_ZAP (2026-12-27): the ROM's PRAM zap from the menu - Command, Option, P and R held
+; through a restart. The four keys go down in the remote-control register (mega65.vhd
+; C_DEV_MAC_RC: OR-ed over the keyboard's matrix, and it survives the core's reset), the
+; core is reset as the serial 'r' does, and B3_MNT_STEP releases the keys ZAP_TICKS
+; later (IO$CYC_MID ticks, 763 Hz: ~20 s, past the ROM's key check and its chimes). By
+; hand the MEGA65's matrix dropped one of the four. Registers preserved.
+; ----------------------------------------------------------------------------
+ZAP_TICKS       .EQU    15260
+B3_ZAP          INCRB
+                MOVE    R8, R0
+                MOVE    M2M$RAMROM_DEV, R1
+                MOVE    MAC_DEV_RC, @R1
+                MOVE    M2M$RAMROM_4KWIN, R1
+                MOVE    0, @R1
+                MOVE    M2M$RAMROM_DATA, R1
+                MOVE    0x013D, @R1             ; MEGA (Command) down: 0x100 | 61
+                MOVE    0x0142, @R1             ; ALT (Option): 66
+                MOVE    0x0129, @R1             ; P: 41
+                MOVE    0x0111, @R1             ; R: 17
+                MOVE    ZAP_CNT, R2
+                MOVE    ZAP_TICKS, @R2
+                MOVE    ZAP_T, R2
+                MOVE    IO$CYC_MID, R3
+                MOVE    @R3, @R2
+                MOVE    M2M$CSR, R2             ; the core into reset, ~10 ms, and out (as 'r')
+                OR      M2M$CSR_RESET, @R2
+                MOVE    3, R4
+_ZAP_D          MOVE    0xFFFF, R3
+_ZAP_D1         SUB     1, R3
+                RBRA    _ZAP_D1, !Z
+                SUB     1, R4
+                RBRA    _ZAP_D, !Z
+                AND     M2M$CSR_UN_RESET, @R2
+                RSUB    TRF_RESTORE, 1          ; the reset cleared the trace filters
+                MOVE    R0, R8
+                DECRB
+                RET
+
+; ----------------------------------------------------------------------------
 ; B3_MNT_STEP (2026-12-24): the main loop's slice for the mounts (HANDLE_CORE_IO).
 ; (1) A Finder eject of the CD or the floppy (a START STOP UNIT from the Mac:
 ; mac_scsi's ejected bit in the state word) takes the medium out of the
@@ -7567,7 +7621,31 @@ B3_MNT_STEP     INCRB
                 ; control, and a help menu opened and closed cured it (its close ORs the bits back).
                 ; No firmware path clears them outside the menu - a stray write to the CSR. The watch:
                 ; the bits off while no menu runs = the CSR printed once ("JOYOFF xxxx") and put back.
-                MOVE    OPTM_ACTIVE, R3
+                ; (2026-12-27) B3_ZAP's keys: released ZAP_TICKS ticks after the zap's restart
+                MOVE    ZAP_CNT, R3
+                CMP     0, @R3
+                RBRA    _MST_ZOK, Z
+                MOVE    IO$CYC_MID, R4
+                MOVE    ZAP_T, R5
+                CMP     @R4, @R5
+                RBRA    _MST_ZOK, Z             ; the same tick: nothing to count
+                MOVE    @R4, @R5
+                SUB     1, @R3
+                RBRA    _MST_ZOK, !Z
+                MOVE    M2M$RAMROM_DEV, R3      ; the ticks are over: the four keys up
+                MOVE    @R3, R4
+                MOVE    MAC_DEV_RC, @R3
+                MOVE    M2M$RAMROM_4KWIN, R5
+                MOVE    @R5, R6
+                MOVE    0, @R5
+                MOVE    M2M$RAMROM_DATA, R7
+                MOVE    0x0011, @R7             ; R up
+                MOVE    0x0029, @R7             ; P
+                MOVE    0x0042, @R7             ; ALT
+                MOVE    0x003D, @R7             ; MEGA
+                MOVE    R6, @R5
+                MOVE    R4, @R3
+_MST_ZOK        MOVE    OPTM_ACTIVE, R3
                 CMP     0, @R3
                 RBRA    _MST_JOK, !Z
                 MOVE    M2M$CSR, R3
@@ -8581,6 +8659,8 @@ FLP_VBASE       .BLOCK 2
 VB_SECTS        .BLOCK 1                        ; B3_FLOP_VBLOCK: the address of the HFS part's sectors (FLP_SECTS / EXC_VSECTS)
 SCSI_EJ_Q       .BLOCK 1                        ; B3_MNT_STEP (2026-12-24): the state word's eject bits last seen
 MNT_SAVE_PEND   .BLOCK 1                        ; a settings text to save once the menu is closed
+ZAP_CNT         .BLOCK 1                        ; B3_ZAP (2026-12-27): ticks until the zap's keys are released, 0 = none
+ZAP_T           .BLOCK 1                        ; ... the last tick counted
 ; the exchange volume (2026-12-23, bank 5 and exchange_vars.asm)
 EXC_ON          .BLOCK 1                        ; the files' extents are in unit 0's map (behind EXC_MAPN0)
 EXC_ADSAVE      .BLOCK 2                        ; the card's directory (AD first cluster lo/hi) across a mount

@@ -10156,3 +10156,14 @@ jCacheFlush -> `rts`) removes the flush entirely but breaks the contract code lo
 the ROM from a file, so it costs a card write and a restart, no build). First: measure a toolbox-heavy
 workload's I-fill rate with perfstat (a Finder folder copy, Speedometer's graphics rows) to size the
 gain on real work before (a). History: this entry.
+
+**Sized on Speedometer's 8-bit QuickDraw test (the same afternoon, 12 s):** 10.1 M instructions/s, CPI 4.5;
+EX busy 23 %, **read wait 55 %**, pipe empty 12 %; I fills 2.8 % (309k/s), D fills 11.4 % (613k/s), L2 96 %,
+11k SDRAM misses/s; 59 redirects, 96 ID redirects, 174 Bcc per 1000. Three `q` rings: two caught pure drawing
+loops in RAM (one of them a SINGLE 16-byte line for all 2048 instructions, no flush), the third a Toolbox
+stretch with 3 flushes in 2048 instructions (one per ~700, above idle's rate). The `h` profile (15 s): the
+flush routine's bucket 2.8 % (idle 11.3 %), the top buckets Speedometer's own loop at $18120..$1815F (23 %)
+and QuickDraw's ROM at $40829F9C / $4082FFE0 / $4082B104 / $4083BC7x. So HLock's flushes cost this test
+~10-13 % (the sweep 2.8 % + refills ~8-10 %), and its dominant term is the screen's read-modify-write
+through the VRAM path (the 55 % read wait) - the vramfp prefetcher's territory, not the caches'. Verdict
+for (a): most of idle and ~a tenth of Toolbox-heavy drawing; worth doing, after the VRAM read latency.

@@ -10114,3 +10114,45 @@ names the loop, and a counter for CINV/CPUSH executions would settle it. OPEN. (
 (89 back-end, 146 at ID per 1000 idle instructions) fit Mac OS's A-trap dispatch: an exception and an RTE
 per trap, `jmp (a0)` dispatches - every one a redirect. (4) VM on costs idle 4.6 walks per 1000
 instructions (0.25 with it off); under Quake 0.15.
+
+**The idle Finder's streaming code, FOUND the same afternoon: `_HLock` flushes both caches.** Tools: three
+`q` dumps of the idle Finder (2048 retired PCs each) and a 15 s `h` profile. The rings say the idle loop
+REPEATS inside 2048 instructions (ring 1's last quarter saw no new PC): a period of ~700-850 instructions over
+212-246 distinct 16-byte lines = ~4 KB of code, which fits the 16 KB I-cache four times over - so the
+footprint explanation was dead and an invalidation the lead. The profile's hottest PC (10.0 %, the next
+one 1.8 %) is `$40885030`, and capstone over the rings' ROM PCs found ONE cache instruction in the loop,
+at `$40885032`: the ROM's jCacheFlush routine (`nop / cpusha bc / rts`, installed into low-memory `$6F4`
+when CPUFlag = 4 at `$4088500C`). Its caller every time: the ROM's 68040 patch of **`_HLock`** -
+`$4080D634`/`$4080D640` `bra.l` out of the Memory Manager to `$40887800`/`$4088780C` (24-/32-bit mode),
+which sets the lock bit (`bset.b #7` of the block's flags; the `bclr.b #7` behind them at `$4080D65E` is
+`_HUnlock`, the nil-handle path returns -109) and then, on a 68040 only (`cmpi.b #4, $12F.w`),
+`jsr ([$6F4])`: Apple flushes BOTH caches on every HLock, because a handle locked may be code about to
+run (the Segment Loader and every plug-in loader lock before they jump). The idle Finder locks handles
+~4000-6000 times a second (1-2 flushes per 2048 instructions at 5.9 M/s), and each `cpusha bc` on the
+island = the sweep (512 rows at 16 KB, a dirty row pushed as a line store first: the profile's 11.3 % in
+the flush routine's bucket) + the whole working set refilled from the L2 (one I fill per line of the
+loop = the 1.3 M fills a second, plus ~120 D fills per flush): roughly 60-70 % of the idle clocks. A real
+Quadra pays it too, with 4 KB caches and the 040's own CPUSHA (a few hundred clocks), and its idle
+Finder does the same ~5000 HLocks a second; ours loses more because the caches are four times the size
+and copyback pushes cost ~4 clocks each. Idle is free, but every toolbox-heavy program (the Finder's
+copies, the Resource Manager, browsers, word processors - anything that HLocks in its inner loop) pays
+the same flush + refill per HLock; Quake does not (0.3 % I fills: no HLock in its loop).
+
+The island today (`ap040_cache.v` header): the I-cache is not snooped by CPU stores, as on the 68040,
+and every CINV/CPUSH variant invalidates the WHOLE selected cache (over-invalidation is architecturally
+safe); CPUSH pushes the dirty rows first. Ways out, for a decision: (a) **hardware I/D coherence** - a
+store that hits an I-cache line invalidates it (the I bank's tags looked up by the store stream, or
+the existing snoop port), and an I fill that misses looks the D-cache up and takes the dirty line (the
+dmacoh handshake does this for DMA already) - then CINVA IC / CPUSHA's IC half are redundant and the
+CPUSH's push half is redundant too (every other reader of memory - the SONIC, the RAM-copy reader -
+goes through the coherency handshake; the firmware's `R` window is the one stale reader, a debug tool),
+so `cpusha bc` could keep its semantics in hardware at near-zero cost (no sweep, no refill): the biggest
+single gain left for Mac OS code, but a correctness-grade change (a day of RTL, the stale suite and
+run_stale.sh race programs with code written and executed, a build). (b) **a cheaper sweep alone**
+(epoch bits in the tags for a one-clock invalidate; the dirty push stays) saves the sweep's ~11 %, not
+the refill's ~50 %. (c) **a ROM-file patch** of the HLock patch (`$4088781C bne.b` -> `bra.b`, or
+jCacheFlush -> `rts`) removes the flush entirely but breaks the contract code loaders rely on
+(LoadSeg's CODE resources would run stale from the I-cache); only as an upper-bound EXPERIMENT (we load
+the ROM from a file, so it costs a card write and a restart, no build). First: measure a toolbox-heavy
+workload's I-fill rate with perfstat (a Finder folder copy, Speedometer's graphics rows) to size the
+gain on real work before (a). History: this entry.

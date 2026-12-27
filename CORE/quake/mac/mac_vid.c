@@ -26,6 +26,8 @@
 #include "mac_quake.h"
 #include "blit.h"
 
+extern unsigned long wqh_pal, wqh_palticks;    /* engine/wq_prof.c: -hitch */
+
 #define LM_MBarHeight   (*(volatile short *)0x0BAA)
 
 typedef struct { short start, count; } SERange;
@@ -108,9 +110,12 @@ static void DirectEntries(unsigned char *p)
 void QG_SetPalette(unsigned char palette[768])
 {
     int i;
+    unsigned long t0 = QG_Ticks();
 
+    wqh_pal++;
     if (isOpen && direct) {
         DirectEntries(palette);
+        wqh_palticks += QG_Ticks() - t0;
         return;
     }
 
@@ -121,6 +126,7 @@ void QG_SetPalette(unsigned char palette[768])
         colors[i].rgb.blue  = palette[3 * i + 2] * 0x101;
     }
     if (isOpen) DriverEntries(colors);
+    wqh_palticks += QG_Ticks() - t0;
 }
 
 /* ------------------------------------------------------- the doubled scan-out */

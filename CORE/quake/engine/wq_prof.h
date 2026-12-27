@@ -77,4 +77,19 @@ void WQP_TimedemoCommand (void); // "timedemo" typed: before the demo loads
 void WQP_TimedemoStart (void);  // the timedemo's measured part begins
 void WQP_TimedemoEnd (void);    // ... and ends: report, and save a sample run
 
+#if MEGAMAC
+// MegaMac (2026-12-25): -hitch writes to id1/hitches.txt (at the exit, a line a frame, under
+// SimpleText's 32 KB) every frame much slower than the running average, and the frames after
+// a bonus flash (an item picked up), with their phases and what else happened in them
+extern qboolean			wqp_hitch;
+extern unsigned long	wqh_pal, wqh_palticks, wqh_prints;
+extern int				wqh_flash;		// frames left to log after a bonus flash
+void WQP_HitchLoad (const char *name, int bytes);	// a file read (COM_LoadFile)
+void WQP_HitchFrame (void);						// at the end of a frame
+// the server's part: counts are free, a timer read costs ~9 us on the board (_Microseconds)
+extern unsigned long	wqh_steps, wqh_stmts, wqh_bcalls, wqh_traces, wqh_hnodes, wqh_links;
+extern unsigned long	wqh_bicount[128];			// builtin calls by number, the whole session
+extern unsigned long	wqh_tclients, wqh_tphys, wqh_tsend;	// ticks: SV_RunClients, SV_Physics, SV_SendClientMessages
+#endif
+
 #endif

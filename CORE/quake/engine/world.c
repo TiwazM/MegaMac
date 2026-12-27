@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // world.c -- world query functions
 
 #include "quakedef.h"
+#include "wq_prof.h"
 
 /*
 
@@ -372,6 +373,9 @@ SV_LinkEdict
 void SV_LinkEdict (edict_t *ent, qboolean touch_triggers)
 {
 	areanode_t	*node;
+#if MEGAMAC
+	wqh_links++;
+#endif
 
 	if (ent->area.prev)
 		SV_UnlinkEdict (ent);	// unlink from old position
@@ -554,6 +558,9 @@ qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec
 	int			i;
 	vec3_t		mid;
 	int			side;
+#if MEGAMAC
+	wqh_hnodes++;
+#endif
 	float		midf;
 
 // check for empty
@@ -841,6 +848,9 @@ trace_t SV_Move (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, e
 {
 	moveclip_t	clip;
 	int			i;
+#if MEGAMAC
+	wqh_traces++;
+#endif
 
 	memset ( &clip, 0, sizeof ( moveclip_t ) );
 

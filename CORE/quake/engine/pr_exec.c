@@ -418,6 +418,9 @@ while (1)
 		
 	pr_xfunction->profile++;
 	pr_xstatement = s;
+#if MEGAMAC
+	wqh_stmts++;
+#endif
 	
 	if (pr_trace)
 		PR_PrintStatement (st);
@@ -645,6 +648,10 @@ while (1)
 			i = -newf->first_statement;
 			if (i >= pr_numbuiltins)
 				PR_RunError ("Bad builtin call number");
+#if MEGAMAC
+			wqh_bcalls++;
+			wqh_bicount[i & 127]++;
+#endif
 			pr_builtins[i] ();
 			break;
 		}

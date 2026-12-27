@@ -370,6 +370,184 @@ static void Bench_f (void)
 	Cbuf_AddText (va ("timedemo %s\n", Cmd_Argc () > 1 ? Cmd_Argv (1) : "demo1"));
 }
 
+#if MEGAMAC
+qboolean		wqp_hitch;
+unsigned long	wqh_pal, wqh_palticks, wqh_prints;
+int				wqh_flash;
+static unsigned long	wqh_loads, wqh_loadbytes;
+static char				wqh_names[80];
+static unsigned long	hlast[WQP_COUNT], hcache;
+static double			havg;
+static int				hframes;
+
+void WQP_HitchLoad (const char *name, int bytes)
+{
+	if (!wqp_hitch)
+		return;
+	wqh_loads++;
+	wqh_loadbytes += bytes;
+	if (strlen (wqh_names) + strlen (name) + 2 < sizeof (wqh_names))
+	{
+		strcat (wqh_names, " ");
+		strcat (wqh_names, name);
+	}
+}
+
+static char		hbuf[30000];		// written at the exit: id1/hitches.txt
+static int		hlen, hfull;
+#define HFRAMES	24000				// the frame lines stop here, the summary gets the rest
+
+unsigned long	wqh_steps, wqh_stmts, wqh_bcalls, wqh_traces, wqh_hnodes, wqh_links;
+unsigned long	wqh_bicount[128];
+unsigned long	wqh_tclients, wqh_tphys, wqh_tsend;
+static double	hs_frames, hs_sv, hs_qc, hs_rc, hs_ph, hs_se, hs_all;	// the session, frames with a server
+static double	hs_steps, hs_stmts, hs_bcalls, hs_traces, hs_hnodes, hs_links;
+
+static void HPrintf (const char *fmt, ...)
+{
+	va_list		ap;
+	char		line[400];
+	int			n;
+
+	if (hfull)
+		return;
+	va_start (ap, fmt);
+	n = vsprintf (line, fmt, ap);
+	va_end (ap);
+	if (hlen + n + 40 >= (fmt[0] == '%' && fmt[1] == 'c' ? HFRAMES : (int)sizeof (hbuf)))
+	{
+		strcpy (hbuf + hlen, "-- full\n");
+		hlen += strlen (hbuf + hlen);
+		hfull = 1;
+		return;
+	}
+	memcpy (hbuf + hlen, line, n);
+	hlen += n;
+}
+
+// the session's server: per frame, and the builtins and QuakeC functions that ran the most
+static void HitchSummary (void)
+{
+	int		i, j, best, n;
+	static int	done[1024];
+	double	fr = hs_frames ? hs_frames : 1;
+
+	hfull = 0;
+	HPrintf ("-- the server, %.0f frames: %.1f ms of %.1f (qc %.1f; clients %.1f physics %.1f send %.1f), "
+			"%.2f steps, %.0f statements, %.0f builtin calls, %.0f traces, %.0f hull nodes, %.0f links a frame\n",
+			hs_frames, hs_sv / fr, hs_all / fr, hs_qc / fr, hs_rc / fr, hs_ph / fr, hs_se / fr,
+			hs_steps / fr, hs_stmts / fr, hs_bcalls / fr, hs_traces / fr, hs_hnodes / fr, hs_links / fr);
+	if (!progs || !pr_functions)
+		return;
+	HPrintf ("builtins a frame:");
+	for (n = 0 ; n < 15 ; n++)
+	{
+		best = -1;
+		for (i = 1 ; i < 128 ; i++)
+			if (wqh_bicount[i] && (best < 0 || wqh_bicount[i] > wqh_bicount[best]))
+				best = i;
+		if (best < 0)
+			break;
+		for (j = 0 ; j < progs->numfunctions && pr_functions[j].first_statement != -best ; j++)
+			;
+		HPrintf (" %s %.1f", j < progs->numfunctions ? pr_strings + pr_functions[j].s_name : "?",
+				wqh_bicount[best] / fr);
+		wqh_bicount[best] = 0;
+	}
+	HPrintf ("\nQuakeC statements a frame:");
+	for (n = 0 ; n < 20 ; n++)
+	{
+		best = -1;
+		for (i = 0 ; i < progs->numfunctions && i < 1024 ; i++)
+			if (!done[i] && pr_functions[i].profile && (best < 0 || pr_functions[i].profile > pr_functions[best].profile))
+				best = i;
+		if (best < 0)
+			break;
+		done[best] = 1;
+		HPrintf (" %s %.0f", pr_strings + pr_functions[best].s_name, pr_functions[best].profile / fr);
+	}
+	HPrintf ("\n");
+}
+
+static void HitchWrite (void)
+{
+	FILE	*f;
+	int		i;
+
+	HitchSummary ();
+	f = fopen (va ("%s/hitches.txt", com_gamedir), "w");
+
+	for (i = 0 ; i < hlen ; i++)		// the Macintosh's line ends, as Out's
+		if (hbuf[i] == '\n')
+			hbuf[i] = '\r';
+	if (f)
+	{
+		fwrite (hbuf, 1, hlen, f);
+		fclose (f);
+	}
+}
+
+void WQP_HitchFrame (void)
+{
+	double		d[WQP_COUNT], ms, scale = 1000.0 / QG_TickRate ();
+	int			p, flash;
+
+	if (!wqp_hitch)
+		return;
+	for (p = 0 ; p < WQP_COUNT ; p++)
+	{
+		d[p] = (wqp_ticks[p] - hlast[p]) * scale;
+		hlast[p] = wqp_ticks[p];
+	}
+	ms = d[WQP_FRAME];
+	flash = wqh_flash > 0;
+	if (flash)
+		wqh_flash--;
+	if ((hframes > 30 && ms > 1.5 * havg && ms > havg + 15) || flash)
+	{
+		// one line a frame, so that the file stays small enough for SimpleText (32 KB)
+		HPrintf ("%c %d %.0f/%.0f sv%.1f qc%.1f cl%.1f 3d%.1f 2d%.1f bl%.1f sn%.1f r%.1f pal%lu/%.2f ld%lu pr%lu cb%lu",
+				flash ? 'P' : 'H', host_framecount, ms, havg, d[WQP_SERVER], d[WQP_QC], d[WQP_CLIENT],
+				d[WQP_RENDER], d[WQP_SCREEN] - d[WQP_RENDER] - d[WQP_BLIT] - d[WQP_CRC], d[WQP_BLIT],
+				d[WQP_SOUND], ms - d[WQP_INPUT] - d[WQP_SERVER] - d[WQP_CLIENT] - d[WQP_SCREEN] - d[WQP_SOUND],
+				wqh_pal, wqh_palticks * scale, wqh_loads, wqh_prints, wqc_count[WQC_CACHE_BUILDS] - hcache);
+		if (!flash)			// a slow frame of its own: where in the 3D view
+			HPrintf ("%c(wo%.1f bm%.1f sc%.1f ca%.1f en%.1f vm%.1f pa%.1f)", ' ', d[WQP_R_WORLD], d[WQP_R_BMODELS],
+					d[WQP_R_SCAN], d[WQP_D_CACHE], d[WQP_R_ENTS], d[WQP_R_VIEWMODEL], d[WQP_R_PARTICLES]);
+		if (wqh_steps)		// the server: steps, QuakeC statements, builtins, traces, hull nodes, links; ms
+			HPrintf ("%c[st%lu qs%lu bi%lu tr%lu hn%lu ln%lu rc%.1f ph%.1f se%.1f]", ' ', wqh_steps, wqh_stmts,
+					wqh_bcalls, wqh_traces, wqh_hnodes, wqh_links, wqh_tclients * scale, wqh_tphys * scale,
+					wqh_tsend * scale);
+		HPrintf ("%s%s\n", wqh_loads ? " " : "", wqh_loads ? wqh_names : "");
+	}
+	if (wqh_steps)
+	{
+		hs_frames++;
+		hs_all += ms;
+		hs_sv += d[WQP_SERVER];
+		hs_qc += d[WQP_QC];
+		hs_rc += wqh_tclients * scale;
+		hs_ph += wqh_tphys * scale;
+		hs_se += wqh_tsend * scale;
+		hs_steps += wqh_steps;
+		hs_stmts += wqh_stmts;
+		hs_bcalls += wqh_bcalls;
+		hs_traces += wqh_traces;
+		hs_hnodes += wqh_hnodes;
+		hs_links += wqh_links;
+	}
+	wqh_steps = wqh_stmts = wqh_bcalls = wqh_traces = wqh_hnodes = wqh_links = 0;
+	wqh_tclients = wqh_tphys = wqh_tsend = 0;
+	if (hframes++ < 30)
+		havg = havg ? havg + (ms - havg) / 4 : ms;
+	else
+		havg += ((ms < 2 * havg ? ms : 2 * havg) - havg) / 16;
+	hcache = wqc_count[WQC_CACHE_BUILDS];
+	wqh_pal = wqh_palticks = wqh_prints = wqh_loads = wqh_loadbytes = 0;
+	wqh_names[0] = 0;
+}
+#endif
+
 void WQP_Init (void)
 {
 	Cmd_AddCommand ("bench", Bench_f);
@@ -381,6 +559,17 @@ void WQP_Init (void)
 	CRCInit ();
 	wqp_crcon = COM_CheckParm ("-crc") != 0;
 	wqp_phases = COM_CheckParm ("-prof") != 0;
+#if MEGAMAC
+	wqp_hitch = COM_CheckParm ("-hitch") != 0;
+	if (wqp_hitch)
+	{
+		wqp_phases = true;			// the phase timers: ~0.4 ms a frame on the MegaMac
+		HPrintf ("hitches: H = a frame 1.5x the average and 15 ms over it, P = the 12 frames after a pickup\n"
+				"frame ms/avg, ms: sv server (qc QuakeC) cl client 3d view 2d HUD bl blit sn sound r rest;\n"
+				"pal palette changes/ms, ld files read, pr prints, cb cache blocks built\n");
+		atexit (HitchWrite);
+	}
+#endif
 	if (wqp_crcon && COM_CheckParm ("-crcfile") && COM_CheckParm ("-crcfile") < com_argc - 1)
 		crcFile = fopen (com_argv[COM_CheckParm ("-crcfile") + 1], "w");
 	crcDump = (unsigned long)Q_atoi ((char *)ArgValue ("-crcdump", "0"));

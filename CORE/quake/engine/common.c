@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // common.c -- misc functions used in client and server
 
 #include "quakedef.h"
+#include "wq_prof.h"
 
 #define NUM_SAFE_ARGVS  7
 
@@ -1572,6 +1573,9 @@ byte *COM_LoadFile (char *path, int usehunk)
 	Sys_FileRead (h, buf, len);                     
 	COM_CloseFile (h);
 	Draw_EndDisc ();
+#if MEGAMAC
+	WQP_HitchLoad (path, len);
+#endif
 
 	return buf;
 }

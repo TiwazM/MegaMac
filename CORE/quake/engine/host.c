@@ -576,9 +576,20 @@ void Host_ServerFrame (void)
 		pr_global_struct->frametime = host_frametime;
 		for ( ; steps > 0 ; steps--)
 		{
+			unsigned long	t0 = wqp_hitch ? QG_Ticks () : 0, t1;
+
+			wqh_steps++;
 			SV_RunClients ();
+			if (wqp_hitch)
+			{
+				t1 = QG_Ticks ();
+				wqh_tclients += t1 - t0;
+				t0 = t1;
+			}
 			if (!sv.paused && (svs.maxclients > 1 || key_dest == key_game) )
 				SV_Physics ();
+			if (wqp_hitch)
+				wqh_tphys += QG_Ticks () - t0;
 		}
 		host_frametime = frametime;
 	}
@@ -593,7 +604,17 @@ void Host_ServerFrame (void)
 #endif
 
 // send all messages to the clients
+#if MEGAMAC
+	{
+		unsigned long	t0 = wqp_hitch ? QG_Ticks () : 0;
+
+		SV_SendClientMessages ();
+		if (wqp_hitch)
+			wqh_tsend += QG_Ticks () - t0;
+	}
+#else
 	SV_SendClientMessages ();
+#endif
 }
 
 /*
@@ -718,6 +739,9 @@ void _Host_Frame (float time)
 	
 	host_framecount++;
 	WQP_END_FRAME;
+#if MEGAMAC
+	WQP_HitchFrame ();
+#endif
 	}
 }
 

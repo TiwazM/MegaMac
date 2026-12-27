@@ -386,6 +386,9 @@ void Con_Printf (char *fmt, ...)
 	
 // also echo to debugging console
 	Sys_Printf ("%s", msg);	// also echo to debugging console
+#if MEGAMAC
+	wqh_prints++;
+#endif
 
 // log all messages to file
 	if (con_debuglog)

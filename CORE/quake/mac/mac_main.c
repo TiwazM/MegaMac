@@ -32,11 +32,13 @@ static FILE  *logFile;
 static int    inited, closing;
 
 /* ------------------------------------------------------------------ the log */
+static int    logBuffered;                /* -hitch: written at the exit, not a flush a line */
+
 void MacLogV(const char *fmt, va_list ap)
 {
     if (!logFile) return;
     vfprintf(logFile, fmt, ap);
-    fflush(logFile);
+    if (!logBuffered) fflush(logFile);
 }
 
 void MacLog(const char *fmt, ...)
@@ -200,6 +202,10 @@ void MacGame(void)
         char path[300];
         sprintf(path, "%sQuake Log", macBaseDir);
         logFile = Mac_fopen(path, "w");
+        /* a flush a line writes to the disk at every console message (an item picked up
+           prints one): with -hitch the log is kept in memory and written when Quake quits */
+        if (logFile && MacOption("-hitch") && setvbuf(logFile, NULL, _IOFBF, 512 * 1024) == 0)
+            logBuffered = 1;
     }
     MacLog("MegaMac Quake " MMQ_VERSION ": data in \"%s\", %ld KB of stack, code at %p\n", macBaseDir, StackSpace() / 1024, MacGame);
     for (i = 1; i < optArgc; i++) MacLog(" %s", optArgv[i]);

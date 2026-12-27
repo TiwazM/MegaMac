@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_local.h"
 #if MEGAMAC
 #include "quakegeneric.h"
+#include "wq_prof.h"
 extern cvar_t	r_halflines;	// r_main.c
 extern int		r_vshift;
 #endif
@@ -423,6 +424,9 @@ void V_BonusFlash_f (void)
 	cl.cshifts[CSHIFT_BONUS].destcolor[1] = 186;
 	cl.cshifts[CSHIFT_BONUS].destcolor[2] = 69;
 	cl.cshifts[CSHIFT_BONUS].percent = 50;
+#if MEGAMAC
+	wqh_flash = 12;
+#endif
 }
 
 /*

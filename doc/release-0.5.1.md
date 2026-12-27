@@ -1,7 +1,7 @@
-MegaMac 0.5.1 - release notes (CANDIDATE, 2026-12-27)
-=====================================================
+MegaMac 0.5.1 - release notes
+=============================
 
-A maintenance release two days after 0.5, with one fix every user of 0.5 may
+A maintenance release three days after 0.5 (built 2026-12-27, released 2026-12-28), with one fix every user of 0.5 may
 need and one change every user will feel. The test base is the same one R6 with
 System 7.5.3, 7.6.1 and 8.1 installations and A/UX 3.1.
 
@@ -88,11 +88,8 @@ Known
   configuration is broken in software (the SCSI Manager's interrupt stack and
   the Process Manager's launch both overrun under VM on a 68040). Run it with
   virtual memory off.
-- (to be completed after the board run of the candidate build)
 
-### Known: a fresh Mac OS 7.6.1 "this Macintosh" install crashes at its first boot
-
-An address error at "Starting Up" on every boot (the same install crashes in QEMU's Quadra 800): the
+- **A fresh Mac OS 7.6.1 "this Macintosh" install crashes at its first boot.** An address error at "Starting Up" on every boot (the same install crashes in QEMU's Quadra 800): the
 installer's Open Transport/PPP 1.0 library `OpenTpt Remote Access 68K` fails in its startup under Open
 Transport. Not the core, not the card. Move that one file from Extensions into "Extensions (Disabled)"
 (from another System, or choose Custom Install without Open Transport/PPP), and the install boots; an

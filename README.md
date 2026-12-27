@@ -8,7 +8,7 @@ and CD-ROM served from the SD card, all behind the MEGA65's HDMI port, keyboard
 and menu. It boots the Quadra 800 ROM. The first release target is
 **System 7.5.5**.
 
-**Status: release 0.5** (2026-12-25; `doc/release-0.5.md` has the package,
+**Status: release 0.5.1** (2026-12-28; `doc/release-0.5.1.md` has what changed since 0.5, `doc/release-0.5.md` the package,
 the card setup, what works, what is new since the 0.4 preview and the known
 limits). On the developer's R6 the core boots System 7.5 from a disk image it
 formatted itself, with 60 MB of RAM, colour at every depth from Black & White
@@ -49,7 +49,7 @@ What you need
   the 60 and shows the rest as "System Software". The setting is in PRAM and
   stays.
 
-The settings file (`/megamac/megamac-0.5.cfg`, a copy comes in the release
+The settings file (`/megamac/megamac-0.5.1.cfg`, a copy comes in the release
 package) and the PRAM file are created by the core when they are missing; the
 images chosen on the `Disk:`, `CD:` and `Floppy:` lines are remembered in it.
 

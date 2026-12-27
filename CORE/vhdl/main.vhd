@@ -256,7 +256,7 @@ architecture synthesis of main is
 
    component mac_bus is
       generic (
-         CPU040_OPTS : integer := 4031;
+         CPU040_OPTS : integer := 8127;
          L1_KB       : integer := 4
       );
       port (
@@ -454,7 +454,7 @@ begin
 
    i_cpu_wrapper : mac_bus
       generic map (
-         CPU040_OPTS => 4031, -- M9 bp (2026-12-12): 959 + BP (1024) = the branch direction predictor's table + BP_NT (2048) = its not-taken GUESS, ON since M9-esp2-R6 boots to the Finder (2026-12-18): every guess-on build had dropped the disk at the ROM's scan, which was never the predictor - RIPPLE's dropped first write (ripple-map) and mac_esp's TC/INT order at a transfer's last chunk (esp-tcint/esp-tcint2), both met only by the guess's shift of the ROM's reads by a clock; history 2026-12-16..18. M8 round 5 item B (2026-12-06): 831 + LDX (128) = the late-operand dispatch over the read queue; round 2: 311 + RAS (8) + BTB (512)
+         CPU040_OPTS => 8127, -- icoh (2026-12-27): 4031 + ICOH (4096) = the coherent instruction bank, CINV/CPUSH without the refill (HLock's cpusha bc ~5000/s at idle). M9 bp (2026-12-12): 959 + BP (1024) = the branch direction predictor's table + BP_NT (2048) = its not-taken GUESS, ON since M9-esp2-R6 boots to the Finder (2026-12-18): every guess-on build had dropped the disk at the ROM's scan, which was never the predictor - RIPPLE's dropped first write (ripple-map) and mac_esp's TC/INT order at a transfer's last chunk (esp-tcint/esp-tcint2), both met only by the guess's shift of the ROM's reads by a clock; history 2026-12-16..18. M8 round 5 item B (2026-12-06): 831 + LDX (128) = the late-operand dispatch over the read queue; round 2: 311 + RAS (8) + BTB (512)
          L1_KB       => 16    -- l1-size (2026-12-11): 16 KB instruction + 16 KB data first-level caches (4 KB a way, 256 sets; 4 = the lifted size)
       )
       port map (

@@ -23,6 +23,8 @@
 // The instruction cache is not snooped by CPU writes (as on the real       //
 // 68040): self-modifying code must execute CINV, which invalidates the     //
 // whole selected cache (over-invalidation is architecturally safe).        //
+// MegaMac (icoh, ICOH = 1): it IS snooped - by stores and DMA - and CINV    //
+// drops nothing; see the parameter.                                        //
 //                                                                          //
 // Storage: line data in one synchronous RAM (2 banks x 1024 longwords),    //
 // tags in one wide synchronous RAM row per {bank, set} (4 ways of 22       //
@@ -85,7 +87,17 @@ module ap040_cache
 	// Everything keyed on the set index follows SB below; the tags stay address bits [31:10]
 	// (a 16 KB cache carries bits 11:10 in the index and the tag both), so the fast paths'
 	// ptag ports and the push address are unchanged.
-	parameter L1_KB = 4
+	parameter L1_KB = 4,
+	// MegaMac 2026-12-27 (icoh): a COHERENT instruction bank. Every write to memory - a store the
+	// cache takes, a DMA snoop - checks the instruction row of its set through the tag RAM's port B
+	// (the I-checker, ic_*) and clears the row on a match; an instruction miss over a set with dirty
+	// data ways looks the line up in the data bank first and pushes it (C_WLOOK in I mode); and the
+	// cache maintenance instructions no longer drop anything: CINV/CPUSH of the instruction cache
+	// is done once the checker is idle, CINV/CPUSH of the data cache pushes the dirty rows and
+	// keeps them valid. Mac OS's 68040 _HLock flushes both caches (cpusha bc) ~5000 times a second
+	// at idle; the refill of the working set after each was 60-70 % of the idle clocks (history
+	// 2026-12-27). 0 = the lifted behaviour, clock for clock.
+	parameter ICOH = 0
 )
 (
 	input             clk,
@@ -300,6 +312,8 @@ wire [ROWW-1:0] tag_wdat;
 wire        inv_we;              // port B: store invalidation
 wire        inv_wren;            // port B write strobe (snoops free-run)
 wire [SB:0] inv_idx;
+wire [SB:0] icb_addr;            // (icoh) port B of the tag RAM READS the I-checker's row
+wire [ROWW-1:0] tag_qb;          // ... its row, a clock later
 wire        cd_rd_en;
 wire [SB+2:0] cd_ridx, cd_widx;  // {bank, set, word[1:0]}
 wire  [3:0] cd_we;               // one per way
@@ -336,10 +350,12 @@ ap040_dpram #(RB, ROWW) ctag_ram
 	// (findings/copyback/plan.md S1b) port B no longer writes: a row
 	// clear is a clear of the valid bits in flops (vb), and the tags stay,
 	// so a dirty line's tag survives a clear that spares it
-	.address_b (inv_idx),
+	// MegaMac (icoh): port B reads the instruction row the I-checker names (a store's set, a
+	// snoop's set); it never writes
+	.address_b (icb_addr),
 	.data_b    ({ROWW{1'b0}}),
 	.wren_b    (1'b0),
-	.q_b       ()
+	.q_b       (tag_qb)
 );
 
 always @(posedge clk) begin
@@ -475,6 +491,21 @@ reg   [2:0] dr_fc;
 reg  [SB:0] sweep_cnt;
 reg         sweep_all;   // reset sweep clears both banks
 reg         sweep_vram;  // MegaMac (blit-sweep): this sweep drops the VRAM lines only
+reg         sweep_isel;  // (icoh) this sweep judges the instruction rows ...
+reg         sweep_dsel;  // ... the data rows (the cinv_ic/cinv_dc selects, latched at the start)
+reg         cinv_dsw;    // (icoh) the CINV's data sweep is done, the I-checker was still busy
+reg         ic_escsw;    // (icoh) this sweep is the I-checker's escalation (the I rows, no cinv_done)
+reg         ic_esc_clr;  // (icoh) ... and it ended (a pulse to the checker)
+reg         wl_imode;    // (icoh) C_WLOOK judges an instruction miss's line (r_tag), not the walker's
+reg         il_chk;      // (icoh) the held instruction miss has been judged against the data bank
+// (icoh) the I-checker's state (see "the I-checker" below; declared here so nothing is used before
+// its declaration - Icarus makes an implicit net of such a name, and the hoisting wrapper's copy
+// of this file failed the stale suite's p1 with a duplicate ic_esc)
+reg         ic1_v, ic1_vok, icr_v, ic_esc;
+reg [SB-1:0] ic1_set, icr_set;
+reg  [21:0] ic1_tag, icr_tag;
+reg         ic_inv_pend;
+reg [SB-1:0] ic_inv_row;
 reg         vs_rdy;      // ... (l1-size) the row sweep_cnt's state stands at the RAM outputs: clear it this clock
 reg         winv_pend;   // a store still owes its second-line invalidate
 reg [SB-1:0] winv_set2;
@@ -578,7 +609,7 @@ assign vst_a_we   = (ce & tag_we) | vs_wr;
 assign vst_a_data = vst_coll ? 6'd0 :
                     vs_wr ? {rqB, vqB & ~vs_match} :
                     (cst == C_SWEEP) ? 6'd0 : {rq + 2'd1, val_next};
-assign vst_b_addr = inv_wren ? inv_idx : vs_next;
+assign vst_b_addr = inv_wren ? inv_idx : vs_act ? vs_next : icb_addr;   // (icoh: the I-checker's row when free)
 assign vst_b_we   = inv_wren && !(vst_a_we && vst_coll);
 ap040_dpram #(RB, 6) vst_ram
 (
@@ -869,8 +900,8 @@ assign post_busy = st_posted | dr_active | (cst == C_PUSH) | sweep_push;
 // mid-change (mixed-port read-during-write is DONT_CARE on silicon),
 // and the refill is always safe.  Both flags are set free-running --
 // the snoop is -- and consumed/cleared in the ce domain.
-wire snoop_fill_row = s_stb && !r_bank && (s_addr[SB+3:4] == r_row[SB-1:0]);
-wire snoop_look_row = s_stb && !c_instr && (s_addr[SB+3:4] == a_set);
+wire snoop_fill_row = s_stb && (!r_bank || ICOH != 0) && (s_addr[SB+3:4] == r_row[SB-1:0]);   // (icoh: an instruction fill too)
+wire snoop_look_row = s_stb && (!c_instr || ICOH != 0) && (s_addr[SB+3:4] == a_set);
 reg  fill_snooped, look_snooped;
 always @(posedge clk) begin
 	if (!nreset) begin
@@ -1001,14 +1032,15 @@ wire        wk_push  = (COPYBACK != 0) && wk_pend && dsum[wk_set] && !wk_chk;
 assign      wk_wait  = (COPYBACK != 0) && wk_pend &&
                        ((dsum[wk_set] && !wk_chk) || (cst == C_WLOOK) || (cst == C_PUSH));
 // (C_WLOOK's second clock: the row read at p_set stands at the outputs - tags and dirty bits)
-wire  [3:0] wl_match = {dq_eff[3] && (t_w3 == wk_addr[31:10]),
-                        dq_eff[2] && (t_w2 == wk_addr[31:10]),
-                        dq_eff[1] && (t_w1 == wk_addr[31:10]),
-                        dq_eff[0] && (t_w0 == wk_addr[31:10])};
+wire [21:0] wl_tag   = ((ICOH != 0) && wl_imode) ? r_tag : wk_addr[31:10];   // (icoh: the instruction miss's line)
+wire  [3:0] wl_match = {dq_eff[3] && (t_w3 == wl_tag),
+                        dq_eff[2] && (t_w2 == wl_tag),
+                        dq_eff[1] && (t_w1 == wl_tag),
+                        dq_eff[0] && (t_w0 == wl_tag)};
 assign      sweep_busy = (COPYBACK != 0) && (cst == C_SWEEP);
 wire        c_d1     = dsum[a_set];
 wire        c_d2     = dsum[c_set2];
-wire        bp_acc   = c_write ? !st_upd_ok : (bypass && !c_instr);
+wire        bp_acc   = c_write ? !st_upd_ok : (bypass && (!c_instr || ICOH != 0));   // (icoh: a bypassing instruction read pushes too)
 wire        need_push = (COPYBACK != 0) && (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
                         c_req && !ack_r && !err_hold && !dr_active && !walk_busy && bp_acc &&
                         (c_d1 || (write_cross_line && c_d2));
@@ -1017,13 +1049,15 @@ wire [SB-1:0] np_set = c_d1 ? a_set : c_set2;
 // CINV/CPUSH of the data cache: a row with dirty ways is pushed before the
 // sweep clears it (findings/copyback/plan.md revision 3: CINV as well)
 assign      sweep_push = (COPYBACK != 0) && (cst == C_SWEEP) && !sweep_all && !sweep_vram &&
-                         !sweep_cnt[SB] && cinv_dc &&
+                         !sweep_cnt[SB] && sweep_dsel &&
                          dsum[sweep_cnt[SB-1:0]];
 
-assign rd_accept = (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
+// (icoh) the I-checker's escalation starts from C_IDLE in this clock: nothing else is accepted then
+wire        ic_esc_go = (ICOH != 0) && ic_esc && !ic_esc_clr && !((COPYBACK != 0) && walk_busy);
+assign rd_accept = (cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) && !ic_esc_go &&
                    c_req && !ack_r && !c_write && !bypass && !ci_inv_pend;
 // (st-acc) C_IDLE reaches its request branch: nothing of higher priority this clock
-wire        idle_go = (cst == C_IDLE) && !(wk_push && !dr_active) &&
+wire        idle_go = (cst == C_IDLE) && !(wk_push && !dr_active) && !ic_esc_go &&
                       !(cinv_req && !cinv_done && !((COPYBACK != 0) && walk_busy)) &&
                       !(vinv_req && !vinv_done) && !need_push;
 // ... and takes the store on the port, by either write path (the branch's own terms)
@@ -1041,7 +1075,7 @@ wire        pa_ok = pa_rd && st_posted && r_cb && st_merge && !r_line && !st_sno
 assign      c_acc = wr_take || pa_ok;
 // the FSM's acceptance of an update-path store, term for term: it must
 // name exactly the cycle the C_IDLE write branch takes that path
-assign wr_accept_upd = ((cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) &&
+assign wr_accept_upd = ((cst == C_IDLE) && !(cinv_req && !cinv_done) && !(vinv_req && !vinv_done) && !ic_esc_go &&
                         c_req && !ack_r && !err_hold && !store_inv_lost &&
                         !dr_active && st_upd_ok) || pa_ok;
 
@@ -1061,9 +1095,11 @@ wire [87:0] tags_next = (r_way == 2'd0) ? {tag_q[87:22], r_tag} :
                         (r_way == 2'd2) ? {tag_q[87:66], r_tag, tag_q[43:0]} :
                                           {r_tag, tag_q[65:0]};
 assign      val_next  = vq_eff | (4'd1 << r_way);   // (l1-size: a dirty way's raw bit is raised again here)
-wire        sweep_hit = !sweep_vram && (sweep_all || (sweep_cnt[SB] ? cinv_ic : cinv_dc));   // MegaMac (blit-sweep): no row clear
+wire        sweep_hit = !sweep_vram && (sweep_all || (sweep_cnt[SB] ? sweep_isel : sweep_dsel));   // MegaMac (blit-sweep): no row clear
+// (icoh) the rows the sweep CLEARS: under ICOH a data row is pushed (sweep_push) but stays valid
+wire        sweep_clr = !sweep_vram && (sweep_all || (sweep_cnt[SB] ? sweep_isel : (sweep_dsel && (ICOH == 0))));
 assign tag_we    = ((cst == C_TAGW) && !fill_snooped && !snoop_fill_row) ||
-                   ((cst == C_SWEEP) && sweep_hit && !sweep_push && !cw_stall);   // (l1-size: the copies' hold must be free)
+                   ((cst == C_SWEEP) && sweep_clr && !sweep_push && !cw_stall);   // (l1-size: the copies' hold must be free)
 assign tag_widx  = (cst == C_SWEEP) ? sweep_cnt : r_row;
 assign tag_wdat  = (cst == C_SWEEP) ? {ROWW{1'b0}}
                                     : {rq + 2'd1, val_next, tags_next};
@@ -1077,7 +1113,7 @@ assign tag_wdat  = (cst == C_SWEEP) ? {ROWW{1'b0}}
 // store invalidate is picked up again from snoop_pend below.
 // An update-path store (st_upd_ok) owes no row invalidate at all: it
 // merges into the line on a hit and allocates nothing on a miss.
-wire store_inv = ((cst == C_IDLE) && c_req && c_write && !ack_r &&
+wire store_inv = ((cst == C_IDLE) && c_req && c_write && !ack_r && !ic_esc_go &&
                   !store_inv_lost && !st_upd_ok && !dr_active && !need_push) ||
                  ((cst == C_PASS) && winv_pend) ||
                  (cst == C_WINV);
@@ -1086,7 +1122,7 @@ wire store_inv = ((cst == C_IDLE) && c_req && c_write && !ack_r &&
 // ce domain with the FSM that generates them.  The only suppression is
 // a sweep zeroing the same row in the same cycle (both write zero; the
 // double write is avoided, the effect is identical).
-wire snoop_wr  = s_stb && !((cst == C_SWEEP) && sweep_hit &&
+wire snoop_wr  = s_stb && !((cst == C_SWEEP) && sweep_clr &&
                             (sweep_cnt == {1'b0, s_addr[SB+3:4]}));
 // An aborted refill has already written its beats into the victim way's
 // data RAM while that way still carries its PREVIOUS tag and valid bit.
@@ -1101,16 +1137,84 @@ wire fill_err_inv = (cst == C_FERR) && !snoop_wr;
 // lowest priority: the zero-row write is idempotent, so waiting is safe
 wire ci_inv = ci_inv_pend && !snoop_wr && !store_inv && !store_inv_lost &&
               !fill_err_inv;
+// (icoh) the I-checker's row clear: the lowest priority, idempotent as the others
+wire ic_inv = (ICOH != 0) && ic_inv_pend && !snoop_wr && !store_inv && !store_inv_lost &&
+              !fill_err_inv && !ci_inv;
 
 assign inv_we   = snoop_wr || store_inv || store_inv_lost || fill_err_inv ||
-                  ci_inv;
+                  ci_inv || ic_inv;
 assign inv_wren = snoop_wr | (ce & (store_inv | store_inv_lost | fill_err_inv |
-                                    ci_inv));
+                                    ci_inv | ic_inv));
 assign inv_idx  = snoop_wr        ? {1'b0, s_addr[SB+3:4]} :
                   fill_err_inv    ? r_row :   // the fill's own bank and row
                   ci_inv          ? ci_inv_row :
+                  ic_inv          ? {1'b1, ic_inv_row} :   // (icoh) the instruction row a write hit
                   store_inv_lost ? {1'b0, store_inv_set} :
                   (cst == C_IDLE) ? {1'b0, a_set} : {1'b0, winv_set2};
+
+//---------------------------------------------------------------------------
+// (icoh) the I-checker: every write to memory against the instruction bank
+//---------------------------------------------------------------------------
+// Stage 0 (the write's clock): the tag RAM's port B reads the instruction row of the write's set
+// (a snoop's s_addr first, else the redo slot's entry, else the store the cache takes this clock -
+// c_acc), the valid RAM's port B the same row when no clear and no VRAM sweep take it (ic1_vok;
+// without it every way counts as valid). Stage 1: the four tags against the write's tag; a match
+// records the row clear (ic_inv_pend, served through inv_*). A snoop displaces a store's read into
+// the one-entry redo slot (icr_*), which reads in the next clock without a snoop and wins over a
+// new store's check (that one takes the slot in turn); a store crossing a line queues its second
+// line there too. A match while a clear of ANOTHER row is pending, or a check with the slot full,
+// escalates (ic_esc): the FSM sweeps the instruction rows clean from C_IDLE and pulses ic_esc_clr.
+// ic_busy is what a CINV/CPUSH of the instruction cache waits for: once it is low, every write
+// before the instruction has been judged and its clear has landed.
+wire        ic_st    = (ICOH != 0) && ce && c_acc;
+wire        ic_snp   = (ICOH != 0) && s_stb;
+wire        ic_rd    = ic_snp || icr_v || ic_st;
+wire [SB-1:0] ic0_set = ic_snp ? s_addr[SB+3:4] : icr_v ? icr_set : a_set;
+wire [21:0] ic0_tag  = ic_snp ? s_addr[31:10] : icr_v ? icr_tag : a_tag;
+assign      icb_addr = {1'b1, ic0_set};
+wire        ic_vfree = !inv_wren && !vs_act;
+wire  [3:0] ic_vq    = ic1_vok ? vst_b_q[3:0] : 4'hF;
+wire  [3:0] ic_m     = {ic_vq[3] && (tag_qb[87:66] == ic1_tag), ic_vq[2] && (tag_qb[65:44] == ic1_tag),
+                        ic_vq[1] && (tag_qb[43:22] == ic1_tag), ic_vq[0] && (tag_qb[21:0]  == ic1_tag)};
+wire        ic_match = (ICOH != 0) && ic1_v && (ic_m != 4'd0);
+wire        ic_inv_srv = ce && ic_inv;
+// the store's second line when it crosses one (the bus unit splits those on the board; kept right)
+wire        ic_st2   = ic_st && write_cross_line && !c_line;
+wire [21:0] a_tag2   = a_tag + {21'd0, &c_addr[9:4]};
+wire        ic_busy  = (ICOH != 0) && (ic1_v || ic_inv_pend || icr_v || ic_esc);
+always @(posedge clk) begin
+	if (!nreset) begin
+		ic1_v <= 1'b0; ic1_vok <= 1'b0; ic1_set <= 0; ic1_tag <= 22'd0;
+		icr_v <= 1'b0; icr_set <= 0; icr_tag <= 22'd0;
+		ic_inv_pend <= 1'b0; ic_inv_row <= 0; ic_esc <= 1'b0;
+	end
+	else begin
+		ic1_v <= ic_rd; ic1_set <= ic0_set; ic1_tag <= ic0_tag; ic1_vok <= ic_vfree;
+		// the redo slot: what this clock could not read
+		if (ic_snp) begin
+			if (ic_st) begin
+				if (icr_v) ic_esc <= 1'b1;                        // the slot is full: escalate
+				else begin icr_v <= 1'b1; icr_set <= a_set; icr_tag <= a_tag; end
+				if (ic_st2) ic_esc <= 1'b1;
+			end
+		end
+		else if (icr_v) begin
+			// the slot read; a store taken this clock takes the slot (its second line escalates)
+			if (ic_st) begin icr_set <= a_set; icr_tag <= a_tag; if (ic_st2) ic_esc <= 1'b1; end
+			else icr_v <= 1'b0;
+		end
+		else if (ic_st2) begin icr_v <= 1'b1; icr_set <= a_set + 1'b1; icr_tag <= a_tag2; end
+		// the clear
+		if (ic_inv_srv) ic_inv_pend <= 1'b0;
+		if (ic_match) begin
+			if (!ic_inv_pend || ic_inv_srv || (ic_inv_row == ic1_set)) begin
+				ic_inv_pend <= 1'b1; ic_inv_row <= ic1_set;
+			end
+			else ic_esc <= 1'b1;
+		end
+		if (ic_esc_clr) ic_esc <= 1'b0;
+	end
+end
 // the four ways arrive together; the tag compare picks one
 wire [31:0] data_hit = (hit_way == 2'd0) ? data_q0 :
                        (hit_way == 2'd1) ? data_q1 :
@@ -1243,6 +1347,7 @@ always @(posedge clk) begin
 		sweep_cnt <= 0;
 		sweep_all <= 1;
 		sweep_vram <= 0; vinv_done <= 0;   // MegaMac (blit-sweep)
+		sweep_isel <= 0; sweep_dsel <= 0; cinv_dsw <= 0; ic_escsw <= 0; ic_esc_clr <= 0; wl_imode <= 0; il_chk <= 0;   // (icoh)
 		winv_pend <= 0;
 		winv_set2 <= 0;
 		err_hold <= 0;
@@ -1280,6 +1385,8 @@ always @(posedge clk) begin
 		cinv_done <= 0;
 		vinv_done <= 0;
 		post_err <= 0;
+		ic_esc_clr <= 0;                 // (icoh)
+		if (ack_r) il_chk <= 1'b0;       // (icoh) the judged request is over
 		// (st-acc) this clock's merge, for the next store's bypass
 		mw_v  <= st_merge;           mw_way <= hit_way;
 		mw_a  <= {r_row[SB-1:0], r_addr[3:2]};           mw_d  <= cd_wdat;
@@ -1302,7 +1409,7 @@ always @(posedge clk) begin
 		// store is stalled one cycle while a recorded invalidate waits
 		// (store_inv's !store_inv_lost term), so the single slot cannot
 		// be overwritten.
-		if (snoop_wr && (cst == C_IDLE) && c_req && c_write && !ack_r &&
+		if (snoop_wr && (cst == C_IDLE) && c_req && c_write && !ack_r && !ic_esc_go &&
 		    !store_inv_lost && !st_upd_ok && !dr_active && !need_push) begin
 			store_inv_lost <= 1;
 			store_inv_set  <= a_set;
@@ -1317,17 +1424,37 @@ always @(posedge clk) begin
 					// (COPYBACK) the walker waits on a set with dirty ways
 					p_set <= wk_set;
 					wl_ph <= 1'b0;
+					wl_imode <= 1'b0;
 					cst   <= C_WLOOK;
 				end
 				// (COPYBACK) a sweep and a table walk never overlap: the
 				// sweep starts with no walk running (the walker may be
 				// waiting for the push above), and no walk starts while
 				// it runs (sweep_busy holds walks off)
+				// (icoh) the I-checker's escalation: sweep the instruction rows clean (nothing is
+				// pushed; the walk rule is kept all the same)
+				else if (ic_esc_go) begin
+					sweep_cnt <= {1'b1, {SB{1'b0}}};
+					sweep_all <= 0; sweep_vram <= 0;
+					sweep_isel <= 1'b1; sweep_dsel <= 1'b0;
+					ic_escsw <= 1'b1;
+					cst <= C_SWEEP;
+				end
 				else if (cinv_req && !cinv_done && !((COPYBACK != 0) && walk_busy)) begin
+					if ((ICOH != 0) && (cinv_dsw || !cinv_dc)) begin
+						// (icoh) only the instruction cache, or its data sweep is done: done once the
+						// I-checker has judged every write before this instruction
+						if (!ic_busy) begin cinv_done <= 1; cinv_dsw <= 0; end
+					end
+					else begin
 					sweep_cnt <= 0;
 					sweep_all <= 0;   // honour the cinv_ic/cinv_dc selects
 					sweep_vram <= 0;
+					sweep_isel <= cinv_ic && (ICOH == 0);   // (icoh: the instruction rows are never swept for a CINV)
+					sweep_dsel <= cinv_dc;
+					ic_escsw <= 0;
 					cst <= C_SWEEP;
+					end
 				end
 				// MegaMac (blit-sweep): the blitter is done - drop the VRAM lines (nothing is
 				// pushed, so a walk in progress is no concern)
@@ -1658,8 +1785,16 @@ always @(posedge clk) begin
 				// one row per cycle; port A writes it (see sweep_hit); (l1-size) not while the
 				// fast paths' copies hold a displaced write
 				sweep_cnt <= sweep_cnt + 1'b1;
-				if (sweep_cnt == {(SB+1){1'b1}}) begin
-					if (!sweep_all) cinv_done <= 1;
+				// (icoh) a sweep of the data rows alone ends after them
+				if (sweep_cnt == {(SB+1){1'b1}} ||
+				    ((ICOH != 0) && !sweep_all && !sweep_isel && (sweep_cnt == {1'b0, {SB{1'b1}}}))) begin
+					if (ic_escsw) begin
+						ic_escsw <= 0; ic_esc_clr <= 1'b1;             // (icoh) the escalation's sweep: no CINV ends here
+					end
+					else if (!sweep_all) begin
+						if ((ICOH != 0) && ic_busy) cinv_dsw <= 1;    // (icoh) C_IDLE finishes it once the checker is idle
+						else cinv_done <= 1;
+					end
 					sweep_all <= 0;
 					cst <= C_IDLE;
 				end
@@ -1671,7 +1806,10 @@ always @(posedge clk) begin
 				if (!wl_ph)
 					wl_ph <= 1'b1;
 				else begin
-					wk_chk <= 1'b1;
+					if ((ICOH != 0) && wl_imode) begin
+						il_chk <= 1'b1; wl_imode <= 1'b0;   // (icoh) judged: the held miss comes round with il_chk set
+					end
+					else wk_chk <= 1'b1;
 					if (wl_match != 4'd0) begin
 						p_mask <= wl_match;
 						p_way  <= low_way(wl_match);
@@ -1770,7 +1908,16 @@ always @(posedge clk) begin
 					r_way <= rq;   // round-robin victim
 					r_beat <= 0;
 					r_issued <= 0;
-					if (dr_active && !(FILL_CHANNEL != 0 && fill_ok && !look_victim_dirty &&
+					if ((ICOH != 0) && r_bank && !r_noalloc && dsum[r_row[SB-1:0]] && !il_chk) begin
+						// (icoh) an instruction miss over a set with dirty data ways: is the line one of
+						// them? C_WLOOK in I mode reads the data row and pushes it if so; either way the
+						// held request comes round through C_IDLE with il_chk set (the row re-read)
+						if (!dr_active && !walk_busy) begin
+							p_set <= r_row[SB-1:0]; wl_ph <= 1'b0; wl_imode <= 1'b1;
+							cst <= C_WLOOK;
+						end
+					end
+					else if (dr_active && !(FILL_CHANNEL != 0 && fill_ok && !look_victim_dirty &&
 					                   (dr_addr[31:4] != r_addr[31:4]))) begin
 						// a miss waits here for the draining store: the
 						// tag row keeps being read at the held address, a
@@ -2003,7 +2150,8 @@ end
 //     edge, and wins over a port-A write to the same row.
 // The instruction bank is never snooped and never written by a store (the
 // 68040 does not snoop its I-cache on CPU writes), so fills and invalidates
-// are its only writers.
+// are its only writers. (icoh: the I-checker's clears come through the same
+// port-B path, cw_inv, and icol refuses the hit in the edge of its row's clear.)
 generate
 if (IFP != 0) begin : g_ifp
 	(* ramstyle = "no_rw_check" *) reg [87:0] itag  [0:NSETS-1];
@@ -2142,6 +2290,13 @@ if (IFP != 0) begin : g_dfp
 	// 1.56). Tag writes, invalidates and the VRAM sweep stay set-wide: they change what hits.
 	wire w_dat_e = ce & (|cd_wee) & !cd_widx[SB+2];   // the even half's write this edge (cd_wie) ...
 	wire w_dat_o = ce & (|cd_weo) & !cd_widx[SB+2];   // ... and the odd half's (cd_wio)
+	// MegaMac 2026-12-27 (icoh, found by the stale suite's p1 once lines survive a cpusha): a MOVE16
+	// line store that HITS lands its longwords 1..3 over the three C_MERGEL clocks after the
+	// posted store was acknowledged and popped from the bus unit's FIFO - nothing pends against a
+	// read of that line any more, and a lookup launched or answered meanwhile read the copies'
+	// OLD longwords (every other store's data is in the arrays a clock after it leaves the FIFO,
+	// which the rules below assume). No answer while a line store's beats are landing.
+	wire mergel_act = (st_merge && r_line) || (cst == C_MERGEL);
 	always @(posedge clk) begin
 		if (w_tag) begin dtag[tag_widx[SB-1:0]] <= tag_wdat[87:0]; dtag2[tag_widx[SB-1:0]] <= tag_wdat[87:0]; end
 		if (w_vc)  begin dvc1[cw_row[SB-1:0]] <= cw_val; dvc2[cw_row[SB-1:0]] <= cw_val; end
@@ -2174,7 +2329,8 @@ if (IFP != 0) begin : g_dfp
 			g_col   <= (w_tag && tag_widx[SB-1:0] == l_set) ||
 			           (w_vc && cw_row[SB-1:0] == l_set) ||        // (l1-size) a clear, a validation, the VRAM sweep
 			           (w_dat_e && cd_wie[SB:0] == l_ie) ||        // (dfp-col) the lookup's own two indices
-			           (w_dat_o && cd_wio[SB:0] == l_io);
+			           (w_dat_o && cd_wio[SB:0] == l_io) ||
+			           mergel_act;                                  // (icoh) a line store's beats are landing
 			g_col2  <= (w_tag && tag_widx[SB-1:0] == l_set2) ||
 			           (w_vc && cw_row[SB-1:0] == l_set2);         // (the data indices are in g_col)
 		end
@@ -2196,7 +2352,8 @@ if (IFP != 0) begin : g_dfp
 	wire [3:0] dmask_now  = (fill_d && r_row[SB-1:0] == g_set) ? (4'd1 << r_way) : 4'd0;
 	wire [3:0] dmask_prev = (dm_v && dm_set == g_set) ? (4'd1 << dm_way) : 4'd0;
 	wire       d_busy_now = (w_vc && cw_row[SB-1:0] == g_set) ||     // (l1-size) the copies' write; (dfp-col: no data term)
-	                        (w_tag && tag_widx[SB-1:0] == g_set);
+	                        (w_tag && tag_widx[SB-1:0] == g_set) ||
+	                        mergel_act;                               // (icoh) a line store's beats are landing
 	// (l1-size) the copy as read with the lookup, raw valid bits (a dirty way whose row a clear hit is
 	// the slow path's until its row is written again); nothing while the reset sweep runs
 	wire [3:0] dvv = dvc1_q & ~dmask_now & ~dmask_prev & {4{!sweep_all}};

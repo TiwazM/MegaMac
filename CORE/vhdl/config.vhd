@@ -60,28 +60,34 @@ type WHS_RECORD_ARRAY_TYPE is array (0 to WHS_RECORDS - 1) of WHS_RECORD_TYPE;
 
 -- START YOUR CONFIGURATION BELOW THIS LINE (MegaMac M1, 2026-10-21; framework parts verbatim from Megamiga)
 -- The core's version string: single source for the welcome/help screens, CORENAME and CFG_FILE
-constant CORE_VERSION : string := "0.5";        -- the 0.5 release (2026-12-25); "0.4-pre1" = the preview of 2026-12-16, "M1" until then
+constant CORE_VERSION : string := "0.5.1";      -- the 0.5.1 candidate (2026-12-27: icoh, the native-bus SD fix); "0.5" = the release of 2026-12-25, "0.4-pre1" = the preview of 2026-12-16, "M1" until then
 
 constant SCR_WELCOME : string :=
    "MegaMac " & CORE_VERSION & "\n" &
-   "A Macintosh Apple never built, for the MEGA65\n\n" &
+   "A Macintosh Apple never built,\n" &
+   "for the MEGA65\n\n" &
    "Press Space to continue.\n";
 
+-- (2026-12-27) the help screen's lines fit the OSM canvas: 45 cells (VGA_DX / FONT_DX) minus the frame's
+-- two = 43 columns; the 48-column lines of 0.5 were clipped at the right edge on the board
 constant HELP_1 : string :=
    "\n MegaMac " & CORE_VERSION & "\n\n" &
-   " A 68040 colour Macintosh for the MEGA65 R6: the\n" &
-   " AP68040 CPU, 60 MB RAM, a Quadra 800 ROM, SCSI\n" &
-   " disk and CD-ROM images on the SD card, sound,\n" &
-   " PRAM and the clock. Built on Megamiga and M2M.\n\n" &
-   " Monitor: the display the ROM senses at the next\n" &
-   " restart. The depth is set in the Mac's Monitors\n" &
-   " control panel; 800x600 is under its Options\n" &
-   " button (the VGA monitor's second timing).\n" &
-   " HDMI: 640x480, 800x600, 1024x768 and 512x384\n" &
-   " are shown 1:1; 832x624 inside 1024x768 and\n" &
-   " 1152x870 inside 1080p at 30 Hz, with a border.\n" &
-   " Millions is for 640x480: above that it starves\n" &
-   " the memory and the picture breaks up.\n\n" &
+   " A 68040 colour Macintosh for the MEGA65\n" &
+   " R6: the AP68040 CPU, 60 MB RAM, a Quadra\n" &
+   " 800 ROM, SCSI disk and CD-ROM images on\n" &
+   " the SD card, sound, PRAM and the clock.\n" &
+   " Built on Megamiga and M2M.\n\n" &
+   " Monitor: the display the ROM senses at\n" &
+   " the next restart. The depth is set in\n" &
+   " the Mac's Monitors control panel;\n" &
+   " 800x600 is under its Options button\n" &
+   " (the VGA monitor's second timing).\n" &
+   " HDMI: 640x480, 800x600, 1024x768 and\n" &
+   " 512x384 are shown 1:1; 832x624 inside\n" &
+   " 1024x768 and 1152x870 inside 1080p at\n" &
+   " 30 Hz, with a border. Millions is for\n" &
+   " 640x480: above that it starves the\n" &
+   " memory and the picture breaks up.\n\n" &
    " Help opens this menu.\n\n" &
    " Press Space to close the help screen.";
 

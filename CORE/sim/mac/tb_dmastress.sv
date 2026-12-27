@@ -22,6 +22,15 @@ module tb_dmastress;
 	function [19:0] fpi(input [31:0] a); fpi = (a >> 2) + 20'h40000; endfunction
 	integer irql = 2;                      // +ipl=N: the device's interrupt level (A/UX's SONIC = 3, 2026-12-22)
 	reg  [15:0] mailbox = 0; integer n_irq = 0; reg irq_ack = 0; reg [31:0] rep2 = 0;
+	// (icoh, 2026-12-27) directed DMA for a program: the address at $50F3DFE8 and the data at $50F3DFE4
+	// (longwords, two word writes each), then marker 13 = "DMA-write the longword" (the handshake, then
+	// the SDRAM model) or 14 = "read the longword RAW from the SDRAM model" (no handshake: what memory
+	// holds, read back at $50F3DFE4); the mailbox counts the requests served - the program polls it
+	reg [31:0] ddata = 0, daddr = 0, dread = 0; reg dserv = 0; reg [15:0] dcount = 0;
+	always @(posedge clk) if (busstate == 2'b11 && addr_out[31:2] == 30'h143CF7F9) begin
+		if (!addr_out[1]) ddata[31:16] <= data_write; else ddata[15:0] <= data_write; end
+	always @(posedge clk) if (busstate == 2'b11 && addr_out[31:2] == 30'h143CF7FA) begin
+		if (!addr_out[1]) daddr[31:16] <= data_write; else daddr[15:0] <= data_write; end
 	// (2026-12-22) two devices: +ipl=N (acked at $50F3DFF6) and +ipl2=M (acked at $50F3DFEE), each held
 	// until served; the IPL lines carry the higher one. A read of $50F3DFEC gives the program both levels.
 	reg dev1_on = 0, dev2_on = 0; integer irql2 = 0; integer n_irq2 = 0; reg irq_ack2 = 0;
@@ -40,6 +49,7 @@ module tb_dmastress;
 		if (!nlds) begin if (addr_out[1]) scratch[7:0]   <= data_write[7:0];  else scratch[23:16] <= data_write[7:0];  end
 	end
 	wire [15:0] data_in = (busstate == 2'b10 && addr_out == 32'h50F3DFF4) ? mailbox :
+	                      (busstate == 2'b10 && addr_out[31:2] == 30'h143CF7F9) ? (addr_out[1] ? dread[15:0] : dread[31:16]) :
 	                      (busstate == 2'b10 && addr_out == 32'h50F3DFEC) ? {8'd0, irql2[3:0], irql[3:0]} :
 	                      (busstate == 2'b10 && addr_out[31:2] == 30'h143CF7F8) ? (addr_out[1] ? scratch[15:0] : scratch[31:16]) :
 	                      (busstate == 2'b10 && mb_ram) ? (addr_out[1] ? mb_word[15:0] : mb_word[31:16]) : 16'd0;
@@ -49,11 +59,13 @@ module tb_dmastress;
 	end
 
 	parameter P_L1_KB = 4;   // (l1-size) each first-level cache's size in KB: 4 = the lifted 64 sets, 16 = the board since 2026-12-11
+	parameter P_ICOH  = 1;   // (icoh, 2026-12-27) the coherent instruction bank; 0 = the lifted cache (-P tb_dmastress.P_ICOH=0)
 
 	ap040_island #(
 		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(0), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(1),   // (M8 round 5 item B, rdq2: LDX on = the board's CPU040_OPTS 959)
 		.COPYBACK(1), .MISPLIT(1), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(1), .L2_IDX(15),
-		.L1_KB(P_L1_KB)   // (l1-size, 2026-12-11: -P tb_dmastress.P_L1_KB=16 runs the 16 KB caches)
+		.L1_KB(P_L1_KB),  // (l1-size, 2026-12-11: -P tb_dmastress.P_L1_KB=16 runs the 16 KB caches)
+		.ICOH(P_ICOH)
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(1'b1), .berr(1'b0),
 		.data_in(data_in), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),
@@ -192,7 +204,26 @@ module tb_dmastress;
 		         data_write[7:0], {rep_hi, rep_lo}, rep2, marker); pchist; evlog; $finish;
 	end
 	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF0) begin marker <= data_write; marker_v <= 1; end
+	// (icoh) +icesc=N: force the I-checker's escalation every N bus clocks (the sweep of the instruction
+	// rows from C_IDLE), which the traffic alone rarely provokes
+	integer icesc_n = 0, icesc_c = 0;
+	initial if (!$value$plusargs("icesc=%d", icesc_n)) icesc_n = 0;
+	always @(posedge clk) if (icesc_n != 0 && P_ICOH != 0 && nreset) begin
+		icesc_c = icesc_c + 1;
+		if (icesc_c >= icesc_n) begin icesc_c = 0; dut.core.g_cache.cache.ic_esc = 1'b1; end
+	end
+	// (icoh) the I-checker's events: checks, row clears, redo-slot uses, escalations, I-mode look-ups and pushes
+	integer ic_n_chk = 0, ic_n_clr = 0, ic_n_redo = 0, ic_n_esc = 0, ic_n_il = 0, ic_n_ilp = 0;
+	always @(posedge clk_cpu) begin
+		if (dut.core.g_cache.cache.ic1_v) ic_n_chk = ic_n_chk + 1;
+		if (dut.core.g_cache.cache.ic_inv_srv) ic_n_clr = ic_n_clr + 1;
+		if (dut.core.g_cache.cache.icr_v && !dut.core.g_cache.cache.ic_snp) ic_n_redo = ic_n_redo + 1;
+		if (dut.core.g_cache.cache.ic_esc_clr) ic_n_esc = ic_n_esc + 1;
+		if (dut.core.g_cache.cache.ce && dut.core.g_cache.cache.cst == 4'd11 && dut.core.g_cache.cache.wl_imode && dut.core.g_cache.cache.wl_ph) begin
+			ic_n_il = ic_n_il + 1; if (dut.core.g_cache.cache.wl_match != 0) ic_n_ilp = ic_n_ilp + 1; end
+	end
 	always @(posedge clk) if (busstate == 2'b11 && addr_out == 32'h50F3DFF2 && data_write == 16'h600D) begin
+		$display("  icoh: %0d checks, %0d I-row clears, %0d redo-slot reads, %0d escalations, %0d I-mode look-ups (%0d pushed)", ic_n_chk, ic_n_clr, ic_n_redo, ic_n_esc, ic_n_il, ic_n_ilp);
 		if (errors == 0) $display("PASS: tb_dmastress (%0d DMA writes, %0d reads, max latency %0d)", n_wr, n_rd, max_lat);
 		else $display("FAIL: tb_dmastress, %0d errors", errors);
 		if ($test$plusargs("pchist")) pcsamp_print;
@@ -251,8 +282,18 @@ module tb_dmastress;
 		wait (marker_v && marker == 1); marker_v = 0;
 		if ($value$plusargs("seed=%d", sd)) seed = seed ^ (sd * 32'h9E3779B9);
 		$display("  the storm starts at %0t (seed %0d)", $time, sd);
-		if (nodma) wait (0);
 		forever begin
+			// (icoh) a program's directed request first (marker 13 / 14; served once per marker write)
+			if ((marker == 13 || marker == 14) && !dserv) begin
+				dserv = 1; dcount = dcount + 1;
+				if ($test$plusargs("iolog")) $display("%0t DIRECTED marker %0d addr %h data %h count %0d", $time, marker, daddr, ddata, dcount);
+				if (marker == 13) begin coh(1, daddr); mem[fpi(daddr)] = ddata; n_wr = n_wr + 1; end
+				else dread = mem[fpi(daddr)];
+				mailbox = dcount;
+			end
+			else if (marker != 13 && marker != 14) dserv = 0;
+			if (nodma) @(posedge clk);
+			else begin
 			seed = seed * 32'h41C64E6D + 32'h3039;
 			a = 32'h00020000 | {seed[15:2], 2'b00};
 			gap = 2 + (seed[23:19]);                   // 2..33 bus clocks between DMA accesses
@@ -261,6 +302,7 @@ module tb_dmastress;
 				coh(1, a); mem[fpi(a)] = seed; n_wr = n_wr + 1;
 			end else begin
 				coh(0, a); n_rd = n_rd + 1;
+			end
 			end
 		end
 	end

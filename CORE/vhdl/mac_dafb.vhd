@@ -135,7 +135,14 @@ architecture synthesis of mac_dafb is
    -- (a vram_written in main.vhd failed the build by 7.8 ns on that crossing).
    signal vram_cnt   : unsigned(12 downto 0) := (others => '0');
    signal vram_seen  : std_logic := '0';
-   signal m_w, m_h   : unsigned(11 downto 0) := (others => '0');   -- from mon_i
+   signal m_w, m_h   : unsigned(11 downto 0) := (others => '0');   -- from m_mon
+   -- (2026-12-27) the monitor type the ROM SENSED: mon_i latched at the ROM's read of SENSE. The
+   -- mode lookup takes this, not the live menu choice - the help menu's Monitor line changes what
+   -- the next sense returns (the restart), and until then the ROM's driver keeps the registers of
+   -- the type it sensed; on 0.5 a menu change followed by a depth switch read the Mac's 800x600
+   -- frame with the 1024x768 geometry (Steve, 8.1: every row shown with the next row's start, the
+   -- bottom fifth unwritten) until the restart.
+   signal m_mon      : std_logic_vector(2 downto 0) := "000";
    signal m_depth    : natural range 0 to 32 := 0;
    -- the boot picture (registered here: the outputs start at i_dafb's registers, see above)
    signal spl_on_r   : std_logic := '0';
@@ -320,6 +327,7 @@ begin
                if rd_i = '1' then
                   if v_reg = C_R_SENSE then
                      dout_r <= x"00" & "00000" & sense_read(v_val(2 downto 0), mon_i);
+                     m_mon  <= mon_i;                          -- the type the ROM is reading now
                   else
                      dout_r <= v_word;
                   end if;
@@ -342,7 +350,7 @@ begin
                   if (v_reg = C_R_CTRL1 or v_reg = C_R_CTRL2) and v_val /= x"00000000" then
                      m_ena <= '1';
                      if v_reg = C_R_CTRL1 then v_c1 := v_val(11 downto 0); else v_c1 := regs(C_R_CTRL1)(11 downto 0); end if;
-                     case mon_i is
+                     case m_mon is
                         when "001"  => m_w <= to_unsigned(832, 12);  m_h <= to_unsigned(624, 12);
                         when "010"  => m_w <= to_unsigned(1024, 12); m_h <= to_unsigned(768, 12);
                         when "011"  => m_w <= to_unsigned(1152, 12); m_h <= to_unsigned(870, 12);
@@ -443,6 +451,7 @@ begin
             regs(C_R_IMASK) <= (others => '0');
             regs(C_R_ISTAT) <= (others => '0');
             regs(C_R_SENSE) <= (others => '0');
+            m_mon    <= mon_i;                                 -- (a reset: the ROM senses next)
             m_ena    <= '0';
             scan_dbl <= '0';
             scan_pack <= '0';

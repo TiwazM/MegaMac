@@ -1065,6 +1065,37 @@ verbatim so upstream merges stay easy:
   (bank 3 `_RC_PERF`; the dispatcher's unknown-letter fall-through goes to RC_CMD now, which ignores letters it
   does not know), `CORE/tools/perfstat.py` = two snapshots and the difference (CPI, the stall breakdown, miss
   rates, L2 hit rate, per 1000 instructions). Bench `run_perf.sh`. History: fantasy-mac.md "2026-12-27".
+- **icoh - the coherent instruction cache (2026-12-27 evening; build M9-icoh-R6 at +0.007, 89.3k LUTs, board-confirmed: boots 8.1 to the Finder, Quake runs; the idle Finder CPI 7.7 -> 2.76 at 2.8x the instructions, I fills 17.5 % -> 0.2 %, D fills 13 % -> 0.2 %; Quake identical (92.0 ms a frame), no HLock in its loop; Speedometer 7.5.3: B&W 0.77 -> 1.03, 4 bit 0.98 -> 1.34, 8 bit 1.94 -> 2.51, 16 bit 2.18 -> 2.30, Color Ave. 1.43 -> 1.61, CPU/integer/FPU unchanged):** `ap040_cache.v`
+  `ICOH` (compat `AP040_ICOH`, island `ICOH` = 1 in every bench, `mac_bus.v` CPU040_OPTS bit 12, main.vhd 8127 = 4031 +
+  4096; 0 = the lifted cache, clock for clock): the ROM's 68040 `_HLock` flushes both caches (`cpusha bc`) ~5000 times a
+  second at idle and the refill was 60-70 % of the idle clocks, so the cache keeps the invariant "no valid instruction
+  line is stale" itself and the maintenance instructions drop nothing: (1) the I-checker (`ic_*`) - every store the cache
+  takes (`c_acc`) and every DMA snoop reads the instruction row of its set through the tag RAM's port B (unused since plan
+  S1b) and clears the row on a tag match (a one-entry redo slot when a snoop takes the port, an escalation = a sweep of
+  the instruction rows when the slot or the one pending clear is taken); (2) an instruction miss over a set with dirty data
+  ways looks the line up in the data bank (C_WLOOK in I mode, `wl_imode`/`il_chk`) and pushes it first - a `cinva ic` after
+  writing code works even with the code still dirty (a real 040 reads memory stale there), and a bypassing instruction
+  read pushes like a data one; (3) CINV/CPUSH of the instruction cache = wait for the checker (`ic_busy`), of the data cache
+  = push the dirty rows and KEEP them valid (256 rows, `sweep_dsel/sweep_isel/sweep_clr`). The contract is still the
+  68040's: a store followed by a jump needs its CINV/CPUSH (the posted store may sit in the bus unit's FIFO when the jump's
+  fetch hits the bank; P_CINV drains the FIFO, then waits for the checker) - ICOH makes the maintenance cheap, not
+  unnecessary. Bench `move16_asm/icoh.s` on tb_dmastress (11 tests; `+icesc=N` forces escalations, `P_ICOH=0` runs the old
+  cache, the PASS line counts the checker's events; red on the old cache at the cinva-only variant), stale configurations
+  `board16`/`icoh0`. Rule found on the way: a new C_IDLE branch must gate EVERY acceptance term (`idle_go`, `rd_accept`,
+  `wr_accept_upd`, `store_inv`) or a store is taken by the core and lost by the cache. History: fantasy-mac.md
+  "2026-12-27 (evening): icoh".
+- **2026-12-27 evening, three findings on the 0.5 board, all in the 0.5.1 candidate (M9-icoh4-R6):** (1) **the idle mouse
+  hang** = the CSR's keyboard/joystick bits (M2M$CSR bits 3..5) found cleared after an idle spell - an Amiga-mode mouSTer
+  dead (the framework's debouncer gates pins 1..5 by them), a 1351-mode one alive (its paddle lines bypass the gate), the
+  remote control's motion alive, a help menu opened and closed (its close ORs the bits back) the cure; no firmware path clears
+  them outside the menu = a stray write, writer unknown: `B3_MNT_STEP` watches them in the idle slice (off while no menu runs
+  = `JOYOFF xxxx` on the serial line once, the bits restored). (2) **the garbled picture after the help menu's Monitor
+  line** = `mac_dafb.vhd` took the live menu type at every CTRL write while the ROM's driver kept the registers of the type it
+  SENSED at boot (8.1 at 800x600 drawn with the 1024x768 geometry); now the type is latched at the ROM's SENSE read (`m_mon`),
+  the menu changes only the next sense = the restart; tb_dafb has the case. (3) the help screen's lines fit the OSM's 43
+  columns (0.5's 48 were clipped); `CORE_VERSION` 0.5.1 (a new settings file). History: fantasy-mac.md "2026-12-27 (16:00)"
+  and "(16:30)". Open: a "multiscan" monitor as MegaPPC's needs a multiscan entry in the Quadra ROM's DAFB driver table (to
+  read with capstone) and the geometry from the DAFB timing registers.
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

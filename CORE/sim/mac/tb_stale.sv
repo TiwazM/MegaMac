@@ -12,6 +12,7 @@
 // in $50F3DFF8, the value read in $50F3DFFC), $FAxx an unexpected exception.
 module tb_stale;
 	parameter P_L2 = 1, P_L2_IDX = 14, P_COPYBACK = 1, P_MISPLIT = 1, P_L1_KB = 4;   // (l1-size) P_L1_KB 16 = the board's caches since 2026-12-11
+	parameter P_ICOH = 1;   // (icoh, 2026-12-27) the coherent instruction bank; run_stale.sh's icoh0 configuration runs the lifted one
 	reg sysclk = 0, clk = 0, clk_cpu = 0;
 	always #4405  sysclk  = ~sysclk;
 	always #17620 clk     = ~clk;
@@ -67,7 +68,7 @@ module tb_stale;
 	ap040_island #(
 		.POST_STORES(1), .STORE_BUF(1), .FWD(1), .RAS(0), .PRECISE(1), .SB_MMU(1), .BTFN(0), .LDX(1),   // (M8 round 5 item B, rdq2: LDX on = the board's CPU040_OPTS 959)
 		.COPYBACK(P_COPYBACK), .MISPLIT(P_MISPLIT), .WRITE_BUF(1), .FASTRAM(1), .MACBUS(1), .L2(P_L2), .L2_IDX(P_L2_IDX),
-		.L1_KB(P_L1_KB)
+		.L1_KB(P_L1_KB), .ICOH(P_ICOH)
 	) dut (
 		.clk_cpu(clk_cpu), .clk(clk), .nreset(nreset), .clkena_in(bus_ce), .berr(1'b0),
 		.data_in(data_in), .addr_out(addr_out), .data_write(data_write), .nwr(nwr), .nuds(nuds), .nlds(nlds),

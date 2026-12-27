@@ -10167,3 +10167,200 @@ and QuickDraw's ROM at $40829F9C / $4082FFE0 / $4082B104 / $4083BC7x. So HLock's
 ~10-13 % (the sweep 2.8 % + refills ~8-10 %), and its dominant term is the screen's read-modify-write
 through the VRAM path (the 55 % read wait) - the vramfp prefetcher's territory, not the caches'. Verdict
 for (a): most of idle and ~a tenth of Toolbox-heavy drawing; worth doing, after the VRAM read latency.
+
+### 2026-12-27 (evening): icoh - a coherent instruction cache, CPUSHA without the refill
+
+Steve: do it. Design (`CPU040_OPTS` bit 12 = 4096 -> 8127; island `ICOH`, compat `AP040_ICOH`, cache `ICOH`;
+0 = today's RTL, clock for clock):
+
+**The invariant the hardware keeps: no line is ever both valid in the instruction bank and stale.** Three
+rules in `ap040_cache.v`:
+1. **Every write to memory checks the instruction bank** (the I-checker, `ic_*`): a store the cache takes
+   (`c_acc`: the C_IDLE acceptance and the st-acc PASS-accept, line stores included) and every DMA snoop
+   (`s_stb`) read the row {1, set} of the TAG RAM through its port B - unused until now (port B stopped
+   writing with plan S1b) - and, when port B of the valid RAM is free, the row's valid bits; the next
+   clock compares the four tags with the write's tag (valid unknown = all valid, conservative) and a
+   match records a row clear (`ic_inv_pend/ic_inv_row`), served through the existing port-B clear mux
+   (`inv_*`, lowest priority). A snoop and a store in one clock: the snoop reads, the store's check goes
+   to a one-entry redo slot (`icr_*`) that reads in the next free clock and wins over a new store's
+   check (which takes the slot in turn); a store crossing a line queues its second line there too. A
+   second match while a clear of ANOTHER row is pending, or a check with the slot full, ESCALATES
+   (`ic_esc`): the instruction rows are swept clean (the old sweep over the I half, from C_IDLE) -
+   rare and cheap against today's every-HLock sweep. The IFP's `icol` already refuses a hit in the edge
+   that clears its row.
+2. **An instruction miss over a dirty data line pushes it first**: in C_LOOK a miss of the instruction
+   bank whose set has dirty data ways (`dsum`) goes through C_WLOOK in "I mode" (`wl_imode`: the walker's
+   look-up state reads the data row {0, set} and compares the dirty ways' tags with `r_tag` instead of
+   `wk_addr`); a match pushes that way (C_PUSH, back to C_IDLE, the request is level-held and comes
+   round again with `il_chk` set, so the fill then goes out), no match returns to C_IDLE with `il_chk`
+   set; `il_chk` falls with the request's ack. A bypassing instruction read (IE clear, a non-cacheable
+   code page) pushes the set's dirty ways as a bypassing data read does (`bp_acc` drops `!c_instr`).
+   The island orders the push before the fill by construction: a store handed over enters the L2's
+   store pipeline in the hand-over clock (`n_go` with `l2_srdy`) and a fill's lookup waits for
+   `l2_quiet`.
+3. **The cache maintenance instructions** (`cinv_req`): with only the instruction cache selected, done
+   as soon as the I-checker is idle (`ic_busy` = a check in flight, a clear pending, the redo slot, an
+   escalation) - no sweep, nothing dropped: the contract "after the CINV the writes before it are
+   visible to the fetch" holds because every one of those writes has been checked by then. With the
+   data cache selected, the sweep walks the DATA rows only (256 clocks, `sweep_dsel`), pushes the dirty
+   ones (as today) and CLEARS NOTHING (`sweep_clr` is off for the data bank under ICOH); CINV DC (drop
+   without push) is treated as CPUSH DC, as today. `cinv_done` waits for the checker at the end
+   (`cinv_dsw`: the data sweep is done, the checker not yet). The core's BTB clear on CINV IC stays.
+   `cpusha bc` = HLock's flush thus costs the 256-row push sweep and nothing else: the working set stays
+   in both caches. Preserved: the SONIC's and the RAM-copy reader's coherency handshakes (they read the
+   data cache live), QDAccel's `cpusha dc` + `pushed` trick (a CPUSH DC still pushes), the firmware's `R`
+   window (as before, stale for dirty lines until a push), A/UX's page-outs (physical coherence).
+
+Not done on purpose: a flash invalidate of the I bank (epoch bits) - unneeded once the invalidate is
+gone; a faster data sweep (skip clean rows by dsum) - a later round, the sweep is ~3 % of Speedometer's
+drawing and ~11 % of idle. Benches: the island battery with ICOH (the island's default is 1; the stale
+suite gets an `icoh0` configuration), new directed programs in `move16_asm/`: code written then executed
+with `cpusha bc` / `cinva ic` / no flush at all (rule 2), code written by MOVE16, a DMA write into
+executed code (tb_dmastress's DMA), CACR off/on around written code. History: this entry.
+
+**Implemented the same evening** (`ap040_cache.v` ICOH; compat `AP040_ICOH`, island `ICOH` = 1 by default so
+every bench runs it, `mac_bus.v` bit 12, main.vhd 8127). The directed program `move16_asm/icoh.s` on
+tb_dmastress (which gained a program-driven DMA write of a longword, marker 13, a raw memory read, marker 14,
+`P_ICOH`, `+icesc=N` = a forced escalation every N bus clocks, and the checker's event counters in its PASS
+line): eleven tests - a stub rewritten by a store 32 times and called after `cpusha bc` / `cinva ic` /
+`cinvl ic`; the line dirtied beside the code first; the code line written by MOVE16; 32 fresh lines never
+executed (the store leaves them dirty, `cinva ic`, the fetch); a write-through page; code written by DMA
+(the handshake pushes a dirty line first) with `cinva ic` or `cpusha bc`; the instruction cache DISABLED
+(the bypassing fetch over the dirty data line, with and without `cpusha dc`), then enabled with `cinva ic`;
+a burst of eight stores into eight cached stubs and one `cpusha bc`; and `cpusha dc` verified against raw
+memory. **Green with ICOH at 16 KB**, with DMA and interrupts off and under the storm (321 row clears, 21
+redo-slot reads, 112 I-mode look-ups of which 80 pushed; 0 escalations from the traffic - hence `+icesc`).
+**Red on the lifted cache** (`P_ICOH=0`): the `cinva ic` variant returns the previous stub (d0 = 32 at
+k = 1) - the code was dirty in the data cache and the fill read memory, as a real 040 does; rule 2 is what
+makes it pass. A lesson from the first version of the program: a "store, then call, with NO maintenance"
+variant fails on ICOH too, and rightly - the posted store can still sit in the bus unit's FIFO when the
+jump's target fetch hits the instruction bank; that is the case CINV exists for (P_CINV drains the FIFO,
+`bus_idle`, then waits for the checker), and ICOH promises cheap maintenance, not none. tb_vinv PASS; the
+battery and the elaboration check running; build M9-icoh-R6 next (fresh with REF_REUSE: the island grew a
+structure).
+
+**The escalation path had a bug the traffic never reached** (found by `+icesc=3000`, which hung the program at a
+`cpusha bc`): the new C_IDLE branch sat in the if-chain but not in `idle_go`, `rd_accept`, `wr_accept_upd` and
+`store_inv`, so in the clock the FSM left for the escalation sweep the cache could still raise `c_acc` for a store
+it never latched - a lost store. Rule: a new C_IDLE branch gates EVERY acceptance term (`ic_esc_go`). With the
+fix: `+icesc=3000` under the storm PASS (27 escalations, 302 clears, 20 redo reads), `+icesc=700` with DMA and
+interrupts off PASS (176 escalations). ELAB R6 OK. **Build M9-icoh-R6** (fresh with REF_REUSE from M9-perf-R6;
+Vivado declined the incremental synthesis as expected): WNS +0.007, WHS +0.031, the RWDS hold 0.247, 89.3k LUTs
+(M9-perf-R6 89.4k: the checker is a port-B read, four comparators and a few flops), 259.5 BRAM, zero phantom
+Synth 8-295 loops; saved with fw/. Battery so far: dmastress 6/6 at 16 KB, misalign and auxbf PASS; misalign_nc
+(the caches-off program) printed nothing inside run_dmastress.sh's 900 s timeout with three simulations sharing
+the Mac and PASSES rerun alone (16 KB, the fixed cache);
+pfstress 6/6, the stale suite (board16 / icoh0), funimp, rand and run.sh still running.
+
+**On the board (2026-12-27 ~15:00, Steve's go): M9-icoh-R6 boots Mac OS 8.1 to the Finder, keyboard and mouse fine,
+Quake runs.** perfstat, the idle Finder over 10 s: CPI 7.7 -> 2.76, 5.9 -> 16.4 M instructions/s (the same idle loop
+2.8x faster), instruction fetches filling a line 17.5 % -> 0.2 % (1.3 M -> 54k fills/s), data accesses filling a line
+13.1 % -> 0.2 %, L2 lookups 1.57 M -> 70k a second: HLock's flushes no longer empty the caches. Quake demo1 over 20 s:
+CPI 2.233 vs 2.227, I fills 0.3 %, D fills 4.1 %, L2 68 % - identical, as predicted (no HLock in its loop); Quake's own profile: 968 frames at
+92.02 ms a frame, 10.9 fps (94.26 on M9-l2k512-R6; Steve's Quake build may be slightly newer either way, so the
+2.4 % is within that noise), scan edges 49.4 % (spans/z/sky/water 33.1 %, edge sort + span gen 9.0 %), world BSP +
+edges 17.5 %, alias models 9.8 %, view model 6.0 %, surface cache 7.2 %, setup 4.4 %. Speedometer
+under MAC OS 8.1 (every earlier record is 7.5.3, so the colour rows are not comparable): CPU 2.79, Graf 0.85, Disk
+4.35, Math 32.87, PR 1.84; KWhet 11.50, Dhry 2.34, Towers 2.62, Quicksort 2.56, Bubble 2.17, Queens 2.18, Puzzle 2.72,
+Permute 2.31, Int Matrix 3.50, Sieve 2.74, integer average 3.46 (= clk45); FPU 1.11/1.48/1.32, average 1.30; B&W 1.05,
+2 bit 0.87, 4 bit 0.65, 8 bit 1.92, 16 bit 1.69, Color Ave. 1.24; headline 1.237. The CPU and integer rows are
+clk45's to the digit (no regression); B&W and 2 bit are UP (0.77 -> 1.05, 0.68 -> 0.87: the ROM's drawing keeps its
+caches now), 4 bit and 16 bit down (0.98 -> 0.65, 2.18 -> 1.69) - 8.1's QuickDraw, as the 7.5.3 run then showed. **Speedometer
+under 7.5.3 (15:02), against M9-l2k512-R6's record: B&W 0.77 -> 1.03, 2 bit 0.68 -> 0.87, 4 bit 0.98 -> 1.34, 8 bit
+1.94 -> 2.51, 16 bit 2.18 -> 2.30, Color Ave. 1.43 -> 1.61; Graf 0.86; CPU 2.79, integer average 3.48, FPU 1.30, Disk
+3.58 - every drawing row up 6-37 %, the CPU rows unchanged.** The
+redirect counts stand (idle 95 back-end / 149 ID per 1000: the A-trap dispatch), so the next idle term is the
+exception path, not the caches.
+
+**The stale suite then found a LATENT fast-path hazard that ICOH uncovers (the same evening).** `run_stale.sh` p1
+failed on every ICOH-on configuration (board16, board15, l1k16) at scenario 249 (`move16`) and passed on HEAD; the
+bisect (five variants, one feature reverted each) named the keep-valid sweep, and the sub-bisect (`v5a`) that alone
+keeping the data rows valid after a `cpusha` is enough to fail. A probe of the four lines in a private copy of the
+cache showed every step right - the misaligned store's merge, the MOVE16 line read (C_LRD), the MOVE16 line store
+into the RESIDENT destination (C_MERGEL, three beats with the right words), the longword store's merge - and then
+the check's read of longword 2 never reached the FSM: the data fast path answered it. A MOVE16 line store that
+HITS is posted (acknowledged at acceptance, popped from the bus unit's FIFO) and lands longwords 1..3 over the
+three C_MERGEL clocks AFTER that; a read of the line launched meanwhile finds nothing pending to collide with
+(the FIFO's line-store overlap test is right, the entry is just gone) and the fast path's refusal rule - a write
+to the lookup's own index in the launch edge, everything else "judged by the overlap test" - assumes a store's
+data is in the arrays a clock after it leaves the FIFO, which holds for every store but a line store's beats.
+Before ICOH the destination line of a MOVE16 was practically never resident (the sweeps emptied the cache), the
+read missed in the fast path and waited behind the store in the FSM: hidden since move16line (2026-10-30).
+Mac OS's BlockMove (two MOVE16 a turn) followed by a read of the copied bytes can meet it on a build with ICOH
+and resident lines - M9-icoh-R6 on the board has the hazard. **Fix** (`g_dfp`): `mergel_act` = a line store's
+merge clock or C_MERGEL refuses the fast path in the launch edge (`g_col`) and the answer clock (`d_busy_now`):
+the read takes the slow path, which waits for the beats. The simplified reproductions (`move16_asm/ml16.s`,
+`ml16b.s` = scenario 249 with the source clean/dirty/re-read) passed even without the fix - the hazard needs the
+read's early launch to land inside the three-clock window, which p1's surrounding code happened to do; ml16b stays
+as a regression of the merged-line values. The battery runs again on the fixed file (dmastress, icoh/ml16,
+pfstress, stale p1..p11 on board16 + icoh0 + race, funimp, rand, run.sh); build M9-icoh2-R6 after it.
+
+### 2026-12-27 (16:00): the idle mouse hang on 0.5 - the CSR's joystick bits
+
+Steve booted the flashed 0.5, left it idle and came back to a dead mouse (an Amiga-mode mouSTer).
+Read live, nothing reset: two `q` rings three seconds apart showed different code (the system heap,
+then the Finder's) - the CPU alive; `macmon.py mouse 80 60` between two HDMI captures moved the
+pointer (the diff box the size of a cursor moved 80 right and 60 down) - the ADB report path alive,
+the port's own counts the dead part; re-plugging the adapter changed nothing; a 1351-mode mouSTer on
+the same port WORKED; the Amiga one was dead again; a help menu opened and closed from the remote
+control (`macmon.py keys HELP` twice) brought the Amiga mouse BACK. The menu's close is the one thing
+that ORs `M2M$CSR_KBD_JOY` into the CSR (options.asm); the framework's debouncer gates the direction
+and fire pins by `csr_joy1_o` and leaves the paddle lines alone - so the CSR's joystick bits had been
+cleared while the Mac idled, which hides an Amiga mouse (pins 1..4) and spares a 1351 (the paddles).
+The firmware clears them in two places only: the menu's entry (`RP_OPTM_START`, restored at its close)
+and the reset path (`RP_SYSTEM_START`, restored by shell.asm's start); nothing else writes the CSR with
+a mask on those bits (every `M2M$CSR` access in M2M/rom and m2m-rom.asm read); the flip of the ports is
+a constant 0; QNICE's register is written by the CPU alone. So: a stray CPU write to 0xFF00, or a path
+not yet seen. **The watch (firmware, in the 0.5.1 candidate):** `B3_MNT_STEP` (the idle slice) checks
+the three bits while no menu runs (`OPTM_ACTIVE` 0); off = prints `JOYOFF` + the CSR's value once and
+ORs them back - the symptom cured on the spot, the value naming the writer (a value with bit 3 kept
+and bits 4..5 clear is a mask; a value with other bits changed a stray store). Next: Steve idles 0.5.1
+with the serial log running. Also learned: the 1351-mode adapter is the test for "the gate or the
+decoder", and the help menu the cure without a restart.
+
+### 2026-12-27 (16:30): a garbled 800x600 Thousands screen under 8.1 on 0.5 - transient, open
+
+Steve's photo (Mac OS 8.1, Monitors & Sound at 800x600/56 Hz, Thousands): every display row holds a
+complete Mac row (832 pixels), a garbage stripe (the row's 32-pixel pad) and the first ~192 pixels of
+the next row; the desktop fills the top ~81 % of the picture, the rest unwritten VRAM. That is the
+exact signature of a scaler at 2048-byte rows and 768 lines reading a frame drawn at 1664-byte rows
+and 600 lines (1664/2048 = 0.81). After "switching around a bit" the screen was fine, so the geometry
+was not stuck: the switch's intermediate state was latched - `mac_dafb.vhd` sets the width and
+height only at a CTRL1/CTRL2 write (the stride and the depth are taken continuously), and 8.1's
+driver may write the registers in an order 7.5's does not. Not the RAM disk (RAM, not VRAM). Capture
+method for the next time: the trace ring on the video board (`tracedump.py -c v`), the depth
+switch, `t`: the driver's register writes in order name the combination the core latched. A fix
+would re-run the lookup on every register of the mode (CTRL1, CTRL2, the depth, the base) rather
+than on the CTRL writes alone, once the order is known. Also noted: on the 1024x768 and the other
+fixed monitor types the lookup takes the size from the sense alone, so a driver offering 800x600 on
+them would be shown wrong at every depth - the 800x600 strides ($0D0/$1A0/$340) could be honoured
+there too.
+
+**FOUND the same hour (Steve: "it's when I set 1024x768 in Monitors"): the help menu's Monitor line.** The
+Monitor submenu sets the type the ROM senses at the next restart, but `mac_dafb.vhd` read `mon_i` LIVE at
+every CTRL write: the menu moved to 1024x768, the next depth switch wrote CTRL1/2, the lookup took the
+1024x768 geometry (2048-byte rows, 768 lines) while 8.1's driver, which sensed VGA at boot, kept its
+800x600 registers - the photo's pattern exactly, and after the restart (the ROM senses 1024x768 and
+configures it) everything was fine. Fix: the type the ROM SENSED is latched at the ROM's read of the
+SENSE register (`m_mon`, also at a reset) and the lookup takes that; the menu changes what the next
+sense returns, nothing before. tb_dafb: the ROM senses before each mode in the bench now (as the ROM
+does), plus the case "the menu moves to 1024x768 after the sense: the VGA 800x600 mode keeps its
+geometry; a new sense, then 1024x768". PASS. In the 0.5.1 candidate (M9-icoh4-R6). Steve's wish: a
+monitor "that works for anything" as MegaPPC's - possible only if the Quadra ROM's DAFB driver has a
+multiscan sense entry with several timings (the VGA entry has two); to be read out of the ROM's driver
+table with capstone, and the core's geometry would then follow the DAFB timing registers (the strides
+alone cannot tell 640x480 from 1024x768 at one depth), learned from one trace capture per mode.
+`move16_asm/ml16.s` (the MOVE16 line store into an absent / clean / dirty resident line, every longword
+read back, the memory read raw) passes on the fixed cache: its two earlier hangs were the test's own
+(a register clobbered, then its loop marker reaching the bench's request code 14).
+
+**Battery 2 on the final cache (2026-12-27, 15:25-18:01), all green:** dmastress 6/6 at 16 KB + misalign, auxbf
+(misalign_nc separately: PASS); icoh.s (DMA/IRQ off, the storm, the storm + forced escalations), ml16 (DMA/IRQ off),
+ml16b (both); pfstress 6/6; stale p1..p8/p10/p11 on board16 (512 KB L2, 16 KB L1s, ICOH), p1..p3 on icoh0, the race
+program; funimp 4/4; rand 4 seeds (the same checksums as before the fix); run.sh every bench. **M9-icoh4-R6 = the
+0.5.1 candidate on the board (17:2x): boots 8.1, Speedometer the same as icoh's, 35 min with idle stretches and no
+JOYOFF on the serial line (the PRAM save every 5 min the only firmware activity).** Builds of the day: M9-perf-R6
+(+0.024, perf counters), M9-icoh-R6 (+0.007, the coherent cache - carries the MOVE16 hazard), M9-icoh2-R6 (+0.259,
++ the fast-path fix), M9-icoh3-R6 (+0.221, + help text, 0.5.1, the CSR watch), M9-icoh4-R6 (+0.274, + the latched
+monitor sense) = the REF.
+

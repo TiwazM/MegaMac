@@ -74,6 +74,7 @@ module ap040_pipe_tg68k_compat
 	parameter AP040_ST_ACC       = 0,
 	parameter AP040_WALLOC       = 0,   // MegaMac M8 round 5 (walloc): the data cache allocates on a copyback store miss
 	parameter AP040_L1_KB        = 4,   // MegaMac 2026-12-11 (l1-size): each cache's size in KB, 4 / 8 / 16 (ap040_cache.v L1_KB)
+	parameter AP040_ICOH         = 0,   // MegaMac 2026-12-27 (icoh): the coherent instruction bank, CINV/CPUSH without the refill (ap040_cache.v ICOH)
 	parameter AP040_IF_SOON      = 0,   // MegaMac M8 (if-room): 0 = the fetch request ignores the redirect-soon hold (the default since 2026-12-25)
 	// MegaMac M8 round 5 item B (rdq2): two reads in flight (ap040_ea_fetch.v RDQ, the bus unit's slot)
 	parameter AP040_RDQ          = 0,
@@ -941,7 +942,8 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		.COPYBACK(AP040_COPYBACK),
 		.ST_ACC(AP040_ST_ACC),
 		.WALLOC(AP040_WALLOC),
-		.L1_KB(AP040_L1_KB)
+		.L1_KB(AP040_L1_KB),
+		.ICOH(AP040_ICOH)
 	) cache (
 		.clk(clk),
 		.nreset(nreset),

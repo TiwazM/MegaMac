@@ -113,6 +113,7 @@ begin
       check(unsigned(stride) = 16#1000# and format = "100110", "640x480 32 bit: xRGB big-endian, stride $1000");
       -- the 16-inch monitor: 832x624, its base $E00 (2 MB), the sense ext 3
       mon <= "001"; wait for 2*T;
+      wl(16#1C#, x"00000000"); rw(16#1E#, v);                     -- (2026-12-27) the ROM senses the monitor first
       wl(16#00#, x"00000007"); wl(16#04#, x"00000000"); wl(16#08#, x"000000D0"); wl(16#220#, x"000000B8"); wait for 2*T;
       check(unsigned(hsize) = 832 and unsigned(vsize) = 624 and unsigned(stride) = 16#340# and base = x"00400E00" and format = "000011", "16-inch 832x624 8 bit, base VRAM + $E00");
       wl(16#1C#, x"00000003"); rw(16#1E#, v); check(v(2 downto 0) = "101", "16-inch sense: 3 driven -> 5");
@@ -128,6 +129,7 @@ begin
       wl(16#08#, x"00000120"); wl(16#220#, x"000000D8"); wait for 2*T;                -- 8 bit again
       check(unsigned(stride) = 1152, "1152x870 8 bit: the scaler at the packed stride");
       mon <= "000"; wait for 2*T;
+      wl(16#1C#, x"00000000"); rw(16#1E#, v);                     -- (2026-12-27) the ROM senses the VGA monitor
       -- the VGA monitor's second timing, 800x600 (2026-11-15): the ROM programs 832-byte rows
       -- ($D0 longwords; $1A0 at 16 bit, $340 at 32 bit), 640x480 has $100/$200/$400
       wl(16#08#, x"000000D0"); wl(16#220#, x"00000098"); wait for 2*T;
@@ -138,6 +140,16 @@ begin
       check(unsigned(hsize) = 800 and unsigned(vsize) = 600, "VGA 800x600 32 bit ($340)");
       wl(16#08#, x"00000100"); wl(16#220#, x"00000098"); wait for 2*T;
       check(unsigned(hsize) = 640 and unsigned(vsize) = 480, "VGA back to 640x480 ($100)");
+      -- (2026-12-27) the menu moves to 1024x768 while the ROM's driver still runs its VGA mode: the
+      -- geometry stays the SENSED type's until the ROM senses again (the restart)
+      mon <= "010"; wait for 2*T;
+      wl(16#08#, x"000001A0"); wl(16#220#, x"0000009E"); wait for 2*T;
+      check(unsigned(hsize) = 800 and unsigned(vsize) = 600, "menu at 1024x768 after the sense: the VGA 800x600 mode keeps its geometry");
+      wl(16#1C#, x"00000000"); rw(16#1E#, v); check(v(2 downto 0) = "111", "19-inch sense after the menu change: lines low -> 7");
+      wl(16#08#, x"00000200"); wl(16#220#, x"0000009E"); wait for 2*T;
+      check(unsigned(hsize) = 1024 and unsigned(vsize) = 768, "after the new sense: 1024x768");
+      mon <= "000"; wait for 2*T;
+      wl(16#1C#, x"00000000"); rw(16#1E#, v);
       wl(16#08#, x"00000200"); wl(16#220#, x"0000009E"); wait for 2*T;
       check(unsigned(hsize) = 640 and unsigned(vsize) = 480, "VGA 640x480 16 bit ($200)");
       wl(16#08#, x"00000100"); wl(16#220#, x"00000098"); wl(16#00#, x"00000008"); wait for 2*T;

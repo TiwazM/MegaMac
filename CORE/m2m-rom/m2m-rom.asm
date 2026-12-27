@@ -6591,6 +6591,7 @@ RC_STR_EJERR    .ASCII_W "EJECT ERR\n"
 RC_STR_LOAD     .ASCII_W "LOAD st cnt acc fwd err: "
 RC_STR_LERR     .ASCII_W "LOAD ERR\n"
 RC_STR_PERF     .ASCII_W "PERF "
+MST_STR_JOY     .ASCII_W "JOYOFF "
 
 ; SER_CHAR: a character from the serial port within about 10 ms -> R8.
 ; C = 1: OK; C = 0: a timeout. R9..R12 kept. (MegaPPC's)
@@ -7560,7 +7561,28 @@ B3_MNT_STEP     INCRB
                 MOVE    R8, R0
                 MOVE    R9, R1
                 MOVE    R10, R2
-                MOVE    M2M$RAMROM_DEV, R3      ; the state word; the device and the window
+                ; (2026-12-27, the idle mouse hang on 0.5) the CSR's keyboard and joystick bits were
+                ; found OFF after an idle spell: the Amiga-mode mouSTer dead, a 1351 one alive (its
+                ; paddle lines bypass the framework's joystick gate), the pointer moved by the remote
+                ; control, and a help menu opened and closed cured it (its close ORs the bits back).
+                ; No firmware path clears them outside the menu - a stray write to the CSR. The watch:
+                ; the bits off while no menu runs = the CSR printed once ("JOYOFF xxxx") and put back.
+                MOVE    OPTM_ACTIVE, R3
+                CMP     0, @R3
+                RBRA    _MST_JOK, !Z
+                MOVE    M2M$CSR, R3
+                MOVE    @R3, R4
+                AND     0x0038, R4              ; keyboard, joystick 1, joystick 2
+                CMP     0x0038, R4
+                RBRA    _MST_JOK, Z
+                MOVE    @R3, R4
+                OR      0x0038, @R3
+                MOVE    MST_STR_JOY, R8
+                SYSCALL(puts, 1)
+                MOVE    R4, R8
+                SYSCALL(puthex, 1)
+                SYSCALL(crlf, 1)
+_MST_JOK        MOVE    M2M$RAMROM_DEV, R3      ; the state word; the device and the window
                 MOVE    @R3, R4                 ; selected are put back
                 MOVE    M2M$RAMROM_4KWIN, R5
                 MOVE    @R5, R6

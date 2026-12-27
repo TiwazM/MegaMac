@@ -96,6 +96,7 @@ module ap040_island
 	// 4 (64 sets, as lifted), 8 or 16 (256 sets, 4 KB a way - the index stays inside the page).
 	// The Quake replay of 2026-12-08 (CORE/quake/README.md) put 16 KB at 12 % of a frame.
 	parameter L1_KB       = 4,
+	parameter ICOH        = 1,   // MegaMac 2026-12-27 (icoh): the coherent instruction bank (ap040_cache.v ICOH; CPU040_OPTS bit 12); on in every bench
 	// MegaMac M8 (if-room, 2026-12-07): 0 = the fetch request ignores EA-fetch's redirect-soon hold
 	// (the data answer reached IF's registers through it). Tried and withdrawn the same evening:
 	// tb_dmastress "2 +dma+irq" hung at $BA1C with an interrupt pending (a fetch started in the gap
@@ -861,6 +862,7 @@ ap040_pipe_tg68k_compat #(
 	.AP040_ST_ACC(ST_ACC),
 	.AP040_WALLOC(WALLOC),
 	.AP040_L1_KB(L1_KB),
+	.AP040_ICOH(ICOH),
 	.AP040_IF_SOON(IF_SOON),
 	.AP040_RDQ(RDQ)
 ) core (

@@ -303,6 +303,9 @@ module ap040_ea_fetch
 	output reg [31:0] dbg_hlt_sp,
 	output reg [31:0] dbg_hlt_fa,   // (hlt-dbg2) the exception in progress: its address (x_addr) and
 	output reg [31:0] dbg_hlt_ss,   // its SSW/WB3S word (x7[3]) at the halt
+	// MegaMac 2026-12-27 (perf): a data read of this stage is outstanding (the memory wait of
+	// the performance counters, trace window 4)
+	output            dbg_memwait,
 
 	// redirect from this stage: RTS (its return address is loaded here) and
 	// a JMP/JSR whose target needed a memory-indirect pointer
@@ -2449,6 +2452,7 @@ wire [31:0] irq_take_pc = (ph == P_STOP) ? i.next_pc : i.pc;
 wire irq_go = irq_arm && eac_v_use && !rst_pending && !older_busy &&
               ((ph == P_START) || (ph == P_STOP));
 assign dbg_irq = {ph, irq_pend, irq_hold, irq_go, older_busy, i_rd, eac_v_use, rst_pending, irq_req};   // (irq-dbg)
+assign dbg_memwait = rd_pend || rq1_v;   // (perf) a read in flight (RDQ: either entry)
 wire stp_t st_i = aerr_st(irq_st(fp_st(pm_st(st1, ph == P_PMMU || ph == P_CINV, pm_got, stall_in),
                                      (HAS_FPU != 0) && (ph == P_FPU), stall_in, fp_live || fp_unq || fp_usq, fp_unimp || fp_unq, fp_unsupp || fp_usq,
                                      i.next_pc, fp_ea_v ? fp_addr : i.pc, fp_ea_v ? fp_addr : 32'd0,

@@ -202,6 +202,12 @@ module ap040_pipe_tg68k_compat
 	output [255:0] debug_status,
 	output         dbg_ret,        // MegaMac 2026-12-23 (ret-ring): an instruction retired this clock, its PC in dbg_ret_pc
 	output  [31:0] dbg_ret_pc,
+	output  [15:0] dbg_perf,        // MegaMac 2026-12-27 (perf): the events of the performance counters (trace window 4):
+	                                // 8..0 the core's (ap040_pipe_core.v dbg_perf), 9 an instruction fetch served (the fast
+	                                // path or the cache's slow path), 10 an instruction line fill started, 11 a data access
+	                                // served (fast-path read, slow-path read, a store acknowledged), 12 a data line fill
+	                                // started (a store's write-allocate too), 13/14 the island's (L2 lookup, L2 hit), 15 a
+	                                // table walk started
 	output [127:0] debug_status2,   // (hlt-dbg2, 2026-12-26) {hlt_fa, hlt_ss, urp, srp}
 	output [95:0]  debug_mmu,       // (hlt-dbg2) {tc, dtt0, dtt1}
 
@@ -408,6 +414,7 @@ wire [15:0] c_dbg_irq;   // (irq-dbg)
 wire [15:0] c_dbg_hlt; wire [31:0] c_dbg_hlt_a, c_dbg_hlt_sp, c_dbg_hlt_fa, c_dbg_hlt_ss;   // (hlt-dbg, 2026-12-26)
 wire        c_dbg_ret; wire [31:0] c_dbg_expc;   // (ret-ring)
 assign dbg_ret = c_dbg_ret; assign dbg_ret_pc = c_dbg_expc;
+wire  [8:0] c_dbg_perf;   // (perf)
 wire        c_dbg_halted;
 
 // The store buffer's RAM window (findings/storebuf/plan.md), asked about
@@ -460,6 +467,24 @@ wire stw_ram = cache_allow_all ? (stw_addr[15:8] != 8'hF1) :
                 (!stw_addr[31:24] && (stw_addr[23] ^ |stw_addr[22:21]) && sw_z2e) ||
                 (stw_addr[31:21] == 11'd0));
 
+// (perf, 2026-12-27) the wrapper's events for the performance counters: the cache's requests
+// and line fills by kind, the MMU's table walks (one count per start); the slow-path request
+// is level-held until its ack, so mm_instr is the fill's kind in the fill's first clock
+// The wrapper's bits are REGISTERED (the fast paths' hits and mm_ack are the cache's verdicts = the
+// latest signals of the clock; the counters sit far away in mac_trace); the core's come registered
+reg  pf_fill_d = 1'b0, pf_walk_d = 1'b0;
+reg  [6:0] pf_q = 7'd0;
+always @(posedge clk) begin
+	pf_fill_d <= fill_req; pf_walk_d <= mm_walk;
+	pf_q <= {mm_walk && !pf_walk_d,                     // 15 a table walk started
+	         2'b00,                                      // 14, 13: the island's L2 events
+	         pf_fill && !mm_instr,                       // 12 a data line fill (a write-allocate too)
+	         dfp_hit || (mm_ack && !mm_instr),           // 11 a data access served (dfp_hit = the answer clock)
+	         pf_fill && mm_instr,                        // 10 an instruction line fill
+	         ifp_hit || (mm_ack && mm_instr)};           //  9 an instruction fetch served (ifp_hit = the answer clock)
+end
+wire pf_fill = fill_req && !pf_fill_d;
+assign dbg_perf = {pf_q, c_dbg_perf};
 // the instruction read path (plan M14): see the g_cache block
 localparam IFP_ON = (AP040_IFP != 0) && (AP040_ENABLE_CACHE != 0);
 wire        ifp_req, ifp_s, ifp_hit, ifp_try;
@@ -503,7 +528,7 @@ ap040_pipe_core #(
 	.dbg_ex_valid(), .dbg_ex_pc(c_dbg_expc), .dbg_wb_valid(), .dbg_wb_pc(c_dbg_pc),
 	.dbg_d0(c_dbg_d0), .dbg_d1(c_dbg_d1), .dbg_d2(c_dbg_d2), .dbg_d3(),
 	.dbg_d4(), .dbg_d5(), .dbg_d6(), .dbg_d7(),
-	.dbg_ccr(), .dbg_sr(c_dbg_sr), .dbg_irq(c_dbg_irq), .dbg_ret(c_dbg_ret),
+	.dbg_ccr(), .dbg_sr(c_dbg_sr), .dbg_irq(c_dbg_irq), .dbg_ret(c_dbg_ret), .dbg_perf(c_dbg_perf),
 	.dbg_hlt(c_dbg_hlt), .dbg_hlt_a(c_dbg_hlt_a), .dbg_hlt_sp(c_dbg_hlt_sp), .dbg_hlt_fa(c_dbg_hlt_fa), .dbg_hlt_ss(c_dbg_hlt_ss),
 
 	.mem_req(mem_req),

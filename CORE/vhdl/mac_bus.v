@@ -148,7 +148,8 @@ module mac_bus
 	output     [31:0] dbg_mmu_dtt0,
 	output     [31:0] dbg_mmu_dtt1,
 	output            dbg_ret,       // (ret-ring, 2026-12-23) an instruction retired this clk_cpu clock, its PC
-	output     [31:0] dbg_ret_pc
+	output     [31:0] dbg_ret_pc,
+	output     [15:0] dbg_perf       // (perf, 2026-12-27) the performance counters' events, clk_cpu (ap040_island dbg_perf)
 );
 
 // ---------------------------------------------------------------- island
@@ -239,7 +240,7 @@ ap040_island #(
 	.vbr_out(f_vbr),
 	.dbg_pc(dbg_pc),
 	.dbg_halted(dbg_halted),
-	.dbg_sr(dbg_sr), .dbg_irq(dbg_irq), .dbg_ret(dbg_ret), .dbg_ret_pc(dbg_ret_pc),
+	.dbg_sr(dbg_sr), .dbg_irq(dbg_irq), .dbg_ret(dbg_ret), .dbg_ret_pc(dbg_ret_pc), .dbg_perf(dbg_perf),
 	.dbg_hlt(dbg_hlt), .dbg_hlt_a(dbg_hlt_a), .dbg_hlt_sp(dbg_hlt_sp),
 	.dbg_hlt_fa(dbg_hlt_fa), .dbg_hlt_ss(dbg_hlt_ss), .dbg_mmu_urp(dbg_mmu_urp), .dbg_mmu_srp(dbg_mmu_srp),   // (hlt-dbg2)
 	.dbg_mmu_tc(dbg_mmu_tc), .dbg_mmu_dtt0(dbg_mmu_dtt0), .dbg_mmu_dtt1(dbg_mmu_dtt1),

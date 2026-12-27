@@ -132,6 +132,14 @@ module ap040_pipe_core
 	output [31:0] dbg_hlt_fa,   // (hlt-dbg2) the exception in progress: address, SSW word
 	output [31:0] dbg_hlt_ss,
 	output        dbg_ret,      // MegaMac 2026-12-23 (ret-ring): one clock per RETIRED instruction - the clock it leaves EX; its PC is dbg_ex_pc then
+	// MegaMac 2026-12-27 (perf): the pipeline's events for the performance counters (trace window 4;
+	// one bit = one count in that clock): 0 a clock (ce), 1 an instruction retired, 2 a micro-op
+	// committed, 3 WB holds a store (the FIFO full / a synchronous store waiting), 4 EA-fetch waits
+	// for a read, 5 the pipe is EMPTY (no word for ID, nothing in EA-calc/EA-fetch/EX: a fetch miss
+	// or a redirect's refill), 6 a back-end redirect (EX, EA-fetch, EA-calc, the SMC refetch = a
+	// flush), 7 ID's guessed-taken redirect, 8 a conditional branch resolved. Bits 9..15 are the
+	// wrapper's (fetch/data requests and misses, the L2, the table walks)
+	output  [8:0] dbg_perf,
 
 	// memory port (BUS = 1): the reference core's mem_* contract
 	output        mem_req,
@@ -315,6 +323,7 @@ wire        id_g_v, smc_hit, wb_smc;
 // (BP) the head words' direction counters and the resolution
 wire  [1:0] q_bc0, q_bc1; wire q_bv0, q_bv1; wire [7:0] q_bh0, q_bh1;
 wire        bp_res_v, bp_res_taken;
+wire        eaf_memwait;   // (perf)
 wire        id_valid;  id_t id_o;
 wire        eac_valid; eac_t eac_o;
 wire        eaf_valid; ex_t eaf_o;
@@ -1042,7 +1051,7 @@ ap040_ea_fetch #(.STFWD(BUS ? 0 : 1), .CAS2_DC_ORDER_020(CAS2_DC_ORDER_020), .HA
 	.ex_u1_v(fw_u1_v), .ex_u1_r(fw_u1_r), .ex_u1_val(fw_u1_val),   // Megamiga 2026-10-17: EX's u1
 	.ex_ccr_v(fw_ccr_v), .ex_ccr(fw_ccr),
 	.rd_req(d_rd_req), .rd_addr(d_rd_addr), .rd_size(d_rd_size), .rd_fc(d_rd_fc), .rd_lk(d_rd_lk),
-	.rd_ack(d_rd_ack), .rd_data_raw(d_rd_data),
+	.rd_ack(d_rd_ack), .rd_data_raw(d_rd_data), .dbg_memwait(eaf_memwait),
 	.rd_line(d_rd_line), .rd_dline(d_rd_dline), .m16_line(m16_line_w), .m16_st_busy(m16_st_busy),   // MegaMac (move16line)
 	.rd_fast_now(d_rd_fast_now), .rd_data_c(d_rd_data_c), .ld_wait(ld_wait), .ldx_busy(ldx_busy),
 	.rd_err(d_rd_err), .rd_atc(d_rd_atc), .rd_ma(d_rd_ma), .bus_wdata(mem_wdata),
@@ -1160,5 +1169,14 @@ assign dbg_ex_valid  = exe_valid; assign dbg_ex_pc  = exe_o.pc;
 assign dbg_wb_valid  = wb_valid;  assign dbg_wb_pc  = wb_pc;
 assign dbg_irq = {eaf_dbg_irq, eaf_valid, exe_valid, sb_busy, irq_held};   // (irq-dbg)
 assign dbg_ret = ce && retire && exe_o.last;                                // (ret-ring)
+// (perf) the pipeline's events: see the port. REGISTERED here: several are the latest signals of
+// the clock (retire and wb_hold through the bus unit, flush_id through EX's branch resolution) and
+// the counters sit far away in mac_trace - unregistered, the first build placed at -5.5 ns
+wire   pf_empty = !q_v0 && !id_valid && !eac_valid && !eaf_valid && !exe_valid;
+reg  [8:0] dbg_perf_q = 9'd0;
+always @(posedge clk)
+	dbg_perf_q <= {ce && bp_res_v, ce && id_redirect_valid, ce && flush_id, ce && pf_empty,
+	               ce && eaf_memwait, ce && wb_hold, ce && commit && !wb_hold, dbg_ret, ce};
+assign dbg_perf = dbg_perf_q;
 
 endmodule

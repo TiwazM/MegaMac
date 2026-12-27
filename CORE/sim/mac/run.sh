@@ -11,6 +11,7 @@ for tb in tb_rtc tb_adb tb_esp tb_scsi tb_dafb tb_vexp tb_scc tb_asc tb_pram tb_
     nvc --std=2008 --work=work:"$W"/work -e $tb
     nvc --std=2008 --work=work:"$W"/work -r --stop-time=$st $tb 2>&1 | grep -E 'PASS|FAIL' | sed 's/^.*Report //'
 done
+./run_perf.sh      # (perf, 2026-12-27) mac_trace's performance counters
 # the random stress of the VRAM chain (2026-12-08): the expander at 1 bit with the blitter's busy bursts, and 8 bit
 for cfg in "-gG_SEED=1 -gG_DEPTH=01" "-gG_SEED=2 -gG_DEPTH=00"; do
     nvc --std=2008 --work=work:"$W"/work -e tb_vstress -gG_ITER=4000 $cfg

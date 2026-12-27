@@ -226,6 +226,8 @@ module ap040_island
 	output     [31:0] dbg_mmu_dtt1,
 	output            dbg_ret,       // MegaMac 2026-12-23 (ret-ring): an instruction retired this clock (clk_cpu), its PC
 	output     [31:0] dbg_ret_pc,
+	output     [15:0] dbg_perf,      // MegaMac 2026-12-27 (perf): the performance counters' events (clk_cpu; the compat's
+	                                 // bits with 13 = an L2 lookup judged, 14 = it hit)
 	output reg        cache_maint
 );
 
@@ -479,6 +481,12 @@ function [31:0] gray2bin32(input [31:0] g);
 endfunction
 assign l2_hits = gray2bin32(l2h_s1);
 always @(posedge clk_cpu) if (L2 != 0 && l2_look && l2_done && l2_hit) l2h_cnt <= l2h_cnt + 1'b1;
+// (perf, 2026-12-27) the counters' events: the compat's (registered there), with the L2's lookups
+// and hits in 13/14 - registered here too (l2_hit is combinational on the RAM's outputs since lat2)
+wire [15:0] c_dbgperf;
+reg   [1:0] pf_l2_q = 2'd0;
+always @(posedge clk_cpu) pf_l2_q <= {(L2 != 0) && l2_look && l2_done && l2_hit, (L2 != 0) && l2_look && l2_done};
+assign dbg_perf = {c_dbgperf[15], pf_l2_q, c_dbgperf[12:0]};
 always @(posedge clk) begin
 	l2h_s0 <= l2h_gray;
 	l2h_s1 <= l2h_s0;
@@ -927,7 +935,7 @@ ap040_pipe_tg68k_compat #(
 	.debug_busy(),
 	.debug_fault(),
 	.debug_halted(dbg_halted),
-	.debug_status(c_dbgs), .dbg_ret(dbg_ret), .dbg_ret_pc(dbg_ret_pc),
+	.debug_status(c_dbgs), .dbg_ret(dbg_ret), .dbg_ret_pc(dbg_ret_pc), .dbg_perf(c_dbgperf),
 	.debug_status2(c_dbgs2), .debug_mmu(c_dbgm),   // (hlt-dbg2)
 
 	.m_req(m_req),

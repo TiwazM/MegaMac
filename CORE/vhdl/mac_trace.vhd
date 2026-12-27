@@ -89,6 +89,8 @@ entity mac_trace is
       irq_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- the interrupt-entry terms (word 38), fetched with the PC
       ret_i          : in  std_logic := '0';                                  -- (ret-ring, 2026-12-23) clk_cpu domain: an instruction retired
       ret_pc_i       : in  std_logic_vector(31 downto 0) := (others => '0');  -- this clock, its PC: window 3 = the ring of the last 2048 retired PCs
+      perf_i         : in  std_logic_vector(15 downto 0) := (others => '0');  -- (perf, 2026-12-27) clk_cpu domain: the performance counters' events,
+                                                                              -- one 48-bit counter a bit (ap040_pipe_core.v / compat dbg_perf); window 4
       hlt_i          : in  std_logic_vector(15 downto 0) := (others => '0');  -- (hlt-dbg, 2026-12-26) clk_cpu domain, static once the core halted:
       hlt_a_i        : in  std_logic_vector(31 downto 0) := (others => '0');  -- why (word 40), the faulting address (41 hi, 42 lo), the frame's SP
       hlt_sp_i       : in  std_logic_vector(31 downto 0) := (others => '0');  -- (43 hi, 44 lo); fetched with the PC
@@ -160,6 +162,19 @@ architecture synthesis of mac_trace is
    signal frozen_d   : std_logic := '0';
    signal s_pc       : std_logic_vector(31 downto 0) := (others => '0');   -- the PC at the freeze (MegaMac 2026-10-27: the profiler's sample; pc_last itself never settles for cdc_stable)
    signal dbg_q      : std_logic_vector(15 downto 0) := (others => '0');
+   -- (perf) sixteen 48-bit event counters at the CPU clock, free-running; a QNICE write into window 4
+   -- snapshots them (perf_t toggle -> cpu clock), the snapshot crosses to the QNICE clock, words 0..47
+   -- of window 4 = counter n at words 3n (bits 47..32), 3n+1, 3n+2
+   type perf_arr_t is array (0 to 15) of unsigned(47 downto 0);
+   signal perf_cnt   : perf_arr_t := (others => (others => '0'));
+   signal perf_r     : std_logic_vector(15 downto 0) := (others => '0');   -- the events registered once more (the routing distance)
+   signal perf_snap  : std_logic_vector(16 * 48 - 1 downto 0) := (others => '0');
+   type perf_words_t is array (0 to 63) of std_logic_vector(15 downto 0);
+   signal perf_words : perf_words_t;                        -- the snapshot as window words (48..63 = 0)
+   signal perf_w     : std_logic_vector(15 downto 0) := (others => '0');   -- registered on the QNICE clock, as q_win
+   signal perf_t_q   : std_logic := '0';                   -- QNICE clock: the snapshot request toggle
+   signal perf_t_s   : std_logic_vector(1 downto 0) := "00";   -- synchronised into the CPU clock
+   signal perf_t_d   : std_logic := '0';
    signal status_c   : std_logic_vector(59 * 16 - 1 downto 0);   -- (sonic-dmalat: 37 words; irq-dbg: 39; ret-ring: 40; hlt-dbg: 45; hlt-dbg2: 59)
    attribute async_reg : string;
    -- (ret-ring, 2026-12-23) the retired-PC ring, written in the CPU clock domain: one entry per retired
@@ -486,8 +501,28 @@ begin
          if frz_s(1) = '1' and frz_d = '0' then
             s_rwp <= std_logic_vector(rp_wp);
          end if;
+         -- (perf) the counters and their snapshot (the events arrive registered at their sources; one
+         -- more stage here pays for the distance from the island before the 48-bit increments)
+         perf_r <= perf_i;
+         for i in 0 to 15 loop
+            if perf_r(i) = '1' then
+               perf_cnt(i) <= perf_cnt(i) + 1;
+            end if;
+         end loop;
+         perf_t_s <= perf_t_s(0) & perf_t_q;
+         perf_t_d <= perf_t_s(1);
+         if perf_t_s(1) /= perf_t_d then
+            for i in 0 to 15 loop
+               perf_snap((15 - i) * 48 + 47 downto (15 - i) * 48) <= std_logic_vector(perf_cnt(i));   -- counter 0 at the top = word 0
+            end loop;
+         end if;
       end if;
    end process p_ret;
+
+   -- (the snapshot register is read by the QNICE side directly: it changes only at the request, which
+   -- the firmware sends ~10 us before its reads, and CORE.xdc bounds the cpu_clk -> qnice_clk paths
+   -- (set_max_delay 20 ns) - the pattern of the island's channels, data registered long before it is
+   -- looked at; a cdc_stable of 768 bits was three register copies more, 2.3k flops, for nothing)
 
    i_retring : entity work.dualport_2clk_ram
       generic map (
@@ -580,6 +615,10 @@ begin
                end case;
             end if;
          end if;
+         perf_w <= perf_words(to_integer(unsigned(qnice_addr_i(5 downto 0))));   -- (perf) window 4's word
+         if qnice_addr_i(27 downto 12) = x"0004" and qnice_ce_i = '1' and qnice_we_i = '1' then
+            perf_t_q <= not perf_t_q;                          -- (perf) any write into window 4: snapshot the counters
+         end if;
          if qnice_rst_i = '1' then
             frozen_q <= '0';
             filt_q   <= (others => '0');
@@ -588,11 +627,25 @@ begin
       end if;
    end process p_qnice;
 
+   -- (perf) window 4, words 0..47: the snapshot, counter n's bits 47..32 at word 3n (the QNICE side
+   -- reads a stable copy: the snapshot changes only at its request, ~10 us before the read). The word
+   -- is picked from an ARRAY of 64 words and registered on the falling edge like q_win: a variable
+   -- part-select of the 768-bit vector straight into QNICE's falling-edge read was a 6-level shifter
+   -- in a half-period budget - the first build placed at -5.56 ns on it (hard rule 4)
+   g_perf_words : for i in 0 to 63 generate
+      g_perf_word : if i < 48 generate
+         perf_words(i) <= perf_snap(16 * 48 - 1 - i * 16 downto 16 * 48 - 16 - i * 16);
+      else generate
+         perf_words(i) <= (others => '0');
+      end generate g_perf_word;
+   end generate g_perf_words;
+
    qnice_data_o <= ram_q when qnice_addr_i(27 downto 12) = x"0000" else
                    pcram_q(31 downto 16) when qnice_addr_i(27 downto 12) = x"0002" and qnice_addr_i(0) = '0' else
                    pcram_q(15 downto 0)  when qnice_addr_i(27 downto 12) = x"0002" else
                    rp_q(31 downto 16)    when qnice_addr_i(27 downto 12) = x"0003" and qnice_addr_i(0) = '0' else   -- (ret-ring)
                    rp_q(15 downto 0)     when qnice_addr_i(27 downto 12) = x"0003" else
+                   perf_w                when qnice_addr_i(27 downto 12) = x"0004" else   -- (perf)
                    q_win;
 
 end architecture synthesis;

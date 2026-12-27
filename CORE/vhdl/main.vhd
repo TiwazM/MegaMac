@@ -178,6 +178,7 @@ entity main is
       dbg_cpu_irq_o           : out std_logic_vector(15 downto 0);  -- and the interrupt-entry terms (trace words 37, 38)
       dbg_cpu_ret_o           : out std_logic;                      -- (ret-ring, 2026-12-23) clk_cpu domain: an instruction retired
       dbg_cpu_ret_pc_o        : out std_logic_vector(31 downto 0);  -- this clock, its PC (the trace's retired-PC ring)
+      dbg_cpu_perf_o          : out std_logic_vector(15 downto 0);  -- (perf, 2026-12-27) clk_cpu domain: the performance counters' events (mac_trace window 4)
       dbg_cpu_hlt_o           : out std_logic_vector(15 downto 0);  -- (hlt-dbg, 2026-12-26) clk_cpu domain: why the core halted,
       dbg_cpu_hlt_a_o         : out std_logic_vector(31 downto 0);  -- the faulting address and the frame's SP (trace words 40..44)
       dbg_cpu_hlt_sp_o        : out std_logic_vector(31 downto 0);
@@ -341,6 +342,7 @@ architecture synthesis of main is
          dbg_sr       : out std_logic_vector(15 downto 0);
          dbg_ret      : out std_logic;
          dbg_ret_pc   : out std_logic_vector(31 downto 0);
+         dbg_perf     : out std_logic_vector(15 downto 0);
          dbg_irq      : out std_logic_vector(15 downto 0);
          dbg_hlt      : out std_logic_vector(15 downto 0);
          dbg_hlt_a    : out std_logic_vector(31 downto 0);
@@ -541,6 +543,7 @@ begin
          dbg_irq      => dbg_cpu_irq_o,
          dbg_ret      => dbg_cpu_ret_o,
          dbg_ret_pc   => dbg_cpu_ret_pc_o,
+         dbg_perf     => dbg_cpu_perf_o,
          dbg_hlt      => dbg_cpu_hlt_o,
          dbg_hlt_a    => dbg_cpu_hlt_a_o,
          dbg_hlt_sp   => dbg_cpu_hlt_sp_o,

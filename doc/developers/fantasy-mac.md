@@ -10001,3 +10001,116 @@ Finder renames the selected icon (snapshot mode saved the image).
 The cheap cross-check still open: Mac OS 8.1 + VM 128 MB + Photoshop 3.0.5 at 100000 K in
 QEMU's q800 (`~/Downloads/M68kMac/Adobe Photoshop Deluxe.toast`, the quake-test image) - the
 same hang there = the software; a working Photoshop there = the core.
+
+### 2026-12-27: performance counters on the board (perf)
+
+Steve asked whether the CPU and memory side had ever been measured - misses, things taking too many
+clocks. They had, three ways (the trace's counters of what leaves the L1s, the bench windows clock by
+clock, the Quake replay on the RTL), but two things never: the L1 hit and miss rates of REAL software,
+and where a running Mac's clocks go (no stall accounting on the board - the PC sampler says which
+code, not why). So: sixteen 48-bit event counters, read over the serial monitor.
+
+**The island exports an event vector** (`dbg_perf[15:0]`, clk_cpu, one bit = one count that clock):
+`ap040_pipe_core.v` bits 0..8 - a clock (ce), an instruction retired (the ret-ring's `dbg_ret`), a
+micro-op committed (`commit && !wb_hold` = EX productive), WB holding a store (`wb_hold`: the FIFO
+full or a synchronous store waiting), EA-fetch waiting for a read (new `dbg_memwait` = `rd_pend ||
+rq1_v`, `ap040_ea_fetch.v`), the pipe EMPTY (`!q_v0` and nothing in EA-calc/EA-fetch/EX: a fetch
+miss or a redirect's refill), a back-end redirect (`flush_id` = EX, EA-fetch, EA-calc, the SMC
+refetch: a flush), ID's guessed-taken redirect, a conditional branch resolved (`bp_res_v`); the
+compat's bits 9..12 and 15 - an instruction fetch served (`ifp_hit`, the fast path's ANSWER clock,
+or the slow path's `mm_ack && mm_instr`), an instruction line fill started (`fill_req` rising with
+`mm_instr`: the slow-path request is level-held until its ack, so its kind is valid in the fill's
+first clock), a data access served (`dfp_hit` or `mm_ack && !mm_instr` - a store's ack counts once),
+a data line fill started (write-allocate too), a table walk started (`mm_walk` rising); the island's
+13/14 - an L2 lookup judged (`l2_look && l2_done`, one clock per lookup since `l2_look` clears
+there) and a hit. Threaded island -> `mac_bus.v` -> `main.vhd` `dbg_cpu_perf_o` -> `mega65.vhd` ->
+`mac_trace.vhd perf_i`, like the ret-ring's pulse.
+
+**mac_trace counts them at the CPU clock** (`perf_cnt`, 16 x 48 bits, free-running from power-up:
+the tool takes differences; 48 bits never wrap - 32 would have, retired instructions at ~22 M/s wrap
+in 195 s). A QNICE write into the trace's **window 4** toggles a request (`perf_t_q`, synchronised
+into the CPU clock) that copies all sixteen into `perf_snap` in one clock; the snapshot crosses to the
+QNICE clock through `cdc_stable` (it changes only on request, the firmware reads ~10 us later) and
+window 4's words 0..47 are counter n at words 3n (bits 47..32), 3n+1, 3n+2. Windows 0..3 were taken
+(the ring, the status words - 59 of 64 used - the PC ring, the retired ring). ~800 counter flops +
+the snapshot + the CDC's three copies, off every critical path (one flop load per event net).
+Bench `CORE/sim/mac/tb_perf.vhd` + `run_perf.sh` (in run.sh): known patterns for 70000 clocks
+(past 65536, so word 1 carries a bit), the snapshot, the values, the word order, a second snapshot.
+
+**The firmware's `u`** prints `PERF ` + the 16 values as 12 hex digits each. The fixed ROM has 2
+words left, so no new CMP/RBRA there: the serial dispatcher's fall-through for an UNKNOWN letter
+(`RBRA _HCIO_RET` after the 'n' compare) now goes to `_HCIO_RC` = bank 3's `B3_RC_CMD` with R9 the
+letter, which gained `'u' -> _RC_PERF` (write window 4 word 0, 64 loop turns, puts/puthex x 48)
+and an EXPLICIT 'b' compare: its k/c/b path took any other letter as 'b' and would have written a
+stray byte into the mouse button word - now any unknown letter returns. Bank 3 2614 -> 2675 words,
+the fixed ROM 32766 as before. `CORE/tools/perfstat.py`: two snapshots (Enter between them, or `-i
+seconds`), the difference with the derived figures - CPI/IPC, the clock breakdown (EX busy, store
+hold, read wait, pipe empty, other; the stall terms can overlap), fetch and data miss rates, the L2's
+hit rate and SDRAM misses, redirects/ID redirects/Bcc/walks per 1000 instructions, everything per
+second (45.4 MHz). `--one` = the raw counters, `--raw` both snapshots.
+
+Elab OK, tb_vinv PASS with the new ports, tb_perf PASS. **The first two builds placed at -5.56 ns**
+(incremental from M9-hltdbg2-R6 at 70 % reuse, AND a fresh placement with REF_REUSE: the same figure
+twice = a logic path, not congestion): window 4's read was a VARIABLE PART-SELECT of the 768-bit
+snapshot (`perf_q(767 - v_w * 16 downto ...)`), which Vivado builds as a six-level 768-bit shifter,
+straight into QNICE's falling-edge read with its half-period budget (hard rule 4: 10 ns). Now the
+snapshot is an ARRAY of 64 words and the word is registered on the falling edge from it, as `q_win`
+is (a 64:1 mux of 16 bits, two LUT levels). Rule: a QNICE read path never takes a variable
+part-select; pick from an array and register on the falling edge. tb_perf passes unchanged. **The
+third build still placed at -5.54 ns, TNS -7082 -> -207:** the read mux was most of it, the rest the
+EVENT BITS - the fast paths' hits, `mm_ack`, the L2's `l2_hit` (combinational on the RAM outputs
+since lat2), retire/wb_hold through the bus unit, `flush_id` through EX's resolution are the latest
+signals of the CPU clock, and they went unregistered across the whole hierarchy into mac_trace's
+48-bit adders. Now every producer registers its bits (`dbg_perf_q` in the core, `pf_q` in the
+compat, `pf_l2_q` in the island) and mac_trace registers the vector once more (`perf_r`) before the
+increments; a count arrives two clocks late, which no difference notices. Rule: a debug export of a
+verdict is registered where it is made - the ret-ring's single `dbg_ret` got away with it, sixteen
+did not. tb_perf and tb_vinv pass. **The fourth placement estimate was IDENTICAL (-5.540 / -206.564)**,
+so the events were never on the path; a second Vivado opened the placed checkpoint
+(`report_timing` on `mega65_r6_physopt.dcp`, `CORE/sim/mac/work/perf/paths.tcl`, 3 minutes) and
+named it: `perf_t_q_reg` (QNICE clock, falling edge) -> `perf_t_s_reg[0]` (cpu_clk), requirement
+0.044 ns = the two clocks' worst-case edge alignment, slack -5.648 - the snapshot request toggle is
+the design's FIRST fabric path between cpu_clk and qnice_clk and nothing constrained it (common.xdc's
+cdc_stable bound queries `get_generated_clocks` before CORE.xdc creates cpu_clk, so the 768-bit
+snapshot's cdc_stable was uncovered too). CORE.xdc: `set_max_delay -datapath_only 20` for the
+cpu_clk <-> qnice_clk pair, both directions, as the cpu_clk <-> main_clk pair. The island's -2.6 ns
+paths behind it were the incremental placer disturbed by a path it could never fix. Lesson for next
+time: when a placement fails by the same odd figure twice, read the path from the placed checkpoint
+before guessing (two builds were spent on guesses). With the constraint the incremental placement from
+M9-hltdbg2-R6 still estimated -1.53 ns at 75 % reuse (the ~5k new flops disturbed it; its route swung
+between +0.25 and -3.0 and was killed), so the snapshot lost its 768-bit cdc_stable (the QNICE side
+reads the snapshot register directly: it changes only at the request, 10 us before the reads, and the
+clock pair is bounded now - 2.3k flops less) and **M9-perf-R6 was placed FRESH with REF_REUSE from
+M9-hltdbg2-R6 in the second worktree (~/megamac-wt5, main's diff applied): WNS +0.024, WHS +0.043, the
+RWDS hold 0.247, 89.4k LUTs, 259.5 BRAM, the usual four Synth 8-4767; saved with fw/.**
+
+**On the board (2026-12-27, Steve's go): boots to the Finder, `u` answers, perfstat.py end to end = the
+REF.** The first readings (Mac OS 8.1; the clock counter gives 45.40 MHz over every interval, so counter 0
+and the interval arithmetic are right; two 10 s idle samples were identical to the fourth digit):
+
+| 10-20 s samples | ROM boot (caches off) | Finder idle, VM on | Finder idle, VM off | Quake demo1 |
+|---|---|---|---|---|
+| instructions/s | 3.1 M | 9.6 M | 5.9 M | 20.4 M |
+| CPI | 14.8 | 4.7 | 7.7 | 2.23 |
+| EX busy / store hold / read wait / pipe empty | 10/14/78/0 % | 23/3/37/22 % | 15/1/29/33 % | 47/4/40/1 % |
+| instruction fetches filling a line | 0 | 8.1 % | 17.5 % (1.3 M/s) | 0.3 % (65k/s) |
+| data accesses filling a line | 0 | 9.0 % | 13.1 % | 4.0 % (385k/s) |
+| L2 hit / SDRAM misses a second | - | 94.6 % / 65k | 99.6 % / 5.8k | 65.3 % / 156k |
+| per 1000 instructions: redirects / ID redirects / Bcc / walks | 2/0/177/0 | 63/89/200/4.6 | 89/146/136/0.25 | 17.5/43/87/0.15 |
+
+What they say. (1) **Quake's code fits the I-cache** (one fill per 300 instructions) and its time is the
+data side: 385k line fills a second, 156k of them to the SDRAM; at ~30 CPU clocks an SDRAM miss and ~12 an
+L2 hit that is ~16 % of the clocks, so most of the 40 % "read wait" is the L1 hit latency itself (every
+load is outstanding two or more clocks; `memwait` counts hits too). 1.05 micro-ops an instruction. The
+L2's 65 % under Quake (512 KB) is the level the next memory work has to move: Quake's working set (the
+BSP, the surface cache, the frame) is bigger than the L2. (2) **The idle Finder STREAMS its code**: 17.5 %
+of fetches fill a line = one fill every 4.6 instructions = one per 16-byte line, i.e. almost no reuse in
+the 16 KB I-cache, all of it from the L2 (99.6 %). Quake's 0.3 % proves the counter is not inflated. Either
+the idle loop's footprint (WaitNextEvent through the Process Manager, the Finder's idle, SystemTask
+through every driver, the floppy extension's SCSI poll) exceeds 16 KB, or something invalidates the
+I-cache every pass (an `_HWPriv`/CINVA in the loop - candidates: a Process Manager switch, an extension).
+Idle costs nothing, but the same shape under an application would; `pcprof` (firmware `h`) during idle
+names the loop, and a counter for CINV/CPUSH executions would settle it. OPEN. (3) The redirect counts
+(89 back-end, 146 at ID per 1000 idle instructions) fit Mac OS's A-trap dispatch: an exception and an RTE
+per trap, `jmp (a0)` dispatches - every one a redirect. (4) VM on costs idle 4.6 walks per 1000
+instructions (0.25 with it off); under Quake 0.15.

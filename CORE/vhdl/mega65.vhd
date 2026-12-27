@@ -560,6 +560,7 @@ signal main_cpu_sr            : std_logic_vector(15 downto 0);   -- (irq-dbg) cl
 signal main_cpu_irq           : std_logic_vector(15 downto 0);
 signal main_cpu_ret           : std_logic;                       -- (ret-ring) clk_cpu domain
 signal main_cpu_ret_pc        : std_logic_vector(31 downto 0);
+signal main_cpu_perf          : std_logic_vector(15 downto 0);   -- (perf, 2026-12-27) clk_cpu domain
 signal main_cpu_halted        : std_logic;                       -- clk_cpu domain
 signal main_cpu_hlt           : std_logic_vector(15 downto 0);   -- (hlt-dbg, 2026-12-26) clk_cpu domain: why the core halted,
 signal main_cpu_hlt_a         : std_logic_vector(31 downto 0);   -- the faulting address, the frame's SP
@@ -1012,6 +1013,7 @@ begin
          dbg_cpu_irq_o        => main_cpu_irq,
          dbg_cpu_ret_o        => main_cpu_ret,
          dbg_cpu_ret_pc_o     => main_cpu_ret_pc,
+         dbg_cpu_perf_o       => main_cpu_perf,
          dbg_cpu_halted_o     => main_cpu_halted,
          dbg_cpu_hlt_o        => main_cpu_hlt,
          dbg_cpu_hlt_a_o      => main_cpu_hlt_a,
@@ -1107,6 +1109,7 @@ begin
          irq_i          => main_cpu_irq,
          ret_i          => main_cpu_ret,
          ret_pc_i       => main_cpu_ret_pc,
+         perf_i         => main_cpu_perf,
          hlt_i          => main_cpu_hlt,
          hlt_a_i        => main_cpu_hlt_a,
          hlt_sp_i       => main_cpu_hlt_sp,

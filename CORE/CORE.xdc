@@ -217,6 +217,13 @@ set_false_path -to   [get_ports {eth_txd_o[*] eth_txen_o eth_mdc_o eth_mdio_io e
 create_generated_clock -name cpu_clk [get_pins CORE/clk_gen/i_clk_main/CLKOUT2]
 set_max_delay -datapath_only -from [get_clocks cpu_clk] -to [get_clocks main_clk] 20.000
 set_max_delay -datapath_only -from [get_clocks main_clk] -to [get_clocks cpu_clk] 20.000
+## MegaMac perf (2026-12-27): mac_trace's performance counters are the first fabric paths between
+## cpu_clk and qnice_clk - the snapshot request toggle (qnice -> cpu, a 2-FF synchronizer) and the
+## snapshot itself (cpu -> qnice through cdc_stable; its register changes only on request, ~10 us
+## before the read). common.xdc's cdc_stable bound queries get_generated_clocks before this file
+## creates cpu_clk, so it does not cover them. Bounded skew, as the cpu_clk <-> main_clk pair above.
+set_max_delay -datapath_only -from [get_clocks cpu_clk] -to [get_clocks qnice_clk] 20.000
+set_max_delay -datapath_only -from [get_clocks qnice_clk] -to [get_clocks cpu_clk] 20.000
 
 ## M2M-UPSTREAM sd-host (Megamiga 2026-10-14): the native 4-bit SD bus needs pull-ups on CMD and
 ## DAT0..DAT3 of both slots (the lines float between transfers; in SPI mode they are harmless).

@@ -1551,6 +1551,7 @@ OSM_SEL_PRE     XOR     R8, R8
 ; The serial commands (the MEGA65's USB serial port, 115200 8N1; CORE/tools/tracedump.py):
 ;   t  dump the trace ring (TRACE_DUMP)      r  reset the Macintosh (the core)
 ;   q  the retired-PC ring (B3_RETRING, ret-ring 2026-12-23): the last 2048 instructions
+;   u  the performance counters (perf, 2026-12-27; B3_RC_CMD): "PERF" + 16 x 12 hex digits
 ;   a  record every bus cycle (the default)  v  record only $F9xxxxxx (the video board)
 ;   i  record only $50xxxxxx (the I/O slice) m  record only $00xxxxxx-$03xxxxxx (RAM)
 ;   V  record only $F980xxxx (the DAFB registers, no VRAM)
@@ -1654,7 +1655,8 @@ HANDLE_CORE_IO  INCRB
                 RBRA    _HCIO_RC, Z             ; the digits and the path from the serial port itself
                 CMP     0x006E, R1
                 RBRA    _HCIO_RC, Z
-                RBRA    _HCIO_RET, 1
+                RBRA    _HCIO_RC, 1             ; (perf, 2026-12-27) every other letter: bank 3's RC_CMD ('u' the
+                                                ; counters; it ignores letters it does not know - the fixed ROM is full)
 _HCIO_RC        MOVE    R8, @--SP
                 MOVE    R9, @--SP
                 MOVE    R1, R9
@@ -6354,6 +6356,11 @@ _BRL_RET        DECRB
 ;            unit u (0 Disk, 1 CD, 2 Floppy), as the start-up mounts (DISK_AUTO):
 ;            the line shows the name; prints "MOUNT OK" or "MOUNT ERR"
 ;   n uuuu   eject unit u (1 the CD, 2 the floppy): "EJECT OK" / "EJECT ERR"
+;   u        (perf, 2026-12-27) the island's performance counters: a write into the
+;            trace's window 4 snapshots the sixteen 48-bit counters, then "PERF " and
+;            the 16 values as 12 hex digits each, space-separated, one line
+;            (CORE/tools/perfstat.py reads two and prints the difference)
+; Any other letter: nothing (the fixed ROM's dispatcher sends every unknown letter here).
 ; In: R9 = the letter, R8 = the word (k, c, b, K); N and n read their digits and
 ; the path from the serial port themselves (SER_HEX4, SER_CHAR: ~10 ms per
 ; character at most). Every register preserved (HANDLE_CORE_IO's contract).
@@ -6374,6 +6381,8 @@ B3_RC_CMD       INCRB
                 RBRA    _RC_EJECT, Z
                 CMP     0x004C, R1              ; 'L'
                 RBRA    _RC_LOAD, Z
+                CMP     0x0075, R1              ; 'u': the performance counters (perf)
+                RBRA    _RC_PERF, Z
                 MOVE    M2M$RAMROM_DEV, R5      ; k, c, b: the device's word 0, 1, 2
                 MOVE    MAC_DEV_RC, @R5
                 MOVE    M2M$RAMROM_4KWIN, R5
@@ -6384,8 +6393,37 @@ B3_RC_CMD       INCRB
                 ADD     1, R5
                 CMP     0x0063, R1              ; 'c'
                 RBRA    _RC_PUT, Z
-                ADD     1, R5                   ; 'b'
+                ADD     1, R5
+                CMP     0x0062, R1              ; 'b'
+                RBRA    _RC_PUT, Z
+                RBRA    _RC_RET, 1              ; any other letter: nothing (perf: the dispatcher's fall-through)
 _RC_PUT         MOVE    R0, @R5
+                RBRA    _RC_RET, 1
+
+                ; 'u' (perf): snapshot and print the sixteen 48-bit counters of mac_trace's window 4
+_RC_PERF        MOVE    M2M$RAMROM_DEV, R5
+                MOVE    MAC_DEV_TRACE, @R5
+                MOVE    M2M$RAMROM_4KWIN, R5
+                MOVE    4, @R5
+                MOVE    M2M$RAMROM_DATA, R6
+                MOVE    0, @R6                  ; any write into the window: the snapshot
+                MOVE    64, R7
+_RC_PW          SUB     1, R7                   ; it crosses to the QNICE clock (~10 us)
+                RBRA    _RC_PW, !Z
+                MOVE    RC_STR_PERF, R8
+                SYSCALL(puts, 1)
+                MOVE    16, R7                  ; 16 counters, 3 words each, high word first
+_RC_PL          MOVE    @R6++, R8
+                SYSCALL(puthex, 1)
+                MOVE    @R6++, R8
+                SYSCALL(puthex, 1)
+                MOVE    @R6++, R8
+                SYSCALL(puthex, 1)
+                MOVE    0x0020, R8
+                SYSCALL(putc, 1)
+                SUB     1, R7
+                RBRA    _RC_PL, !Z
+                SYSCALL(crlf, 1)
                 RBRA    _RC_RET, 1
 _RC_KEYS        MOVE    KEYB_NEWKEYS, R5
                 OR      R0, @R5
@@ -6552,6 +6590,7 @@ RC_STR_EJOK     .ASCII_W "EJECT OK\n"
 RC_STR_EJERR    .ASCII_W "EJECT ERR\n"
 RC_STR_LOAD     .ASCII_W "LOAD st cnt acc fwd err: "
 RC_STR_LERR     .ASCII_W "LOAD ERR\n"
+RC_STR_PERF     .ASCII_W "PERF "
 
 ; SER_CHAR: a character from the serial port within about 10 ms -> R8.
 ; C = 1: OK; C = 0: a timeout. R9..R12 kept. (MegaPPC's)

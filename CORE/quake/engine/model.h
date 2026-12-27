@@ -166,8 +166,33 @@ typedef struct mleaf_s
 	byte		ambient_sound_level[NUM_AMBIENTS];
 } mleaf_t;
 
-// !!! if this is changed, it must be changed in asm_i386.h too !!!
+#if MEGAMAC
+// a float as an int that orders the same way (+0 and -0 the same): "a < b" of two
+// floats is "FloatKey (a) < FloatKey (b)", with no FPU (the collision tests' axial planes)
+static inline int FloatKey (float f)
+{
+	union { float f; int i; } u;
+	int		s;
+
+	u.f = f;
+	s = u.i >> 31;
+	return ((u.i & 0x7fffffff) ^ s) - s;
+}
+
+// a clipping hull's node as the collision tests read it: one 16-byte line, the axial
+// test in integers (key = FloatKey (plane->dist)), the plane only for the others
 typedef struct
+{
+	int			key;
+	mplane_t	*plane;
+	short		children[2];
+	short		type;			// plane->type, 3 = not axial (the dot product)
+	short		pad;
+} fclipnode_t;
+#endif
+
+// !!! if this is changed, it must be changed in asm_i386.h too !!!
+typedef struct hull_s
 {
 	dclipnode_t	*clipnodes;
 	mplane_t	*planes;
@@ -175,7 +200,14 @@ typedef struct
 	int			lastclipnode;
 	vec3_t		clip_mins;
 	vec3_t		clip_maxs;
+#if MEGAMAC
+	fclipnode_t	*fnodes;		// the same nodes for SV_HullPointContents and SV_RecursiveHullCheck
+#endif
 } hull_t;
+
+#if MEGAMAC
+void Mod_MakeFastHull (hull_t *hull, int count);
+#endif
 
 /*
 ==============================================================================

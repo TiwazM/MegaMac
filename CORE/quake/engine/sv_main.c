@@ -1111,6 +1111,9 @@ void SV_SpawnServer (char *server)
 		sv.active = false;
 		return;
 	}
+#if MEGAMAC
+	SV_ClearPointCache ();
+#endif
 	sv.models[1] = sv.worldmodel;
 	
 //

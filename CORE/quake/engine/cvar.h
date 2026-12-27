@@ -61,6 +61,9 @@ typedef struct cvar_s
 	qboolean server;		// notifies players when changed
 	float	value;
 	struct cvar_s *next;
+#if MEGAMAC
+	struct cvar_s *hnext;	// Cvar_FindVar's hash chain
+#endif
 } cvar_t;
 
 void 	Cvar_RegisterVariable (cvar_t *variable);

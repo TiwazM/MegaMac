@@ -386,6 +386,9 @@ static void PR_ExecuteProgram_ (func_t fnum)
 	edict_t	*ed;
 	int		exitdepth;
 	eval_t	*ptr;
+#if MEGAMAC
+	dfunction_t	*xf;
+#endif
 
 	if (!fnum || fnum >= progs->numfunctions)
 	{
@@ -403,6 +406,12 @@ static void PR_ExecuteProgram_ (func_t fnum)
 	exitdepth = pr_depth;
 
 	s = PR_EnterFunction (f);
+#if MEGAMAC
+	// MegaMac: pr_xfunction in a register (it changes only at calls and returns, and a
+	// builtin that runs QuakeC puts it back), and pr_xstatement stored only where it is
+	// read: by PR_EnterFunction (the return point) and by the error reports
+	xf = pr_xfunction;
+#endif
 	
 while (1)
 {
@@ -413,13 +422,20 @@ while (1)
 	b = (eval_t *)&pr_globals[st->b];
 	c = (eval_t *)&pr_globals[st->c];
 	
+#if MEGAMAC
+	if (!--runaway)
+	{
+		pr_xstatement = s;
+		PR_RunError ("runaway loop error");
+	}
+		
+	xf->profile++;
+#else
 	if (!--runaway)
 		PR_RunError ("runaway loop error");
 		
 	pr_xfunction->profile++;
 	pr_xstatement = s;
-#if MEGAMAC
-	wqh_stmts++;
 #endif
 	
 	if (pr_trace)
@@ -584,7 +600,12 @@ while (1)
 		NUM_FOR_EDICT(ed);		// make sure it's in range
 #endif
 		if (ed == (edict_t *)sv.edicts && sv.state == ss_active)
+		{
+#if MEGAMAC
+			pr_xstatement = s;
+#endif
 			PR_RunError ("assignment to world entity");
+		}
 		c->_int = (byte *)((int *)&ed->v + b->_int) - (byte *)sv.edicts;
 		break;
 		
@@ -637,6 +658,9 @@ while (1)
 	case OP_CALL6:
 	case OP_CALL7:
 	case OP_CALL8:
+#if MEGAMAC
+		pr_xstatement = s;
+#endif
 		pr_argc = st->op - OP_CALL0;
 		if (!a->function)
 			PR_RunError ("NULL function");
@@ -657,6 +681,9 @@ while (1)
 		}
 
 		s = PR_EnterFunction (newf);
+#if MEGAMAC
+		xf = pr_xfunction;
+#endif
 		break;
 
 	case OP_DONE:
@@ -668,6 +695,9 @@ while (1)
 		s = PR_LeaveFunction ();
 		if (pr_depth == exitdepth)
 			return;		// all done
+#if MEGAMAC
+		xf = pr_xfunction;
+#endif
 		break;
 		
 	case OP_STATE:
@@ -681,6 +711,9 @@ while (1)
 		break;
 		
 	default:
+#if MEGAMAC
+		pr_xstatement = s;
+#endif
 		PR_RunError ("Bad opcode %i", st->op);
 	}
 }

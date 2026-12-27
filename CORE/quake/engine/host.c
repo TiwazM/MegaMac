@@ -56,6 +56,9 @@ byte		*host_basepal;
 byte		*host_colormap;
 
 cvar_t	host_framerate = {"host_framerate","0"};	// set for slow motion
+#if MEGAMAC
+static qboolean	host_detrand;
+#endif
 cvar_t	host_speeds = {"host_speeds","0"};			// set for running times
 
 cvar_t	sys_ticrate = {"sys_ticrate","0.05"};
@@ -635,6 +638,11 @@ void _Host_Frame (float time)
 		return;			// something bad happened, or the server disconnected
 
 // keep the random time dependent
+#if MEGAMAC
+	// -detrand (tests): a run's random numbers depend on its frames only, so two runs
+	// from one save with +host_framerate give the same game (benches compare saves)
+	if (!host_detrand)
+#endif
 	rand ();
 	
 // decide the simulation time
@@ -878,6 +886,9 @@ void Host_Init (quakeparms_t *parms)
 	Host_InitVCR (parms);
 	COM_Init (parms->basedir);
 	Host_InitLocal ();
+#if MEGAMAC
+	host_detrand = COM_CheckParm ("-detrand") != 0;
+#endif
 	WQP_Init ();
 	W_LoadWadFile ("gfx.wad");
 	Key_Init ();

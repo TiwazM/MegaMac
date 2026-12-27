@@ -81,6 +81,80 @@ void *Mod_Extradata (model_t *mod)
 Mod_PointInLeaf
 ===============
 */
+#if MEGAMAC
+// MegaMac: the leaves of the last points asked (a monster that stands asks for the same
+// eye position at each think: PF_checkclient), cleared with the models; the BSP is fixed,
+// so a hit is the leaf the walk would find. A plane that is exactly an axis (pad[0], set
+// by Mod_LoadPlanes) is tested in integers: its dot product is that coordinate exactly.
+#define PIL_N	64
+static struct { int k[3]; model_t *model; mleaf_t *leaf; } pil_cache[PIL_N];
+
+mleaf_t *Mod_PointInLeaf (vec3_t p, model_t *model)
+{
+	mnode_t		*node;
+	float		d;
+	mplane_t	*plane;
+	union { float f; int i; } u0, u1, u2;
+	unsigned	h;
+	int			k[3];
+
+	if (!model || !model->nodes)
+		Sys_Error ("Mod_PointInLeaf: bad model");
+
+	u0.f = p[0]; u1.f = p[1]; u2.f = p[2];
+	h = ((unsigned)u0.i + (unsigned)u1.i * 3 + (unsigned)u2.i * 5) * 0x9E3779B1u >> 26;
+	if (pil_cache[h].model == model && pil_cache[h].k[0] == u0.i && pil_cache[h].k[1] == u1.i
+		&& pil_cache[h].k[2] == u2.i)
+		return pil_cache[h].leaf;
+	k[0] = FloatKey (p[0]); k[1] = FloatKey (p[1]); k[2] = FloatKey (p[2]);
+
+	node = model->nodes;
+	while (node->contents >= 0)
+	{
+		plane = node->plane;
+		if (plane->pad[0])
+			node = node->children[k[plane->type] <= FloatKey (plane->dist)];
+		else
+		{
+			d = DotProduct (p,plane->normal) - plane->dist;
+			if (d > 0)
+				node = node->children[0];
+			else
+				node = node->children[1];
+		}
+	}
+	pil_cache[h].k[0] = u0.i; pil_cache[h].k[1] = u1.i; pil_cache[h].k[2] = u2.i;
+	pil_cache[h].model = model;
+	pil_cache[h].leaf = (mleaf_t *)node;
+	return (mleaf_t *)node;
+}
+
+/*
+=================
+Mod_MakeFastHull
+
+MegaMac: the hull's nodes for the collision tests (fclipnode_t)
+=================
+*/
+void Mod_MakeFastHull (hull_t *hull, int count)
+{
+	fclipnode_t	*out;
+	dclipnode_t	*in;
+	int			i;
+
+	out = Hunk_AllocName (count * sizeof(*out), loadname);
+	hull->fnodes = out;
+	for (i = 0, in = hull->clipnodes ; i < count ; i++, in++, out++)
+	{
+		out->plane = hull->planes + in->planenum;
+		out->type = out->plane->type < 3 ? out->plane->type : 3;
+		out->key = FloatKey (out->plane->dist);
+		out->children[0] = in->children[0];
+		out->children[1] = in->children[1];
+		out->pad = 0;
+	}
+}
+#else
 mleaf_t *Mod_PointInLeaf (vec3_t p, model_t *model)
 {
 	mnode_t		*node;
@@ -105,6 +179,7 @@ mleaf_t *Mod_PointInLeaf (vec3_t p, model_t *model)
 	
 	return NULL;	// never reached
 }
+#endif
 
 
 /*
@@ -175,6 +250,9 @@ void Mod_ClearAll (void)
 //FIX FOR CACHE_ALLOC ERRORS:
 		if (mod->type == mod_sprite) mod->cache.data = NULL;
 	}
+#if MEGAMAC
+	memset (pil_cache, 0, sizeof(pil_cache));
+#endif
 }
 
 /*
@@ -986,6 +1064,10 @@ void Mod_LoadClipnodes (lump_t *l)
 		out->children[0] = LittleShort(in->children[0]);
 		out->children[1] = LittleShort(in->children[1]);
 	}
+#if MEGAMAC
+	Mod_MakeFastHull (&loadmodel->hulls[1], count);
+	loadmodel->hulls[2].fnodes = loadmodel->hulls[1].fnodes;
+#endif
 }
 
 /*
@@ -1025,6 +1107,9 @@ void Mod_MakeHull0 (void)
 				out->children[j] = child - loadmodel->nodes;
 		}
 	}
+#if MEGAMAC
+	Mod_MakeFastHull (hull, count);
+#endif
 }
 
 /*
@@ -1114,6 +1199,11 @@ void Mod_LoadPlanes (lump_t *l)
 		out->dist = LittleFloat (in->dist);
 		out->type = LittleLong (in->type);
 		out->signbits = bits;
+#if MEGAMAC
+		// exactly an axis: Mod_PointInLeaf's dot product is that coordinate
+		out->pad[0] = out->type < 3 && out->normal[out->type] == 1.0f
+			&& out->normal[(out->type + 1) % 3] == 0.0f && out->normal[(out->type + 2) % 3] == 0.0f;
+#endif
 	}
 }
 

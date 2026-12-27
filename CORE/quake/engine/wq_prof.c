@@ -500,6 +500,17 @@ void WQP_HitchFrame (void)
 		hlast[p] = wqp_ticks[p];
 	}
 	ms = d[WQP_FRAME];
+	{	// the frame's QuakeC statements: the functions' profile counters (a counter a
+		// statement in the interpreter cost a store in its loop)
+		static unsigned long	last;
+		unsigned long			n = 0;
+
+		if (progs)
+			for (p = 0 ; p < progs->numfunctions ; p++)
+				n += pr_functions[p].profile;
+		wqh_stmts = n >= last ? n - last : n;		// new progs (a map) start at 0
+		last = n;
+	}
 	flash = wqh_flash > 0;
 	if (flash)
 		wqh_flash--;
@@ -520,7 +531,7 @@ void WQP_HitchFrame (void)
 					wqh_tsend * scale);
 		HPrintf ("%s%s\n", wqh_loads ? " " : "", wqh_loads ? wqh_names : "");
 	}
-	if (wqh_steps)
+	if (wqh_steps && !wqh_loads && ms < 1000)	// play, not a map's or a model's loading
 	{
 		hs_frames++;
 		hs_all += ms;

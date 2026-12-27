@@ -57,6 +57,9 @@ HULL BOXES
 static	hull_t		box_hull;
 static	dclipnode_t	box_clipnodes[6];
 static	mplane_t	box_planes[6];
+#if MEGAMAC
+static	fclipnode_t	box_fnodes[6];
+#endif
 
 /*
 ===================
@@ -90,7 +93,16 @@ void SV_InitBoxHull (void)
 		
 		box_planes[i].type = i>>1;
 		box_planes[i].normal[i>>1] = 1;
+#if MEGAMAC
+		box_fnodes[i].plane = &box_planes[i];
+		box_fnodes[i].type = i>>1;
+		box_fnodes[i].children[0] = box_clipnodes[i].children[0];
+		box_fnodes[i].children[1] = box_clipnodes[i].children[1];
+#endif
 	}
+#if MEGAMAC
+	box_hull.fnodes = box_fnodes;
+#endif
 	
 }
 
@@ -111,6 +123,14 @@ hull_t	*SV_HullForBox (vec3_t mins, vec3_t maxs)
 	box_planes[3].dist = mins[1];
 	box_planes[4].dist = maxs[2];
 	box_planes[5].dist = mins[2];
+#if MEGAMAC
+	box_fnodes[0].key = FloatKey (maxs[0]);
+	box_fnodes[1].key = FloatKey (mins[0]);
+	box_fnodes[2].key = FloatKey (maxs[1]);
+	box_fnodes[3].key = FloatKey (mins[1]);
+	box_fnodes[4].key = FloatKey (maxs[2]);
+	box_fnodes[5].key = FloatKey (mins[2]);
+#endif
 
 	return &box_hull;
 }
@@ -462,6 +482,41 @@ SV_HullPointContents
 
 ==================
 */
+#if MEGAMAC
+// MegaMac: the axial planes in integers ("p[type] - dist < 0" is "p[type] < dist", the
+// same order as FloatKey's), the others as before; the same node every time
+int SV_HullPointContents (hull_t *hull, int num, vec3_t p)
+{
+	float		d;
+	fclipnode_t	*fn = hull->fnodes, *node;
+	mplane_t	*plane;
+	int			k[3], first = hull->firstclipnode;
+	unsigned	range = hull->lastclipnode - first;
+
+	k[0] = FloatKey (p[0]);
+	k[1] = FloatKey (p[1]);
+	k[2] = FloatKey (p[2]);
+	while (num >= 0)
+	{
+		if ((unsigned)(num - first) > range)
+			Sys_Error ("SV_HullPointContents: bad node number");
+		node = fn + num;
+		if (node->type < 3)
+			num = node->children[k[node->type] < node->key];
+		else
+		{
+			plane = node->plane;
+			d = DotProduct (plane->normal, p) - plane->dist;
+			if (d < 0)
+				num = node->children[1];
+			else
+				num = node->children[0];
+		}
+	}
+
+	return num;
+}
+#else
 int SV_HullPointContents (hull_t *hull, int num, vec3_t p)
 {
 	float		d;
@@ -488,6 +543,7 @@ int SV_HullPointContents (hull_t *hull, int num, vec3_t p)
 	
 	return num;
 }
+#endif
 
 /*
 ==================
@@ -495,6 +551,38 @@ SV_PointContents
 
 ==================
 */
+#if MEGAMAC
+// MegaMac: the contents of the last points asked (each monster asks for its origin at every
+// step: SV_CheckWaterTransition, most of them standing); the world's hull 0 is fixed while
+// a map runs, so a hit is what the walk would return. Cleared by SV_SpawnServer.
+#define PCC_N	64
+static struct { int k[3]; model_t *model; int cont; } pcc_cache[PCC_N];
+
+void SV_ClearPointCache (void)
+{
+	memset (pcc_cache, 0, sizeof(pcc_cache));
+}
+
+int SV_PointContents (vec3_t p)
+{
+	int		cont;
+	union { float f; int i; } u0, u1, u2;
+	unsigned	h;
+
+	u0.f = p[0]; u1.f = p[1]; u2.f = p[2];
+	h = ((unsigned)u0.i + (unsigned)u1.i * 3 + (unsigned)u2.i * 5) * 0x9E3779B1u >> 26;
+	if (pcc_cache[h].model == sv.worldmodel && pcc_cache[h].k[0] == u0.i && pcc_cache[h].k[1] == u1.i
+		&& pcc_cache[h].k[2] == u2.i)
+		return pcc_cache[h].cont;
+	cont = SV_HullPointContents (&sv.worldmodel->hulls[0], 0, p);
+	if (cont <= CONTENTS_CURRENT_0 && cont >= CONTENTS_CURRENT_DOWN)
+		cont = CONTENTS_WATER;
+	pcc_cache[h].k[0] = u0.i; pcc_cache[h].k[1] = u1.i; pcc_cache[h].k[2] = u2.i;
+	pcc_cache[h].model = sv.worldmodel;
+	pcc_cache[h].cont = cont;
+	return cont;
+}
+#else
 int SV_PointContents (vec3_t p)
 {
 	int		cont;
@@ -504,6 +592,7 @@ int SV_PointContents (vec3_t p)
 		cont = CONTENTS_WATER;
 	return cont;
 }
+#endif
 
 int SV_TruePointContents (vec3_t p)
 {
@@ -549,6 +638,173 @@ SV_RecursiveHullCheck
 
 ==================
 */
+#if MEGAMAC
+// MegaMac: the same walk over fclipnode_t - an axial node whose two points lie on one side
+// is decided in integers (FloatKey, as SV_HullPointContents) and walked into in a loop; a
+// node they straddle gets t1/t2 as before, so every crossing is the one the old code made.
+// A child that is a leaf is answered here (HullLeaf), not by a call that saves the FPU's
+// registers to return at once.
+static inline qboolean HullLeaf (int num, trace_t *trace)
+{
+	wqh_hnodes++;
+	if (num != CONTENTS_SOLID)
+	{
+		trace->allsolid = false;
+		if (num == CONTENTS_EMPTY)
+			trace->inopen = true;
+		else
+			trace->inwater = true;
+	}
+	else
+		trace->startsolid = true;
+	return true;		// empty
+}
+
+#define HULLCHECK(n, a, b, pa, pb)	((n) < 0 ? HullLeaf ((n), trace) : SV_RecursiveHullCheck (hull, (n), (a), (b), (pa), (pb), trace))
+
+qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec3_t p1, vec3_t p2, trace_t *trace)
+{
+	fclipnode_t	*node;
+	mplane_t	*plane;
+	float		t1, t2;
+	float		frac;
+	int			i;
+	vec3_t		mid;
+	int			side;
+	float		midf;
+	int			k1[3], k2[3];
+
+	k1[0] = FloatKey (p1[0]); k1[1] = FloatKey (p1[1]); k1[2] = FloatKey (p1[2]);
+	k2[0] = FloatKey (p2[0]); k2[1] = FloatKey (p2[1]); k2[2] = FloatKey (p2[2]);
+	for (;;)
+	{
+		wqh_hnodes++;
+
+	// check for empty
+		if (num < 0)
+		{
+			if (num != CONTENTS_SOLID)
+			{
+				trace->allsolid = false;
+				if (num == CONTENTS_EMPTY)
+					trace->inopen = true;
+				else
+					trace->inwater = true;
+			}
+			else
+				trace->startsolid = true;
+			return true;		// empty
+		}
+
+		if (num < hull->firstclipnode || num > hull->lastclipnode)
+			Sys_Error ("SV_RecursiveHullCheck: bad node number");
+
+	//
+	// find the point distances
+	//
+		node = hull->fnodes + num;
+		plane = node->plane;
+
+		if (node->type < 3)
+		{
+			int		kd = node->key, a1 = k1[node->type] >= kd, a2 = k2[node->type] >= kd;
+
+			if (a1 && a2)
+			{
+				num = node->children[0];
+				continue;
+			}
+			if (!a1 && !a2)
+			{
+				num = node->children[1];
+				continue;
+			}
+			t1 = p1[plane->type] - plane->dist;
+			t2 = p2[plane->type] - plane->dist;
+		}
+		else
+		{
+			t1 = DotProduct (plane->normal, p1) - plane->dist;
+			t2 = DotProduct (plane->normal, p2) - plane->dist;
+			if (t1 >= 0 && t2 >= 0)
+			{
+				num = node->children[0];
+				continue;
+			}
+			if (t1 < 0 && t2 < 0)
+			{
+				num = node->children[1];
+				continue;
+			}
+		}
+		break;
+	}
+
+// put the crosspoint DIST_EPSILON pixels on the near side
+	if (t1 < 0)
+		frac = (t1 + DIST_EPSILON)/(t1-t2);
+	else
+		frac = (t1 - DIST_EPSILON)/(t1-t2);
+	if (frac < 0)
+		frac = 0;
+	if (frac > 1)
+		frac = 1;
+		
+	midf = p1f + (p2f - p1f)*frac;
+	for (i=0 ; i<3 ; i++)
+		mid[i] = p1[i] + frac*(p2[i] - p1[i]);
+
+	side = (t1 < 0);
+
+// move up to the node
+	if (!HULLCHECK (node->children[side], p1f, midf, p1, mid) )
+		return false;
+
+	num = node->children[side^1];
+	if ((num < 0 ? num : SV_HullPointContents (hull, num, mid))
+	!= CONTENTS_SOLID)
+// go past the node
+		return HULLCHECK (num, midf, p2f, mid, p2);
+	
+	if (trace->allsolid)
+		return false;		// never got out of the solid area
+		
+//==================
+// the other side of the node is solid, this is the impact point
+//==================
+	if (!side)
+	{
+		VectorCopy (plane->normal, trace->plane.normal);
+		trace->plane.dist = plane->dist;
+	}
+	else
+	{
+		VectorSubtract (vec3_origin, plane->normal, trace->plane.normal);
+		trace->plane.dist = -plane->dist;
+	}
+
+	while (SV_HullPointContents (hull, hull->firstclipnode, mid)
+	== CONTENTS_SOLID)
+	{ // shouldn't really happen, but does occasionally
+		frac -= 0.1;
+		if (frac < 0)
+		{
+			trace->fraction = midf;
+			VectorCopy (mid, trace->endpos);
+			Con_DPrintf ("backup past 0\n");
+			return false;
+		}
+		midf = p1f + (p2f - p1f)*frac;
+		for (i=0 ; i<3 ; i++)
+			mid[i] = p1[i] + frac*(p2[i] - p1[i]);
+	}
+
+	trace->fraction = midf;
+	VectorCopy (mid, trace->endpos);
+
+	return false;
+}
+#else
 qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec3_t p1, vec3_t p2, trace_t *trace)
 {
 	dclipnode_t	*node;
@@ -683,6 +939,7 @@ qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec
 
 	return false;
 }
+#endif
 
 
 /*

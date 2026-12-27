@@ -332,6 +332,46 @@ Left (estimated): the span setup ~2 ms (a rewrite of d_ispans040.s's per-span pa
 clocks a span), the models ~2 (the one-pass rasteriser, the box test ~0.3), `D_SetISpans`
 little (123 FP instructions, 12 of them spills).
 
+## The server in a fight (2026-12-27)
+
+A timedemo never runs the server; real play does. `-hitch` (see the hitch log) on the board,
+start and e2m1: a fight frame ~120 ms, the server 25-45 ms of it - frames over 0.1 s run two
+world steps (the real-time speed below 10 fps) - and the 3D view still ~70 %. Pickups cost only
+the palette (0.2 ms on the board).
+
+**The fight bench** (`~/megamac-builds/quake-r2`): `snap/fight.sav` is an e1m1 save with the
+player moved among the grunt group and a dog, in god mode (flags + 64), so the fight goes on
+with no input. `sv.sh TAG [N..]` captures the N-th `SV_Physics` in QEMU with `-detrand
++host_framerate 0.06` (a board fight's step length) and replays it on the 0.5 core (`step` =
+the captured step with cold caches, `next` = the one after it, warm); `det.sh TAG` runs 200
+frames and saves at five points, and two builds whose servers behave the same write the same
+files. `-detrand` (host.c, for tests) leaves out id's one `rand ()` a host frame "to keep the
+random time dependent", which counted skipped frames too: without it two runs of one build
+went apart within 12 frames. A board-length step costs ~16 ms there, like the board's 13-15.
+
+**Server round 1: 16.25 -> 12.33 ms a step (-24 %)** on six frames of the fight; every
+change gives the same game (the five saves of `det.sh` identical to the old build's, demo1's
+frame CRC 449bae17 unchanged):
+
+- **The clip hulls' nodes in integers** (`fclipnode_t`, model.h; `Mod_MakeFastHull`): a node
+  in one 16-byte line (the dist's key, the plane, the children, the type), the axial planes
+  (three in four) tested as `FloatKey (p) < key` - a float as an int that orders the same,
+  +0 and -0 alike - so `SV_HullPointContents` and `SV_RecursiveHullCheck` walk them with no
+  FPU and no multiply by the plane's 20 bytes; a node the two points straddle gets t1/t2 as
+  before. SV_HullPointContents 4.42 -> 2.06 ms, SV_RecursiveHullCheck 2.93 -> 2.35.
+- **Point caches**: `SV_PointContents` (each monster asks for its origin at every step,
+  `SV_CheckWaterTransition`) and `Mod_PointInLeaf` (each monster's `checkclient` asks for its
+  eye position at every think) keep 64 recent points; the BSP is fixed while a map runs, the
+  caches are cleared at a spawn and with the models. Mod_PointInLeaf 0.94 -> 0.32, with an
+  integer test for the planes that are exactly an axis.
+- **Cvar names hashed**: QuakeC's `cvar()` walked ~150 names with strcmp, 0.44 -> ~0 ms.
+- **The interpreter** stores `pr_xstatement` only where it is read (a call's return point,
+  the error reports) and keeps `pr_xfunction` in a register: 1.88 -> 1.71 ms. The hitch log's
+  statement count now comes from the functions' profile counters.
+
+Left: the hull walks 4.4 ms (~40 nodes a walk of hull 0), the interpreter 1.7, the area links
+0.8, `SV_FindTouchedLeafs` + `BoxOnPlaneSide` 1.0.
+
 ## Cycle counts (tb_move16, warm caches, 42 MHz)
 
 | | clocks |

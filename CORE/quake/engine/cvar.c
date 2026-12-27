@@ -29,6 +29,32 @@ char	*cvar_null_string = "";
 Cvar_FindVar
 ============
 */
+#if MEGAMAC
+// MegaMac: the names in a hash table - QuakeC's cvar() looks a name up at many thinks,
+// and the list is ~150 names long
+#define CVAR_HASH	128
+static cvar_t	*cvar_hash[CVAR_HASH];
+
+static unsigned Cvar_Hash (const char *s)
+{
+	unsigned	h = 0;
+
+	while (*s)
+		h = h * 31 + (unsigned char)*s++;
+	return h & (CVAR_HASH - 1);
+}
+
+cvar_t *Cvar_FindVar (char *var_name)
+{
+	cvar_t	*var;
+
+	for (var = cvar_hash[Cvar_Hash (var_name)] ; var ; var = var->hnext)
+		if (!Q_strcmp (var_name, var->name))
+			return var;
+
+	return NULL;
+}
+#else
 cvar_t *Cvar_FindVar (char *var_name)
 {
 	cvar_t	*var;
@@ -39,6 +65,7 @@ cvar_t *Cvar_FindVar (char *var_name)
 
 	return NULL;
 }
+#endif
 
 /*
 ============
@@ -175,6 +202,14 @@ void Cvar_RegisterVariable (cvar_t *variable)
 // link the variable in
 	variable->next = cvar_vars;
 	cvar_vars = variable;
+#if MEGAMAC
+	{
+		unsigned	h = Cvar_Hash (variable->name);
+
+		variable->hnext = cvar_hash[h];
+		cvar_hash[h] = variable;
+	}
+#endif
 }
 
 /*

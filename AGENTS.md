@@ -1107,6 +1107,19 @@ verbatim so upstream merges stay easy:
   into commands - `D` = the 4096-sector dummy disk), the `H` trigger sees Macintosh-bus cycles only (use `g`
   for low-memory writes), the VBL handler floods a DAFB ring unless the filter stops at $0FF. History:
   fantasy-mac.md "2026-12-27 (night)".
+- **mntchk - the card's file system checked at a mount (2027-01-02, firmware only, patched into
+  M9-icoh5-R6 as `fw/patched-mntchk.bit`, board-confirmed 2027-01-02: boots, disk/inbox/floppy mount):** `CORE/m2m-rom/mntchk.asm` (bank 3,
+  `MAP_CHECKED` stub in DISK_PREP and FLOP_PREP in place of the plain FILE_MAP call, the unit in R11):
+  after FILE_MAP a FILE_SEEK to the file's last byte and `_F32_FATNEXT` on its cluster - a data cluster
+  there = the chain runs on past the file's end (`MCK_E_LONG` 0x0E11), 0/1/0x0FFFFFF7 = the FAT does not
+  own the last cluster (`MCK_E_FREE` 0x0E12); and single-extent images against the single-extent images
+  mounted at the time (`MCK_VAL`/`MCK_RANGE`, cleared by the ejects) = `MCK_E_OVL` 0x0E13 naming the other
+  line. A verdict refuses the mount with its message (`MCK_MSG`); at the start `MCK_WARN_SHOW` puts a
+  refused image's path and message on the screen until a key (after the MNT_STARTs). DISK_AUTO lives in
+  bank 3 now (fixed ROM 32714/32768, bank 3 3758/4096). Bench `CORE/sim/mntchk/run.sh` (19 records x 3
+  cluster sizes). For nobruinfo's recurring "Invalid sibling link" + Sad Mac 0F/7FFF (= dsSysErr at boot) on
+  files mega65-ftp uploads; the SD write path was reviewed clean (data response, busy, engine error).
+  History: fantasy-mac.md "2027-01-02".
 - **l2-alloc-race (2026-11-05):** the pointer corruption was the L2: a PREFETCHED line allocated
   (port A) in the tag-read/write clocks of a store to an alias line (port B) got that store's bytes,
   and the L2 answered later fills with them (since move16line; every build l2pace..fprevert). Fix: the

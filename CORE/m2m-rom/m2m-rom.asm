@@ -77,6 +77,8 @@ DISK_EJECT      INCRB
                 ADD     2, R1
                 MOVE    0, @R1++
                 MOVE    0, @R1
+                MOVE    MCK_V1, R1              ; and out of the overlap check (mntchk.asm, 2027-01-02)
+                MOVE    0, @R1
                 XOR     R8, R8
                 XOR     R9, R9
                 DECRB
@@ -95,8 +97,8 @@ EXC_SHOW        RSUB    FAR_CALL, 1             ; 'X': that sector as hex over t
                 .DW     BANK_EXCH, B5_EXC_SHOW
 MNT_STEP        RSUB    FAR_CALL, 1             ; the main loop's mount slice (bank 3, 2026-12-24)
                 .DW     BANK_MAC, B3_MNT_STEP
-MNT_LOG_FAIL    RSUB    FAR_CALL, 1             ; DISK_AUTO: "cannot open" on the serial log (bank 3)
-                .DW     BANK_MAC, B3_MNT_LOGF
+MAP_CHECKED     RSUB    FAR_CALL, 1             ; an image's extent map + the card's FAT checked (mntchk.asm, bank 3, 2027-01-02)
+                .DW     BANK_MAC, MCK_CHECK
 
 FLOP_EJECT      INCRB
                 MOVE    FLP_ON, R0
@@ -110,6 +112,8 @@ FLOP_EJECT      INCRB
                 ADD     1, R8
                 MOVE    0, @R8++
                 MOVE    0, @R8
+                MOVE    MCK_V2, R1              ; out of the overlap check (mntchk.asm, 2027-01-02)
+                MOVE    0, @R1
 _FE_RET         RSUB    EXC_MOUNT, 1            ; the exchange volume again (2026-12-23)
                 XOR     R8, R8
                 XOR     R9, R9
@@ -209,15 +213,17 @@ _DP_AWAY                MOVE    R6, R8
                 RBRA    _DP_MAP, Z
                 ADD     ENG_MAP_WORDS, R9
 _DP_MAP         MOVE    ENG_MAP_WORDS, R10
-                RSUB    FAT32$FILE_MAP, 1
+                MOVE    R6, R11                 ; the map + the card's FAT checked for the unit (mntchk.asm, 2027-01-02)
+                RSUB    MAP_CHECKED, 1
                 MOVE    M2M$RAMROM_4KWIN, R1
                 MOVE    0, @R1
                 CMP     0, R9
                 RBRA    _DP_MAPOK, Z
                 CMP     FAT32$ERR_MAPSIZE, R9
                 RBRA    _DP_FRAG, Z
-                MOVE    R9, R8                  ; another FAT32 error: its code
-                MOVE    DISK_ERR_FAT, R9
+                MOVE    R9, R8                  ; another FAT32 error or a check's verdict: its code
+                MOVE    MCK_MSG, R9             ; and its message (DISK_ERR_FAT, or the verdict's)
+                MOVE    @R9, R9
                 RBRA    _DP_RET, 1
 
                 ; 3. the engine: sectors, base = DEV_CLUSTER - (2 << shift),
@@ -501,7 +507,8 @@ _FP_SZOK        MOVE    R2, R4                  ; R5:R4 = the floppy's sectors
                 ADD     R6, R9
                 MOVE    ENG_MAP_WORDS, R10
                 SUB     R6, R10
-                RSUB    FAT32$FILE_MAP, 1       ; R10: the floppy's extents
+                MOVE    2, R11                  ; the map + the card's FAT checked (mntchk.asm, 2027-01-02)
+                RSUB    MAP_CHECKED, 1          ; R10: the floppy's extents
                 MOVE    R9, R7
                 MOVE    R10, R6
                 CMP     0, R7
@@ -510,7 +517,8 @@ _FP_SZOK        MOVE    R2, R4                  ; R5:R4 = the floppy's sectors
                 MOVE    M2M$RAMROM_DATA, R9
                 MOVE    ENG_MAP_WORDS, R10
                 RSUB    FAT32$FILE_MAP, 1       ; the disk's map again: R10 = its extents
-                CMP     0, R9
+                MOVE    R9, R7
+                CMP     0, R7
                 RBRA    _FP_MAPERR, !Z
                 MOVE    DISK0_N, R1
                 MOVE    R10, @R1
@@ -596,9 +604,15 @@ _FP_SZOK        MOVE    R2, R4                  ; R5:R4 = the floppy's sectors
                 XOR     R9, R9
                 RBRA    _FP_RET, 1
 
-_FP_MAPERR      MOVE    M2M$RAMROM_4KWIN, R1
+_FP_MAPERR      MOVE    M2M$RAMROM_4KWIN, R1    ; R7: the map's error
                 MOVE    0, @R1
-                MOVE    DISK_E_FRAG, R8
+                CMP     FAT32$ERR_MAPSIZE, R7
+                RBRA    _FP_FRAG, Z
+                MOVE    R7, R8                  ; a FAT32 error or a check's verdict (2027-01-02)
+                MOVE    MCK_MSG, R9
+                MOVE    @R9, R9
+                RBRA    _FP_RET, 1
+_FP_FRAG        MOVE    DISK_E_FRAG, R8
                 MOVE    DISK_ERR_FRAG, R9
                 RBRA    _FP_RET, 1
 _FP_NODISK      MOVE    FLP_E_NODISK, R8
@@ -646,6 +660,8 @@ FLOP_AWAY       INCRB
                 MOVE    0, @R8
                 MOVE    R0, R8
                 MOVE    FLP_ON, R0
+                MOVE    0, @R0
+                MOVE    MCK_V2, R0              ; out of the overlap check (mntchk.asm, 2027-01-02)
                 MOVE    0, @R0
                 MOVE    DISK_UNITS, R0
                 AND     0xFFFB, @R0
@@ -1081,55 +1097,6 @@ PREP_AUTOLOAD   RSUB    SPLASH_LOAD, 1
 ; "Disk:"/"CD:" lines replace them. A missing file is fine. R8 = R9 = 0: OK.
 ; (2026-12-11: the body is B3_PREP_START in bank 3, the stub is next to SPLASH_LOAD; the
 ; ROM file is loaded by hardware there, ROM_LOAD, before the mounts)
-
-; DISK_AUTO: open the file R8 (a path) on the home card and mount it as unit R9;
-; silently nothing when it is not there. Registers preserved.
-DISK_AUTO       INCRB
-                MOVE    R8, R0                  ; R0: the name
-                MOVE    R9, R1                  ; R1: the unit
-                MOVE    R10, R2
-                MOVE    R11, R3
-                MOVE    R12, R4
-                RSUB    SDC$HOMEDEV, 1          ; R8: device handle, R9: 0 = mounted
-                CMP     0, R9
-                RBRA    _DA_RET, !Z
-                MOVE    DISK_FDH, R9            ; the handle
-                MOVE    R0, R10                 ; the name
-                XOR     R11, R11                ; / separates the path
-                SYSCALL(f32_fopen, 1)
-                CMP     0, R10                  ; R10: 0 = open
-                RBRA    _DA_NOPEN, !Z
-                MOVE    DISK_FDH, R8
-                MOVE    R1, R9
-                CMP     2, R1
-                RBRA    _DA_FLP, Z
-                RSUB    DISK_PREP, 1
-                RBRA    _DA_DONE, 1
-_DA_FLP         RSUB    FLOP_PREP, 1
-_DA_DONE        CMP     0, R8
-                RBRA    _DA_NAME, Z
-                MOVE    R9, R8                  ; the error on the serial log
-                SYSCALL(puts, 1)
-                RBRA    _DA_RET, 1
-_DA_NAME        MOVE    R1, R8                  ; mounted: the line's device gets the load
-                RSUB    DISK_DEV, 1             ; STATUS "OK", as a manual load leaves it
-                MOVE    CRTROM_CSR_STATUS, R9   ; (the framework polls it while the menu is
-                MOVE    CRTROM_CSR_ST_OK, R10   ; open and would flip the line back to
-                RSUB    CRTROM_CSR_W, 1         ; "<Load>", 2026-11-15)
-                MOVE    AUTO_NAMES, R8          ; and the menu line shows the name once the
-                ADD     R1, R8                  ; menu has its buffers (OSM_HEAP_READY):
-                ADD     1, R8                   ; manual load 1 = Disk, 2 = CD, 3 = Floppy
-                MOVE    R0, @R8
-                RBRA    _DA_RET, 1
-_DA_NOPEN       MOVE    R0, R8                  ; the path cannot be opened: say so (2026-12-24; silent before)
-                RSUB    MNT_LOG_FAIL, 1
-_DA_RET         MOVE    R0, R8
-                MOVE    R1, R9
-                MOVE    R2, R10
-                MOVE    R3, R11
-                MOVE    R4, R12
-                DECRB
-                RET
 
 ; OSM_HEAP_READY (M2M-UPSTREAM auto-names, from HELP_MENU right after OPTM_HEAP is set, at
 ; every menu open): the names of the images mounted at the start into their lines, once
@@ -6208,6 +6175,12 @@ SPL_LOG_BAD     .ASCII_W "Splash: /megamac/splash.bin is no MegaMac picture or t
 B3_PREP_START   INCRB
                 MOVE    ZAP_CNT, R0             ; (2026-12-27) no zap pending at the start
                 MOVE    0, @R0
+                MOVE    MCK_WARN, R0            ; no start-up mount refused yet (2027-01-02)
+                MOVE    0, @R0
+                MOVE    MCK_VAL, R0             ; nothing mounted yet: no ranges for the overlap check
+                MOVE    0, @R0++
+                MOVE    0, @R0++
+                MOVE    0, @R0
                 MOVE    AUTO_NAMES, R0          ; no names for the lines yet
                 MOVE    0, @R0++
                 MOVE    0, @R0++
@@ -6262,6 +6235,7 @@ _BPS_NOROM      MOVE    1, R8                   ; M5: the CD drive is always the
                 MOVE    DISK_AUTO_FLP, R8       ; the floppy image (2026-11-07)
                 MOVE    2, R9
                 RSUB    MNT_START, 1
+                RSUB    MCK_WARN_SHOW, 1        ; a refused start-up image: its message (2027-01-02)
                 RSUB    EXC_MOUNT, 1            ; the exchange volume behind them (2026-12-23)
                 MOVE    ROM_LOADED, R0
                 CMP     1, @R0
@@ -7739,6 +7713,100 @@ B3_MNT_LOGF     INCRB
                 RET
 MNT_LOG_NOPE    .ASCII_W "MOUNT: cannot open "
 
+; DISK_AUTO: open the file R8 (a path) on the home card and mount it as unit R9;
+; silently nothing when it is not there. Registers preserved. In bank 3 since
+; 2027-01-02 (every caller is here; the fixed ROM needed the room).
+DISK_AUTO       INCRB
+                MOVE    R8, R0                  ; R0: the name
+                MOVE    R9, R1                  ; R1: the unit
+                MOVE    R10, R2
+                MOVE    R11, R3
+                MOVE    R12, R4
+                RSUB    SDC$HOMEDEV, 1          ; R8: device handle, R9: 0 = mounted
+                CMP     0, R9
+                RBRA    _DA_RET, !Z
+                MOVE    DISK_FDH, R9            ; the handle
+                MOVE    R0, R10                 ; the name
+                XOR     R11, R11                ; / separates the path
+                SYSCALL(f32_fopen, 1)
+                CMP     0, R10                  ; R10: 0 = open
+                RBRA    _DA_NOPEN, !Z
+                MOVE    DISK_FDH, R8
+                MOVE    R1, R9
+                CMP     2, R1
+                RBRA    _DA_FLP, Z
+                RSUB    DISK_PREP, 1
+                RBRA    _DA_DONE, 1
+_DA_FLP         RSUB    FLOP_PREP, 1
+_DA_DONE        CMP     0, R8
+                RBRA    _DA_NAME, Z
+                MOVE    R9, R6                  ; the error: on the screen once the mounts are
+                MOVE    MCK_WARN, R5            ; done (MCK_WARN_SHOW, 2027-01-02), and on the
+                MOVE    R6, @R5                 ; serial log with the path
+                MOVE    MCK_WNAME, R5
+                MOVE    R0, @R5
+                MOVE    R0, R8
+                SYSCALL(puts, 1)
+                SYSCALL(crlf, 1)
+                MOVE    R6, R8
+                SYSCALL(puts, 1)
+                RBRA    _DA_RET, 1
+_DA_NAME        MOVE    R1, R8                  ; mounted: the line's device gets the load
+                RSUB    DISK_DEV, 1             ; STATUS "OK", as a manual load leaves it
+                MOVE    CRTROM_CSR_STATUS, R9   ; (the framework polls it while the menu is
+                MOVE    CRTROM_CSR_ST_OK, R10   ; open and would flip the line back to
+                RSUB    CRTROM_CSR_W, 1         ; "<Load>", 2026-11-15)
+                MOVE    AUTO_NAMES, R8          ; and the menu line shows the name once the
+                ADD     R1, R8                  ; menu has its buffers (OSM_HEAP_READY):
+                ADD     1, R8                   ; manual load 1 = Disk, 2 = CD, 3 = Floppy
+                MOVE    R0, @R8
+                RBRA    _DA_RET, 1
+_DA_NOPEN       MOVE    R0, R8                  ; the path cannot be opened: say so (2026-12-24; silent before)
+                RSUB    B3_MNT_LOGF, 1
+_DA_RET         MOVE    R0, R8
+                MOVE    R1, R9
+                MOVE    R2, R10
+                MOVE    R3, R11
+                MOVE    R4, R12
+                DECRB
+                RET
+
+; MCK_WARN_SHOW (2027-01-02): a start-up mount DISK_AUTO refused (MCK_WARN = its
+; message, MCK_WNAME the image's path) on the screen until a key is pressed, as
+; CFG_SIGWARN shows a reset settings file; nothing when MCK_WARN is 0. The
+; serial log had it already. Registers preserved.
+MCK_WARN_SHOW   SYSCALL(enter, 1)
+                MOVE    MCK_WARN, R0
+                MOVE    @R0, R1                 ; R1: the message
+                RBRA    _MWS_RET, Z
+                MOVE    0, @R0
+                RSUB    SCR$OSM_M_ON, 1
+                RSUB    FRAME_FULLSCR, 1
+                MOVE    MCK_T_HDR, R8
+                RSUB    SCR$PRINTSTR, 1
+                MOVE    MCK_WNAME, R8
+                MOVE    @R8, R8
+                RSUB    SCR$PRINTSTR, 1
+                MOVE    MCK_T_HDR2, R8
+                RSUB    SCR$PRINTSTR, 1
+                MOVE    R1, R8
+                RSUB    SCR$PRINTSTR, 1
+                MOVE    MCK_T_KEY, R8
+                RSUB    SCR$PRINTSTR, 1
+_MWS_W          RSUB    HANDLE_IO, 1
+                RSUB    KEYB$SCAN, 1
+                RSUB    KEYB$GETKEY, 1
+                CMP     0, R8
+                RBRA    _MWS_W, Z
+                RSUB    SCR$OSM_OFF, 1
+_MWS_RET        SYSCALL(leave, 1)
+                RET
+MCK_T_HDR       .ASCII_W "\n\nA start-up image was not mounted:\n\n"
+MCK_T_HDR2      .ASCII_W "\n\n"
+MCK_T_KEY       .ASCII_W "\nPress a key to go on.\n"
+
+#include "mntchk.asm"
+
 ; End of MegaMac's bank
 
                 .ORG    0x9000                  ; M2M$CODE_WIN
@@ -8685,6 +8753,7 @@ EXC_DIRCLS_W    .EQU    8
 EXC_TAB_W       .EQU    384
 #endif
 #include "exchange_vars.asm"
+#include "mntchk_vars.asm"
 ATA_UNIT        .BLOCK 1                        ; the ATA server's command: unit 0 / 1 (0x10)
 PRAM_FDH        .BLOCK FAT32$FDH_STRUCT_SIZE    ; /megamac/pram.bin
 PRAM_PB         .BLOCK FAT32$PB_SIZE            ; its creation

@@ -10460,3 +10460,76 @@ Access 68K` disabled) boots on 0.5 and on the candidate; a fresh **Mac OS 8.1 de
 Transport and Remote Access 3.1 as the installer puts them) boots from the disk, the whole install written
 over the native 4-bit SD bus (host register `0035`) - the reporter's "Invalid sibling link" on 0.5 is not
 reproduced by a native-bus fresh install here. The release notes recommend 8.1 for a fresh install.
+
+### 2027-01-02: the card's file system checked at a mount (mntchk)
+
+**Why.** nobruinfo (Discord) keeps getting a damaged System on a fresh 8.1 install: Disk First Aid's
+"Invalid sibling link" (the catalog B-tree's node links), then after a restart a Sad Mac `0000000F /
+00007FFF`, earlier "bus errors and other stuff every time". The codes: class `000F` = a software
+exception during the boot, the detail = the System Error number that would have gone into a bomb dialog
+had the System been up - `7FFF` = 32767 = dsSysErr, the "general system error", which the ROM raises when
+something fundamental fails before the System runs; on a Quadra nearly always a damaged startup disk.
+`0F/0001` would be dsBusError, the same family. Steve cannot reproduce it, and his answer rules the known
+bug out: 0.5.1, the card in the slot since power-on (SPI mode, whose read bug 0.5 had already fixed; the
+native twin is 0.5.1's), Standard HFS with Apple's driver partition, a dd image. What is left is how the
+files reach the card: every one of them through a development branch of mega65-ftp over the network (he
+will not use a card reader), which does its own FAT32 allocation. MegaMac reads an image's cluster chain
+once at the mount (`FAT32$FILE_MAP`) and the IDE engine then reads and writes those card sectors
+directly, so a FAT the uploader left wrong - a chain that does not end where the file does, two files
+sharing clusters - lands the Mac's writes in the wrong sectors, and nothing on our side said so.
+FILE_MAP refused only a chain that ends early.
+
+**The SD write path reviewed first** (in case he did everything right): `sdhost.vhd` waits for the
+card's data response token and the programming busy on both buses, a rejected or missing response goes
+to S_FAIL, `ide_engine.vhd` then sets `fin_err` (the Mac gets the error) and counts it; a preempted
+multi-block write resumes from the block it reached. No silent hole there.
+
+**The check** (`CORE/m2m-rom/mntchk.asm` + `mntchk_vars.asm`, code bank 3, included like the exchange
+module; `MAP_CHECKED` = the fixed ROM's stub, replacing the plain `FAT32$FILE_MAP` call in DISK_PREP - the
+disk, the CD, the ROM file, a cue's FILE - and in FLOP_PREP, the unit in R11):
+
+1. the chain's end: after FILE_MAP, `FAT32$FILE_SEEK` to the file's last byte (the handle's current
+   cluster is then the chain's last; DISK_PREP's and FLOP_PREP's seek to the end afterwards continues
+   from there) and `_F32_FATNEXT` on that cluster: a data cluster there = the chain runs on past the
+   file's end (`MCK_E_LONG` 0x0E11); 0, 1 or the bad-cluster marker 0x0FFFFFF7 (which the library counts
+   as a data cluster, so it is tested apart) = the FAT does not even own the file's last cluster, the
+   next upload takes it (`MCK_E_FREE` 0x0E12);
+2. the overlap: a single-extent image against the single-extent images mounted at the time (`MCK_VAL`/
+   `MCK_RANGE` per unit, first and last cluster; DISK_EJECT, FLOP_EJECT and FLOP_AWAY clear a unit; a
+   refused image's unit is void from the check's start; never against itself) = `MCK_E_OVL` 0x0E13 with
+   the other line's name (Disk / CD / Floppy). Fragmented images are recorded and compared with nothing
+   (the firmware keeps the maps in the IDE board's write-only window; Steve's and the reporter's files are
+   one extent each).
+
+A verdict refuses the mount as any mount error does (`MCK_MSG` -> the browser's message, built in
+`MCK_BUF` from the bank's texts, every line under 37 characters), and at the start `MCK_WARN_SHOW`
+(bank 3, after the three MNT_STARTs in B3_PREP_START) shows a refused start-up image's path and message
+on the screen until a key, as CFG_SIGWARN shows a reset settings file; DISK_AUTO logs the path and the
+message on the serial line (before: the message only; "cannot open" unchanged). FLOP_PREP's map errors
+were all "too fragmented" before; now only FAT32$ERR_MAPSIZE is. Room: DISK_AUTO moved from the fixed
+ROM into bank 3 (every caller is there; the MNT_LOG_FAIL stub went with it) - fixed ROM 32759 -> 32714
+of 32768, bank 3 2827 -> 3758 of 4096, 212 variable words (HEAP 0xC4BD, + HEAP_SIZE = 0xF4BD against
+the stack's 0xF8E0). The extra seek costs one FAT sector read per 128 clusters, what FILE_MAP costs.
+
+**Bench** `CORE/sim/mntchk/run.sh` (the exchange bench's shape: the module in the QNICE emulator on a
+generated FAT32 image, 512 B / 4 KB / 32 KB clusters): `gen.py` makes GOOD (5 clusters), FRAG (rewired
+through the gaps of deleted files - mtools allocates contiguously behind everything), LONG (one cluster
+appended after the last, itself ended), FREE (the last entry 0), BADC (0x0FFFFFF7), SHORT (the chain cut
+after 2 of 4: FILE_MAP's own ERR_CHAIN), CROSS / CROSS2 (directory entries pointing at the tails of GOOD /
+GOOD2: a cross-link both chains end cleanly - the only shape the chain check cannot see), EMPTY, ONE
+(100 bytes); `harness.asm` runs MCK_CHECK as the firmware does, with ejects between; `compare.py` holds
+19 records (the codes, the extents, the message texts and their line widths). 19/19 at every size.
+Learned: the QNICE `.lis` address is the four-hex column behind the line counter (B3_MNT_LOGF `9AEA`).
+
+**A second round, if his card is clean:** the overlap check cannot see a cross-link with a file that is
+not mounted (a second image, an ISO lying on the card); a FAT scan at the mount (every entry's referrer
+counted) would, at ~2 s per 4 MB of FAT over SPI. The discriminating tests he can run over the network
+meanwhile: upload the image, upload another big file, download the first again and compare checksums
+(a changed file = the uploader cross-links); and, once the Mac reports the sibling link, download the
+image and run Disk First Aid on it in an emulator (damaged there too = the card's data; clean = MegaMac
+and mega65-ftp disagree about the file's clusters).
+
+**Board-confirmed 2027-01-02 01:35** on M9-icoh5-R6 + `fw/patched-mntchk.bit` (a JTAG load): boots to the
+Finder with the remembered disk and the inbox through the checked DISK_PREP, a floppy image mounted over the
+remote control goes through FLOP_PREP's check and appears on the desktop, ejected again. The verdict paths
+are the bench's (Steve's card is sound); a damaged image on a card is the reporter's to produce.

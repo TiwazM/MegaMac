@@ -96,3 +96,30 @@ Transport. Not the core, not the card. Move that one file from Extensions into "
 upgrade over an older System that keeps classic networking never loads it. **A fresh Mac OS 8.1 default
 install boots and runs** (board-confirmed 2026-12-28 on the 0.5.1 core, written on the native 4-bit SD
 bus), so 8.1 is the recommended fresh install; 7.6.1 with the one file moved aside is the other way.
+
+0.5.1a: the card's file system checked at a mount (firmware update, 2027-01-02)
+--------------------------------------------------------------------------------
+
+The same core with a firmware change only: `megamac-0.5.1a.cor` / `.bit` replace
+the 0.5.1 files; the settings file, the splash and the tools ISO are the same.
+
+MegaMac reads an image's cluster chain from the card's FAT once, at the mount,
+and then reads and writes those card sectors directly. If the tool that put the
+file on the card left the FAT wrong, the Macintosh's writes land in the wrong
+sectors and the System on the image ends up with a damaged directory (Disk First
+Aid: "Invalid sibling link"; a restart can end in a Sad Mac 0000000F/00007FFF)
+with nothing saying why. Now every mount of the disk, the CD, the ROM file and
+the floppy checks two things and refuses the image with a message that names
+the cause when they fail:
+
+- the chain's end: the file's last cluster must be marked as the chain's end in
+  the FAT, not point at one more cluster and not be marked free or bad;
+- the overlap: an image in one piece must not share clusters with another image
+  mounted at the time (the disk, the CD, the floppy).
+
+A refused image at start-up shows its path and the message on the screen until
+a key is pressed; in the file browser the message appears as for any other
+mount error. The fix is on the computer: check the card's file system (`chkdsk`
+on Windows, `fsck.fat` on Linux, First Aid on a Mac) and copy the image again.
+A sound card never sees the message. Mounting takes one more walk of the
+image's cluster chain, the same as building the map.
